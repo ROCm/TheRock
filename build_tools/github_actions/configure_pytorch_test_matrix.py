@@ -4,12 +4,8 @@
 
 """Configure PyTorch wheel test jobs for multi-arch build workflows.
 
-TODO(#5110): Extract the AMDGPU family -> test runner policy once JAX needs
-the same flow. Standalone workflow_dispatch runs can keep using raw family
-inputs, while coordinated CI/release runs should be able to pass the
-per-family test policy produced by configure_multi_arch_ci.py. That shared
-policy should also support named defaults such as "release" and "presubmit",
-plus explicit opt-in/opt-out family lists.
+CI callers pass resolved per-family policy and test eligible built families.
+Release and standalone callers retain explicit family selection and runner lookup.
 """
 
 import argparse
@@ -21,9 +17,36 @@ from pathlib import Path
 _BUILD_TOOLS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 
-from github_actions.amdgpu_family_matrix import get_all_families_for_trigger_types
+from github_actions.amdgpu_family_matrix import (
+    get_all_families_for_trigger_types,
+    select_weighted_label,
+)
 from github_actions.github_actions_api import gha_append_step_summary, gha_set_output
 from configure_pytorch_release_matrix import PYTORCH_TEST_LEVELS
+
+
+def build_ci_test_matrix(
+    *, built_families: list[str], per_family_info: list[dict], test_level: str
+) -> dict[str, list[dict[str, str]]]:
+    """Select built, eligible families using the caller's resolved CI policy."""
+    if test_level not in PYTORCH_TEST_LEVELS:
+        raise ValueError(f"Unknown PyTorch test level: {test_level!r}")
+    if test_level == "none":
+        return {"include": []}
+    built = {family.lower() for family in built_families}
+    include = []
+    for info in per_family_info:
+        family = info["amdgpu_family"]
+        runner = info["test-runs-on"]
+        if family.lower() not in built or not runner:
+            continue
+        if info.get("test-runs-on-labels"):
+            runner = select_weighted_label(
+                labels_config=info["test-runs-on-labels"],
+                context_name=f"pytorch-test-runner ({family})",
+            )
+        include.append({"amdgpu_family": family, "test_runs_on": runner})
+    return {"include": include}
 
 
 def split_families(value: str) -> list[str]:
@@ -191,6 +214,10 @@ def main(argv: list[str]) -> None:
         default=platform_module.system().lower(),
         help="Test platform (default: current system).",
     )
+    parser.add_argument(
+        "--per-family-json",
+        help="Resolved CI family policy as a JSON array. Selects eligible built families.",
+    )
     args = parser.parse_args(argv)
 
     built_families = split_families(args.build_amdgpu_families)
@@ -208,11 +235,26 @@ def main(argv: list[str]) -> None:
                     "with explicit AMDGPU families"
                 )
 
-    matrix = build_test_matrix(
-        amdgpu_families=test_amdgpu_families,
-        platform=args.platform,
-        test_level=args.test_level,
-    )
+    if args.per_family_json is not None:
+        if test_families_arg not in ("", "auto", "built"):
+            parser.error(
+                "--per-family-json cannot be combined with explicit test families"
+            )
+        per_family_info = json.loads(args.per_family_json)
+        if not isinstance(per_family_info, list):
+            parser.error("--per-family-json must be a JSON array")
+        matrix = build_ci_test_matrix(
+            built_families=built_families,
+            per_family_info=per_family_info,
+            test_level=args.test_level,
+        )
+        test_amdgpu_families = [row["amdgpu_family"] for row in matrix["include"]]
+    else:
+        matrix = build_test_matrix(
+            amdgpu_families=test_amdgpu_families,
+            platform=args.platform,
+            test_level=args.test_level,
+        )
     gha_append_step_summary(
         format_test_summary(
             platform=args.platform,

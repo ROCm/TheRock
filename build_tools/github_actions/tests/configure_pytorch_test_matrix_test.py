@@ -43,6 +43,92 @@ def _fake_family_matrix(_trigger_types: list[str]) -> FamilyMatrix:
 
 
 class ConfigurePyTorchTestMatrixTest(unittest.TestCase):
+    def test_ci_preserves_policy_and_intersects_built_families(self) -> None:
+        policy = [
+            {"amdgpu_family": "unbuilt", "test-runs-on": "linux-unbuilt"},
+            {"amdgpu_family": "disabled", "test-runs-on": ""},
+            {"amdgpu_family": "eligible", "test-runs-on": "linux-custom"},
+            {"amdgpu_family": "extra", "test-runs-on": "linux-extra"},
+        ]
+        matrix = m.build_ci_test_matrix(
+            built_families=["disabled", "eligible", "extra"],
+            per_family_info=policy,
+            test_level="standard",
+        )
+        self.assertEqual(
+            matrix,
+            {
+                "include": [
+                    {"amdgpu_family": "eligible", "test_runs_on": "linux-custom"},
+                    {"amdgpu_family": "extra", "test_runs_on": "linux-extra"},
+                ]
+            },
+        )
+
+    def test_ci_empty_policy_does_not_fall_back_to_release_runners(self) -> None:
+        matrix = m.build_ci_test_matrix(
+            built_families=["gfx94X-dcgpu"], per_family_info=[], test_level="standard"
+        )
+        self.assertEqual(matrix, {"include": []})
+
+    def test_ci_weighted_runner_policy(self) -> None:
+        policy = [
+            {
+                "amdgpu_family": "eligible",
+                "test-runs-on": "linux-default",
+                "test-runs-on-labels": [{"label": "linux-weighted", "weight": 100}],
+            }
+        ]
+        matrix = m.build_ci_test_matrix(
+            built_families=["eligible"], per_family_info=policy, test_level="standard"
+        )
+        self.assertEqual(
+            matrix,
+            {
+                "include": [
+                    {"amdgpu_family": "eligible", "test_runs_on": "linux-weighted"}
+                ]
+            },
+        )
+
+    def test_ci_none_disables_tests(self) -> None:
+        matrix = m.build_ci_test_matrix(
+            built_families=["eligible"],
+            per_family_info=[
+                {"amdgpu_family": "eligible", "test-runs-on": "windows-custom"}
+            ],
+            test_level="none",
+        )
+        self.assertEqual(matrix, {"include": []})
+
+    def test_ci_cli_uses_resolved_windows_runner(self) -> None:
+        with mock.patch.object(m, "gha_set_output") as output:
+            m.main(
+                [
+                    "--build-amdgpu-families",
+                    "eligible",
+                    "--platform",
+                    "windows",
+                    "--per-family-json",
+                    json.dumps(
+                        [
+                            {
+                                "amdgpu_family": "eligible",
+                                "test-runs-on": "windows-custom",
+                            }
+                        ]
+                    ),
+                ]
+            )
+        self.assertEqual(
+            json.loads(output.call_args.args[0]["matrix"]),
+            {
+                "include": [
+                    {"amdgpu_family": "eligible", "test_runs_on": "windows-custom"}
+                ]
+            },
+        )
+
     def setUp(self) -> None:
         # CLI tests must not append mock configurations to the CI job summary.
         self.mock_step_summary = self.enterContext(

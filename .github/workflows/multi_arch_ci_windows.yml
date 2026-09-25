@@ -246,6 +246,8 @@ jobs:
       artifact_group: ${{ fromJSON(inputs.build_config).artifact_group }}
       python_version: ${{ matrix.python_version }}
       pytorch_git_ref: ${{ matrix.pytorch_git_ref }}
+      test_level: ${{ matrix.test_level }}
+      test_per_family_json: ${{ toJSON(fromJSON(inputs.build_config).per_family_info) }}
       # The reusable workflow expands this to gfx targets via
       # cmake/therock_amdgpu_targets.cmake.
       amdgpu_families: ${{ matrix.amdgpu_families }}

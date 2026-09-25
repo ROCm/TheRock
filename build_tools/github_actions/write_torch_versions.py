@@ -4,6 +4,7 @@
 """Writes torch_version, torchaudio_version, torchvision_version, triton_version, and apex_version to GITHUB_OUTPUT.
 
 Fails if any wheels that were expected for the platform were not set.
+With --torch-only, only the torch wheel is required and reported.
 
 Currently,
 * Windows expects torch, torchaudio, and torchvision
@@ -48,7 +49,7 @@ def get_wheel_version(package_dist_dir: Path, wheel_name: str) -> str | None:
 
 
 def get_all_wheel_versions(
-    package_dist_dir: Path, os: str = platform.system()
+    package_dist_dir: Path, os: str = platform.system(), *, torch_only: bool = False
 ) -> Mapping[str, str | Path]:
     _log(f"Looking for wheels in '{package_dist_dir}'")
     all_files = list(package_dist_dir.glob("*"))
@@ -59,6 +60,10 @@ def get_all_wheel_versions(
     _log("")
     all_versions = {}
     torch_version = get_wheel_version(package_dist_dir, "torch")
+    if torch_only:
+        if not torch_version:
+            raise FileNotFoundError("Did not find torch wheel")
+        return {"torch_version": torch_version}
     torchaudio_version = get_wheel_version(package_dist_dir, "torchaudio")
     torchvision_version = get_wheel_version(package_dist_dir, "torchvision")
     triton_version = get_wheel_version(package_dist_dir, "triton")
@@ -107,6 +112,11 @@ def main(argv: list[str]):
         help="Path where wheels are located",
     )
 
+    p.add_argument(
+        "--torch-only",
+        action="store_true",
+        help="Only require and emit the torch version (for torch-only CI builds).",
+    )
     args = p.parse_args(argv)
     if args.dist_dir == Path("<no-valid-dir>"):
         print(
@@ -118,7 +128,7 @@ def main(argv: list[str]):
 
     if not args.dist_dir.exists():
         raise FileNotFoundError(f"Dist dir '{args.dist_dir}' does not exist")
-    all_versions = get_all_wheel_versions(args.dist_dir)
+    all_versions = get_all_wheel_versions(args.dist_dir, torch_only=args.torch_only)
     _log("")
     gha_set_output(all_versions)
 

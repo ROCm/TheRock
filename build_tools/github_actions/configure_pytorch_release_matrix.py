@@ -155,8 +155,7 @@ def _primary_test_python_version(pytorch_git_ref: str) -> str:
 def _select_test_level(
     *, release_type: str, python_version: str, pytorch_git_ref: str
 ) -> str:
-    # multi_arch_ci does not schedule PyTorch GPU tests yet. Preserve its
-    # standard level until that workflow's test policy is selected explicitly.
+    # CI uses the standard suite on eligible families for each build cell.
     if release_type == "ci":
         return "standard"
     if python_version == _primary_test_python_version(pytorch_git_ref):
