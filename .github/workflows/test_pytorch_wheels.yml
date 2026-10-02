@@ -17,11 +17,14 @@ on:
         type: string
         default: "linux-gfx942-1gpu-ccs-csp-ossci-rocm"
       package_index_url:
-        description: Python package index URL. Defaults to nightly whl-next when neither package URL is supplied.
+        description: Full Python package index URL for use with --index-url.
         type: string
-        default: ""
+        default: "https://nightly.repo.amd.com/rocm/whl-next/"
       package_find_links_url:
-        description: Flat pip --find-links page containing CI wheels (e.g. a run-scoped python/index.html).
+        description: >-
+          Flat package page for use with --find-links. For CI artifacts, set this
+          to the run's python/index.html and package_index_url to
+          https://dev.repo.amd.com/rocm/whl-next/ for dependencies.
         type: string
         default: ""
       python_version:
@@ -72,11 +75,14 @@ on:
         required: true
         type: string
       package_index_url:
-        description: Python package index URL. Defaults to nightly whl-next when neither package URL is supplied.
+        description: Full Python package index URL for use with --index-url.
         type: string
         default: ""
       package_find_links_url:
-        description: Flat pip --find-links page containing CI wheels.
+        description: >-
+          Flat package page for use with --find-links. For CI artifacts, set this
+          to the run's python/index.html and package_index_url to
+          https://dev.repo.amd.com/rocm/whl-next/ for dependencies.
         type: string
         default: ""
       python_version:
@@ -122,7 +128,8 @@ jobs:
     outputs:
       summary: ${{ steps.summary.outputs.summary }}
     container:
-      image: ${{ contains(inputs.test_runs_on, 'linux') && 'ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:405945a40deaff9db90b9839c0f41d4cba4a383c1a7459b28627047bf6302a26' || null }}
+      # Linux uses the digest-pinned image below; other platforms run without a container.
+      image: ${{ contains(inputs.test_runs_on, 'linux') && 'ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:405945a40deaff9db90b9839c0f41d4cba4a383c1a7459b28627047bf6302a26' || null }} # zizmor: ignore[unpinned-images]
       # SYS_PTRACE is required by PyTorch's test infra, which uses gdb to
       # collect stack traces on segfaults and hangs (torch/testing/_internal).
       options: --ipc host
@@ -145,7 +152,7 @@ jobs:
       GPU_POLICY: ${{ inputs.gpu_policy }}
       TORCH_VERSION: ${{ inputs.torch_version }}
       PYTORCH_GIT_REF: ${{ inputs.pytorch_git_ref }}
-      PACKAGE_INDEX_URL: ${{ inputs.package_index_url || (inputs.package_find_links_url == '' && 'https://nightly.repo.amd.com/rocm/whl-next/' || '') }}
+      PACKAGE_INDEX_URL: ${{ inputs.package_index_url }}
       PACKAGE_FIND_LINKS_URL: ${{ inputs.package_find_links_url }}
       QUARTZ_REPORTING_WORKFLOW: test_pytorch_wheels.yml
       QUARTZ_WORKFLOW_POSTFIX: "- test PyTorch wheels"
