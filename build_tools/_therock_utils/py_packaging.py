@@ -400,7 +400,9 @@ class PopulatedDistPackage:
                         continue
                 # Otherwise, just copy the file.
                 self._populate_file(relpath, dest_path, dir_entry, resolve_src=True)
-        self.params.populated_packages.append(self)
+        # Some packages receive files from more than one artifact catalog.
+        if self not in self.params.populated_packages:
+            self.params.populated_packages.append(self)
         return self
 
     def populate_device_files(
@@ -641,7 +643,16 @@ class PopulatedDistPackage:
                 return False
             return True
 
-        artifacts = self.params.filter_artifacts(_devel_artifact_filter)
+        # Reused artifacts can include the optional CMake Python component.
+        # Its import package and metadata never belong in the SDK tree.
+        excludes = ["lib/python*/site-packages/rocjitsu/**", "share/rocjitsu/python/**"]
+        if "rocjitsu" not in self.params.runtime_artifact_names:
+            # These two files are new to the pilot. Keep the regular devel
+            # payload unchanged when the host libraries omit the simulator.
+            excludes += ["bin/rocjitsu", "lib/librocjitsu_hooks.so"]
+        artifacts = self.params.filter_artifacts(
+            _devel_artifact_filter, excludes=excludes
+        )
         log(f"::: Populating devel package {package_path}")
         for an, an_path in artifacts.artifact_basedirs:
             log(f"  + {an}: {an_path}")

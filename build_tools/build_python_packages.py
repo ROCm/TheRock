@@ -254,9 +254,31 @@ def validate_required_dist_packages(
     )
 
 
+def populate_rocjitsu_runtime(libraries: PopulatedDistPackage):
+    """Add the simulator to the architecture-neutral SDK host libraries."""
+    required = (
+        "bin/rocjitsu",
+        "lib/librocjitsu.so",
+        "lib/librocjitsu_hooks.so",
+        "libexec/rocjitsu/rocjitsu-memory",
+        "share/rocjitsu/configs/*.json",
+    )
+    libraries.populate_runtime_files(
+        libraries.params.filter_artifacts(
+            lambda an: an.name == "rocjitsu" and an.component in ("lib", "run"),
+            includes=(*required, "lib/librocjitsu_plugin_*.so"),
+        )
+    )
+    for pattern in required:
+        if not any(p.is_file() for p in libraries.platform_dir.glob(pattern)):
+            raise FileNotFoundError(f"Incomplete rocjitsu runtime: missing {pattern}")
+
+
 def run(args: argparse.Namespace):
     manifest = load_therock_manifest(args.artifact_dir)
     kpack_split = manifest.get("flags", {}).get("KPACK_SPLIT_ARTIFACTS", False)
+    if args.rocjitsu_runtime and (sys.platform != "linux" or not kpack_split):
+        raise ValueError("--rocjitsu-runtime requires Linux kpack-split artifacts")
     if kpack_split:
         print("::: Detected KPACK_SPLIT_ARTIFACTS — producing host + device wheels")
 
@@ -371,7 +393,9 @@ def run(args: argparse.Namespace):
         )
 
     if kpack_split:
-        _run_kpack_split(args, params, core, host_triple)
+        _run_kpack_split(
+            args, params, core, host_triple, rocjitsu_runtime=args.rocjitsu_runtime
+        )
     else:
         _run_legacy(args, params, core, host_triple)
 
@@ -400,6 +424,8 @@ def _run_kpack_split(
     params: Parameters,
     core: PopulatedDistPackage,
     host_triple: str | None,
+    *,
+    rocjitsu_runtime: bool = False,
 ):
     """Kpack-split mode: arch-neutral host libraries + per-ISA device wheels."""
 
@@ -417,6 +443,9 @@ def _run_kpack_split(
             filter=functools.partial(libraries_artifact_filter, "generic"),
         )
     )
+
+    if rocjitsu_runtime:
+        populate_rocjitsu_runtime(lib)
 
     # Build core + libraries wheels. The rocm, rocm-sdk-devel, and
     # rocm-sdk-device staging dirs do not exist yet, so the default scan
@@ -731,6 +760,11 @@ def device_artifact_filter(target: str, an: ArtifactName) -> bool:
 
 def main(argv: list[str]):
     p = argparse.ArgumentParser()
+    p.add_argument(
+        "--rocjitsu-runtime",
+        action="store_true",
+        help="Include the native simulator in the Linux rocm-sdk-libraries wheel",
+    )
     p.add_argument(
         "--artifact-dir",
         type=Path,

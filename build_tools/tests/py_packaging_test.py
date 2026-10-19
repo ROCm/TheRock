@@ -39,10 +39,12 @@ from build_python_packages import (
     _artifact_catalog_has_matches,
     _run_kpack_split,
     mark_amdsmi_rocm_sdk_core,
+    populate_rocjitsu_runtime,
     PROFILER_WHEEL_INCLUDES,
     profiler_artifact_filter,
     validate_kpack_split_target_completeness,
 )
+from build_rocjitsu_wheel import configure_project, systems_revision
 
 
 class TmpDirTestCase(unittest.TestCase):
@@ -438,6 +440,94 @@ class MultiArchPackagingTest(TmpDirTestCase):
             )
             metadata = zf.read(metadata_name).decode()
             self.assertIn("Requires-Dist: pyelftools", metadata)
+
+    @unittest.skipUnless(sys.platform == "linux", "rocjitsu requires Linux")
+    def test_rocjitsu_in_host_libraries(self):
+        artifacts = self.temp_dir / "artifacts"
+        files = {
+            "bin/rocjitsu": "launcher",
+            "libexec/rocjitsu/rocjitsu-memory": "memory helper",
+            "lib/librocjitsu.so": "simulator",
+            "lib/librocjitsu_hooks.so": "hooks",
+            "lib/librocjitsu_plugin_race.so": "plugin",
+            "share/rocjitsu/configs/gfx942_cdna3.json": "{}",
+        }
+        # An older artifact might also contain a Python installation.
+        extra = {
+            "lib/python3/site-packages/rocjitsu/__init__.py": "stale",
+            "share/rocjitsu/python/pyproject.toml": "stale",
+        }
+        self._add_artifact(artifacts, "rocjitsu", "run", "generic", {**files, **extra})
+        plain = Parameters(
+            self.temp_dir / "plain", "1.2.3", "", ArtifactCatalog(artifacts)
+        )
+        plain_devel = PopulatedDistPackage(plain, logical_name="devel")
+        plain_devel.populate_devel_files(addl_artifact_names=["rocjitsu"])
+        self.assertTrue((plain_devel.platform_dir / "lib/librocjitsu.so").is_file())
+        for path in ("bin/rocjitsu", "lib/librocjitsu_hooks.so", *extra):
+            self.assertFalse((plain_devel.platform_dir / path).exists())
+        params = Parameters(
+            self.temp_dir / "packages",
+            "1.2.3",
+            "_test",
+            ArtifactCatalog(artifacts),
+            kpack_split=True,
+        )
+        runtime = PopulatedDistPackage(params, logical_name="libraries")
+        runtime.populate_runtime_files(
+            params.filter_artifacts(lambda an: an.name == "blas")
+        )
+        populate_rocjitsu_runtime(runtime)
+        devel = PopulatedDistPackage(params, logical_name="devel")
+        devel.populate_devel_files()
+        self.assertEqual(params.populated_packages, [runtime])
+        self.assertEqual(runtime.platform_dir.name, "_rocm_sdk_libraries_test")
+        links = json.loads((devel.pure_dir / ".devel_links/devel.json").read_text())
+        self.assertEqual({p["relpath"] for p in links["links"]}, set(files))
+        for path in files:
+            self.assertTrue((runtime.platform_dir / path).is_file())
+            self.assertFalse((devel.platform_dir / path).exists())
+        for path in extra:
+            for package in (devel, runtime):
+                self.assertFalse((package.platform_dir / path).exists())
+        build_packages(params.dest_dir, package_dirs=[devel.path])
+        wheel = next((params.dest_dir / "dist").glob("rocm_sdk_devel-*.whl"))
+        with zipfile.ZipFile(wheel) as zf:
+            name = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA"))
+            metadata = zf.read(name).decode()
+            self.assertNotIn("cloudpickle", metadata)
+            self.assertNotIn("Requires-Dist: rocjitsu", metadata)
+
+    @unittest.skipUnless(sys.platform == "linux", "rocjitsu requires Linux")
+    def test_rocjitsu_rejects_missing_runtime(self):
+        artifacts = self.temp_dir / "artifacts"
+        artifacts.mkdir()
+        params = self._make_params(artifacts, kpack_split=True)
+        runtime = PopulatedDistPackage(params, logical_name="libraries")
+        with self.assertRaisesRegex(FileNotFoundError, "missing bin/rocjitsu"):
+            populate_rocjitsu_runtime(runtime)
+
+    def test_rocjitsu_sdk_metadata(self):
+        project = {
+            "name": "rocjitsu",
+            "version": "0.3.0",
+            "dependencies": ["cloudpickle>=3,<4"],
+        }
+        configure_project(project, "10.4.0.dev0+abc")
+        self.assertEqual(project["version"], "0.3.0+rocm10.4.0.dev0.abc")
+        self.assertEqual(
+            project["dependencies"],
+            ["cloudpickle>=3,<4", "rocm[libraries]==10.4.0.dev0+abc"],
+        )
+        self.assertNotIn("optional-dependencies", project)
+
+    def test_rocjitsu_source_revision(self):
+        repo = {"submodule_path": "rocm-systems", "pin_sha": "a" * 40, "patches": []}
+        manifest = {"submodules": [repo]}
+        self.assertEqual(systems_revision(manifest), "a" * 40)
+        repo["patches"].append("local.patch")
+        with self.assertRaises(ValueError):
+            systems_revision(manifest)
 
     def test_find_populated_searches_across_packages(self):
         """_find_populated locates a file regardless of which package owns it."""
