@@ -591,7 +591,8 @@
       "rocr-debug-agent",
       "rocr-debug-agent-tests",
       "rocr-runtime",
-      "rocrtst"
+      "rocrtst",
+      "therock-amd-mesa"
     ]
   },
   "therock-expat": {
