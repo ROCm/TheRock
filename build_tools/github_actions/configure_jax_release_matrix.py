@@ -129,6 +129,12 @@ CI_JAX_REFS = {
     ],
 }
 
+# The one (python_version, jax_ref) matrix cell that also carries the XLA
+# as xla is a pythong agnostic cpp library we do not need to run it for each
+# python version.
+XLA_TEST_PYTHON_VERSION = "3.12"
+XLA_TEST_JAX_REF = "rocm-jaxlib-v0.12.0"
+
 
 def _split_values(raw: str) -> list[str]:
     """Split comma, semicolon, or whitespace-separated workflow input values."""
@@ -192,12 +198,9 @@ def generate_jax_matrix(
                     # "release" builds the plugin for a ref on PyPI; "nightly"
                     # also builds jax and jaxlib, for refs with no release.
                     "wheel_type": ref_cfg.get("wheel_type", "release"),
-                    # Whether the release build uploads the wheels; testing is
-                    # run_tests. CI uploads to run-scoped artifacts either way.
-                    "publish": release_type
-                    in ref_cfg.get("publish_release_types", RELEASE_TYPES),
-                    # Whether the release build tests what it published.
-                    "run_tests": ref_cfg.get("run_tests", True),
+                    "trigger_xla_tests": (
+                        py == XLA_TEST_PYTHON_VERSION and ref == XLA_TEST_JAX_REF
+                    ),
                 }
             )
 
