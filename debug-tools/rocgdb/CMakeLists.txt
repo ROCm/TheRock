@@ -60,6 +60,8 @@ include(ProcessorCount)
 # therock_autotools_shell(), which works out how to run configure and make for
 # the host being built on.  Pulls in the MSYS2 helper on Windows.
 include("${THEROCK_SOURCE_DIR}/cmake/therock_autotools.cmake")
+# therock_test_validate_imports(), for the import check below.
+include("${THEROCK_SOURCE_DIR}/cmake/therock_testing.cmake")
 
 # Function to find a library package and extract its install prefix.
 # Uses find_package() which respects CMAKE_PREFIX_PATH and TheRock's
@@ -1054,6 +1056,30 @@ if(BUILD_TESTING)
         -P "${ROCGDB_FILE_EXISTS_SCRIPT}"
     )
   endforeach()
+
+  if(WIN32)
+    # rocgdb.exe may import only the versioned amd-dbgapi DLL, our private
+    # rocm_sysdeps_*.dll, and DLLs every Windows has.  Anything else, such as an
+    # MSYS2 runtime DLL that a change in the toolchain let in, would load on the
+    # build machine and fail on a user's.  llvm-readobj comes from amd-llvm, on
+    # CMAKE_PROGRAM_PATH.
+    #
+    # It checks what was installed, like the integrity tests above, so it is a
+    # ctest run after the build, not a therock_cmake_subproject_build_test().
+    find_program(ROCGDB_LLVM_READOBJ llvm-readobj)
+    therock_test_validate_imports(
+      NAME rocgdb_imports
+      FILE "${CMAKE_INSTALL_PREFIX}/bin/rocgdb.exe"
+      READOBJ "${ROCGDB_LLVM_READOBJ}"
+      ALLOW
+        "rocm-dbgapi-[0-9]+-[0-9]+\\.dll"
+        "rocm_sysdeps_[a-z0-9_]+\\.dll"
+        "api-ms-win-[a-z0-9-]+\\.dll"
+        "kernel32\\.dll"
+        "user32\\.dll"
+        "ws2_32\\.dll"
+        "bcrypt\\.dll")
+  endif()
 
   # Also install the required testsuite files so we can run tests later on.
   #
