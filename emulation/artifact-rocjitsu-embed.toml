@@ -1,0 +1,7 @@
+# rocjitsu C API embedding runtime
+[components.lib."emulation/rocjitsu-embed/stage"]
+default_patterns = false
+include = [
+  "lib/librocjitsu_embed.so",
+  "libexec/rocjitsu-embed/rocjitsu-memory",
+]
