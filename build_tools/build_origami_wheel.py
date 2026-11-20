@@ -4,8 +4,6 @@
 
 """Build Origami's Python wheel against an installed ROCm prefix."""
 
-from __future__ import annotations
-
 import argparse
 import os
 from pathlib import Path

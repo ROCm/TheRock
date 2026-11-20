@@ -24,6 +24,7 @@ def get_requires_for_build_wheel(config_settings=None):
 
 def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     if FAILURE:
+        (Path(wheel_directory) / "failure.txt").write_text("intentional backend failure")
         raise RuntimeError("intentional backend failure")
     filename = "fixture-1.0-py3-none-any.whl"
     with zipfile.ZipFile(Path(wheel_directory) / filename, "w") as wheel:
@@ -83,6 +84,9 @@ class BuildOrigamiWheelTest(unittest.TestCase):
         (self.source / "backend.py").write_text(BACKEND.replace("FAILURE", "True"))
         with self.assertRaises(subprocess.CalledProcessError):
             build_wheel(self.source, self.rocm, self.output, isolation=False)
+        self.assertEqual(
+            (self.output / "failure.txt").read_text(), "intentional backend failure"
+        )
         self.assertFalse(list(self.output.glob("*.whl")))
 
 
