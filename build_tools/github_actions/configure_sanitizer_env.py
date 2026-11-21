@@ -19,25 +19,9 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from configure_asan_env import AsanEnvironmentError, resolve_asan_env
 from github_actions_api import gha_set_env
 
-# Preserve the ASAN component-test policy: suppress ODR reports, bound the
-# freed-memory quarantine, and allow tools that load instrumented libraries
-# without preloading. Callers should still preload the runtime when possible.
-# The workflow disables leak detection only for its driver sanity probe.
-STATIC_SANITIZER_ENV = {
-    "asan": {
-        "ASAN_OPTIONS": (
-            "detect_odr_violation=0:quarantine_size_mb=600:verify_asan_link_order=0"
-        ),
-        "HSA_XNACK": "1",
-    },
-    "tsan": {
-        "TSAN_OPTIONS": (
-            "halt_on_error=1:exitcode=86:history_size=7:second_deadlock_stack=1"
-        ),
-    },
-}
 BUILD_VARIANT_SANITIZERS = {
     "asan": "asan",
     "host-asan": "asan",
@@ -92,8 +76,19 @@ def resolve_sanitizer_env(artifacts_dir: Path, build_variant: str) -> dict[str, 
     sanitizer = BUILD_VARIANT_SANITIZERS.get(build_variant)
     if sanitizer is None:
         raise ValueError(f"Unsupported sanitizer build variant: {build_variant}")
+    if sanitizer == "asan":
+        # Keep the ASAN policy shared with wheel tests and standalone launchers,
+        # including runtime validation and Python leak suppressions.
+        env, warnings = resolve_asan_env(artifacts_dir)
+        for warning in warnings:
+            logging.warning("%s", warning)
+        return env
     prefix = sanitizer.upper()
-    env = STATIC_SANITIZER_ENV[sanitizer].copy()
+    env = {
+        "TSAN_OPTIONS": (
+            "halt_on_error=1:exitcode=86:history_size=7:second_deadlock_stack=1"
+        ),
+    }
     runtime = _resolve_runtime(artifacts_dir, sanitizer)
     if runtime:
         env[f"{prefix}_RUNTIME_PATH"] = str(runtime)
@@ -126,8 +121,11 @@ def main(argv: list[str] | None = None) -> int:
         "--output-format", choices=("github", "shell"), default="github"
     )
     args = parser.parse_args(argv)
-    env = resolve_sanitizer_env(args.artifacts_dir, args.build_variant)
-    # ASAN keeps its existing warn-only policy for missing runtime artifacts.
+    try:
+        env = resolve_sanitizer_env(args.artifacts_dir, args.build_variant)
+    except AsanEnvironmentError as error:
+        logging.error("%s", error)
+        return 1
     if args.build_variant == "tsan" and "TSAN_RUNTIME_PATH" not in env:
         logging.error("The artifact compiler did not provide a shared TSAN runtime")
         return 1

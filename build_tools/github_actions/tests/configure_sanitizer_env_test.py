@@ -124,6 +124,7 @@ class SanitizerEnvironmentTest(unittest.TestCase):
                 self.assertIn(f"{kind.upper()}_OPTIONS", exported)
                 if kind == "asan":
                     self.assertNotIn("TSAN_OPTIONS", exported)
+                    self.assertIn("suppressions=", exported["LSAN_OPTIONS"])
 
     def test_shell_exports_quote_paths_with_spaces(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -159,25 +160,16 @@ class SanitizerEnvironmentTest(unittest.TestCase):
 
 
 class MissingSanitizerEnvironmentTest(unittest.TestCase):
-    def test_missing_runtime_policy_and_no_partial_tsan_export(self):
-        for variant, expected in (
-            ("asan", 0),
-            ("host-asan", 0),
-            ("asan-debug", 0),
-            ("host-asan-debug", 0),
-            ("tsan", 1),
-        ):
+    def test_missing_runtime_fails_without_partial_exports(self):
+        for variant in ("asan", "host-asan", "asan-debug", "host-asan-debug", "tsan"):
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as tmp:
                 output = Path(tmp) / "github_env"
                 with mock.patch.dict(
-                    os.environ, {"GITHUB_ENV": str(output)}
+                    os.environ, {"GITHUB_ENV": str(output), "PATH": ""}
                 ), self.assertLogs(level="WARNING"):
                     result = main(["--artifacts-dir", tmp, "--build-variant", variant])
-                self.assertEqual(result, expected)
-                if variant == "tsan":
-                    self.assertFalse(output.exists())
-                else:
-                    self.assertNotIn("ASAN_RUNTIME_PATH", output.read_text())
+                self.assertEqual(result, 1)
+                self.assertFalse(output.exists())
 
     def test_rejects_unknown_variant(self):
         with self.assertRaises(ValueError):
