@@ -124,7 +124,7 @@ option(THEROCK_COMPOSABLE_KERNEL_FOR_MIOPEN_ONLY
 
 option(THEROCK_BUILD_LLVM_TOOLS "Enables building all LLVM tools (not just minimum required)" OFF)
 option(THEROCK_BUILD_LLVM_TESTS "Enables building LLVM LIT tests" OFF)
-option(THEROCK_USE_NEW_HOSTCALL_IMPL "Use the new phase/occupancy-based hostcall implementation in device-libs and clr" ON)
+option(THEROCK_USE_NEW_HOSTCALL_IMPL "Use the new phase/occupancy-based hostcall implementation in device-libs and clr" OFF)
 set(THEROCK_COMGR_DLL_NAME "" CACHE STRING "Override the Comgr DLL name for the comgr build and CLR load (e.g. amd_comgr_opencl.dll); empty = component default")
 
 set(THEROCK_SANITIZER "" CACHE STRING "Enable project wide sanitizer build ('ASAN' for host+device, 'HOST_ASAN' for host-only)")
@@ -464,6 +464,7 @@ if(THEROCK_BUNDLE_SYSDEPS)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     if(THEROCK_ENABLE_SYSDEPS)
       set(THEROCK_BUNDLED_BZIP2 therock-bzip2)
+      set(THEROCK_BUNDLED_LIBLZMA therock-liblzma)
       set(THEROCK_BUNDLED_SQLITE3 therock-sqlite3)
       set(THEROCK_BUNDLED_ZLIB therock-zlib)
       set(THEROCK_BUNDLED_ZSTD therock-zstd)
