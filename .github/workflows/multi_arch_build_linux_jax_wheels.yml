@@ -34,20 +34,36 @@ on:
         type: string
         required: true
       gfx_arch:
-        description: "ROCm device package selector used for the manylinux build (e.g. device-gfx942, device-gfx950, or device-all)."
+        description: "ROCm device package selector used for the JAX build (e.g. device-gfx942, device-gfx950, or device-all)."
         type: string
         required: false
         default: ""
       jax_ref:
-        description: "JAX / rocm-jax release ref."
+        description: "JAX ref to build from jax_repository."
         type: string
         required: true
+      rocm_jax_ref:
+        description: "ROCm/rocm-jax ref the JAX tests check out. Empty uses jax_ref, which release tags share across both repositories."
+        type: string
+        default: ""
+      build_image:
+        description: "Image to build the wheels in, with ROCm installed from rocm_package_find_links_url at build time."
+        type: string
+        required: true
+      wheel_type:
+        description: "release builds the plugin and PJRT wheels for a ref whose jax/jaxlib are on PyPI; nightly also builds jax and jaxlib from the same checkout, dated from its HEAD commit (for refs with no PyPI release, such as jax-ml/jax@main)."
+        type: string
+        default: "release"
+      publish:
+        description: "Upload the wheels to the release bucket and test them from there. False builds only."
+        type: boolean
+        default: true
       rocm_version:
         description: "ROCm package version to install and build against."
         type: string
         required: true
       rocm_package_find_links_url:
-        description: "URL for pip --find-links to install ROCm packages for the JAX manylinux build."
+        description: "URL for pip --find-links to install ROCm packages for the JAX build."
         type: string
         default: ""
       release_type:
@@ -104,20 +120,39 @@ on:
         type: string
         default: "ROCm/jax"
       gfx_arch:
-        description: "ROCm device package selector used for the manylinux build (e.g. device-gfx942, device-gfx950, or device-all)."
+        description: "ROCm device package selector used for the JAX build (e.g. device-gfx942, device-gfx950, or device-all)."
         type: string
         required: false
         default: ""
       jax_ref:
-        description: "JAX / rocm-jax release ref."
+        description: "JAX ref to build from jax_repository."
         type: string
         required: true
+      rocm_jax_ref:
+        description: "ROCm/rocm-jax ref the JAX tests check out. Empty uses jax_ref, which release tags share across both repositories."
+        type: string
+        default: ""
+      build_image:
+        description: "Image to build the wheels in, with ROCm installed from rocm_package_find_links_url at build time."
+        type: string
+        required: true
+      wheel_type:
+        description: "release builds the plugin and PJRT for a ref on PyPI; nightly also builds jax and jaxlib, dated from the HEAD commit (for refs with no PyPI release, such as jax-ml/jax@main)."
+        type: choice
+        options:
+          - release
+          - nightly
+        default: release
+      publish:
+        description: "Upload the wheels to the release bucket and test them from there. False builds only."
+        type: boolean
+        default: true
       rocm_version:
         description: "ROCm package version to install and build against."
         type: string
         required: true
       rocm_package_find_links_url:
-        description: "URL for pip --find-links to install ROCm packages for the JAX manylinux build."
+        description: "URL for pip --find-links to install ROCm packages for the JAX build."
         type: string
         default: ""
       release_type:
@@ -162,25 +197,26 @@ jobs:
       contents: read
       id-token: write # Authenticate to AWS to upload wheels.
     name: Build | py ${{ inputs.python_version }} | jax ${{ inputs.jax_ref }}
-    runs-on: ${{ github.repository_owner == 'ROCm' && 'azure-linux-scale-rocm' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.repository_owner == 'ROCm' && 'azure-linux-scale-rocm' || 'ubuntu-26.04' }}
     outputs:
       package_index_url: ${{ steps.publish_jax_wheels.outputs.package_index_url }}
       jax_version: ${{ steps.write_jax_versions.outputs.jax_version }}
       jaxlib_version: ${{ steps.write_jax_versions.outputs.jaxlib_version }}
       jax_plugin_version: ${{ steps.write_jax_versions.outputs.jax_plugin_version }}
       jax_pjrt_version: ${{ steps.write_jax_versions.outputs.jax_pjrt_version }}
+      jax_commit: ${{ steps.checkout_jax.outputs.commit }}
       summary: ${{ steps.summary.outputs.summary }}
     env:
       ROCM_VERSION: ${{ inputs.rocm_version }}
       BUILD_RELEASE_TYPE: ${{ inputs.release_type }}
-      MANYLINUX_IMAGE_TAG: therock-jax-manylinux:${{ inputs.jax_ref }}-${{ inputs.python_version }}
+      BUILD_IMAGE: ${{ inputs.build_image }}
       PACKAGE_DIST_DIR: ${{ github.workspace }}/jax-source/dist
 
     steps:
       - name: "Quartz - started - build JAX wheels"
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-        uses: ROCm/Quartz/.github/actions/notify_quartz@f386a9756620938616af0b4d5d04b24ae6e0353f # notify_quartz/v1.1.1
+        uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: started
           reporting_workflow: multi_arch_build_linux_jax_wheels.yml
@@ -195,15 +231,6 @@ jobs:
           persist-credentials: false
           repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.ref || github.ref_name }}
-
-      - name: Checkout rocm-jax
-        timeout-minutes: 15
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          path: rocm-jax
-          repository: ROCm/rocm-jax
-          ref: ${{ inputs.jax_ref }}
 
       - name: Checkout JAX
         id: checkout_jax
@@ -222,7 +249,7 @@ jobs:
           git config --global user.email "therockbot@amd.com"
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python_version }}
 
@@ -230,53 +257,52 @@ jobs:
         run: |
           pip install -r external-builds/jax/requirements-jax.txt
 
-      # TODO: THEROCK_INDEX_URL need to be renamed in the future to
-      # THEROCK_FIND_LINKS_URL to avoid confusion with pip --index-url.
-      - name: Build manylinux image
-        working-directory: jax-source
+      - name: Resolve JAX wheel version
+        id: resolve_jax_version
         env:
-          THEROCK_VERSION: ""
-          GFX_ARCH: ${{ inputs.gfx_arch }}
-          ROCM_PACKAGE_FIND_LINKS_URL: ${{ inputs.rocm_package_find_links_url }}
+          WHEEL_TYPE: ${{ inputs.wheel_type }}
         run: |
-          cp ../rocm-jax/docker/manylinux/Dockerfile.jax-manylinux_2_28-therock \
-            Dockerfile.jax-manylinux_2_28-therock
+          python build_tools/github_actions/resolve_jax_version.py \
+            --wheel-type "${WHEEL_TYPE}" \
+            --rocm-version "${ROCM_VERSION}" \
+            --jax-source-dir jax-source
 
-          docker build \
-            -t "${MANYLINUX_IMAGE_TAG}" \
-            --file=Dockerfile.jax-manylinux_2_28-therock \
-            --build-arg=THEROCK_INDEX_URL="${ROCM_PACKAGE_FIND_LINKS_URL}" \
-            --build-arg=THEROCK_VERSION="${THEROCK_VERSION}" \
-            --build-arg=GFX_ARCH="${GFX_ARCH}" \
-            --progress=plain \
-            .
-
-      - name: Determine wheel version suffix
-        run: |
-          python build_tools/github_actions/determine_version.py \
-            --rocm-version "${ROCM_VERSION}"
-
-
-      - name: Build JAX Wheels in manylinux container
+      - name: Build JAX wheels
         working-directory: jax-source
         env:
           PYTHON_VERSION: ${{ inputs.python_version }}
           JAX_COMMIT: ${{ steps.checkout_jax.outputs.commit }}
+          ML_WHEEL_VERSION_SUFFIX: ${{ steps.resolve_jax_version.outputs.ml_wheel_version_suffix }}
+          JAX_WHEELS: ${{ steps.resolve_jax_version.outputs.wheels }}
+          GFX_ARCH: ${{ inputs.gfx_arch }}
+          ROCM_PACKAGE_FIND_LINKS_URL: ${{ inputs.rocm_package_find_links_url }}
         run: |
           docker run --rm \
             --user root \
             --env JAX_COMMIT \
+            --env ML_WHEEL_VERSION_SUFFIX \
+            --env JAX_WHEELS \
+            --env GFX_ARCH \
+            --env ROCM_PACKAGE_FIND_LINKS_URL \
             --env ROCM_VERSION="${ROCM_VERSION}" \
             --env PYTHON_VERSION="${PYTHON_VERSION}" \
-            --env ML_WHEEL_VERSION_SUFFIX="${version_suffix}" \
             --env PACKAGE_DIST_DIR="/workspace/jax-source/dist" \
             --volume "${GITHUB_WORKSPACE}:/workspace" \
             --workdir /workspace/jax-source \
-            "${MANYLINUX_IMAGE_TAG}" \
+            "${BUILD_IMAGE}" \
             bash -lc '
+              set -euo pipefail
+              case "${ROCM_PACKAGE_FIND_LINKS_URL}" in
+                *.html) PIP_SRC="--find-links" ;;
+                *)      PIP_SRC="--index-url" ;;
+              esac
+              python3 -m pip install --break-system-packages --pre \
+                "${PIP_SRC}" "${ROCM_PACKAGE_FIND_LINKS_URL}" \
+                "rocm[libraries,devel,${GFX_ARCH}]"
+              rocm-sdk init
               ROCM_ROOT="$(rocm-sdk path --root)"
               python build/build.py build \
-                --wheels=jax-rocm-plugin,jax-rocm-pjrt \
+                --wheels="${JAX_WHEELS}" \
                 --python_version="${PYTHON_VERSION}" \
                 --bazel_startup_options=--bazelrc=build/rocm/rocm.bazelrc \
                 --bazel_options=--config=rocm_release_wheel \
@@ -296,6 +322,7 @@ jobs:
             --dist-dir "${PACKAGE_DIST_DIR}"
 
       - name: Configure AWS Credentials
+        if: ${{ inputs.publish }}
         uses: ./.github/actions/configure_aws_product_publication_credentials
         with:
           release_type: ${{ inputs.release_type }}
@@ -303,6 +330,7 @@ jobs:
 
       - name: Upload JAX wheels to release bucket
         id: publish_jax_wheels
+        if: ${{ inputs.publish }}
         run: |
           python build_tools/github_actions/publish_jax_to_release_bucket.py \
             --source-dir="${PACKAGE_DIST_DIR}" \
@@ -317,8 +345,9 @@ jobs:
 
   configure_jax_tests:
     name: Configure JAX Tests
-    if: ${{ inputs.test_amdgpu_family != '' }}
-    runs-on: ubuntu-24.04
+    # The tests install from the release index, so unpublished wheels go untested.
+    if: ${{ inputs.publish && inputs.test_amdgpu_family != '' }}
+    runs-on: ubuntu-26.04
     outputs:
       enabled: ${{ steps.configure.outputs.enabled }}
       matrix: ${{ steps.configure.outputs.matrix }}
@@ -383,6 +412,9 @@ jobs:
       repository: ${{ inputs.repository || github.repository }}
       ref: ${{ inputs.ref }}
       jax_ref: ${{ inputs.jax_ref }}
+      jax_repository: ${{ inputs.jax_repository }}
+      jax_commit: ${{ needs.build_jax_wheels.outputs.jax_commit }}
+      rocm_jax_ref: ${{ inputs.rocm_jax_ref }}
       jax_version: ${{ needs.build_jax_wheels.outputs.jax_version }}
       jaxlib_version: ${{ needs.build_jax_wheels.outputs.jaxlib_version }}
       jax_plugin_version: ${{ needs.build_jax_wheels.outputs.jax_plugin_version }}
@@ -397,12 +429,12 @@ jobs:
     if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
     needs: [build_jax_wheels, configure_jax_tests, test_jax_wheels]
     name: "Quartz - completed - build JAX Wheels"
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: true
     steps:
       - name: "Quartz - completed - build JAX Wheels"
-        uses: ROCm/Quartz/.github/actions/notify_quartz@f386a9756620938616af0b4d5d04b24ae6e0353f # notify_quartz/v1.1.1
+        uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: completed
           reporting_workflow: multi_arch_build_linux_jax_wheels.yml

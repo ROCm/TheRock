@@ -22,6 +22,11 @@ function(therock_sanitizer_configure
     return()
   endif()
 
+  # A wrapper that launches an independent CMake, Meson, or Autotools build
+  # must propagate the sanitizer compile and link options into that inner
+  # build. Forwarding THEROCK_SANITIZER alone communicates policy state but
+  # does not instrument the inner artifacts.
+
   # Enabled.
   if(NOT compiler_toolchain)
     message(WARNING "Sub-project ${subproject_name} built with the system toolchain does not support sanitizer ${_sanitizer}")
@@ -66,6 +71,7 @@ endforeach()
       # so make the sanitizer imply shared linkage.
       string(APPEND _stanza "string(APPEND CMAKE_CXX_FLAGS_INIT \" -fsanitize=${_sanitizer_string} -fno-omit-frame-pointer\")\n")
       string(APPEND _stanza "string(APPEND CMAKE_C_FLAGS_INIT \" -fsanitize=${_sanitizer_string} -fno-omit-frame-pointer\")\n")
+      string(APPEND _stanza "string(APPEND CMAKE_HIP_FLAGS_INIT \" -fsanitize=${_sanitizer_string} -fno-omit-frame-pointer\")\n")
     endif()
 
     # Sharp edge: The -shared-libsan flag is compiler frontend specific:
@@ -108,6 +114,7 @@ endforeach()
     if(_sanitizer STREQUAL "ASAN")
       string(APPEND _stanza "list(TRANSFORM GPU_TARGETS REPLACE \"^(gfx90a|gfx942|gfx950)$\" \"\\\\1:xnack+\")\n")
       string(APPEND _stanza "set(AMDGPU_TARGETS \"\${GPU_TARGETS}\")\n")
+      string(APPEND _stanza "set(CMAKE_HIP_ARCHITECTURES \"\${GPU_TARGETS}\")\n")
       string(APPEND _stanza "message(STATUS \"Override ${_sanitizer} GPU_TARGETS = \${GPU_TARGETS}\")\n")
     else()
       # HOST_ASAN / TSAN.
