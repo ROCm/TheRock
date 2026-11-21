@@ -7,9 +7,22 @@
 import os
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 from pytest_runner import build_environment
+
+
+def runtime_import_environment(env: dict[str, str]) -> dict[str, str]:
+    """Keep libpython discoverable without supplying ROCm library search paths."""
+    env = env.copy()
+    env.pop("LD_LIBRARY_PATH", None)
+    # setup-python's shared interpreter itself may need LD_LIBRARY_PATH.
+    # Keep only its library directory; rocisa's ROCm dependencies must use RPATH.
+    python_libdir = sysconfig.get_config_var("LIBDIR")
+    if sysconfig.get_config_var("Py_ENABLE_SHARED") and python_libdir:
+        env["LD_LIBRARY_PATH"] = str(python_libdir)
+    return env
 
 
 def main() -> None:
@@ -41,8 +54,7 @@ print(f"Loaded installed rocisa extension: {loaded}")
     for module in (runtime_module, test_module):
         env = build_environment(rocm_path, "tensilelite")
         if module == runtime_module:
-            # The public install path must resolve its libraries from RPATH.
-            env.pop("LD_LIBRARY_PATH", None)
+            env = runtime_import_environment(env)
         env["PYTHONPATH"] = os.pathsep.join(
             (str(module.parent.parent), env["PYTHONPATH"])
         )
