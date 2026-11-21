@@ -91,6 +91,7 @@ eval "$(./build_tools/setup_ccache.py)"
 cmake -B build -GNinja \
   -DCMAKE_C_COMPILER_LAUNCHER=ccache \
   -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+  -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
   -DTHEROCK_AMDGPU_FAMILIES=gfx1100 .
 ```
 
@@ -100,7 +101,8 @@ On Windows (Command Prompt):
 for /f "delims=" %i in ('python build_tools/setup_ccache.py') do @%i
 cmake -B build -GNinja -DTHEROCK_AMDGPU_FAMILIES=gfx1100 ^
   -DCMAKE_C_COMPILER_LAUNCHER=ccache ^
-  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache .
+  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache ^
+  -DCMAKE_HIP_COMPILER_LAUNCHER=ccache .
 ```
 
 See [README.md](README.md#ccache-usage-on-windows) for full ccache setup details.
@@ -190,7 +192,8 @@ overlay when the change touches the build:
 - **TheRock overlay — [skills/therock-pr-quality/SKILL.md](skills/therock-pr-quality/SKILL.md)**:
   add this for PRs touching the superbuild, submodules/patches, `artifact-*.toml` /
   `BUILD_TOPOLOGY.toml`, or reusable CI workflows. It extends the base and defers to the canonical
-  `docs/development/style_guides/`.
+  `docs/development/style_guides/`. For reviews of any TheRock PR, including self-review, it also
+  has a review mode in [skills/therock-pr-quality/review.md](skills/therock-pr-quality/review.md).
 
 Component repositories add their own thin overlays on top (e.g. `hipblaslt-pr-quality` in
 `rocm-libraries`). Overlays may tighten but never weaken the base MUST rules. The skills are
