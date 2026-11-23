@@ -1,0 +1,113 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+name: Build and validate Origami Python wheel
+
+on:
+  workflow_dispatch:
+    inputs:
+      libraries_ref:
+        description: "Libraries revision containing bindings/python/rocm-origami"
+        type: string
+        required: true
+      sdk_version:
+        description: "Exact SDK build to consume and validate"
+        type: string
+        required: true
+      sdk_find_links:
+        description: "SDK run's pip find-links URL"
+        type: string
+        required: true
+      sdk_target:
+        description: "Device extra to validate, e.g. gfx942"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      SDK_VERSION: ${{ inputs.sdk_version }}
+      SDK_FIND_LINKS: ${{ inputs.sdk_find_links }}
+      SDK_TARGET: ${{ inputs.sdk_target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ROCm/rocm-libraries
+          ref: ${{ inputs.libraries_ref }}
+          path: libraries
+          sparse-checkout: bindings/python/rocm-origami
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install selected SDK development packages
+        run: python -m pip install build --find-links "$SDK_FIND_LINKS" "rocm[libraries,devel]==$SDK_VERSION"
+      - name: Build standalone binding wheel
+        run: |
+          python build_tools/build_origami_wheel.py \
+            --source-dir libraries/bindings/python/rocm-origami \
+            --rocm-dir "$(rocm-sdk path --root)" \
+            --sdk-version "$SDK_VERSION" \
+            --wheel-dir wheels
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: origami-wheel
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  validate:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    env:
+      SDK_VERSION: ${{ inputs.sdk_version }}
+      SDK_FIND_LINKS: ${{ inputs.sdk_find_links }}
+      SDK_TARGET: ${{ inputs.sdk_target }}
+      PYTHON_VERSION: ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ROCm/rocm-libraries
+          ref: ${{ inputs.libraries_ref }}
+          path: libraries
+          sparse-checkout: bindings/python/rocm-origami
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: origami-wheel
+          path: wheels
+      - name: Install wheel and resolve selected SDK
+        run: |
+          wheel=(wheels/*.whl)
+          python -m pip install --find-links "$SDK_FIND_LINKS" \
+            "${wheel[0]}[test,device-${SDK_TARGET}]"
+      - name: Validate installed wheel and CPU tests
+        run: |
+          wheel=(wheels/*.whl)
+          env -u LD_LIBRARY_PATH -u LD_PRELOAD python build_tools/validate_origami_wheel.py \
+            --wheel "${wheel[0]}" --source-dir libraries/bindings/python/rocm-origami \
+            --sdk-version "$SDK_VERSION" --report "validation/python-${PYTHON_VERSION}.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: origami-validation-${{ matrix.python-version }}
+          path: validation/
+          if-no-files-found: warn

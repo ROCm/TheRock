@@ -192,46 +192,52 @@ pip install "rocm[libraries,devel,device-gfx942]" --pre \
 
 ## Building the Origami bindings wheel
 
-[`build_tools/build_origami_wheel.py`](/build_tools/build_origami_wheel.py)
-builds the `rocm-origami` bindings wheel against an installed shared Origami
-CMake package. The source checkout must contain Origami's `pyproject.toml`;
-older Libraries pins without that file cannot use this command. The installed
-prefix must provide the headers and native library from the intended runtime
-build.
+[`build_tools/build_origami_wheel.py`](/build_tools/build_origami_wheel.py) builds
+`bindings/python/rocm-origami` as a standalone Python project against an
+installed shared Origami CMake package. Use Python 3.12 or later; its
+`cp312-abi3` wheel covers supported CPython versions at or above that floor.
+Older Libraries pins without the binding project cannot build this wheel.
 
-Install the PEP 517 frontend in your build environment:
-
-```bash
-python -m pip install build
-```
-
-After building and staging Origami through TheRock, invoke the builder explicitly:
+After installing the intended ROCm SDK wheels, including development files:
 
 ```bash
+python -m pip install build 'rocm[libraries,devel]==<SDK version>'
 python build_tools/build_origami_wheel.py \
-  --source-dir rocm-libraries/shared/origami \
-  --rocm-dir build/math-libs/BLAS/origami/dist \
+  --source-dir rocm-libraries/bindings/python/rocm-origami \
+  --rocm-dir "$(rocm-sdk path --root)" \
+  --sdk-version "$(rocm-sdk version)" \
   --wheel-dir build/origami-wheels
 ```
 
-The builder uses Origami's packaging backend and metadata, selects
-`ORIGAMI_BUILD_FROM_SOURCE=OFF`, and passes the installed prefix through
-`CMAKE_PREFIX_PATH`. Its temporary build directory is outside the source tree
-and is removed when the build ends. Build isolation is enabled by default;
-`--no-isolation` uses backend dependencies already installed in the selected
-Python interpreter, including scikit-build-core and nanobind.
+The helper reads device extras from the installed `rocm` distribution; explicit
+`--sdk-target gfx942` options can select targets. The backend generates the SDK
+version label, exact dependency pin, matching device extras, and standard SDK
+initializer. Import requires the selected SDK version and preloads its HIP and
+Origami libraries. For a system-ROCm build, omit `--sdk-version` and point
+`--rocm-dir` at its installed prefix. That wheel has no SDK dependency or SDK
+initialization hook behavior.
 
-The wheel contains the Python package and extension. The native shared runtime
-must be supplied separately. On Linux the release extension depends on
-`liborigami.so.1`; install it with the matching ROCm runtime. Origami initializes
-an installed `rocm_sdk` before importing the extension. Without the SDK, the
-runtime must be discoverable by the system loader.
+The helper passes the installed prefix through `CMAKE_PREFIX_PATH`. Temporary
+build files stay outside the source tree and are removed after success or
+failure. Build isolation is on by default; `--no-isolation` uses installed
+backend dependencies. The Python project never builds native Origami, and the
+wheel contains no native Origami runtime or tests. Linux extensions retain the
+versioned dependency on `liborigami.so.1`.
 
-This command is opt-in. It does not enable Python in the SDK build, change the
-Libraries pin, or add a wheel to release artifacts. Release enablement follows
-an updated Libraries pin and validation of the intended wheel/runtime pair and
-artifact inclusion. Build the wheel in the same compatible build environment as
-the native SDK.
+[Build and validate Origami Python wheel](/.github/workflows/build_origami_python_wheel.yml)
+is a manually triggered Linux workflow. It takes a Libraries revision and an
+exact SDK version plus the SDK run's find-links URL. One Python 3.12 build
+produces the abi3 wheel; separate clean jobs resolve its SDK dependency and run
+CPU validation on Python 3.12, 3.13, and 3.14. Wheel and validation reports stay
+as workflow artifacts. The workflow is not called by the native build and does
+not publish to release indexes.
+
+This is an opt-in downstream step. It does not change the shipping Libraries
+pin or native SDK build. A production workflow must consume the SDK built or
+selected for its run, record provenance, validate CPU installation and loading
+before publication, and gate stable promotion on applicable GPU tests. Index
+classification and promotion support remain release-tooling work. See
+[RFC0019](https://github.com/ROCm/TheRock/pull/6050) for the proposed rollout.
 
 ## Mirroring Third-Party Python Dependencies
 

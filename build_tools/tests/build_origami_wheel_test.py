@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,6 +17,7 @@ from build_origami_wheel import build_wheel
 
 
 BACKEND = """import json
+import os
 from pathlib import Path
 import zipfile
 
@@ -29,6 +31,7 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     filename = "fixture-1.0-py3-none-any.whl"
     with zipfile.ZipFile(Path(wheel_directory) / filename, "w") as wheel:
         wheel.writestr("fixture/settings.json", json.dumps(config_settings))
+        wheel.writestr("fixture/sdk.json", json.dumps({key: os.environ.get(key) for key in ["ROCM_SDK_VERSION", "ROCM_SDK_TARGETS"]}))
         wheel.writestr("fixture-1.0.dist-info/METADATA", "Metadata-Version: 2.1\\nName: fixture\\nVersion: 1.0\\n")
         wheel.writestr("fixture-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n")
         wheel.writestr("fixture-1.0.dist-info/RECORD", "")
@@ -66,7 +69,6 @@ class BuildOrigamiWheelTest(unittest.TestCase):
         build_wheel(self.source, self.rocm, self.output, isolation=False)
         with zipfile.ZipFile(next(self.output.glob("*.whl"))) as wheel:
             settings = json.loads(wheel.read("fixture/settings.json"))
-        self.assertEqual(settings["cmake.define.ORIGAMI_BUILD_FROM_SOURCE"], "OFF")
         self.assertEqual(
             settings["cmake.define.CMAKE_PREFIX_PATH"], str(self.rocm.resolve())
         )
@@ -79,6 +81,43 @@ class BuildOrigamiWheelTest(unittest.TestCase):
         build_wheel(self.source, self.rocm, self.output)
         self.assertEqual(len(list(self.output.glob("*.whl"))), 1)
         self.assert_source_unchanged()
+
+    def test_sdk_inputs_reach_isolated_backend(self):
+        build_wheel(
+            self.source,
+            self.rocm,
+            self.output,
+            sdk_version="10.3.0a20261123",
+            sdk_targets=["gfx942", "gfx950"],
+        )
+        with zipfile.ZipFile(next(self.output.glob("*.whl"))) as wheel:
+            self.assertEqual(
+                json.loads(wheel.read("fixture/sdk.json")),
+                {
+                    "ROCM_SDK_VERSION": "10.3.0a20261123",
+                    "ROCM_SDK_TARGETS": "gfx942,gfx950",
+                },
+            )
+        self.assert_source_unchanged()
+
+    def test_sdk_target_discovery_excludes_aggregate_extra(self):
+        with patch("build_origami_wheel.importlib.metadata.metadata") as metadata:
+            metadata.return_value.get_all.return_value = [
+                "libraries",
+                "device-all",
+                "device-gfx942",
+            ]
+            build_wheel(
+                self.source,
+                self.rocm,
+                self.output,
+                sdk_version="10.3.0",
+                isolation=False,
+            )
+        with zipfile.ZipFile(next(self.output.glob("*.whl"))) as wheel:
+            self.assertEqual(
+                json.loads(wheel.read("fixture/sdk.json"))["ROCM_SDK_TARGETS"], "gfx942"
+            )
 
     def test_backend_failure_propagates(self):
         (self.source / "backend.py").write_text(BACKEND.replace("FAILURE", "True"))

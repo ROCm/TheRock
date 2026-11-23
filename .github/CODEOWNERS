@@ -38,3 +38,7 @@
 
 # RFCs
 /docs/rfcs              @ROCm/rocm-product-managers
+
+/build_tools/build_origami_wheel.py @ScottTodd @marbre
+/build_tools/validate_origami_wheel.py @ScottTodd @marbre
+/.github/workflows/build_origami_python_wheel.yml @ScottTodd @marbre

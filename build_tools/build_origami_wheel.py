@@ -5,6 +5,7 @@
 """Build Origami's Python wheel against an installed ROCm prefix."""
 
 import argparse
+import importlib.metadata
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +19,8 @@ def build_wheel(
     wheel_dir: Path,
     *,
     isolation: bool = True,
+    sdk_version: str | None = None,
+    sdk_targets: list[str] | None = None,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="origami-wheel-") as temporary_dir:
         command = [
@@ -27,7 +30,6 @@ def build_wheel(
             "--wheel",
             "--outdir",
             str(wheel_dir.resolve()),
-            "-Ccmake.define.ORIGAMI_BUILD_FROM_SOURCE=OFF",
             f"-Ccmake.define.CMAKE_PREFIX_PATH={rocm_dir.resolve()}",
             f"-Cbuild-dir={temporary_dir}/build",
         ]
@@ -36,11 +38,31 @@ def build_wheel(
         command.append(str(source_dir.resolve()))
         environment = os.environ.copy()
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        if sdk_version is not None:
+            environment["ROCM_SDK_VERSION"] = sdk_version
+            if sdk_targets is None:
+                sdk_targets = [
+                    extra.removeprefix("device-")
+                    for extra in importlib.metadata.metadata("rocm").get_all(
+                        "Provides-Extra", []
+                    )
+                    if extra.startswith("device-gfx")
+                ]
+            environment["ROCM_SDK_TARGETS"] = ",".join(sdk_targets)
         subprocess.run(command, check=True, env=environment)
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--sdk-version",
+        help="Exact ROCm SDK version to pin; omit for a system-ROCm wheel",
+    )
+    parser.add_argument(
+        "--sdk-target",
+        action="append",
+        help="SDK target for device extras (repeatable); defaults to installed rocm extras",
+    )
     parser.add_argument(
         "--source-dir",
         type=Path,
@@ -63,7 +85,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
     build_wheel(
-        args.source_dir, args.rocm_dir, args.wheel_dir, isolation=not args.no_isolation
+        args.source_dir,
+        args.rocm_dir,
+        args.wheel_dir,
+        isolation=not args.no_isolation,
+        sdk_version=args.sdk_version,
+        sdk_targets=args.sdk_target,
     )
 
 
