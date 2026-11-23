@@ -23,6 +23,7 @@ sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent.parent))
 
 import artifact_cache
+import artifact_manager
 from artifact_cache import (
     CacheError,
     CacheIndex,
@@ -33,13 +34,24 @@ from artifact_cache import (
 )
 from _therock_utils.workflow_outputs import WorkflowOutputRoot
 
+try:
+    from boto3.exceptions import S3UploadFailedError
+except ImportError:
+    S3UploadFailedError = None
+
 LLVM = [f"amd-llvm_{c}_generic" for c in ("dbg", "dev", "doc", "lib", "run")]
 BASE = [f"base_{c}_generic" for c in ("dev", "lib")]
 RUN_ID = "43936062480"
+ARCHIVE_BYTES = b"archive"
 
 
 def sha(seed: str) -> str:
     return hashlib.sha256(seed.encode()).hexdigest()
+
+
+def archive_digest() -> str:
+    """Return the SHA-256 of the content that make_run gives every archive."""
+    return hashlib.sha256(ARCHIVE_BYTES).hexdigest()
 
 
 def make_run(
@@ -56,8 +68,10 @@ def make_run(
     run_dir.mkdir(parents=True, exist_ok=True)
     for stem, fingerprint in fingerprints.items():
         archive = stem + suffix
-        (run_dir / archive).write_bytes(b"archive")
-        (run_dir / (archive + ".sha256sum")).write_text(f"{sha(archive)}  {archive}\n")
+        (run_dir / archive).write_bytes(ARCHIVE_BYTES)
+        (run_dir / (archive + ".sha256sum")).write_text(
+            f"{archive_digest()}  {archive}\n"
+        )
         if fingerprint is not None:
             (run_dir / (stem + ".fprint")).write_text(fingerprint + "\n")
     return run_dir
@@ -142,7 +156,7 @@ class RecordTest(CacheTestCase):
             entry["provenance"], {"repository": "ROCm/TheRock", "run_id": RUN_ID}
         )
         self.assertEqual(entry["outputs"][0]["key"], archive)
-        self.assertEqual(entry["outputs"][0]["digest"], sha(archive))
+        self.assertEqual(entry["outputs"][0]["digest"], archive_digest())
         self.assertTrue(entry["outputs"][0]["uri"].startswith("file://"))
         self.assertTrue(entry["outputs"][0]["uri"].endswith("/" + archive))
         self.assertEqual(self.index()["status"], "prototype")
@@ -371,29 +385,18 @@ class RecordTest(CacheTestCase):
         self.assertEqual(code, 2)
         self.assertIn("owner/repository", err)
 
-    def test_local_staging_dir_selects_the_local_backend(self):
-        backend = artifact_cache.create_source_backend(RUN_ID, "linux", "o/r")
-        self.assertIsInstance(backend, LocalDirectoryBackend)
-
-    def test_s3_backend_looks_up_the_workflow_run(self):
-        root = WorkflowOutputRoot(
-            bucket="therock-ci-artifacts",
-            external_repo="",
-            run_id=RUN_ID,
+    def test_record_gets_its_source_backend_from_artifact_manager(self):
+        make_run(self.staging)
+        real = artifact_cache._create_source_backend
+        with mock.patch.object(
+            artifact_cache, "_create_source_backend", wraps=real
+        ) as create_backend:
+            self.record("--run-github-repo", "flag-owner/flag-repo")
+        create_backend.assert_called_once_with(
             platform="linux",
-        )
-        with mock.patch.dict(os.environ):
-            del os.environ["THEROCK_LOCAL_STAGING_DIR"]
-            with mock.patch.object(
-                WorkflowOutputRoot, "from_workflow_run", return_value=root
-            ) as from_workflow_run:
-                backend = artifact_cache.create_source_backend(RUN_ID, "linux", "o/r")
-        self.assertIsInstance(backend, S3Backend)
-        from_workflow_run.assert_called_once_with(
-            run_id=RUN_ID,
-            platform="linux",
-            github_repository="o/r",
-            lookup_workflow_run=True,
+            source_run_id=RUN_ID,
+            source_repository="flag-owner/flag-repo",
+            local_staging_dir=None,
         )
 
     def test_s3_locations_are_public_https_urls(self):
@@ -708,6 +711,10 @@ class IndexTest(CacheTestCase):
             "key/artifact mismatch": with_output(key="base_lib_generic.tar.zst"),
             "no outputs": [self.entry(outputs=[])],
             "underscore in name": [self.entry(name="amd_llvm")],
+            "backslash in name": [self.entry(name="amd\\llvm")],
+            "colon in name": [self.entry(name="amd:llvm")],
+            "dot as name": [self.entry(name=".")],
+            "dot dot as name": [self.entry(name="..")],
             "missing field": [missing_provenance],
             "duplicate": [self.entry(), self.entry()],
         }
@@ -765,6 +772,499 @@ class IndexTest(CacheTestCase):
                 )
                 self.assertEqual({e.name for e in entries}, {"amd-llvm"})
                 self.assertEqual(len({e.fingerprint for e in entries}), 1)
+
+
+class PopulateTest(CacheTestCase):
+    """Copies from a recorded CI run into the current run's artifact location."""
+
+    DEST_RUN = "local-run"
+
+    def setUp(self):
+        super().setUp()
+        make_run(
+            self.staging,
+            fingerprints={
+                **dict.fromkeys(LLVM, sha("a")),
+                **dict.fromkeys(BASE, sha("b")),
+            },
+        )
+        self.record(".")
+        self.source_dir = self.staging / f"{RUN_ID}-linux"
+        self.dest_dir = self.staging / f"{self.DEST_RUN}-linux"
+        self.plan_path = self.root / "plan.json"
+        self.result_path = self.root / "result.json"
+
+    def make_plan(self, fingerprints: dict[str, str | None], *extra: str) -> dict:
+        """Runs lookup against local fingerprints and returns the plan."""
+        _, plan = self.lookup(self.local_fingerprints(fingerprints), *extra)
+        return plan
+
+    def populate(self, *extra: str):
+        code, out, err = self.run_cli(
+            "populate", "--index", self.index_path, "--plan", self.plan_path,
+            "--output", self.result_path, "--run-id", self.DEST_RUN, *extra,
+        )  # fmt: skip
+        result = (
+            json.loads(self.result_path.read_text())
+            if self.result_path.exists()
+            else None
+        )
+        return code, out, err, result
+
+    def edit_plan(self, edit) -> None:
+        plan = json.loads(self.plan_path.read_text())
+        edit(plan)
+        self.plan_path.write_text(json.dumps(plan))
+
+    def group_results(self, result: dict) -> dict[str, tuple[str, str]]:
+        return {
+            f"{g['name']}_{g['target']}": (g["status"], g["reason"])
+            for g in result["groups"]
+        }
+
+    def dest_files(self) -> list[str]:
+        return sorted(p.name for p in self.dest_dir.iterdir())
+
+    def expected_llvm_files(self) -> list[str]:
+        return sorted(
+            [f"{stem}.tar.zst" for stem in LLVM]
+            + [f"{stem}.tar.zst.sha256sum" for stem in LLVM]
+            + [f"{stem}.fprint" for stem in LLVM]
+        )
+
+    def edit_source(self, name: str, text: str) -> None:
+        (self.source_dir / name).write_text(text)
+
+    def test_hit_copies_archives_checksums_and_fingerprints(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        code, out, _, result = self.populate()
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "reused")
+        self.assertEqual(self.dest_files(), self.expected_llvm_files())
+        for name in self.dest_files():
+            self.assertEqual(
+                (self.dest_dir / name).read_bytes(),
+                (self.source_dir / name).read_bytes(),
+            )
+        self.assertIn("REUSED (1/1 artifact groups)", out)
+
+    def test_result_describes_the_destination_and_each_group(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        _, _, _, result = self.populate()
+        self.assertEqual(result["result_version"], 1)
+        self.assertEqual(result["platform"], "linux")
+        self.assertEqual(result["destination"], str(self.dest_dir))
+        (group,) = result["groups"]
+        self.assertEqual(
+            (group["name"], group["target"], group["status"], group["reason"]),
+            ("amd-llvm", "generic", "reused", "all_files_verified"),
+        )
+        self.assertEqual(group["artifacts"], sorted(LLVM))
+
+    def test_only_groups_that_hit_are_copied(self):
+        self.make_plan(
+            {**dict.fromkeys(LLVM, sha("a")), **dict.fromkeys(BASE, sha("changed"))},
+            ".",
+        )
+        code, _, _, result = self.populate()
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(
+            self.group_results(result),
+            {
+                "amd-llvm_generic": ("reused", "all_files_verified"),
+                "base_generic": ("skipped", "group_not_a_hit"),
+            },
+        )
+        self.assertEqual(self.dest_files(), self.expected_llvm_files())
+
+    def test_a_plan_with_no_hits_copies_nothing(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("other")))
+        code, _, _, result = self.populate()
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "none")
+        self.assertEqual(self.dest_files(), [])
+
+    def test_missing_source_files_fail_the_group_and_copy_nothing(self):
+        for name in (
+            "amd-llvm_lib_generic.tar.zst",
+            "amd-llvm_lib_generic.tar.zst.sha256sum",
+            "amd-llvm_lib_generic.fprint",
+        ):
+            with self.subTest(missing=name):
+                self.make_plan(dict.fromkeys(LLVM, sha("a")))
+                source = self.source_dir / name
+                saved = source.read_bytes()
+                source.unlink()
+                code, _, _, result = self.populate()
+                source.write_bytes(saved)
+                self.assertEqual(code, 0)
+                self.assertEqual(result["status"], "none")
+                self.assertEqual(
+                    self.group_results(result)["amd-llvm_generic"],
+                    ("failed", "source_unavailable"),
+                )
+                self.assertEqual(self.dest_files(), [])
+
+    def test_source_checksum_that_differs_from_the_index_fails(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        archive = "amd-llvm_lib_generic.tar.zst"
+        self.edit_source(archive + ".sha256sum", f"{sha('replaced')}  {archive}\n")
+        _, _, _, result = self.populate()
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"],
+            ("failed", "source_checksum_mismatch"),
+        )
+        self.assertEqual(self.dest_files(), [])
+
+    def test_malformed_source_checksum_fails(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        self.edit_source("amd-llvm_lib_generic.tar.zst.sha256sum", "not a checksum\n")
+        _, _, _, result = self.populate()
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"],
+            ("failed", "source_checksum_mismatch"),
+        )
+
+    def test_source_fingerprint_that_differs_from_the_index_fails(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        self.edit_source("amd-llvm_lib_generic.fprint", sha("changed") + "\n")
+        _, _, _, result = self.populate()
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"],
+            ("failed", "source_fingerprint_mismatch"),
+        )
+        self.assertEqual(self.dest_files(), [])
+
+    def test_a_copy_failure_is_reported_and_not_reused(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        with mock.patch.object(
+            artifact_cache, "copy_single_artifact", return_value=False
+        ):
+            code, _, _, result = self.populate()
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "none")
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"], ("failed", "copy_failed")
+        )
+
+    def test_a_failed_fingerprint_copy_is_reported(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        with mock.patch.object(
+            artifact_cache, "copy_fingerprint", side_effect=OSError("disk full")
+        ):
+            _, _, _, result = self.populate()
+        self.assertEqual(result["status"], "none")
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"], ("failed", "copy_failed")
+        )
+
+    @unittest.skipIf(S3UploadFailedError is None, "boto3 is not installed")
+    def test_an_s3_upload_error_is_reported_as_a_failed_copy(self):
+        """S3 uploads raise boto3's S3UploadFailedError, which is not a ClientError."""
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        with mock.patch.object(
+            LocalDirectoryBackend,
+            "upload_artifact",
+            side_effect=S3UploadFailedError("upload failed"),
+        ):
+            code, _, _, result = self.populate()
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "none")
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"], ("failed", "copy_failed")
+        )
+
+    def test_files_missing_from_the_destination_after_copying_fail(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        with mock.patch.object(artifact_cache, "copy_fingerprint"):  # Copies nothing.
+            _, _, _, result = self.populate()
+        self.assertEqual(result["status"], "none")
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"],
+            ("failed", "destination_unavailable"),
+        )
+
+    def test_a_plan_missing_a_component_is_not_copied(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        self.edit_plan(
+            lambda plan: plan["artifacts"].remove(
+                next(a for a in plan["artifacts"] if a["component"] == "dbg")
+            )
+        )
+        _, _, _, result = self.populate()
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"],
+            ("skipped", "incomplete_group"),
+        )
+        self.assertEqual(self.dest_files(), [])
+
+    def test_a_plan_with_differing_fingerprints_is_not_copied(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        self.edit_plan(lambda plan: plan["artifacts"][0].update(fingerprint=sha("b")))
+        _, _, _, result = self.populate()
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"],
+            ("skipped", "inconsistent_group_fingerprints"),
+        )
+        self.assertEqual(self.dest_files(), [])
+
+    def test_a_hit_that_is_not_in_the_index_is_an_error(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        self.edit_plan(
+            lambda plan: [
+                a.update(fingerprint=sha("unknown")) for a in plan["artifacts"]
+            ]
+        )
+        code, _, err, result = self.populate()
+        self.assertEqual(code, 2)
+        self.assertIn("is a hit in the plan but is not in the index", err)
+        self.assertIsNone(result)
+
+    def test_locations_come_from_the_index_not_the_plan(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        self.edit_plan(
+            lambda plan: [
+                a.update(
+                    outputs=[
+                        {
+                            "key": "x",
+                            "uri": "https://evil.example/x",
+                            "digest": sha("x"),
+                        }
+                    ]
+                )
+                for a in plan["artifacts"]
+            ]
+        )
+        _, _, _, result = self.populate()
+        self.assertEqual(result["status"], "reused")
+        self.assertEqual(self.dest_files(), self.expected_llvm_files())
+
+    def test_an_index_location_that_does_not_match_the_run_fails(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        index = self.index()
+        output = index["entries"][0]["outputs"][0]
+        output["uri"] = "file:///elsewhere/" + output["key"]
+        self.index_path.write_text(json.dumps(index))
+        _, _, _, result = self.populate()
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"],
+            ("failed", "location_mismatch"),
+        )
+        self.assertEqual(self.dest_files(), [])
+
+    def test_artifacts_recorded_from_different_runs_are_copied_from_each(self):
+        other_run = "43936062999"
+        make_run(
+            self.staging, run_id=other_run, fingerprints=dict.fromkeys(BASE, sha("c"))
+        )
+        self.record("base", run_id=other_run)
+        self.make_plan(
+            {**dict.fromkeys(LLVM, sha("a")), **dict.fromkeys(BASE, sha("c"))}, "."
+        )
+        _, _, _, result = self.populate()
+        self.assertEqual(result["status"], "reused")
+        self.assertEqual(
+            (self.dest_dir / "base_lib_generic.tar.zst").read_bytes(),
+            (
+                self.staging / f"{other_run}-linux" / "base_lib_generic.tar.zst"
+            ).read_bytes(),
+        )
+        self.assertIn("amd-llvm_lib_generic.tar.zst", self.dest_files())
+
+    def test_populate_creates_one_source_backend_per_run_with_the_upstream_helper(self):
+        other_run = "43936062999"
+        make_run(
+            self.staging, run_id=other_run, fingerprints=dict.fromkeys(BASE, sha("c"))
+        )
+        self.record("base", run_id=other_run)
+        self.make_plan(
+            {**dict.fromkeys(LLVM, sha("a")), **dict.fromkeys(BASE, sha("c"))}, "."
+        )
+        real = artifact_cache._create_source_backend
+        with mock.patch.object(
+            artifact_cache, "_create_source_backend", wraps=real
+        ) as create_backend:
+            _, _, _, result = self.populate()
+        self.assertEqual(result["status"], "reused")
+        self.assertEqual(
+            sorted(
+                call.kwargs["source_run_id"] for call in create_backend.call_args_list
+            ),
+            sorted([RUN_ID, other_run]),
+        )
+
+    def flaky_downloads(self, failures_allowed: int):
+        """Makes downloads of checksum files fail with OSError a number of times."""
+        real = LocalDirectoryBackend.download_artifact
+        failures: list[str] = []
+
+        def download(backend, key, dest_path):
+            if key.endswith(".sha256sum") and len(failures) < failures_allowed:
+                failures.append(key)
+                raise OSError("temporary failure")
+            return real(backend, key, dest_path)
+
+        return download, failures
+
+    def test_a_transient_download_error_is_retried(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        download, failures = self.flaky_downloads(failures_allowed=1)
+        with mock.patch.object(
+            LocalDirectoryBackend, "download_artifact", download
+        ), mock.patch.object(artifact_manager, "_delay_for_retry"):
+            _, _, _, result = self.populate()
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(result["status"], "reused")
+
+    def test_a_download_that_keeps_failing_is_reported_as_unavailable(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        download, failures = self.flaky_downloads(failures_allowed=10**6)
+        with mock.patch.object(
+            LocalDirectoryBackend, "download_artifact", download
+        ), mock.patch.object(artifact_manager, "_delay_for_retry"):
+            code, _, _, result = self.populate()
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"],
+            ("failed", "source_unavailable"),
+        )
+        self.assertEqual(self.dest_files(), [])
+
+    def test_populating_twice_gives_the_same_result(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        self.populate()
+        _, _, _, result = self.populate()
+        self.assertEqual(result["status"], "reused")
+        self.assertEqual(self.dest_files(), self.expected_llvm_files())
+
+    def test_source_and_destination_backends_must_be_the_same_kind(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        s3_root = WorkflowOutputRoot(
+            bucket="b", external_repo="", run_id=self.DEST_RUN, platform="linux"
+        )
+        with mock.patch.object(
+            artifact_cache, "create_backend_from_env", return_value=S3Backend(s3_root)
+        ):
+            code, _, err, result = self.populate()
+        self.assertEqual(code, 2)
+        self.assertIn("Cannot copy from LocalDirectoryBackend to S3Backend", err)
+        self.assertIsNone(result)
+
+    def test_an_error_removes_a_previous_result(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        self.assertEqual(self.populate()[3]["status"], "reused")
+        self.plan_path.write_text("not json")
+        code, _, _, result = self.populate()
+        self.assertEqual(code, 2)
+        self.assertIsNone(result)
+
+    def test_result_may_not_overwrite_the_plan_or_the_index(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        for protected in (self.plan_path, self.index_path):
+            with self.subTest(protected=protected.name):
+                code, _, err = self.run_cli(
+                    "populate", "--index", self.index_path, "--plan", self.plan_path,
+                    "--output", protected, "--run-id", self.DEST_RUN,
+                )  # fmt: skip
+                self.assertEqual(code, 2)
+                self.assertIn("must not overwrite the plan or the index", err)
+
+    def copy_then_change(self, key: str, change):
+        """Returns a copy function that changes one destination file after copying."""
+        original = artifact_cache.copy_single_artifact
+
+        def copy(request):
+            copied = original(request)
+            if request.artifact_key == key:
+                change(self.dest_dir / key)
+            return copied
+
+        return copy
+
+    def test_no_fingerprint_is_published_when_an_archive_fails_verification(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        archive = "amd-llvm_lib_generic.tar.zst"
+        broken = self.copy_then_change(
+            archive,
+            lambda path: path.with_name(path.name + ".sha256sum").write_text(
+                f"{sha('other')}  {archive}\n"
+            ),
+        )
+        with mock.patch.object(
+            artifact_cache, "copy_single_artifact", side_effect=broken
+        ):
+            _, _, _, result = self.populate()
+        self.assertEqual(
+            self.group_results(result)["amd-llvm_generic"],
+            ("failed", "destination_checksum_mismatch"),
+        )
+        self.assertEqual([n for n in self.dest_files() if n.endswith(".fprint")], [])
+
+    def test_verify_archives_hashes_the_copied_archives(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        _, _, _, result = self.populate("--verify-archives")
+        self.assertEqual(result["status"], "reused")
+
+    def test_a_corrupt_copy_is_detected_only_when_archives_are_verified(self):
+        archive = "amd-llvm_lib_generic.tar.zst"
+        expected = {
+            False: ("reused", "all_files_verified"),
+            True: ("failed", "destination_archive_mismatch"),
+        }
+        for verify, outcome in expected.items():
+            with self.subTest(verify_archives=verify):
+                self.make_plan(dict.fromkeys(LLVM, sha("a")))
+                corrupt = self.copy_then_change(
+                    archive, lambda path: path.write_bytes(b"corrupt")
+                )
+                with mock.patch.object(
+                    artifact_cache, "copy_single_artifact", side_effect=corrupt
+                ):
+                    _, _, _, result = self.populate(
+                        *(["--verify-archives"] if verify else [])
+                    )
+                self.assertEqual(
+                    self.group_results(result)["amd-llvm_generic"], outcome
+                )
+
+    def test_the_destination_must_differ_from_the_source(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        code, _, err, result = self.populate("--run-id", RUN_ID)
+        self.assertEqual(code, 2)
+        self.assertIn("Destination must differ from every source location", err)
+        self.assertIsNone(result)
+
+    def test_invalid_plans_are_rejected(self):
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        good = json.loads(self.plan_path.read_text())
+
+        def changed(**top_level) -> dict:
+            return {**good, **top_level}
+
+        hit_without_fingerprint = json.loads(json.dumps(good))
+        del hit_without_fingerprint["artifacts"][0]["fingerprint"]
+        bad_status = json.loads(json.dumps(good))
+        bad_status["artifacts"][0]["status"] = "maybe"
+        missing_field = {k: v for k, v in good.items() if k != "platform"}
+        unsafe_name = json.loads(json.dumps(good))
+        unsafe_name["artifacts"][0]["name"] = "a\\b"
+        cases = {
+            "plan_version": changed(plan_version=2),
+            "artifacts not a list": changed(artifacts="x"),
+            "hit without a fingerprint": hit_without_fingerprint,
+            "unknown status": bad_status,
+            "missing platform": missing_field,
+            "unsafe name": unsafe_name,
+            "status disagrees with the artifacts": changed(status="miss"),
+            "action disagrees with the artifacts": changed(action="build"),
+        }
+        for label, plan in cases.items():
+            with self.subTest(label):
+                self.plan_path.write_text(json.dumps(plan))
+                with self.assertRaises(CacheError):
+                    artifact_cache.load_plan(self.plan_path)
 
 
 if __name__ == "__main__":
