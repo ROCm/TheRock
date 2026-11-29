@@ -2,7 +2,6 @@
   {
     "Package": "amdrocm-amdsmi",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -44,7 +43,6 @@
   {
     "Package": "amdrocm-llvm",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -119,7 +117,6 @@
   {
     "Package": "amdrocm-llvm-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "python3",
@@ -179,7 +176,6 @@
   {
     "Package": "amdrocm-runtime",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-sysdeps",
@@ -279,7 +275,6 @@
   {
     "Package": "amdrocm-runtime-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-sysdeps",
@@ -363,7 +358,6 @@
   {
     "Package": "amdrocm-runtime-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime-devel",
@@ -433,7 +427,6 @@
   {
     "Package": "amdrocm-fft-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-fft-devel",
@@ -478,7 +471,6 @@
   {
     "Package": "amdrocm-fft",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -526,7 +518,6 @@
   {
     "Package": "amdrocm-fft-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -570,7 +561,6 @@
   {
     "Package": "amdrocm-blas",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -657,7 +647,6 @@
   {
     "Package": "amdrocm-solver-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime",
@@ -701,7 +690,6 @@
   {
     "Package": "amdrocm-sparse-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime",
@@ -750,7 +738,6 @@
   {
     "Package": "amdrocm-blas-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime",
@@ -825,7 +812,6 @@
   {
     "Package": "amdrocm-blas-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -883,7 +869,6 @@
   {
     "Package": "amdrocm-sparse",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -941,7 +926,6 @@
   {
     "Package": "amdrocm-sparse-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -991,7 +975,6 @@
   {
     "Package": "amdrocm-solver",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -1042,7 +1025,6 @@
   {
     "Package": "amdrocm-solver-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -1088,7 +1070,6 @@
   {
     "Package": "amdrocm-rocalution",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -1130,7 +1111,6 @@
   {
     "Package": "amdrocm-rocalution-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-rocalution",
@@ -1167,7 +1147,6 @@
   {
     "Package": "amdrocm-rocalution-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-rocalution-devel"
@@ -1202,7 +1181,6 @@
   {
     "Package": "amdrocm-hiptensor",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -1238,7 +1216,6 @@
   {
     "Package": "amdrocm-hiptensor-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-hiptensor",
@@ -1275,7 +1252,6 @@
   {
     "Package": "amdrocm-hiptensor-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-hiptensor-devel"
@@ -1310,7 +1286,6 @@
   {
     "Package": "amdrocm-rand",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -1356,7 +1331,6 @@
   {
     "Package": "amdrocm-rand-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -1398,7 +1372,6 @@
   {
     "Package": "amdrocm-rand-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -1442,7 +1415,6 @@
   {
     "Package": "amdrocm-ccl-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-ccl-devel"
@@ -1489,7 +1461,6 @@
   {
     "Package": "amdrocm-ccl-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "python3",
@@ -1540,7 +1511,6 @@
   {
     "Package": "amdrocm-profiler-base",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -1637,7 +1607,6 @@
   {
     "Package": "amdrocm-profiler-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -1726,7 +1695,6 @@
   {
     "Package": "amdrocm-profiler",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -1787,7 +1755,6 @@
   {
     "Package": "amdrocm-hipify",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-llvm"
@@ -1823,7 +1790,6 @@
   {
     "Package": "amdrocm-base",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libgcc-s1",
@@ -1918,7 +1884,6 @@
   {
     "Package": "amdrocm-opencl-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime",
@@ -1955,7 +1920,6 @@
   {
     "Package": "amdrocm-opencl",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime",
@@ -2008,7 +1972,6 @@
   {
     "Package": "amdrocm-opencl-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-sysdeps",
@@ -2045,7 +2008,6 @@
   {
     "Package": "amdrocm-sysdeps",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6"
@@ -2201,7 +2163,6 @@
   {
     "Package": "amdrocm-hipblas-common-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [],
     "RPMRequires": [],
@@ -2232,7 +2193,6 @@
   {
     "Package": "amdrocm-math-common",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [],
     "RPMRequires": [],
@@ -2294,7 +2254,6 @@
   {
     "Package": "amdrocm-ck",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [],
     "RPMRequires": [],
@@ -2328,7 +2287,6 @@
   {
     "Package": "amdrocm-ck-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-composablekernel"
@@ -2356,7 +2314,6 @@
   {
     "Package": "amdrocm-rccl-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -2402,7 +2359,6 @@
   {
     "Package": "amdrocm-rccl",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -2444,7 +2400,6 @@
   {
     "Package": "amdrocm-rccl-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "python3",
@@ -2484,7 +2439,6 @@
   {
     "Package": "amdrocm-rocshmem-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -2520,7 +2474,6 @@
   {
     "Package": "amdrocm-rocshmem",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -2560,7 +2513,6 @@
   {
     "Package": "amdrocm-rocshmem-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-rocshmem"
@@ -2595,7 +2547,6 @@
   {
     "Package": "amdrocm-dnn",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime",
@@ -2676,7 +2627,6 @@
   {
     "Package": "amdrocm-dnn-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-dnn-devel",
@@ -2778,7 +2728,6 @@
   {
     "Package": "amdrocm-dnn-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-dnn",
@@ -2854,7 +2803,6 @@
   {
     "Package": "amdrocm-rdc-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-amdsmi",
@@ -2896,7 +2844,6 @@
   {
     "Package": "amdrocm-rdc",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-amdsmi",
@@ -2941,7 +2888,6 @@
   {
     "Package": "amdrocm-debugger",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime",
@@ -3008,7 +2954,6 @@
   {
     "Package": "amdrocm-debugger-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-sysdeps"
@@ -3067,7 +3012,6 @@
   {
     "Package": "amdrocm-decode-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-decode-devel"
@@ -3102,7 +3046,6 @@
   {
     "Package": "amdrocm-decode",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -3141,7 +3084,6 @@
   {
     "Package": "amdrocm-decode-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -3177,7 +3119,6 @@
   {
     "Package": "amdrocm-jpeg-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-jpeg-devel"
@@ -3212,7 +3153,6 @@
   {
     "Package": "amdrocm-jpeg",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -3251,7 +3191,6 @@
   {
     "Package": "amdrocm-jpeg-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -3287,7 +3226,6 @@
   {
     "Package": "amdrocm-rpp-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-rpp-devel"
@@ -3322,7 +3260,6 @@
   {
     "Package": "amdrocm-rpp",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -3361,7 +3298,6 @@
   {
     "Package": "amdrocm-rpp-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -3397,7 +3333,6 @@
   {
     "Package": "amdrocm-hipfile",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -3438,7 +3373,6 @@
   {
     "Package": "amdrocm-hipfile-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-hipfile"
@@ -3473,7 +3407,6 @@
   {
     "Package": "amdrocm-hipfile-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -3511,7 +3444,6 @@
   {
     "Package": "amdrocm-threads",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime",
@@ -3548,7 +3480,6 @@
   {
     "Package": "amdrocm-threads-test",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-threads"
@@ -3584,7 +3515,6 @@
     "Comments": "Meta Package defintions start from here. There will not be any artifactory for meta packages.",
     "Package": "amdrocm-core",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-base",
@@ -3645,7 +3575,6 @@
   {
     "Package": "amdrocm",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-core"
@@ -3669,7 +3598,6 @@
     "Comments": "Opt-in HPC SDK metapackages. Built with Core but NOT pulled in by the default amdrocm metapackage. See docs/rfcs HPC SDK Release Model.",
     "Package": "amdrocm-hpc",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-rocalution",
@@ -3694,7 +3622,6 @@
   {
     "Package": "amdrocm-hpc-sdk",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-hpc",
@@ -3721,7 +3648,6 @@
   {
     "Package": "amdrocm-hpc-tests",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-hpc-sdk",
@@ -3748,7 +3674,6 @@
   {
     "Package": "amdrocm-core-devel",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-core",
@@ -3807,7 +3732,6 @@
   {
     "Package": "amdrocm-emulation",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "libc6",
@@ -3857,7 +3781,6 @@
   {
     "Package": "amdrocm-hrr",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime"
@@ -3894,7 +3817,6 @@
   {
     "Package": "amdrocm-developer-tools",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-base",
@@ -3929,7 +3851,6 @@
   {
     "Package": "amdrocm-fortran",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-llvm"
@@ -3953,7 +3874,6 @@
   {
     "Package": "amdrocm-opencl-meta",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-runtime",
@@ -3979,7 +3899,6 @@
   {
     "Package": "amdrocm-openmp",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-llvm",
@@ -4005,7 +3924,6 @@
   {
     "Package": "amdrocm-core-sdk",
     "Version": "",
-    "Architecture": "amd64",
     "BuildArch": "x86_64",
     "DEBDepends": [
       "amdrocm-core-devel",
