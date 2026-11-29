@@ -71,6 +71,32 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       PASS_REGULAR_EXPRESSION "^librocm_sysdeps_lttng_ust_ctl\\.so\\.[0-9]+"
     )
 
+    # The LD_PRELOAD helpers define their libc replacements unversioned, so an
+    # application's fork@GLIBC_2.2.5 binds to them; the library applications
+    # link against keeps its AMDROCM_SYSDEPS_1.0 version.
+    set(_lttng_ust_lib "${CMAKE_CURRENT_BINARY_DIR}/build/dist/lib/rocm_sysdeps/lib")
+    set(_lttng_ust_check "${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_versions.py")
+    foreach(_case IN ITEMS
+        "fork|fork;clone;daemon"
+        "fd|close;fclose"
+        "libc-wrapper|malloc;free"
+        "pthread-wrapper|pthread_mutex_lock"
+        "dl|dlopen;dlclose"
+        "cyg-profile|__cyg_profile_func_enter"
+        "cyg-profile-fast|__cyg_profile_func_enter")
+      string(REPLACE "|" ";" _parts "${_case}")
+      list(POP_FRONT _parts _name)
+      add_test(
+        NAME lttng-ust_preload_${_name}_unversioned_test
+        COMMAND "${Python3_EXECUTABLE}" "${_lttng_ust_check}" --unversioned
+          "${_lttng_ust_lib}/liblttng-ust-${_name}.so" ${_parts}
+      )
+    endforeach()
+    add_test(
+      NAME lttng-ust_versioned_test
+      COMMAND "${Python3_EXECUTABLE}" "${_lttng_ust_check}" --versioned
+        "${_lttng_ust_lib}/liblttng-ust.so" lttng_ust_after_fork_child
+    )
     add_test(
       NAME lttng-ust_header_test
       COMMAND ls "${CMAKE_CURRENT_BINARY_DIR}/build/dist/lib/rocm_sysdeps/include/lttng/tracepoint.h"
@@ -112,6 +138,30 @@ endfunction()
 
 fetch_library_prefix(CMAKE_PREFIX_PATH "/userspace-rcu/build/stage" URCU_PREFIX)
 
+set(_lttng_ust_ldflags "${CMAKE_SHARED_LINKER_FLAGS} -L${URCU_PREFIX}/lib")
+
+# The LD_PRELOAD helpers (lttng-ust(3)) replace libc functions: fork and clone,
+# close, malloc, pthread_mutex_lock, dlopen, __cyg_profile_func_enter. An
+# application's reference to a libc function carries libc's symbol version
+# (fork@GLIBC_2.2.5), which an AMDROCM_SYSDEPS_1.0 definition does not satisfy,
+# so with version.lds the helper is loaded but never called. Relink them
+# without it; nothing links against them.
+set(_lttng_ust_preload_dirs
+  lttng-ust-cyg-profile
+  lttng-ust-dl
+  lttng-ust-fd
+  lttng-ust-fork
+  lttng-ust-libc-wrapper
+  lttng-ust-pthread-wrapper
+)
+set(_lttng_ust_relink_preload)
+foreach(_dir IN LISTS _lttng_ust_preload_dirs)
+  list(APPEND _lttng_ust_relink_preload
+    COMMAND make -C "src/lib/${_dir}" clean
+    COMMAND make -C "src/lib/${_dir}" V=1 "LDFLAGS=${_lttng_ust_ldflags}"
+  )
+endforeach()
+
 add_custom_target(
   build ALL
   WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
@@ -131,7 +181,7 @@ add_custom_target(
     "${CMAKE_COMMAND}" -E env
       "PKG_CONFIG_PATH=${URCU_PREFIX}/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}"
       "CPPFLAGS=-I${URCU_PREFIX}/include"
-      "LDFLAGS=${CMAKE_SHARED_LINKER_FLAGS} -L${URCU_PREFIX}/lib -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/../version.lds"
+      "LDFLAGS=${_lttng_ust_ldflags} -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/../version.lds"
       --
     "${CMAKE_CURRENT_BINARY_DIR}/s/configure"
       --prefix "${CMAKE_INSTALL_PREFIX}"
@@ -142,6 +192,7 @@ add_custom_target(
       --disable-examples
   COMMAND
     make -j "${PAR_JOBS}" V=1
+  ${_lttng_ust_relink_preload}
   COMMAND
     make install
   COMMAND
