@@ -699,8 +699,9 @@ class CreateVersionedDebPackageTest(BuildPackageTestCase):
 
     @patch.object(deb_package, "move_packages_to_destination", return_value=[])
     @patch.object(deb_package, "package_with_dpkg_build")
+    @patch.object(deb_package, "_deb_host_arch", return_value="amd64")
     def test_fft_host_generates_control_file(
-        self, _mock_dpkg: object, _mock_move: object
+        self, _mock_host_arch: object, _mock_dpkg: object, _mock_move: object
     ) -> None:
         cfg = _kpack_config(self.temp_dir)
         # Host naming requires gfx dirs on disk (#5874); runtime dep needs artifacts
