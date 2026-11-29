@@ -262,12 +262,19 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
 
     def test_report_explains_family_platform_omissions(self):
         self.manifest["omitted_targets"] = [
-            {"family_key": "gfx94x", "platform": "windows"}
+            {"family_key": "gfx94x", "platform": "windows"},
+            {
+                "family_key": "gfx90a",
+                "platform": "windows",
+                "reason": "No configured GPU artifact targets",
+            },
         ]
         report = self.report([self.job()])
         report["run_attempt"] = 1
         self.assertFalse(report["incomplete"])
-        self.assertIn("gfx94x/windows", summary.render_report(report))
+        markdown = summary.render_report(report)
+        self.assertIn("gfx94x/windows (GPU family is not configured there)", markdown)
+        self.assertIn("gfx90a/windows (No configured GPU artifact targets)", markdown)
 
     def test_pagination_reads_all_pages_of_current_attempt(self):
         pages = [{"jobs": [{"id": p * 100 + i} for i in range(100)]} for p in range(11)]

@@ -176,9 +176,10 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
     if report.get("omitted_targets"):
         lines.extend(
             [
-                "Family/platform combinations omitted because the GPU family is not configured there: "
+                "Omitted family/platform combinations: "
                 + ", ".join(
-                    f"{target['family_key']}/{target['platform']}"
+                    f"{target['family_key']}/{target['platform']} "
+                    f"({target.get('reason', 'GPU family is not configured there')})"
                     for target in report["omitted_targets"]
                 )
                 + ".",
