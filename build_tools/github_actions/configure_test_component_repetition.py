@@ -194,6 +194,16 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
                 omitted_targets.append({"family_key": key, "platform": platform})
                 continue
             family = family_info["family"]
+            # Some shared platform entries are placeholders (e.g. gfx90a on
+            # Windows). Test-suite support alone does not make them runnable.
+            if not family_info.get("fetch-gfx-targets"):
+                reason = "No configured GPU artifact targets"
+                if requested_platforms:
+                    raise ValueError(f"{reason} for {family}/{platform}")
+                omitted_targets.append(
+                    {"family_key": key, "platform": platform, "reason": reason}
+                )
+                continue
             configured = (
                 external.get("runner_labels", {}).get(key, {}).get(platform, {})
             )
@@ -206,9 +216,13 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
             )
             cpu_label = external.get("cpu_test_runners", {}).get(platform, "")
             if not allowed:
-                raise ValueError(
-                    f"No explicit custom GPU runner mapping for {family}/{platform}"
+                reason = "No explicit custom GPU runner mapping"
+                if requested_platforms:
+                    raise ValueError(f"{reason} for {family}/{platform}")
+                omitted_targets.append(
+                    {"family_key": key, "platform": platform, "reason": reason}
                 )
+                continue
             gpu_targets = _csv_values(environment.get("AMDGPU_TARGETS", ""))
             if gpu_targets and not set(gpu_targets).issubset(
                 family_info.get("fetch-gfx-targets", [])

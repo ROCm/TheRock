@@ -429,6 +429,77 @@ def load_config(version, config_path):
             },
         )
 
+    def test_automatic_platforms_skip_gfx90a_windows_placeholder(self):
+        self.runners["gfx90a"] = {"linux": {"test-runs-on": "triage-linux-gfx90a"}}
+        self.write_custom_config()
+        self.components.side_effect = self.real_fetch
+        matrices, manifest = self.plan(
+            AMDGPU_FAMILIES="gfx120x,gfx110x,gfx1151,gfx90a",
+            TEST_LABELS="test:hip-tests,test:amdsmi",
+            PLATFORMS="",
+            TEST_TYPE="quick",
+        )
+        self.assertEqual(len(manifest["targets"]), 7)
+        self.assertEqual(matrices["windows_gfx90a"], {"include": []})
+        self.assertEqual(
+            manifest["omitted_targets"],
+            [
+                {
+                    "family_key": "gfx90a",
+                    "platform": "windows",
+                    "reason": "No configured GPU artifact targets",
+                }
+            ],
+        )
+        self.assertFalse(
+            any(
+                row["family"] == "gfx90a" and row["platform"] == "windows"
+                for row in manifest["expected"]
+            )
+        )
+        self.assertRaisesRegex(
+            ValueError,
+            "No configured GPU artifact targets for gfx90a/windows",
+            self.plan,
+            AMDGPU_FAMILIES="gfx90a",
+            TEST_LABELS="test:hip-tests",
+            PLATFORMS="linux,windows",
+        )
+
+    def test_automatic_platforms_skip_inactive_runner_pools(self):
+        for pool in (
+            {},
+            {"test-runs-on": ""},
+            {"test-runs-on-labels": [{"label": "disabled", "count": 0}]},
+        ):
+            with self.subTest(pool=pool):
+                self.runners["gfx120x"]["windows"] = pool
+                _, manifest = self.plan(PLATFORMS="")
+                self.assertEqual(len(manifest["targets"]), 1)
+                self.assertEqual(
+                    manifest["omitted_targets"],
+                    [
+                        {
+                            "family_key": "gfx120x",
+                            "platform": "windows",
+                            "reason": "No explicit custom GPU runner mapping",
+                        }
+                    ],
+                )
+                self.assertRaisesRegex(
+                    ValueError,
+                    "No explicit custom GPU runner mapping",
+                    self.plan,
+                    PLATFORMS="linux,windows",
+                )
+        self.runners["gfx120x"]["linux"] = {}
+        self.assertRaisesRegex(
+            ValueError,
+            "No supported family/platform selection",
+            self.plan,
+            PLATFORMS="",
+        )
+
     def test_unknown_family_and_unusable_family_selection_fail(self):
         self.assertRaisesRegex(
             ValueError, "Unknown AMDGPU family", self.plan, AMDGPU_FAMILIES="gfx999999"
