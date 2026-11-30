@@ -9,8 +9,9 @@ package it resolves the installed product's ProductCode (by DisplayName),
 validates that the product under that code was installed for the requested
 ``--rocm-version`` (so the wrong version is never removed), runs
 ``msiexec /x {ProductCode} /qn`` to remove it, and verifies teardown: the
-versioned install directory is gone (or empty) and the shared SDK-discovery
-registry key no longer exists.
+product is no longer registered with Windows Installer, the versioned install
+directory is gone (or empty), and the shared SDK-discovery registry key no
+longer exists.
 
 Note: the driver-supplied System32 DLLs are shared, reference-counted MSI
 components and may legitimately remain after an uninstall (another ROCm install
@@ -41,6 +42,7 @@ from native_windows_package_install_test import (  # noqa: E402
     DEFAULT_PROGRAM_FILES,
     MSIEXEC_SUCCESS_CODES,
     MSIEXEC_TIMEOUT_SEC,
+    UNINSTALL_KEY,
     _env,
     _print_log_tail,
     _split_packages,
@@ -141,6 +143,35 @@ def uninstall_msi(product_code: str, log_path: Path) -> None:
         print("[note] msiexec returned 3010 (reboot required); treated as success")
 
 
+def verify_product_unregistered(product_code: str) -> None:
+    """Assert ``product_code`` no longer has an Add/Remove Programs entry.
+
+    msiexec reports "Removal completed successfully" even when a feature was
+    skipped during uninstall (a feature whose Level condition evaluates to 0 is
+    not covered by REMOVE=ALL); the product then keeps its Uninstall-hive entry
+    with the install directory already gone (ROCM-35150). Checking the hive
+    directly catches that case, which the exit code and directory check cannot.
+    """
+    import winreg  # Windows-only; imported lazily so the module loads on Linux.
+
+    subkey = f"{UNINSTALL_KEY}\\{product_code}"
+    try:
+        winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            subkey,
+            0,
+            winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ).Close()
+    except FileNotFoundError:
+        print(f"[PASS] product unregistered: {product_code}")
+        return
+    raise RuntimeError(
+        f"product still registered after uninstall: HKLM\\{subkey} "
+        "(a feature was likely left installed; check the msiexec log for "
+        "'Request: Null; Action: Null')"
+    )
+
+
 def verify_install_dir_removed(
     package: str, rocm_version: str, program_files: Path = DEFAULT_PROGRAM_FILES
 ) -> None:
@@ -217,6 +248,7 @@ class WindowsPackageUninstallTest:
                         package, self.rocm_version
                     )
                     uninstall_msi(product_code, work_dir / f"{package}-uninstall.log")
+                    verify_product_unregistered(product_code)
                 for package in self.packages:
                     verify_install_dir_removed(
                         package, self.rocm_version, self.program_files
