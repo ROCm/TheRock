@@ -199,7 +199,7 @@ def select_build_runner(
     # Sanitizer builds are memory-intensive; large stages use a dedicated
     # sanitizer runner pool. Small/medium stages use their normal pools since
     # they don't require the extra memory headroom.
-    if "san" in build_variant and size not in ("small", "medium"):
+    if "san" in build_variant and size not in ("small", "medium", "native_package"):
         labels_config = platform_config.get("sanitizer", platform_config["default"])
         context_name = f"build-runner ({platform}, {build_variant})"
     elif triggers and "submodule_bump" in triggers and "bump" in platform_config:
@@ -753,6 +753,8 @@ amdgpu_family_info_matrix = {
             "builds_on_trigger": ["nightly", "submodule_bump"],
             "bypass_tests_for_releases": True,
             "tests_on_trigger": ["nightly"],
+            # due to limited resources for gfx117X, we are forcing quick
+            "test_type_for_family": "quick",
             "disabled_framework_tests": ["jax"],
         },
         "windows": {
@@ -763,6 +765,8 @@ amdgpu_family_info_matrix = {
             "builds_on_trigger": ["nightly", "submodule_bump"],
             "bypass_tests_for_releases": True,
             "tests_on_trigger": ["nightly"],
+            # due to limited resources for gfx117X, we are forcing quick
+            "test_type_for_family": "quick",
             "disabled_framework_tests": ["jax"],
         },
     },
