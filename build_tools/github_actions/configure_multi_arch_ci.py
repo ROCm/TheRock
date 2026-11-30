@@ -887,6 +887,9 @@ class BuildConfig:
     build_runs_on_large: str = ""
     build_runs_on_small: str = ""
     build_runs_on_medium: str = ""
+    build_runs_on_native_package: str = ""
+    # Release tarballs use a Linux container, including for Windows artifacts.
+    build_runs_on_tarballs: str = ""
     # Linux because that job runs in a container, small because its tests are
     # minimal. Always the Linux pool, even in the windows config.
     artifact_structure_runs_on: str = ""
@@ -2120,6 +2123,12 @@ def _expand_build_config_for_platform(
     build_runs_on_medium = select_build_runner(
         platform, build_variant, size="medium", triggers=triggers
     )
+    build_runs_on_native_package = select_build_runner(
+        platform, build_variant, size="native_package", triggers=triggers
+    )
+    build_runs_on_tarballs = select_build_runner(
+        "linux", build_variant, size="large", triggers=triggers
+    )
     # Deliberately "linux" rather than `platform`: the windows config still needs
     # a Linux runner for jobs that run in a Linux container.
     artifact_structure_runs_on = select_build_runner(
@@ -2278,6 +2287,8 @@ def _expand_build_config_for_platform(
         build_runs_on_large=build_runs_on_large,
         build_runs_on_small=build_runs_on_small,
         build_runs_on_medium=build_runs_on_medium,
+        build_runs_on_native_package=build_runs_on_native_package,
+        build_runs_on_tarballs=build_runs_on_tarballs,
         artifact_structure_runs_on=artifact_structure_runs_on,
         test_python_packages_matrix=test_python_packages_matrix,
         prebuilt_stages=jobs.build_rocm.prebuilt_stages,
