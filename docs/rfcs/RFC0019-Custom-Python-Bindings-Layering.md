@@ -1,7 +1,7 @@
 ---
 author: Brian Harrison (bharriso)
 created: 2026-06-23
-modified: 2026-11-22
+modified: 2026-11-30
 status: draft
 discussion: https://github.com/ROCm/TheRock/issues/6048
 ---
@@ -17,7 +17,7 @@ This RFC defines where custom Python bindings for ROCm components live, how they
 - **How it builds.** `python -m pip install ./bindings/python/<package-name>` builds the binding against an installed ROCm. The binding never rebuilds, bundles, or replaces a ROCm library.
 - **How it ships.** TheRock builds the wheel in a separate job after the SDK wheels, from the same source revision, and publishes it to the SDK's Python index. Each wheel depends on the SDK build it was built and validated with, relaxed to a patch-compatible range once promoted to stable. Users install the published wheel; source builds are for developers and system ROCm installs.
 - **How it is validated.** Before publishing, TheRock installs the wheel into a fresh environment as a consumer would and checks that it loads the shipped SDK libraries. GPU tests run after publication and gate promotion to stable. Each run records the SDK build, package versions, source revisions, and test inputs.
-- **Python versions.** Native extensions use the CPython Stable ABI, and the Stable ABI floor is the package's minimum Python version. Per-minor builds below the floor are exceptions, agreed before they are added.
+- **Python versions.** Bindings support every released Python minor version still in the Python Software Foundation release lifecycle. Native extensions use the CPython Stable ABI; where its floor is above the oldest non-end-of-life version, the package covers the gap with per-minor builds, or records an agreed exception for the versions it drops.
 - **Rollout.** `bindings/python/` READMEs first, then an Origami pilot behind a feature flag that is off by default, then hipDNN and rocSHMEM independently.
 
 ## Background
@@ -144,9 +144,10 @@ In both cases, extensions carry only `$ORIGIN`-relative RPATHs, and wheel repair
 
 ### Python versions
 
-- Native extensions use the CPython Stable ABI (`abi3`): one wheel per platform covers every Python minor at or above the Stable ABI floor, which is the package's minimum Python version.
-- `Requires-Python` states the floor and the wheel tags match the extension. CI tests every SDK-supported Python minor at or above the floor.
-- Per-minor builds for Python versions below the floor are exceptions, agreed with TheRock maintainers before they are added. Pure-Python packages need no matrix.
+- Bindings support every released Python minor that has not reached end of life in the [Python release lifecycle](https://devguide.python.org/versions/). At this revision that is 3.11 through 3.15; 3.11 reaches end of life in 2027-10.
+- Native extensions use the CPython Stable ABI (`abi3`): one wheel per platform covers every minor at or above the extension's Stable ABI floor. Where the floor is above the oldest supported minor, as nanobind's 3.12 floor is today, the package adds a per-minor wheel for each supported minor below the floor until that minor reaches end of life, unless it has an exception.
+- A package that drops a supported minor records an exception agreed with TheRock maintainers. Pure-Python packages need no per-minor builds.
+- `Requires-Python` states the oldest minor the package ships, and the wheel tags match the extension. CI tests each supported minor from that version up.
 
 ## Packaging and validation in TheRock
 
@@ -161,7 +162,7 @@ Build-time Python packages do not go through the binding wheel build; they build
 ### Build
 
 - Binding wheel jobs use the SDK wheels built in the same run, from native artifacts of the same revision or reused ones whose native inputs are unchanged ([TheRock#7782](https://github.com/ROCm/TheRock/issues/7782), [TheRock#8651](https://github.com/ROCm/TheRock/issues/8651)); reuse records both revisions. A binding job can be rerun without rerunning the native build.
-- There is one job per binding package and ABI tag: `abi3`, or one per Python minor under an exception. Job selection runs only the jobs whose component or binding sources changed, except in nightly and prerelease builds, which run every enabled binding job because each wheel pins the exact SDK build.
+- There is one job per binding package and ABI tag: `abi3`, plus one per supported Python minor below the Stable ABI floor that the package ships. Job selection runs only the jobs whose component or binding sources changed, except in nightly and prerelease builds, which run every enabled binding job because each wheel pins the exact SDK build.
 - Binding wheels carry no device code of their own. ROCm device code reaches users through the `rocm-sdk-device-*` wheels and the binding's `device-<target>` extras. A binding that needs to ship its own device code requires kpack splitting for binding wheels, which TheRock adds when the first such binding needs it.
 - A feature flag ([`flags.md`](../development/flags.md)), off by default, gates the jobs during rollout. Once it is on, super-repo pull request CI runs the binding jobs for changed components, and a failure blocks the merge.
 
@@ -203,13 +204,13 @@ Each run records the SDK build, SDK and binding package versions, source revisio
 
    - Origami installs with `pip` from its directory against an installed SDK without rebuilding or replacing `liborigami`;
    - TheRock builds, validates, and publishes its wheel with the matching SDK, with provenance recorded, and promotes it to stable after its GPU tests pass;
-   - Origami's Python floor or per-minor exception is decided; and
+   - Origami's coverage of supported Python minors below its Stable ABI floor is decided: per-minor wheels, or an exception for the minors it drops; and
    - the [Building Python Based Projects](../packaging/python_packaging.md#building-python-based-projects) section of `python_packaging.md` covers ROCm subprojects with bindings as well as frameworks, links back to this RFC, and lets the next component follow without new design work.
 
 After the pilot, these proceed independently:
 
 - **hipDNN** moves `projects/hipdnn/python/` to `bindings/python/hipdnn-frontend/` as one project and retires its custom packer.
-- **rocSHMEM** moves `python/rocshmem/` to `bindings/python/rocshmem4py/`, and [TheRock#5638](https://github.com/ROCm/TheRock/pull/5638) moves its wheel build out of the native build into the binding job, building one `abi3` wheel unless a per-minor exception is agreed.
+- **rocSHMEM** moves `python/rocshmem/` to `bindings/python/rocshmem4py/`, and [TheRock#5638](https://github.com/ROCm/TheRock/pull/5638) moves its wheel build out of the native build into the binding job, building one `abi3` wheel plus a `cp311` wheel until Python 3.11 reaches end of life, unless an exception to drop 3.11 is agreed.
 - **Other components** adopt the layout as they add bindings. Maintainers review the first layouts closely in code review.
 
 ## Stakeholders
@@ -230,6 +231,8 @@ Agreement is needed from the owners of Origami, hipDNN, rocSHMEM, rocjitsu, and 
 
 **Other SDK dependency modes.** An environment variable that points a published wheel at a system ROCm adds a second, unvalidated loading path. A wheel with no declared SDK dependency hides the requirement from `pip` until import. System-ROCm users build from source instead.
 
+**Stable ABI only, with its floor as the minimum Python version.** One wheel per platform, but it drops supported Python versions that frameworks still support, such as 3.11 for PyTorch, wherever the binding framework's Stable ABI floor is higher, as nanobind's 3.12 floor is.
+
 **Separate extension and wheel projects.** With `pip` building the extension and the wheel from one project, a split adds a handoff for no benefit.
 
 ## Related documents
@@ -247,3 +250,4 @@ Agreement is needed from the owners of Origami, hipDNN, rocSHMEM, rocjitsu, and 
 - 2026-11-19: Merge `main`; renumber as RFC0019, since RFC0017 is claimed by another open pull request and RFC0019 is not on `main` or claimed by one (Brian Harrison).
 - 2026-11-20: Address review on [TheRock#6050](https://github.com/ROCm/TheRock/pull/6050): CPU checks gate publication and GPU tests gate promotion to stable, for the targets TheRock's release testing covers; binding wheels carry no device code of their own; the Stable ABI floor is the minimum Python version, with per-minor builds below it only by exception, closing the Python open question; release tooling sequence for the pilot; shared library-resolution fixes; `_rocm_init.py` preloads every SDK library the extension uses; packaging guidance in `python_packaging.md` as a pilot exit criterion; generated bindings may use `bindings/` if TheRock#5609 adopts it (Brian Harrison).
 - 2026-11-22: Address review on [TheRock#6050](https://github.com/ROCm/TheRock/pull/6050): narrow the scope to Python packages that depend on ROCm's native libraries and that no native library needs in order to build; describe the four shapes of ROCm Python packages; move TensileLite and `rocisa` out of scope, leaving build-time Python packages to a separate follow-up; nightly and prerelease builds run every enabled binding job; update the hipFile example to its wrapper in `hip-python` (Brian Harrison).
+- 2026-11-30: Address review on [TheRock#6050](https://github.com/ROCm/TheRock/pull/6050): bindings support every released, non-end-of-life Python minor; the Stable ABI covers what its floor reaches, per-minor wheels cover supported minors below it, and dropping a supported minor is the exception; record Stable ABI only as a rejected alternative (Brian Harrison).
