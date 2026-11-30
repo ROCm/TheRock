@@ -65,6 +65,28 @@ TEST_LABEL_GROUPS: dict[str, list[str]] = {
 }
 
 
+# Keys on a test_matrix entry that only drive the filtering in
+# compute_test_configurations(). Nothing downstream reads them, and they are
+# repeated for every component, so they are dropped before the configs are
+# handed back to the workflows. "platform" is deliberately kept: it is cheap
+# and makes a serialized config self-describing when debugging a run.
+_INTERNAL_ONLY_KEYS = frozenset(
+    {
+        "exclude_family",
+        "include_family",
+        "multi_gpu",
+        "skip_build_variant",
+        "skip_stages",
+        "test_types",
+        "total_shards_dict",
+    }
+)
+
+
+def _strip_internal_keys(component: dict) -> dict:
+    return {k: v for k, v in component.items() if k not in _INTERNAL_ONLY_KEYS}
+
+
 def _parse_test_labels(raw: str) -> list[str]:
     """Parse the TEST_LABELS environment variable into a list of strings.
 
@@ -1987,6 +2009,8 @@ def compute_test_configurations(
         _build_container_options(c, platform, amdgpu_families, apptainer_labels)
         for c in components_with_runners
     ]
+
+    all_components = [_strip_internal_keys(c) for c in all_components]
 
     # Separate sanity from the regular component matrix.
     sanity_component = next(
