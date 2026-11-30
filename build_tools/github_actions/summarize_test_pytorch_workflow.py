@@ -42,6 +42,9 @@ def run(args: argparse.Namespace):
 
     # Normalize the index URL to end with a single /
     index_url = args.index_url.rstrip("/") + "/" if args.index_url else ""
+    extra_index_url = (
+        args.extra_index_url.rstrip("/") + "/" if args.extra_index_url else ""
+    )
 
     # Build package spec — add device extras and/or version when provided.
     package_spec = "torch"
@@ -63,6 +66,8 @@ def run(args: argparse.Namespace):
         summary += f"* Device extras: `{args.device_extras}`\n"
     if index_url:
         summary += f"* Package index: {index_url}\n"
+    if extra_index_url:
+        summary += f"* Extra package index: {extra_index_url}\n"
     if args.find_links:
         summary += f"* Package find-links: {args.find_links}\n"
     summary += f"* PyTorch source code: {pytorch_web_url_with_branch}\n"
@@ -81,6 +86,8 @@ def run(args: argparse.Namespace):
     summary += "pip install" + LINE_CONTINUATION
     if index_url:
         summary += f"--index-url={index_url}" + LINE_CONTINUATION
+    if extra_index_url:
+        summary += f"--extra-index-url={extra_index_url}" + LINE_CONTINUATION
     if args.find_links:
         summary += f"--find-links={args.find_links}" + LINE_CONTINUATION
     summary += f'"{package_spec}"'
@@ -115,6 +122,12 @@ if __name__ == "__main__":
         type=str,
         default="https://nightly.repo.amd.com/rocm/whl-next/",
         help="Full URL for a release index to use with 'pip install --index-url='",
+    )
+    parser.add_argument(
+        "--extra-index-url",
+        type=str,
+        default="",
+        help="Additional index to use with 'pip install --extra-index-url=' (e.g. for ROCm packages)",
     )
     parser.add_argument(
         "--find-links",

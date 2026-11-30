@@ -21,9 +21,11 @@ def _make_args(
     pytorch_git_ref="release/2.11",
     python_version="3.12",
     find_links="",
+    extra_index_url="",
 ):
     return argparse.Namespace(
         index_url=index_url,
+        extra_index_url=extra_index_url,
         device_extras=device_extras,
         torch_version=torch_version,
         pytorch_git_ref=pytorch_git_ref,
@@ -63,6 +65,30 @@ class TestIndexUrl(unittest.TestCase):
         )
         self.assertIn("--index-url=https://pypi.org/simple/", text)
         self.assertIn("--find-links=https://example.com/index.html", text)
+
+    def test_extra_index_url(self):
+        """A ROCm extra index appears in the summary and the pip command."""
+        text = _run_and_capture(
+            _make_args(
+                index_url="https://dev.repo.amd.com/rocm/whl-next",
+                extra_index_url="https://nightly.repo.amd.com/rocm/whl-next",
+            )
+        )
+        self.assertIn(
+            "* Extra package index: https://nightly.repo.amd.com/rocm/whl-next/",
+            text,
+        )
+        self.assertIn(
+            "--extra-index-url=https://nightly.repo.amd.com/rocm/whl-next/", text
+        )
+        self.assertIn("--index-url=https://dev.repo.amd.com/rocm/whl-next/", text)
+
+    def test_no_extra_index_url(self):
+        text = _run_and_capture(
+            _make_args(index_url="https://dev.repo.amd.com/rocm/whl-next/")
+        )
+        self.assertNotIn("--extra-index-url", text)
+        self.assertNotIn("* Extra package index:", text)
 
     def test_with_device_extras(self):
         """Device extras are joined with the torch package name."""
