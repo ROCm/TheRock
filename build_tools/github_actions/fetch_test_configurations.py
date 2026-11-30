@@ -1994,6 +1994,29 @@ def compute_test_configurations(
     }
 
 
+def _select_single_component(result: dict, name: str) -> dict:
+    """Pick one component out of a computed matrix, for manual single runs."""
+    candidates = result["components"]
+    if result["sanity_component"]:
+        candidates = candidates + [result["sanity_component"]]
+
+    exact = [c for c in candidates if c.get("job_name") == name]
+    if exact:
+        return exact[0]
+    # A label can expand to a differently named job (e.g. the Windows PAL/ROCr
+    # hip-tests variants), so an unambiguous single match is good enough.
+    if len(candidates) == 1:
+        return candidates[0]
+
+    available = sorted(c.get("job_name", "?") for c in candidates)
+    raise SystemExit(
+        f"Could not resolve component {name!r} to a single job. "
+        f"Selected jobs: {available or '(none)'}. "
+        "Check the component name and that it is enabled for this family, "
+        "platform, test type and build variant."
+    )
+
+
 def run():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -2003,6 +2026,16 @@ def run():
         help=(
             "Platform to configure tests for: linux, windows, or wsl (the Linux"
             " build on a WSL-hosted runner, passed as TEST_RUNS_ON)"
+        ),
+    )
+    parser.add_argument(
+        "--component",
+        type=str,
+        default="",
+        help=(
+            "Emit a single selected component as the 'component' output, plus"
+            " its runner as 'test_runs_on'. Used by the manual test_component.yml"
+            " dispatch, which needs one config rather than a matrix."
         ),
     )
     args, _ = parser.parse_known_args()
@@ -2021,7 +2054,15 @@ def run():
     )
     # One bundled output instead of three parallel ones, so consumers read the
     # whole matrix through a single expression.
-    gha_set_output({"test_config": json.dumps(result)})
+    outputs = {"test_config": json.dumps(result)}
+    if args.component:
+        selected = _select_single_component(result, args.component)
+        outputs["component"] = json.dumps(selected)
+        # Multi-GPU components must run on the multi-GPU runner.
+        outputs["test_runs_on"] = selected.get("multi_gpu_runner") or selected.get(
+            "test_runner", ""
+        )
+    gha_set_output(outputs)
 
 
 if __name__ == "__main__":
