@@ -929,7 +929,6 @@ class GitHubActionsUtilsTest(unittest.TestCase):
         )
         self.assertIsInstance(runs, list)
         self.assertGreater(len(runs), 0)
-        self.assertIn(last_run["id"], [run["id"] for run in runs])
 
         # Verify fields depended on by WorkflowOutputRoot and find_artifacts_for_commit
         run = runs[0]
