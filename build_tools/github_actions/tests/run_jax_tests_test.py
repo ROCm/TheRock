@@ -427,7 +427,7 @@ class TestEnvironmentTest(unittest.TestCase):
             {"PYTEST_ADDOPTS": "--from-the-caller"}, "", "", 0
         )
 
-        self.assertEqual(env["PYTEST_ADDOPTS"], "--capture=sys --from-the-caller")
+        self.assertEqual(env["PYTEST_ADDOPTS"], "--from-the-caller")
 
 
 class RetryCommandTest(unittest.TestCase):
@@ -1013,12 +1013,13 @@ class UnsetVarsTest(unittest.TestCase):
 
 
 class DiagnosticsTest(unittest.TestCase):
-    def test_runtime_errors_are_not_captured(self):
+    def test_hip_errors_go_to_a_log_file(self):
         env = runner.test_environment({}, "0.11.0", GFX94_FAMILY, 2)
         self.assertEqual(env["AMD_LOG_LEVEL"], "1")
-        opts = shlex.split(env["PYTEST_ADDOPTS"])
-        self.assertEqual(opts[0], "--capture=sys")
-        self.assertIn("--reruns", opts)
+        self.assertEqual(env["AMD_LOG_LEVEL_FILE"], "logs/hip_log")
+        self.assertEqual(env["AMD_LOG_ASYNC"], "0")
+        # pytest's capture mode is left alone: --capture=sys breaks fileno() users.
+        self.assertNotIn("--capture", env.get("PYTEST_ADDOPTS", ""))
 
 
 if __name__ == "__main__":

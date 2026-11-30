@@ -172,11 +172,15 @@ THEROCK_ENV = {
     "HSA_NO_SCRATCH_RECLAIM": "1",
 }
 
-# Pytest workers on ROCm 10.3 builds intermittently die with "Fatal Python error:
-# Aborted" and no reason. The runtime prints one to fd 2, which pytest's default
-# fd capture swallows with the dying worker; --capture=sys leaves fd 2 alone.
-DIAGNOSTIC_ENV = {"AMD_LOG_LEVEL": "1"}
-DIAGNOSTIC_PYTEST_ADDOPTS = "--capture=sys"
+# Pytest workers on ROCm pre-release builds intermittently die with "Fatal Python
+# error: Aborted" and no reason, because pytest's fd capture swallows the runtime's
+# stderr. HIP's error log goes to logs/hip_log_<pid> instead (uploaded with the test
+# logs), synchronously so the last message survives the abort.
+DIAGNOSTIC_ENV = {
+    "AMD_LOG_LEVEL": "1",
+    "AMD_LOG_LEVEL_FILE": "logs/hip_log",
+    "AMD_LOG_ASYNC": "0",
+}
 
 # A test runner is often a single-device slice of a shared host, where these hide
 # the other devices but not other tenants. Logged next to the device serials from
@@ -530,12 +534,13 @@ def test_environment(
     env = {**suite_env, **THEROCK_ENV, **DIAGNOSTIC_ENV}
     if cpus:
         env["OPENBLAS_NUM_THREADS"] = str(openblas_threads(cpus))
-    # With nothing of ours to add, the caller's options are kept, so that
-    # --no-retries does not wipe them.
+    # Left alone when there is nothing to add, so that --no-retries does not wipe
+    # options the caller set.
     addopts = pytest_addopts(
         jax_version, amdgpu_family, in_process_reruns, debug, ignore
-    ) or suite_env.get("PYTEST_ADDOPTS", "")
-    env["PYTEST_ADDOPTS"] = f"{DIAGNOSTIC_PYTEST_ADDOPTS} {addopts}".strip()
+    )
+    if addopts:
+        env["PYTEST_ADDOPTS"] = addopts
     return env
 
 
