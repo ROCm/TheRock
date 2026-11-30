@@ -236,7 +236,6 @@ jobs:
       dist_amdgpu_families: ${{ fromJSON(inputs.build_config).dist_amdgpu_families }}
       rocm_version: ${{ inputs.rocm_deb_package_version }}
       native_package_type: deb
-      release_type: ${{ inputs.release_type }}
       build_variant: ${{ fromJSON(inputs.build_config).build_variant_label }}
       build_runs_on: ${{ fromJSON(inputs.build_config).build_runs_on_native_package }}
       repository: ${{ inputs.repository }}
@@ -260,7 +259,6 @@ jobs:
       dist_amdgpu_families: ${{ fromJSON(inputs.build_config).dist_amdgpu_families }}
       rocm_version: ${{ inputs.rocm_rpm_package_version }}
       native_package_type: rpm
-      release_type: ${{ inputs.release_type }}
       build_variant: ${{ fromJSON(inputs.build_config).build_variant_label }}
       build_runs_on: ${{ fromJSON(inputs.build_config).build_runs_on_native_package }}
       repository: ${{ inputs.repository }}
