@@ -242,7 +242,12 @@ jobs:
       # nightly repo.amd.com aggregate index. The default is applied here rather
       # than on the input because GitHub reverts an emptied input to its default,
       # which would make the two inputs impossible to use exclusively.
-      ROCM_INDEX_URL: ${{ inputs.rocm_package_index_url || (inputs.rocm_package_find_links_url == '' && 'https://nightly.repo.amd.com/rocm/whl-next' || '') }}
+      ROCM_INDEX_URL: >-
+        ${{
+          inputs.rocm_package_index_url
+          || (inputs.rocm_package_find_links_url == '' && 'https://nightly.repo.amd.com/rocm/whl-next'
+          || '')
+        }}
       ROCM_FIND_LINKS: ${{ inputs.rocm_package_find_links_url }}
       optional_build_prod_arguments: ""
       # TODO: Move the sccache bucket and IAM role mapping into a shared script.
