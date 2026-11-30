@@ -291,6 +291,20 @@ jobs:
       - name: Run PyTorch standalone C++ JIT test
         timeout-minutes: 30
         run: |
+          # TEMP: on Windows, run inside a VS developer environment so cl.exe is found.
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+            VS="$("${VSWHERE}" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>/dev/null | tr -d '\r' || true)"
+            echo "VS install: ${VS:-none}"
+            if [[ -n "${VS}" ]]; then
+              printf '%s\r\n' \
+                "call \"${VS}\\VC\\Auxiliary\\Build\\vcvars64.bat\" || exit /b 1" \
+                "python ./external-builds/pytorch/run_pytorch_tests_full.py --test-config default --device-query \"%DEVICE_QUERY%\" --gpu-policy \"%GPU_POLICY%\" --include test_utils -k TestStandaloneCPPJIT -- --continue-on-collection-errors" \
+                > run_standalone.bat
+              cmd //c run_standalone.bat
+              exit $?
+            fi
+          fi
           python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config default \
             --device-query "${DEVICE_QUERY}" \
