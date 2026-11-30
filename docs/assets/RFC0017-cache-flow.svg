@@ -1,154 +1,143 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="980" height="1030" viewBox="0 0 980 1030"><defs><marker id="ah" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L6,3 L0,6 Z" fill="#8aa0b5"/></marker></defs><rect width="980" height="1030" fill="white"/><rect x="145.0" y="36.0" width="270" height="48" rx="24.0" fill="#FBE6C9" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="280" y="57" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#123A5E" text-anchor="middle">
-<tspan x="280" dy="0">Fingerprints emitted (configure time)</tspan>
-</text>
-<text x="280" y="74" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="280" dy="0">build/artifacts/*.fprint</tspan>
-</text>
-<rect x="151.0" y="110.0" width="258" height="56" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="280" y="132" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#17324d" text-anchor="middle">
-<tspan x="280" dy="0">Scan build tree → units</tspan>
-</text>
-<text x="280" y="151" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="280" dy="0">local_cache.py  ·  planner.py (CI)</tspan>
-</text>
-<rect x="151.0" y="186.0" width="258" height="56" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="280" y="208" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#17324d" text-anchor="middle">
-<tspan x="280" dy="0">Read source fingerprint + build graph</tspan>
-</text>
-<text x="280" y="227" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="280" dy="0">cache_key.py  ·  topology_view.py</tspan>
-</text>
-<rect x="151.0" y="262.0" width="258" height="56" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="280" y="284" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#17324d" text-anchor="middle">
-<tspan x="280" dy="0">Compute cache key</tspan>
-</text>
-<text x="280" y="303" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="280" dy="0">cache_key.py</tspan>
-</text>
-<rect x="151.0" y="338.0" width="258" height="56" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="280" y="360" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#17324d" text-anchor="middle">
-<tspan x="280" dy="0">Look up key (batched) + read policy</tspan>
-</text>
-<text x="280" y="379" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="280" dy="0">cache_db.py  ·  manifest.py</tspan>
-</text>
-<line x1="280" y1="84" x2="280" y2="110" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<line x1="280" y1="166" x2="280" y2="186" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<line x1="280" y1="242" x2="280" y2="262" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<line x1="280" y1="318" x2="280" y2="338" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<polygon points="280,416.0 375.0,462 280,508.0 185.0,462" fill="#FFF3D9" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="280" y="456" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#123A5E" text-anchor="middle">
-<tspan x="280" dy="0">Cache hit?</tspan>
-</text>
-<text x="280" y="472" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="280" dy="0">(cache_db.py)</tspan>
-</text>
-<line x1="280" y1="394" x2="280" y2="416" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<rect x="151.0" y="544.0" width="258" height="56" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="280" y="566" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#17324d" text-anchor="middle">
-<tspan x="280" dy="0">Download objects + verify digests</tspan>
-</text>
-<text x="280" y="585" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="280" dy="0">local_store.py  ·  restore.py</tspan>
-</text>
-<line x1="280" y1="508" x2="280" y2="544" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<text x="302" y="530" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#555" text-anchor="middle">
-<tspan x="302" dy="0">yes</tspan>
-</text>
-<polygon points="280,626.0 375.0,672 280,718.0 185.0,672" fill="#FFF3D9" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="280" y="659" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#123A5E" text-anchor="middle">
-<tspan x="280" dy="0">Digests</tspan>
-<tspan x="280" dy="14">valid?</tspan>
-</text>
-<text x="280" y="689" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="280" dy="0">(restore.py)</tspan>
-</text>
-<line x1="280" y1="600" x2="280" y2="626" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<rect x="162.0" y="748.0" width="236" height="48" rx="24.0" fill="#DCF0E4" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="280" y="776" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#123A5E" text-anchor="middle">
-<tspan x="280" dy="0">REUSE — skip rebuild</tspan>
-</text>
-<line x1="280" y1="718" x2="280" y2="748" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<text x="308" y="742" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#555" text-anchor="middle">
-<tspan x="308" dy="0">yes</tspan>
-</text>
-<rect x="605.0" y="438.0" width="210" height="48" rx="24.0" fill="#FBE6C9" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="710" y="466" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#123A5E" text-anchor="middle">
-<tspan x="710" dy="0">BUILD the unit</tspan>
-</text>
-<line x1="375" y1="462" x2="500" y2="462" stroke="#8aa0b5" stroke-width="1.6"/>
-<line x1="375" y1="672" x2="500" y2="672" stroke="#8aa0b5" stroke-width="1.6"/>
-<line x1="500" y1="672" x2="500" y2="462" stroke="#8aa0b5" stroke-width="1.6"/>
-<line x1="500" y1="462" x2="605" y2="462" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<text x="437.5" y="454" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#555" text-anchor="middle">
-<tspan x="437.5" dy="0">no (miss)</tspan>
-</text>
-<text x="437.5" y="664" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#555" text-anchor="middle">
-<tspan x="437.5" dy="0">invalid</tspan>
-</text>
-<rect x="595.0" y="528.0" width="230" height="56" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="710" y="550" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#17324d" text-anchor="middle">
-<tspan x="710" dy="0">Upload objects FIRST</tspan>
-</text>
-<text x="710" y="569" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="710" dy="0">local_store.py</tspan>
-</text>
-<line x1="710" y1="486" x2="710" y2="528" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<polygon points="710,616.0 805.0,662 710,708.0 615.0,662" fill="#FFF3D9" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="710" y="649" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#123A5E" text-anchor="middle">
-<tspan x="710" dy="0">Complete &amp;</tspan>
-<tspan x="710" dy="14">policy OK?</tspan>
-</text>
-<text x="710" y="679" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="710" dy="0">(publish.py)</tspan>
-</text>
-<line x1="710" y1="584" x2="710" y2="616" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<rect x="595.0" y="744.0" width="230" height="56" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="710" y="766" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#17324d" text-anchor="middle">
-<tspan x="710" dy="0">Publish entry LAST</tspan>
-</text>
-<text x="710" y="785" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#1F6FB2" text-anchor="middle">
-<tspan x="710" dy="0">cache_db.py</tspan>
-</text>
-<line x1="710" y1="708" x2="710" y2="744" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<text x="732" y="732" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#555" text-anchor="middle">
-<tspan x="732" dy="0">yes</tspan>
-</text>
-<rect x="820.0" y="640.0" width="150" height="44" rx="22.0" fill="#F6DAD9" stroke="#8aa0b5" stroke-width="1.3"/>
-<text x="895" y="666" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#123A5E" text-anchor="middle">
-<tspan x="895" dy="0">Do not publish</tspan>
-</text>
-<line x1="805" y1="662" x2="820" y2="662" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
-<text x="812.5" y="655" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#555" text-anchor="middle">
-<tspan x="812.5" dy="0">no</tspan>
-</text>
-<path d="M 710 800 v 34 H 60 V 366 H 151" fill="none" stroke="#555" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#ah)"/>
-<text x="425.0" y="850" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#555" text-anchor="middle">
-<tspan x="425.0" dy="0">entry now in the cache → reused on the next run</tspan>
-</text>
-<rect x="40" y="866" width="420" height="120" rx="8" fill="#F6F8FA" stroke="#8aa0b5"/>
-<text x="54" y="888" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#123A5E" text-anchor="start">
-<tspan x="54" dy="0">Supporting files (not in this runtime flow):</tspan>
-</text>
-<text x="54" y="910" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1b1b1b" text-anchor="start">
-<tspan x="54" dy="0">Cold-start the cache from past CI runs</tspan>
-</text>
-<text x="446" y="910" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1F6FB2" text-anchor="end">
-<tspan x="446" dy="0">history_ingest.py</tspan>
-</text>
-<text x="54" y="934" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1b1b1b" text-anchor="start">
-<tspan x="54" dy="0">Measure hit-rate vs a naive baseline</tspan>
-</text>
-<text x="446" y="934" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1F6FB2" text-anchor="end">
-<tspan x="446" dy="0">replay.py</tspan>
-</text>
-<text x="54" y="958" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1b1b1b" text-anchor="start">
-<tspan x="54" dy="0">Package entry points</tspan>
-</text>
-<text x="446" y="958" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1F6FB2" text-anchor="end">
-<tspan x="446" dy="0">cli.py · __main__.py · __init__.py</tspan>
-</text>
-<text x="490.0" y="26" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#123A5E" text-anchor="middle">
-<tspan x="490.0" dy="0">Fingerprint cache — flow, and the file behind each step</tspan>
-</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="868" viewBox="0 0 1020 868">
+<defs>
+<marker id="ah" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L6,3 L0,6 Z" fill="#8aa0b5"/></marker>
+<style>
+.t{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;fill:#17324d}
+.h{font-weight:700;fill:#123A5E}
+.s{font-family:ui-monospace,Menlo,Consolas,monospace;fill:#1F6FB2}
+.lbl{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;fill:#555}
+</style>
+</defs>
+<rect width="1020" height="900" fill="white"/>
+<text x="510" y="34" class="t h" font-size="18" text-anchor="middle">Fingerprint-based artifact cache — plan, restore, publish</text>
+
+<!-- ================= MAIN CONSUMER FLOW (left/center column) ================= -->
+<!-- 1 emit fingerprints -->
+<rect x="110" y="62" width="300" height="52" rx="22" fill="#FBE6C9" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="260" y="84" class="t h" font-size="12.5" text-anchor="middle">Configure build → emit fingerprints</text>
+<text x="260" y="101" class="s" font-size="11" text-anchor="middle">build/artifacts/*.fprint  (configure time)</text>
+
+<!-- 2 compute key -->
+<rect x="110" y="146" width="300" height="52" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="260" y="168" class="t h" font-size="12.5" text-anchor="middle">Compute artifact fingerprint + cache key</text>
+<text x="260" y="185" class="s" font-size="11" text-anchor="middle">(epoch, scope, name, component, target, fprint)</text>
+
+<!-- 3 query remote DB -->
+<rect x="110" y="230" width="300" height="52" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="260" y="252" class="t h" font-size="12.5" text-anchor="middle">Query remote cache database (batched)</text>
+<text x="260" y="269" class="lbl" font-size="11" text-anchor="middle">hit / miss plan</text>
+
+<!-- diamond: cache hit? -->
+<polygon points="260,312 346,360 260,408 174,360" fill="#FFF3D9" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="260" y="364" class="t h" font-size="12.5" text-anchor="middle">Cache hit?</text>
+
+<!-- 4 download + verify -->
+<rect x="110" y="452" width="300" height="52" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="260" y="474" class="t h" font-size="12.5" text-anchor="middle">Download archives + verify checksums</text>
+<text x="260" y="491" class="lbl" font-size="11" text-anchor="middle">restore prebuilt stage</text>
+
+<!-- diamond: checksums valid? -->
+<polygon points="260,536 346,582 260,628 174,582" fill="#FFF3D9" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="260" y="579" class="t h" font-size="12" text-anchor="middle">Digests</text>
+<text x="260" y="594" class="t h" font-size="12" text-anchor="middle">valid?</text>
+
+<!-- reuse -->
+<rect x="140" y="672" width="240" height="48" rx="24" fill="#DCF0E4" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="260" y="700" class="t h" font-size="13" text-anchor="middle">REUSE — skip rebuild</text>
+
+<!-- vertical arrows main flow -->
+<line x1="260" y1="114" x2="260" y2="146" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="260" y1="198" x2="260" y2="230" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="260" y1="282" x2="260" y2="312" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="260" y1="408" x2="260" y2="452" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="282" y="432" class="lbl" font-size="11" text-anchor="middle">yes</text>
+<line x1="260" y1="504" x2="260" y2="536" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="260" y1="628" x2="260" y2="672" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="282" y="656" class="lbl" font-size="11" text-anchor="middle">yes</text>
+
+<!-- ================= BUILD / PRODUCER PATH (center-right) ================= -->
+<!-- build pill -->
+<rect x="470" y="336" width="190" height="48" rx="24" fill="#FBE6C9" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="565" y="364" class="t h" font-size="13" text-anchor="middle">BUILD the unit</text>
+
+<!-- miss arrow -->
+<line x1="346" y1="360" x2="470" y2="360" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="408" y="352" class="lbl" font-size="11" text-anchor="middle">no (miss)</text>
+<!-- invalid arrow: from checksums diamond right, up to build -->
+<line x1="346" y1="582" x2="420" y2="582" stroke="#8aa0b5" stroke-width="1.6"/>
+<line x1="420" y1="582" x2="420" y2="360" stroke="#8aa0b5" stroke-width="1.6"/>
+<line x1="420" y1="360" x2="470" y2="360" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="420" y="574" class="lbl" font-size="11" text-anchor="middle">invalid</text>
+
+<!-- upload objects FIRST -->
+<rect x="440" y="440" width="250" height="52" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="565" y="462" class="t h" font-size="12.5" text-anchor="middle">Upload archives + checksums</text>
+<text x="565" y="479" class="lbl" font-size="11" text-anchor="middle">to S3 — FIRST</text>
+<line x1="565" y1="384" x2="565" y2="440" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+
+<!-- diamond: complete & trusted? -->
+<polygon points="565,520 665,566 565,612 465,566" fill="#FFF3D9" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="565" y="562" class="t h" font-size="12" text-anchor="middle">Complete &amp;</text>
+<text x="565" y="577" class="t h" font-size="12" text-anchor="middle">trusted run?</text>
+<line x1="565" y1="492" x2="565" y2="520" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+
+<!-- publish entry LAST -->
+<rect x="440" y="672" width="250" height="52" rx="9" fill="#EAF2FB" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="565" y="694" class="t h" font-size="12.5" text-anchor="middle">Publish entry to cache DB</text>
+<text x="565" y="711" class="lbl" font-size="11" text-anchor="middle">LAST — trusted producers only</text>
+<line x1="565" y1="612" x2="565" y2="672" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="587" y="650" class="lbl" font-size="11" text-anchor="middle">yes</text>
+
+<!-- do not publish -->
+<rect x="720" y="542" width="150" height="46" rx="22" fill="#F6DAD9" stroke="#8aa0b5" stroke-width="1.3"/>
+<text x="795" y="570" class="t h" font-size="12.5" text-anchor="middle">Do not publish</text>
+<line x1="665" y1="566" x2="720" y2="566" stroke="#8aa0b5" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="692" y="558" class="lbl" font-size="11" text-anchor="middle">no</text>
+
+<!-- ================= CLOUD INFRA (right column) ================= -->
+<!-- remote cache database (cloud, built from overlapping ellipses) -->
+<g fill="#EDE7FB">
+<ellipse cx="788" cy="118" rx="34" ry="27"/>
+<ellipse cx="832" cy="104" rx="44" ry="36"/>
+<ellipse cx="874" cy="120" rx="33" ry="27"/>
+<ellipse cx="830" cy="138" rx="66" ry="24"/>
+</g>
+<text x="830" y="112" class="t h" font-size="12.5" text-anchor="middle">Remote cache</text>
+<text x="830" y="129" class="t h" font-size="12.5" text-anchor="middle">database (cloud)</text>
+<text x="830" y="160" class="s" font-size="10.5" text-anchor="middle">artifact cache index</text>
+<text x="700" y="196" class="lbl" font-size="10.5" text-anchor="start">batched lookup · trusted publish</text>
+<text x="700" y="211" class="lbl" font-size="10.5" text-anchor="start">records: object URIs, checksums,</text>
+<text x="700" y="226" class="lbl" font-size="10.5" text-anchor="start">producer provenance, epoch</text>
+
+<!-- S3 object storage (cylinder) -->
+<path d="M740 452 a90 16 0 0 1 180 0 v70 a90 16 0 0 1 -180 0 Z" fill="#E7F0FA" stroke="#2f6aa8" stroke-width="1.5"/>
+<path d="M740 452 a90 16 0 0 0 180 0" fill="none" stroke="#2f6aa8" stroke-width="1.5"/>
+<text x="830" y="486" class="t h" font-size="12.5" text-anchor="middle">S3 artifact buckets</text>
+<text x="830" y="503" class="s" font-size="10.5" text-anchor="middle">archives + checksums</text>
+
+<!-- links to infra -->
+<!-- query -> DB -->
+<line x1="410" y1="248" x2="735" y2="150" stroke="#7a5db5" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<text x="560" y="196" class="lbl" font-size="10.5" text-anchor="middle" fill="#7a5db5">lookup</text>
+<!-- download <- S3 (routed below the upload box, above the trusted diamond) -->
+<line x1="740" y1="500" x2="412" y2="500" stroke="#2f6aa8" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="715" y="514" class="lbl" font-size="10.5" text-anchor="middle" fill="#2f6aa8">fetch objects</text>
+<!-- upload -> S3 -->
+<line x1="690" y1="466" x2="740" y2="480" stroke="#2f6aa8" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="716" y="458" class="lbl" font-size="10.5" text-anchor="middle" fill="#2f6aa8">put</text>
+<!-- publish -> DB (trusted) -->
+<path d="M690 698 H960 V150 H872" fill="none" stroke="#7a5db5" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<text x="795" y="690" class="lbl" font-size="10.5" text-anchor="middle" fill="#7a5db5">publish entry (write)</text>
+
+<!-- recovery note -->
+<rect x="700" y="250" width="300" height="56" rx="8" fill="#F6F0FF" stroke="#7a5db5"/>
+<text x="712" y="272" class="t h" font-size="11" text-anchor="start">Recoverable &amp; backfillable:</text>
+<text x="712" y="291" class="lbl" font-size="10.5" text-anchor="start">rebuild the index from S3 listings or past CI run history.</text>
+
+<!-- bottom note -->
+<rect x="40" y="772" width="640" height="78" rx="8" fill="#F6F8FA" stroke="#8aa0b5"/>
+<text x="54" y="794" class="t h" font-size="12" text-anchor="start">Backend evolution</text>
+<text x="54" y="814" class="t" font-size="11" text-anchor="start">The static JSON index (#10026) is a prototype backend behind the same</text>
+<text x="54" y="830" class="t" font-size="11" text-anchor="start">lookup interface; the remote cache database is the production design.</text>
+<text x="54" y="846" class="lbl" font-size="10.5" text-anchor="start">Entry now in the cache → reused by the next run's lookup.</text>
+</svg>
