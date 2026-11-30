@@ -258,6 +258,22 @@ def _family_matches(
     )
 
 
+def _job_test_type(
+    config: dict, requested_test_type: str, test_type_for_family: str | None
+) -> str:
+    """The test tier one job runs at.
+
+    test_type_for_family caps the tier on families with few GPU runners, so it
+    applies to GPU-runner jobs only. A linux_cpu_runner job takes no GPU runner
+    and keeps the requested TEST_TYPE. A "multi_gpu" job takes a multi-GPU runner
+    (runner selection checks it first), so the cap applies to it.
+    """
+    uses_gpu_runner = "multi_gpu" in config or not config.get("linux_cpu_runner")
+    if test_type_for_family and uses_gpu_runner:
+        return test_type_for_family
+    return requested_test_type
+
+
 def _manual_test_runs_on(*, sanity: bool = False) -> str:
     """The runner test_artifacts.yml forces on a GPU job of a manual run, or "".
 
@@ -373,6 +389,10 @@ _rocgdb_common = {
 # not in the list; omit the field to run on every tier (the default). For example, a
 # component whose suite is too slow for the quick sanity tier opts out of it with:
 #   "test_types": ["standard", "comprehensive", "full"]
+#
+# A family's "test_type_for_family" (amdgpu_family_matrix.py) caps the tier of its
+# GPU-runner jobs, e.g. to "quick" on families with few GPU runners. Components with
+# "linux_cpu_runner" use no GPU runner and keep the requested TEST_TYPE.
 #
 # A component may mark itself advisory (non-blocking) on specific GPU families via
 # "expect_failure", a map keyed by platform whose value is a list of family entries,
@@ -1511,7 +1531,8 @@ def run():
     amdgpu_families = os.getenv("AMDGPU_FAMILIES")
     # configure_multi_arch_ci.py passes ",".join(fetch-gfx-targets): no spaces to strip.
     amdgpu_targets = [t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t]
-    test_type = os.getenv("TEST_TYPE", "standard")
+    requested_test_type = os.getenv("TEST_TYPE", "standard")
+    test_type_for_family = None
     test_labels = _parse_test_labels(os.getenv("TEST_LABELS") or "[]")
     build_variant = os.getenv("BUILD_VARIANT", "release")
     skip_stages = os.getenv("SKIP_STAGES", "").split(",")
@@ -1606,16 +1627,14 @@ def run():
                 }
             test_runs_on_sandbox = platform_info.get("test-runs-on-sandbox", "")
 
-            # Enforce test_type_for_family if set in the family matrix.
-            # This is a strict override - families with limited hardware (e.g., MI455)
-            # should always run quick tests regardless of what's passed in TEST_TYPE.
+            # Families with few GPU runners cap the tier of their GPU-runner jobs.
+            # _job_test_type applies it per job below.
             test_type_for_family = platform_info.get("test_type_for_family")
-            if test_type_for_family and test_type_for_family != test_type:
+            if test_type_for_family:
                 logging.info(
-                    f"Overriding test_type from '{test_type}' to '{test_type_for_family}' "
-                    f"(test_type_for_family for {amdgpu_families})"
+                    f"test_type_for_family for {amdgpu_families}: GPU-runner jobs run "
+                    f"'{test_type_for_family}' (requested '{requested_test_type}')"
                 )
-                test_type = test_type_for_family
 
     logging.info(f"Selecting projects: {projects_to_test}")
 
@@ -1707,6 +1726,12 @@ def run():
         ):
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
             continue
+
+        # This job's tier: TEST_TYPE, capped by test_type_for_family on GPU-runner
+        # jobs.
+        test_type = _job_test_type(
+            test_matrix[key], requested_test_type, test_type_for_family
+        )
 
         # Tier gate: a component may declare which test tiers it runs on via
         # "test_types". Skip it entirely (schedule no job) for any TEST_TYPE not in

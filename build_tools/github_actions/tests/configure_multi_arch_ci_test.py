@@ -4589,7 +4589,7 @@ class TestMultiLabelRunnerSelection(unittest.TestCase):
 class TestCpuTestOnlyLabel(unittest.TestCase):
     """ci:cpu-test-only label: disable GPU tests, keep CPU-only tests."""
 
-    def _expand(self, pr_labels=None, platform="linux", family="gfx94x"):
+    def _expand(self, pr_labels=None, platform="linux", family="gfx94x", test=False):
         ci_inputs = cm.CIInputs(
             run_id="1",
             event_name="pull_request",
@@ -4602,7 +4602,11 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         result = cm.expand_build_configs(
             ci_inputs=ci_inputs,
             git_context=cm.GitContext(),
-            targets=cm.TargetSelection(**{f"{platform}_families": [family]}),
+            targets=cm.TargetSelection(
+                **{f"{platform}_families": [family]},
+                # test=True force-enables GPU tests, as a ci:test:<family> label does.
+                **({f"{platform}_test_only_families": [family]} if test else {}),
+            ),
             jobs=_jobs(),
         )
         return getattr(result, platform).per_family_info[0]
@@ -4642,6 +4646,20 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         # The pools must be distinct, otherwise the split buys nothing.
         self.assertNotEqual(entry["test-runs-on-2gpu"], entry["test-runs-on-multi-gpu"])
         self.assertNotEqual(entry["test-runs-on-4gpu"], entry["test-runs-on-multi-gpu"])
+
+    def test_label_keeps_requested_tier_on_quick_family(self):
+        """test_type_for_family lowers the tier only while GPU tests still run.
+
+        With the label, the family's CPU-only jobs run at the requested tier.
+        """
+        entry = self._expand(["ci:cpu-test-only"], family="gfx125x", test=True)
+        self.assertEqual(entry["test-runs-on"], "")
+        self.assertNotIn("test_type", entry)
+
+    def test_without_label_quick_family_forces_quick(self):
+        entry = self._expand(family="gfx125x", test=True)
+        self.assertNotEqual(entry["test-runs-on"], "")
+        self.assertEqual(entry["test_type"], "quick")
 
 
 if __name__ == "__main__":

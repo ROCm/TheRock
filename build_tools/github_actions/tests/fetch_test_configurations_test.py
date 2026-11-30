@@ -1884,6 +1884,71 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(hipblaslt["test_type"], "quick")
         self.assertEqual(hipblaslt["total_shards"], 1)  # quick uses single shard
 
+    def _inject_on_quick_family(self, name, **extra):
+        """Select one injected job on a family whose test_type_for_family is quick."""
+        os.environ["TEST_TYPE"] = "standard"
+        self._inject_job(name, **extra)
+        fetch_test_configurations.get_all_families_for_trigger_types = lambda _: {
+            "gfx94x": {
+                "linux": {
+                    "test-runs-on": "some-gpu-runner",
+                    "test-runs-on-multi-gpu": "some-mgpu-runner",
+                    "fetch-gfx-targets": ["gfx942"],
+                    "test_type_for_family": "quick",
+                }
+            }
+        }
+        return self._job_by_name(name)
+
+    def test_test_type_for_family_skips_cpu_runner_jobs(self):
+        job = self._inject_on_quick_family("tt-cpu", linux_cpu_runner=True)
+        self.assertEqual(job["test_type"], "standard")
+
+    def test_test_type_for_family_keeps_cpu_runner_job_shards(self):
+        job = self._inject_on_quick_family(
+            "tt-cpu-shards", linux_cpu_runner=True, total_shards_dict={"linux": 2}
+        )
+        self.assertEqual(job["shard_arr"], [1, 2])
+
+    def test_test_type_for_family_leaves_cpu_runner_tier_gate_open(self):
+        job = self._inject_on_quick_family(
+            "tt-cpu-tiered", linux_cpu_runner=True, test_types=["standard"]
+        )
+        self.assertIsNotNone(job)
+
+    def test_test_type_for_family_still_gates_gpu_runner_jobs(self):
+        self.assertIsNone(
+            self._inject_on_quick_family("tt-gpu-tiered", test_types=["standard"])
+        )
+
+    def test_test_type_for_family_still_caps_multi_gpu_jobs(self):
+        # A multi_gpu job takes a multi-GPU runner even with linux_cpu_runner set,
+        # and multi-GPU jobs are skipped on quick.
+        job = self._inject_on_quick_family(
+            "tt-mgpu", linux_cpu_runner=True, multi_gpu={"linux": ["gfx94X-dcgpu"]}
+        )
+        self.assertIsNone(job)
+
+
+class JobTestTypeTest(unittest.TestCase):
+    """Tests for _job_test_type()."""
+
+    _tier = staticmethod(fetch_test_configurations._job_test_type)
+
+    def test_no_family_cap_keeps_requested(self):
+        self.assertEqual(self._tier({}, "full", None), "full")
+
+    def test_family_cap_applies_to_gpu_runner_job(self):
+        self.assertEqual(self._tier({}, "full", "quick"), "quick")
+
+    def test_family_cap_skips_cpu_runner_job(self):
+        config = {"linux_cpu_runner": True}
+        self.assertEqual(self._tier(config, "full", "quick"), "full")
+
+    def test_family_cap_applies_to_multi_gpu_job(self):
+        config = {"linux_cpu_runner": True, "multi_gpu": {"linux": ["gfx94X-dcgpu"]}}
+        self.assertEqual(self._tier(config, "full", "quick"), "quick")
+
 
 class ParseTestLabelsTest(unittest.TestCase):
     """Tests for _parse_test_labels()."""
