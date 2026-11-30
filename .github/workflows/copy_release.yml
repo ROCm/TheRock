@@ -75,6 +75,10 @@ jobs:
     if: ${{ inputs.layout == 'structured' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 180
+    # Runs for one version would both see a file as missing and both upload it.
+    concurrency:
+      group: copy-structured-${{ inputs.dest_release_type }}-${{ inputs.rocm_version }}
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
