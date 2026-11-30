@@ -4,8 +4,7 @@
 # Caller workflow: triggers the centralized ROCm PR Bot hosted in
 # ROCm/TheRock-PR-Bot.
 # Refs:
-#   https://github.com/ROCm/TheRock-PR-Bot/tree/main/docs/ROCM_PR_BOT_FAQ.md
-
+# https://github.com/ROCm/TheRock-PR-Bot/tree/main/docs/ROCM_PR_BOT_FAQ.md
 name: ROCm PR Bot Scan
 
 on:
@@ -22,6 +21,7 @@ on:
   #   https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target
   #   https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
   pull_request_target: # zizmor: ignore[dangerous-triggers]
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review, edited]
   # Re-run when the required check workflow finishes so the results table flips
   # from Pending to PASS/FAIL — without the bot ever waiting or polling. We use
@@ -33,6 +33,14 @@ on:
   workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: ["pre-commit"]
     types: [completed]
+  # Allow maintainers to manually retrigger the bot from the Actions UI against
+  # a specific PR (e.g. after a transient failure or config change).
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR number to run the bot against"
+        required: true
+        type: string
 
 # Caller must grant what the reusable workflow needs (callee cannot exceed it).
 permissions:
@@ -42,7 +50,11 @@ permissions:
   checks: read
 
 concurrency:
-  group: rocm-pr-bot-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
+  # For workflow_run events, github.event.pull_request.number is empty; use
+  # pull_requests[0].number (populated by GitHub for PR-triggered workflow_run
+  # events) so rapid pushes on the same PR share one concurrency slot instead
+  # of racing under different head_sha keys.
+  group: rocm-pr-bot-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha || github.event.inputs.pr_number }}
   cancel-in-progress: true
 
 jobs:
@@ -53,7 +65,9 @@ jobs:
     if: >-
       github.event_name != 'workflow_run' ||
       github.event.workflow_run.event == 'pull_request'
-    uses: ROCm/TheRock-PR-Bot/.github/workflows/rocm-pr-bot.yml@8805d30ed760184dfd31ff174f37abc427c6db5a
+    uses: ROCm/TheRock-PR-Bot/.github/workflows/rocm-pr-bot.yml@2b9e549cec5b0c4c1974af40a1ef9e27d543a386
+    with:
+      pr_number_override: ${{ github.event.inputs.pr_number }}
     secrets:
       ROCM_PR_BOT_APPID: ${{ secrets.ROCM_PR_BOT_APPID }}
       ROCM_PRBOT_KEY: ${{ secrets.ROCM_PRBOT_KEY }}
