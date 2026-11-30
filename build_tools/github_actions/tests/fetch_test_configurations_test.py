@@ -2113,5 +2113,56 @@ class SelectMultiGpuRunnerTest(unittest.TestCase):
                 self.assertIn("unknown multi_gpu_pool", str(ctx.exception))
 
 
+class SelectSingleComponentTest(unittest.TestCase):
+    """Test --component, used by the manual test_component.yml dispatch."""
+
+    def _result(self, *components, sanity=None):
+        return {
+            "components": list(components),
+            "sanity_component": sanity,
+            "platform": "linux",
+        }
+
+    def test_exact_job_name_wins_over_a_single_candidate(self):
+        result = self._result(
+            {"job_name": "rocblas", "test_runner": "gpu-a"},
+            {"job_name": "hipblas", "test_runner": "gpu-b"},
+        )
+        selected = fetch_test_configurations._select_single_component(result, "hipblas")
+        self.assertEqual(selected["job_name"], "hipblas")
+
+    def test_sanity_is_selectable(self):
+        result = self._result(
+            {"job_name": "rocblas", "test_runner": "gpu-a"},
+            sanity={"job_name": "sanity", "test_runner": "gpu-a"},
+        )
+        selected = fetch_test_configurations._select_single_component(result, "sanity")
+        self.assertEqual(selected["job_name"], "sanity")
+
+    def test_single_candidate_resolves_under_a_different_name(self):
+        # A label can expand to a differently named job, e.g. the Windows
+        # PAL/ROCr hip-tests variants.
+        result = self._result({"job_name": "hip-tests-pal", "test_runner": "gpu-a"})
+        selected = fetch_test_configurations._select_single_component(
+            result, "hip-tests"
+        )
+        self.assertEqual(selected["job_name"], "hip-tests-pal")
+
+    def test_unresolvable_name_lists_what_was_selected(self):
+        result = self._result(
+            {"job_name": "rocblas", "test_runner": "gpu-a"},
+            {"job_name": "hipblas", "test_runner": "gpu-b"},
+        )
+        with self.assertRaises(SystemExit) as ctx:
+            fetch_test_configurations._select_single_component(result, "rocfft")
+        self.assertIn("rocfft", str(ctx.exception))
+        self.assertIn("hipblas", str(ctx.exception))
+
+    def test_no_candidates_is_an_error(self):
+        with self.assertRaises(SystemExit) as ctx:
+            fetch_test_configurations._select_single_component(self._result(), "rocblas")
+        self.assertIn("(none)", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
