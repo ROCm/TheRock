@@ -18,12 +18,17 @@ notifications sent at runtime (e.g. a matrix job sends a pair per matrix entry).
 
 Quartz checks the same rules, but only against a snapshot of this repository
 that is refreshed manually, so a mistake can go unnoticed for weeks. The
-extraction and the rules mirror the Quartz counterparts, so keep them in sync:
+extraction and these rules mirror the Quartz counterparts, so keep them in sync:
 
 - `notify_quartz_calls` in
   `scripts/receive_therock/tests/therock_data/refresh_rock_workflow_inventory.py`
 - `_notify_quartz_offenders` in
   `scripts/receive_therock/tests/therock_workflow_registry_test.py`
+
+In addition, and not checked by Quartz, the `completed` call must run even when
+a job fails or the run is cancelled, or Quartz never learns that the run ended.
+Therefore, it needs `always()` in its step `if:`, or it must be the first step of a job with
+`always()` in its `if:`.
 
 If you are unsure whether or how a workflow should report to Quartz, contact
 the Quartz admins: https://github.com/orgs/ROCm/teams/quartz-admins
@@ -51,19 +56,24 @@ class NotifyQuartzCall:
     job_name: str
     run_phase: str
     reporting_workflow: str
+    # The `if:` conditions of the job and of the step, empty if not set.
+    job_condition: str
+    step_condition: str
+    # Position of the step within its job, starting at 0.
+    step_index: int
 
 
 def _resolve_env_references(value: str, env: dict[str, object]) -> str:
     """Substitutes `${{ env.NAME }}` references using `env`.
 
     Workflows pass e.g. `reporting_workflow: ${{ env.QUARTZ_REPORTING_WORKFLOW }}`
-    with the filename set in the job's `env:` block. Unknown names are kept
-    as-is, so the `reporting_workflow` check reports them.
+    with the filename set in the job's `env:` block. Unknown names and names
+    with a null value are kept as-is, so the checks report them.
     """
 
     def replace(match: re.Match[str]) -> str:
-        name = match.group(1)
-        return str(env[name]) if name in env else match.group(0)
+        value = env.get(match.group(1))
+        return str(value) if value is not None else match.group(0)
 
     return _ENV_REFERENCE_RE.sub(replace, value)
 
@@ -82,24 +92,30 @@ def get_notify_quartz_calls(workflow: dict) -> list[NotifyQuartzCall]:
                   run_phase: started
                   reporting_workflow: ${{ env.QUARTZ_REPORTING_WORKFLOW }}
 
-    Returns: [NotifyQuartzCall("build", "started", "build.yml")]
+    Returns: [NotifyQuartzCall(job_name="build", run_phase="started",
+                               reporting_workflow="build.yml", job_condition="",
+                               step_condition="", step_index=0)]
     """
     workflow_env = workflow.get("env") or {}
     calls = []
     for job_name, job in (workflow.get("jobs") or {}).items():
         job_env = job.get("env") or {}
-        for step in job.get("steps") or []:
+        for step_index, step in enumerate(job.get("steps") or []):
             if _NOTIFY_QUARTZ_ACTION not in step.get("uses", ""):
                 continue
             env = {**workflow_env, **job_env, **(step.get("env") or {})}
-            with_block = step.get("with") or {}
+            with_block = {
+                str(key): _resolve_env_references(str(value), env)
+                for key, value in (step.get("with") or {}).items()
+            }
             calls.append(
                 NotifyQuartzCall(
                     job_name=job_name,
-                    run_phase=str(with_block.get("run_phase", "")),
-                    reporting_workflow=_resolve_env_references(
-                        str(with_block.get("reporting_workflow", "")), env
-                    ),
+                    run_phase=with_block.get("run_phase", ""),
+                    reporting_workflow=with_block.get("reporting_workflow", ""),
+                    job_condition=str(job.get("if", "")),
+                    step_condition=str(step.get("if", "")),
+                    step_index=step_index,
                 )
             )
     return calls
@@ -179,6 +195,33 @@ class WorkflowNotifyQuartzTest(unittest.TestCase):
                 + "\n"
                 + "\n".join(f"  - {e}" for e in errors)
                 + f"\n\n{_CONTACT}"
+            )
+
+    def test_completed_call_always_runs(self):
+        """The completed call must also run after failures and cancellations."""
+        errors = []
+        for workflow_name, calls in self.calls_by_workflow.items():
+            for call in calls:
+                if call.run_phase != "completed":
+                    continue
+                # Steps after a failed step are skipped unless they have
+                # `always()` themselves, so a job-level `always()` only covers
+                # the first step.
+                step_always = "always()" in call.step_condition
+                job_always = "always()" in call.job_condition and call.step_index == 0
+                if not (step_always or job_always):
+                    errors.append(f"{workflow_name} (job {call.job_name})")
+
+        if errors:
+            # The first line is all that pytest's short test summary shows.
+            self.fail(
+                "notify_quartz 'completed' call does not always run in: "
+                + ", ".join(errors)
+                + "\n\nAdd `always()` to the step `if:`, e.g. "
+                "`if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}`, "
+                "or make it the first step of a dedicated job with `always()` in "
+                "its `if:`.\n\n"
+                f"{_CONTACT}"
             )
 
 
