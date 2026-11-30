@@ -2052,13 +2052,9 @@ def run():
         event_name=os.getenv("GITHUB_EVENT_NAME"),
         actor=os.getenv("GITHUB_ACTOR"),
     )
-    gha_set_output(
-        {
-            "sanity_component": json.dumps(result["sanity_component"]),
-            "components": json.dumps(result["components"]),
-            "platform": result["platform"],
-        }
-    )
+    # One bundled output instead of three parallel ones, so consumers read the
+    # whole matrix through a single expression.
+    gha_set_output({"test_config": json.dumps(result)})
 
 
 if __name__ == "__main__":

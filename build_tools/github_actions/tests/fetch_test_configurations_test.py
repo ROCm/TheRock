@@ -79,9 +79,15 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             if key not in self._orig_test_matrix_keys:
                 del fetch_test_configurations.test_matrix[key]
 
+    def _get_test_config(self):
+        self.assertIn("test_config", self.gha_output)
+        return json.loads(self.gha_output["test_config"])
+
     def _get_components(self):
-        self.assertIn("components", self.gha_output)
-        return json.loads(self.gha_output["components"])
+        return self._get_test_config()["components"]
+
+    def _get_sanity(self):
+        return self._get_test_config()["sanity_component"]
 
     # -----------------------
     # Basic selection tests
@@ -113,7 +119,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         # around, so they are stripped before being handed back.
         fetch_test_configurations.run()
         components = self._get_components()
-        components.append(json.loads(self.gha_output["sanity_component"]))
+        components.append(self._get_sanity())
         self.assertGreater(len(components), 1)
 
         for job in components:
@@ -163,7 +169,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                         TEST_LABELS='["test:hipblas"]',
                     )
                     fetch_test_configurations.run()
-                    sanity = json.loads(self.gha_output["sanity_component"])
+                    sanity = self._get_sanity()
                     self.assertEqual(sanity is not None, expected)
                     if expected:
                         self.assertEqual(sanity["job_name"], "sanity")
@@ -1169,7 +1175,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
     def test_platform_is_emitted(self):
         fetch_test_configurations.run()
-        self.assertEqual(self.gha_output["platform"], "linux")
+        self.assertEqual(self._get_test_config()["platform"], "linux")
 
     def test_container_images_are_sha256_pinned(self):
         # Check the full matrix, including jobs filtered out for a given run.
@@ -1624,8 +1630,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         jobs = self._run_wsl(["test:hip-tests", "test:rocrtst", "test:rocblas"])
 
         self.assertEqual(set(jobs), {"hip-tests", "rocrtst"})
-        self.assertEqual(self.gha_output["platform"], "wsl")
-        self.assertIsNone(json.loads(self.gha_output["sanity_component"]))
+        self.assertEqual(self._get_test_config()["platform"], "wsl")
+        self.assertIsNone(self._get_sanity())
 
         hip = jobs["hip-tests"]
         self.assertEqual(hip["test_runner"], self._WSL_RUNNER)
