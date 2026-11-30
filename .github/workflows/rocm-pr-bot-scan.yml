@@ -5,7 +5,6 @@
 # ROCm/TheRock-PR-Bot.
 # Refs:
 # https://github.com/ROCm/TheRock-PR-Bot/tree/main/docs/ROCM_PR_BOT_FAQ.md
-# https://github.com/ROCm/TheRock/blob/main/CONTRIBUTING.md
 name: ROCm PR Bot Scan
 
 on:
