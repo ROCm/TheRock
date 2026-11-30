@@ -1,0 +1,82 @@
+From 8deb4c7cbbe113400a931b12f40f73afaff579fe Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Fri, 27 Nov 2026 21:40:11 +0000
+Subject: [PATCH] fix(packaging): strip build-tree and empty rpaths for RPM
+ check-rpaths
+
+TheRock's install rpaths are $ORIGIN-relative, but some components (hipDNN,
+blas, rand, rdc, rocshmem, profiler, sparse, sysdeps, ...) leak an absolute
+build-tree rpath (e.g. .../build/core/clr/dist/lib) into their staged
+binaries, and a few binaries carry an empty rpath ([]). On a RHEL-family host
+rpmbuild runs check-rpaths with QA_RPATHS=0 and rejects both (ERROR 0002
+invalid / ERROR 0010 empty), failing those packages. These rpaths are useless
+in a shipped package: absolute build paths come after $ORIGIN and never exist
+on the target, and empty rpaths do nothing.
+
+In runpath_to_rpath.update_rpath(), drop absolute rpath entries (keeping
+$ORIGIN-relative ones) and remove the rpath tag entirely when nothing remains.
+Make _get_rpath match an empty [] so natively-empty tags are processed and
+removed rather than skipped. Arch-independent; x86 link lines are unchanged in
+practice since their staged binaries are already $ORIGIN-only.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ .../packaging/linux/runpath_to_rpath.py       | 26 +++++++++++++++----
+ 1 file changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/build_tools/packaging/linux/runpath_to_rpath.py b/build_tools/packaging/linux/runpath_to_rpath.py
+index b891225eb..055c86ca0 100755
+--- a/build_tools/packaging/linux/runpath_to_rpath.py
++++ b/build_tools/packaging/linux/runpath_to_rpath.py
+@@ -25,7 +25,7 @@ def _get_rpath(filepath: Path):
+         ).decode()
+     except subprocess.CalledProcessError:
+         return None
+-    m = re.search(r"\(R(?:UN)?PATH\)\s+Library r(?:un)?path: \[(.+)\]", out)
++    m = re.search(r"\(R(?:UN)?PATH\)\s+Library r(?:un)?path: \[(.*)\]", out)
+     return m.group(1) if m else None
+ 
+ 
+@@ -50,19 +50,35 @@ def update_rpath(search_path: Path, excludes):
+             except OSError:
+                 continue
+             rpath = _get_rpath(filepath)
+-            if not rpath:
++            if rpath is None:
+                 continue
++            # Strip leaked absolute build-tree rpath entries. TheRock's
++            # install rpaths are all $ORIGIN-relative; any absolute entry
++            # (e.g. .../build/core/clr/dist/lib) is a build-tree leak that is
++            # useless in a shipped package and makes rpmbuild's check-rpaths
++            # QA fail.
++            entries = [e for e in rpath.split(":") if e]
++            kept = [e for e in entries if not e.startswith("/")]
++            if kept != entries:
++                stripped = [e for e in entries if e.startswith("/")]
++                print(f"Stripping absolute rpath entries from {filepath}: {stripped}")
++                rpath = ":".join(kept)
+             # Write the rpath back, forcing DT_RPATH tag instead of DT_RUNPATH
+             try:
+-                subprocess.check_call(
+-                    [
++                if rpath:
++                    patchelf_args = [
+                         "patchelf",
+                         "--force-rpath",
+                         "--set-rpath",
+                         rpath,
+                         str(filepath),
+                     ]
+-                )
++                else:
++                    # Stripping left no entries; remove the rpath tag rather
++                    # than set an empty one ([]), which check-rpaths rejects
++                    # as ERROR 0010 (empty rpath).
++                    patchelf_args = ["patchelf", "--remove-rpath", str(filepath)]
++                subprocess.check_call(patchelf_args)
+                 print(f"DT_RUNPATH changed to DT_RPATH: {filepath}")
+             except subprocess.CalledProcessError as ex:
+                 print(f"patchelf failed for {filepath}: {ex}")
+-- 
+2.52.0
+
