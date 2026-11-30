@@ -12,7 +12,6 @@ from unittest.mock import patch
 # Add repo root to PYTHONPATH
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
-import configure_multi_arch_ci as cm
 import fetch_test_configurations
 
 
@@ -587,9 +586,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         )
 
     def test_miopen_dbsync_gfx1250_scheduled_on_cpu_runner_when_gpu_gated(self):
+        # gfx125X GPU tests are gated on presubmit and its family caps GPU jobs at
+        # quick. This CPU-runner job still runs, at the requested tier.
         os.environ["TEST_TYPE"] = "standard"
-        # gfx125X tests only on nightly, so the GPU runner is blanked on presubmit,
-        # and the family forces the quick tier. The job still runs, on the requested tier.
         job = self._dbsync_job("gfx125X-dcgpu", True, "gfx1250", "quick")
         self.assertIsNotNone(job)
         self.assertTrue(job["linux_cpu_runner"])
@@ -600,110 +599,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         job = self._dbsync_job("gfx125X-dcgpu", True, "gfx1250", "quick")
         self.assertIs(job["expect_failure"], True)
 
-    def test_miopen_dbsync_gfx1250_still_excluded_when_quick_is_requested(self):
+    def test_miopen_dbsync_gfx1250_excluded_when_quick_is_requested(self):
+        # Where gfx125X GPU tests run, configure passes TEST_TYPE=quick.
         os.environ["TEST_TYPE"] = "quick"
-        self.assertIsNone(self._dbsync_job("gfx125X-dcgpu", True, "gfx1250", "quick"))
-
-    def test_family_test_type_still_forces_quick_for_other_components(self):
-        # Only components that set ignore_test_type_for_family keep the requested tier.
-        self._dbsync_job("gfx125X-dcgpu", True, "gfx1250", "quick")
-        os.environ["PROJECTS_TO_TEST"] = "hipfile"
-        fetch_test_configurations.run()
-        job = [j for j in self._get_components() if j["job_name"] == "hipfile"][0]
-        self.assertEqual(job["test_type"], "quick")
-
-    def _dbsync_job_after_configure(self, pr_labels):
-        """Run configure_multi_arch_ci for a PR, then select on its gfx125X entry.
-
-        Sets the env test_artifacts.yml builds from that entry, with TEST_TYPE
-        from family_info.test_type || inputs.test_type as multi_arch_ci_linux.yml does.
-        """
-        ci_inputs = cm.CIInputs(
-            run_id="1",
-            event_name="pull_request",
-            commit_ref="feature",
-            base_ref="main",
-            build_variant="release",
-            pr_labels=pr_labels,
-            built_rocm_version="10.2.0.dev0+abcdef",
-        )
-        outputs = cm.configure(ci_inputs, cm.GitContext.empty())
-        family = next(
-            f
-            for f in outputs.builds.linux.per_family_info
-            if f["amdgpu_family"] == "gfx125X-dcgpu"
-        )
-        os.environ["TEST_TYPE"] = (
-            family.get("test_type") or outputs.jobs.test_rocm.test_type
-        )
-        os.environ["TEST_LABELS"] = json.dumps(outputs.linux_test_labels)
-        os.environ["TEST_RUNS_ON"] = family["test-runs-on"]
-        os.environ["TEST_RUNS_ON_CPU"] = family["test-runs-on-cpu"]
-        os.environ["AMDGPU_FAMILIES"] = family["amdgpu_family"]
-        os.environ["AMDGPU_TARGETS"] = family["amdgpu_targets"]
-        os.environ["PROJECTS_TO_TEST"] = "miopen-dbsync"
-        fetch_test_configurations.run()
-        jobs = [j for j in self._get_components() if j["job_name"] == "miopen-dbsync"]
-        return jobs[0] if jobs else None
-
-    def test_miopen_dbsync_gfx1250_not_scheduled_where_gpu_tests_run(self):
-        # ci:gfx125X-dcgpu keeps the gfx1250 GPU runner, so configure passes quick.
-        labels = ["test_filter:standard", "ci:gfx125X-dcgpu"]
-        self.assertIsNone(self._dbsync_job_after_configure(labels))
-
-    def test_miopen_dbsync_gfx1250_cpu_test_only_keeps_requested_tier(self):
-        # ci:cpu-test-only drops the GPU runner, so the requested tier reaches the job.
-        labels = ["test_filter:standard", "ci:gfx125X-dcgpu", "ci:cpu-test-only"]
-        job = self._dbsync_job_after_configure(labels)
-        self.assertIsNotNone(job)
-        self.assertEqual(job["test_type"], "standard")
-
-    def test_ignore_test_type_for_family_only_on_cpu_runner_components(self):
-        for name, config in fetch_test_configurations.test_matrix.items():
-            if config.get("ignore_test_type_for_family"):
-                self.assertTrue(config.get("linux_cpu_runner"), name)
-
-    def _inject_on_quick_family(self, name, **extra):
-        """Inject a job on gfx125X-dcgpu, whose family forces quick; GPU runner available."""
-        os.environ["TEST_TYPE"] = "standard"
-        os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
-        self._inject_job(name, **extra)
-        fetch_test_configurations.get_all_families_for_trigger_types = lambda _: {
-            "gfx125x": {
-                "linux": {
-                    "test-runs-on": "some-gpu-runner",
-                    "test-runs-on-multi-gpu": "some-mgpu-runner",
-                    "fetch-gfx-targets": ["gfx1250"],
-                    "test_type_for_family": "quick",
-                }
-            }
-        }
-        fetch_test_configurations.run()
-        jobs = [j for j in self._get_components() if j["job_name"] == name]
-        return jobs[0] if jobs else None
-
-    def test_ignore_test_type_for_family_needs_linux_cpu_runner(self):
-        job = self._inject_on_quick_family(
-            "gpu-opt-out", ignore_test_type_for_family=True
-        )
-        self.assertEqual(job["test_type"], "quick")
-
-    def test_ignore_test_type_for_family_keeps_all_shards(self):
-        extra = dict(linux_cpu_runner=True, total_shards_dict={"linux": 2})
-        forced = self._inject_on_quick_family("shard-follow", **extra)
-        self.assertEqual(forced["shard_arr"], [1])
-        opted_out = self._inject_on_quick_family(
-            "shard-opt-out", ignore_test_type_for_family=True, **extra
-        )
-        self.assertEqual(opted_out["shard_arr"], [1, 2])
-
-    def test_ignore_test_type_for_family_keeps_multi_gpu_job(self):
-        extra = dict(linux_cpu_runner=True, multi_gpu={"linux": ["gfx125X-dcgpu"]})
-        self.assertIsNone(self._inject_on_quick_family("mgpu-follow", **extra))
-        job = self._inject_on_quick_family(
-            "mgpu-opt-out", ignore_test_type_for_family=True, **extra
-        )
-        self.assertEqual(job["multi_gpu_runner"], "some-mgpu-runner")
+        self.assertIsNone(self._dbsync_job("gfx125X-dcgpu", False, "gfx1250", "quick"))
 
     def test_miopen_dbsync_gfx90a_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
@@ -2007,6 +1906,71 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         hipblaslt = next(j for j in components if j["job_name"] == "hipblaslt")
         self.assertEqual(hipblaslt["test_type"], "quick")
         self.assertEqual(hipblaslt["total_shards"], 1)  # quick uses single shard
+
+    def _inject_on_quick_family(self, name, **extra):
+        """Select one injected job on a family whose test_type_for_family is quick."""
+        os.environ["TEST_TYPE"] = "standard"
+        self._inject_job(name, **extra)
+        fetch_test_configurations.get_all_families_for_trigger_types = lambda _: {
+            "gfx94x": {
+                "linux": {
+                    "test-runs-on": "some-gpu-runner",
+                    "test-runs-on-multi-gpu": "some-mgpu-runner",
+                    "fetch-gfx-targets": ["gfx942"],
+                    "test_type_for_family": "quick",
+                }
+            }
+        }
+        return self._job_by_name(name)
+
+    def test_test_type_for_family_skips_cpu_runner_jobs(self):
+        job = self._inject_on_quick_family("tt-cpu", linux_cpu_runner=True)
+        self.assertEqual(job["test_type"], "standard")
+
+    def test_test_type_for_family_keeps_cpu_runner_job_shards(self):
+        job = self._inject_on_quick_family(
+            "tt-cpu-shards", linux_cpu_runner=True, total_shards_dict={"linux": 2}
+        )
+        self.assertEqual(job["shard_arr"], [1, 2])
+
+    def test_test_type_for_family_leaves_cpu_runner_tier_gate_open(self):
+        job = self._inject_on_quick_family(
+            "tt-cpu-tiered", linux_cpu_runner=True, test_types=["standard"]
+        )
+        self.assertIsNotNone(job)
+
+    def test_test_type_for_family_still_gates_gpu_runner_jobs(self):
+        self.assertIsNone(
+            self._inject_on_quick_family("tt-gpu-tiered", test_types=["standard"])
+        )
+
+    def test_test_type_for_family_still_caps_multi_gpu_jobs(self):
+        # A multi_gpu job takes a multi-GPU runner even with linux_cpu_runner set,
+        # and multi-GPU jobs are skipped on quick.
+        job = self._inject_on_quick_family(
+            "tt-mgpu", linux_cpu_runner=True, multi_gpu={"linux": ["gfx94X-dcgpu"]}
+        )
+        self.assertIsNone(job)
+
+
+class JobTestTypeTest(unittest.TestCase):
+    """Tests for _job_test_type()."""
+
+    _tier = staticmethod(fetch_test_configurations._job_test_type)
+
+    def test_no_family_cap_keeps_requested(self):
+        self.assertEqual(self._tier({}, "full", None), "full")
+
+    def test_family_cap_applies_to_gpu_runner_job(self):
+        self.assertEqual(self._tier({}, "full", "quick"), "quick")
+
+    def test_family_cap_skips_cpu_runner_job(self):
+        config = {"linux_cpu_runner": True}
+        self.assertEqual(self._tier(config, "full", "quick"), "full")
+
+    def test_family_cap_applies_to_multi_gpu_job(self):
+        config = {"linux_cpu_runner": True, "multi_gpu": {"linux": ["gfx94X-dcgpu"]}}
+        self.assertEqual(self._tier(config, "full", "quick"), "quick")
 
 
 class ParseTestLabelsTest(unittest.TestCase):

@@ -258,6 +258,22 @@ def _family_matches(
     )
 
 
+def _job_test_type(
+    config: dict, requested_test_type: str, test_type_for_family: str | None
+) -> str:
+    """The test tier one job runs at.
+
+    test_type_for_family caps the tier on families with few GPU runners, so it
+    applies to GPU-runner jobs only. A linux_cpu_runner job takes no GPU runner
+    and keeps the requested TEST_TYPE. A "multi_gpu" job takes a multi-GPU runner
+    (runner selection checks it first), so the cap applies to it.
+    """
+    uses_gpu_runner = "multi_gpu" in config or not config.get("linux_cpu_runner")
+    if test_type_for_family and uses_gpu_runner:
+        return test_type_for_family
+    return requested_test_type
+
+
 def _manual_test_runs_on(*, sanity: bool = False) -> str:
     """The runner test_artifacts.yml forces on a GPU job of a manual run, or "".
 
@@ -374,9 +390,9 @@ _rocgdb_common = {
 # component whose suite is too slow for the quick sanity tier opts out of it with:
 #   "test_types": ["standard", "comprehensive", "full"]
 #
-# A "linux_cpu_runner" component may set "ignore_test_type_for_family": True to
-# run at the requested tier on families whose test_type_for_family lowers it
-# (that override exists for scarce GPU runners, which CPU jobs don't use).
+# A family's "test_type_for_family" (amdgpu_family_matrix.py) caps the tier of its
+# GPU-runner jobs, e.g. to "quick" on families with few GPU runners. Components with
+# "linux_cpu_runner" use no GPU runner and keep the requested TEST_TYPE.
 #
 # A component may mark itself advisory (non-blocking) on specific GPU families via
 # "expect_failure", a map keyed by platform whose value is a list of family entries,
@@ -978,11 +994,9 @@ test_matrix = {
         "include_family": {
             "linux": ["gfx942", "gfx950", "gfx90a", "gfx125X-dcgpu"],
         },
-        # gfx125X sets test_type_for_family "quick" for its scarce GPU runners. This job uses
-        # no GPU, so it keeps the requested tier where GPU tests are gated (presubmit,
-        # postsubmit, submodule bumps, ci:cpu-test-only). Where gfx125X GPU tests run, the
-        # workflow already passes quick, so this job is not scheduled there.
-        "ignore_test_type_for_family": True,
+        # gfx125X-dcgpu's test_type_for_family caps GPU-runner jobs only, so this job keeps
+        # the requested tier where gfx125X GPU tests are gated (presubmit, postsubmit,
+        # ci:cpu-test-only). Where they run, configure passes quick and this job is skipped.
         # gfx90a and gfx125X are advisory while dbsync under rocjitsu's cdna2 and gfx1250
         # emulation is qualified.
         "expect_failure": {
@@ -1522,9 +1536,8 @@ def run():
     amdgpu_families = os.getenv("AMDGPU_FAMILIES")
     # configure_multi_arch_ci.py passes ",".join(fetch-gfx-targets): no spaces to strip.
     amdgpu_targets = [t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t]
-    test_type = os.getenv("TEST_TYPE", "standard")
-    # test_type_for_family (below) may lower test_type; see ignore_test_type_for_family.
-    requested_test_type = test_type
+    requested_test_type = os.getenv("TEST_TYPE", "standard")
+    test_type_for_family = None
     test_labels = _parse_test_labels(os.getenv("TEST_LABELS") or "[]")
     build_variant = os.getenv("BUILD_VARIANT", "release")
     skip_stages = os.getenv("SKIP_STAGES", "").split(",")
@@ -1619,16 +1632,14 @@ def run():
                 }
             test_runs_on_sandbox = platform_info.get("test-runs-on-sandbox", "")
 
-            # Enforce test_type_for_family if set in the family matrix.
-            # This is a strict override - families with limited hardware (e.g., MI455)
-            # should always run quick tests regardless of what's passed in TEST_TYPE.
+            # Families with few GPU runners cap the tier of their GPU-runner jobs.
+            # _job_test_type applies it per job below.
             test_type_for_family = platform_info.get("test_type_for_family")
-            if test_type_for_family and test_type_for_family != test_type:
+            if test_type_for_family:
                 logging.info(
-                    f"Overriding test_type from '{test_type}' to '{test_type_for_family}' "
-                    f"(test_type_for_family for {amdgpu_families})"
+                    f"test_type_for_family for {amdgpu_families}: GPU-runner jobs run "
+                    f"'{test_type_for_family}' (requested '{requested_test_type}')"
                 )
-                test_type = test_type_for_family
 
     logging.info(f"Selecting projects: {projects_to_test}")
 
@@ -1640,15 +1651,6 @@ def run():
     all_components = []
     for key in test_matrix:
         job_name = test_matrix[key]["job_name"]
-        # test_type_for_family caps the tier for families with scarce GPU
-        # hardware. A CPU-only component that doesn't use that hardware can opt
-        # out with "ignore_test_type_for_family" and run at the requested tier.
-        job_test_type = (
-            requested_test_type
-            if test_matrix[key].get("linux_cpu_runner")
-            and test_matrix[key].get("ignore_test_type_for_family")
-            else test_type
-        )
 
         excluded_stages = set(skip_stages).intersection(
             test_matrix[key].get("skip_stages", [])
@@ -1730,15 +1732,21 @@ def run():
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
             continue
 
+        # This job's tier: TEST_TYPE, capped by test_type_for_family on GPU-runner
+        # jobs.
+        test_type = _job_test_type(
+            test_matrix[key], requested_test_type, test_type_for_family
+        )
+
         # Tier gate: a component may declare which test tiers it runs on via
         # "test_types". Skip it entirely (schedule no job) for any TEST_TYPE not in
         # the list -- e.g. miopen-dbsync runs standard/comprehensive/full only, never
         # quick, and the hipfft/rocfft multi-GPU split jobs run comprehensive/full
         # only. Omit the field to run on every tier.
         allowed_test_types = test_matrix[key].get("test_types")
-        if allowed_test_types and job_test_type not in allowed_test_types:
+        if allowed_test_types and test_type not in allowed_test_types:
             logging.info(
-                f"Excluding job {job_name}: test_type {job_test_type} not in {allowed_test_types}"
+                f"Excluding job {job_name}: test_type {test_type} not in {allowed_test_types}"
             )
             continue
 
@@ -1750,14 +1758,14 @@ def run():
         if platform in test_matrix[key]["platform"] and (
             key == "sanity" or selection_key in project_array or "*" in project_array
         ):
-            logging.info(f"Requesting job {job_name} with test_type {job_test_type}")
+            logging.info(f"Requesting job {job_name} with test_type {test_type}")
 
             # Hip-tests on Windows run with both PAL and ROCR backends.
             # See: https://github.com/ROCm/TheRock/issues/3587
             if key == "hip-tests" and platform == "windows":
                 base = test_matrix[key]
                 total_shards = base.get("total_shards_dict", {}).get(platform, 1)
-                if job_test_type == "quick":
+                if test_type == "quick":
                     total_shards = 1
 
                 shard_arr = list(range(1, total_shards + 1))
@@ -1770,7 +1778,7 @@ def run():
                     "test_script": base["test_script"],
                     "platform": base["platform"],
                     "total_shards": total_shards,
-                    "test_type": job_test_type,
+                    "test_type": test_type,
                     "shard_arr": shard_arr,
                     "gpu_enable_pal": "1",
                 }
@@ -1784,7 +1792,7 @@ def run():
                     "test_script": base["test_script"],
                     "platform": base["platform"],
                     "total_shards": total_shards,
-                    "test_type": job_test_type,
+                    "test_type": test_type,
                     "shard_arr": shard_arr,
                     "gpu_enable_pal": "0",
                 }
@@ -1792,7 +1800,7 @@ def run():
                 continue
 
             job_config_data = {**_common_settings, **test_matrix[key]}
-            job_config_data["test_type"] = job_test_type
+            job_config_data["test_type"] = test_type
 
             # A component declares the families it is advisory on via
             # "expect_failure" (see the key reference above). Resolve that
@@ -1817,7 +1825,7 @@ def run():
             # and ctest stages have to be chained here instead. Fold both
             # into test_runner.py's own dual-mode support and drop this
             # branch once that lands.
-            if key == "tensilelite" and job_test_type != "quick":
+            if key == "tensilelite" and test_type != "quick":
                 job_config_data["test_script"] = (
                     job_config_data["test_script"]
                     + f" && TEST_COMPONENT=hipblaslt-tensilelite python {_get_script_path('test_runner.py')}"
@@ -1836,7 +1844,7 @@ def run():
             job_config_data["total_shards"] = total_shards
 
             # If the test type is quick tests, we only need one shard for the test job
-            if job_test_type == "quick":
+            if test_type == "quick":
                 job_config_data["total_shards"] = 1
                 job_config_data["shard_arr"] = [1]
 
@@ -1847,7 +1855,7 @@ def run():
                 # Skip multi-GPU tests for quick runs unless enable_multi_gpu_by_label is set.
                 # Jobs that require multi-GPU runners (defined via "multi_gpu" in their config)
                 # only run on standard, comprehensive, or full tiers by default.
-                if job_test_type == "quick" and not enable_multi_gpu_by_label:
+                if test_type == "quick" and not enable_multi_gpu_by_label:
                     logging.info(
                         f"Excluding job {job_name}: multi-GPU tests skipped for quick runs (capacity constraint)"
                     )
