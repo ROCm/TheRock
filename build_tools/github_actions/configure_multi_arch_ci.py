@@ -276,6 +276,12 @@ def is_ci_affecting_label(label: str) -> bool:
     return label.startswith(CI_AFFECTING_LABEL_PREFIXES)
 
 
+# pull_request actions that flip a pull request's draft state. They change a
+# job decision only when the pull request lacks RUN_ON_DRAFT_LABEL; with that
+# label, draft state is ignored, so toggling it decides nothing new.
+DRAFT_TRANSITION_ACTIONS = ("ready_for_review", "converted_to_draft")
+
+
 def _apply_stage_test_labels(
     platform: str,
     labels: list[str],
@@ -1006,6 +1012,36 @@ def load_external_repo_skip_patterns(ci_inputs: CIInputs) -> list[str] | None:
     return load_skip_ci_patterns_for_external_repo(skip_ci_config)
 
 
+def noop_event_reason(ci_inputs: CIInputs) -> str | None:
+    """Why the triggering event cannot change a CI job decision, or None.
+
+    GitHub cannot filter pull_request event types by payload content, so
+    events that decide nothing new still start a run. Those runs skip the
+    build and test jobs, and the workflows put them in their own concurrency
+    group so they cannot cancel the pull request's in-flight run.
+
+    Keep in sync with the `concurrency.group` expression in
+    .github/workflows/multi_arch_ci.yml and multi_arch_ci_asan.yml.
+    """
+    action = ci_inputs.event_action
+
+    # Applying any label starts a run because the `labeled` event cannot be
+    # filtered by label name. A label CI never reads changes no job selection.
+    if action == "labeled" and not is_ci_affecting_label(ci_inputs.event_label):
+        return f"label '{ci_inputs.event_label}' does not affect CI job decisions"
+
+    # Draft state is only a job decision without RUN_ON_DRAFT_LABEL. With that
+    # label CI already ran the pull request as a draft, so marking it ready for
+    # review (or back to draft) would only restart identical work.
+    if action in DRAFT_TRANSITION_ACTIONS and RUN_ON_DRAFT_LABEL in ci_inputs.pr_labels:
+        return (
+            f"'{action}' on a pull request labeled '{RUN_ON_DRAFT_LABEL}' leaves "
+            "every job decision unchanged"
+        )
+
+    return None
+
+
 def should_skip_ci(
     ci_inputs: CIInputs,
     git_context: GitContext,
@@ -1015,7 +1051,7 @@ def should_skip_ci(
 
     Returns True for:
     - 'ci:skip' PR label
-    - 'labeled' events for a label that does not affect CI job decisions
+    - Events that cannot change a job decision (see noop_event_reason)
     - Draft PRs without the 'ci:run-on-draft' label
     - Pull requests missing the workflow's opt-in label, or carrying its
       opt-out label (pull_request_opt_in_label / pull_request_opt_out_label)
@@ -1032,17 +1068,12 @@ def should_skip_ci(
         print("  Skipping: 'ci:skip' PR label")
         return True
 
-    # 1b. The 'labeled' event cannot be filtered by label name in the workflow
-    #     trigger, so applying any label starts a run. When the new label is not
-    #     one CI reads, nothing about the job selection changed since the last
-    #     run, so there is nothing to re-run.
-    if ci_inputs.event_action == "labeled" and not is_ci_affecting_label(
-        ci_inputs.event_label
-    ):
-        print(
-            f"  Skipping: label '{ci_inputs.event_label}' does not affect CI "
-            "job decisions"
-        )
+    # 1b. Events that decide nothing new still start a run, because GitHub
+    #     cannot filter pull_request event types by payload content. Nothing
+    #     changed since the last run, so there is nothing to re-run.
+    noop_reason = noop_event_reason(ci_inputs)
+    if noop_reason:
+        print(f"  Skipping: {noop_reason}")
         return True
 
     # 1c. Draft PRs are usually not ready for review, so builds and tests are

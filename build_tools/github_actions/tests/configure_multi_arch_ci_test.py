@@ -26,7 +26,11 @@ from amdgpu_family_matrix import (
     get_all_families_for_trigger_types,
 )
 from configure_multi_arch_ci_summary import format_summary
-from workflow_utils import WORKFLOWS_DIR, load_workflow
+from workflow_utils import (
+    WORKFLOWS_DIR,
+    find_workflows_with_pull_request_type,
+    load_workflow,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -582,23 +586,36 @@ class TestGitContext(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-class TestCIAffectingLabelPrefixesMatchWorkflows(unittest.TestCase):
-    """The concurrency expression duplicates CI_AFFECTING_LABEL_PREFIXES.
+class TestNoopEventChecksMatchWorkflows(unittest.TestCase):
+    """The concurrency expression duplicates noop_event_reason().
 
-    GitHub evaluates `concurrency` before any job runs, so the prefix list
-    cannot come from configure_multi_arch_ci.py there. These tests fail if the
-    two copies drift apart.
+    GitHub evaluates `concurrency` before any job runs, so the expression
+    cannot call configure_multi_arch_ci.py. These tests fail if the two copies
+    drift apart.
     """
 
-    WORKFLOWS = ["multi_arch_ci.yml", "multi_arch_ci_asan.yml"]
+    @property
+    def workflows(self):
+        """Every workflow the 'labeled' event can start, discovered from YAML.
+
+        Discovered rather than hardcoded so a new workflow that opts in to
+        'labeled' is covered without anyone remembering to update this list.
+        """
+        return find_workflows_with_pull_request_type("labeled")
 
     def _concurrency_group(self, filename):
         workflow = load_workflow(WORKFLOWS_DIR / filename)
         return workflow["concurrency"]["group"]
 
+    def test_discovery_finds_the_known_workflows(self):
+        """Guard against discovery silently matching nothing."""
+        self.assertEqual(
+            set(self.workflows), {"multi_arch_ci.yml", "multi_arch_ci_asan.yml"}
+        )
+
     def test_workflows_check_every_prefix(self):
         """Each Python prefix has a matching startsWith() in the expression."""
-        for filename in self.WORKFLOWS:
+        for filename in self.workflows:
             group = self._concurrency_group(filename)
             for prefix in cm.CI_AFFECTING_LABEL_PREFIXES:
                 with self.subTest(workflow=filename, prefix=prefix):
@@ -609,10 +626,37 @@ class TestCIAffectingLabelPrefixesMatchWorkflows(unittest.TestCase):
     def test_workflows_check_no_extra_prefixes(self):
         """The expression has no startsWith() beyond the Python prefixes."""
         pattern = re.compile(r"startsWith\(github\.event\.label\.name, '([^']*)'\)")
-        for filename in self.WORKFLOWS:
+        for filename in self.workflows:
             with self.subTest(workflow=filename):
                 found = set(pattern.findall(self._concurrency_group(filename)))
                 self.assertEqual(found, set(cm.CI_AFFECTING_LABEL_PREFIXES))
+
+    def test_workflows_check_every_draft_transition_action(self):
+        """Each Python draft action has a matching test in the expression."""
+        for filename in self.workflows:
+            group = self._concurrency_group(filename)
+            for action in cm.DRAFT_TRANSITION_ACTIONS:
+                with self.subTest(workflow=filename, action=action):
+                    self.assertIn(f"github.event.action == '{action}'", group)
+
+    def test_workflows_check_no_extra_draft_transition_actions(self):
+        """The expression tests no action beyond 'labeled' and the draft pair."""
+        pattern = re.compile(r"github\.event\.action == '([^']*)'")
+        expected = {"labeled", *cm.DRAFT_TRANSITION_ACTIONS}
+        for filename in self.workflows:
+            with self.subTest(workflow=filename):
+                found = set(pattern.findall(self._concurrency_group(filename)))
+                self.assertEqual(found, expected)
+
+    def test_workflows_check_the_run_on_draft_label(self):
+        """Draft transitions are exempted by RUN_ON_DRAFT_LABEL, not a literal."""
+        for filename in self.workflows:
+            with self.subTest(workflow=filename):
+                self.assertIn(
+                    "contains(github.event.pull_request.labels.*.name, "
+                    f"'{cm.RUN_ON_DRAFT_LABEL}')",
+                    self._concurrency_group(filename),
+                )
 
 
 class TestShouldSkipCI(unittest.TestCase):
@@ -687,6 +731,32 @@ class TestShouldSkipCI(unittest.TestCase):
                 inputs = self._inputs(event_action=action, pr_labels=["documentation"])
                 git = cm.GitContext(changed_files=["CMakeLists.txt"])
                 self.assertFalse(cm.should_skip_ci(inputs, git))
+
+    def test_draft_transition_with_run_on_draft_label_skips(self):
+        """Under ci:run-on-draft, CI already ran, so toggling draft is a no-op."""
+        for action in cm.DRAFT_TRANSITION_ACTIONS:
+            with self.subTest(action=action):
+                inputs = self._inputs(
+                    event_action=action,
+                    pr_labels=["ci:run-on-draft"],
+                    # converted_to_draft reports draft=True, ready_for_review
+                    # reports draft=False. Neither changes the outcome.
+                    is_draft_pr=action == "converted_to_draft",
+                )
+                git = cm.GitContext(changed_files=["CMakeLists.txt"])
+                self.assertTrue(cm.should_skip_ci(inputs, git))
+
+    def test_ready_for_review_without_run_on_draft_label_runs(self):
+        """Without the label the draft was skipped, so this is the first run."""
+        inputs = self._inputs(event_action="ready_for_review", is_draft_pr=False)
+        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        self.assertFalse(cm.should_skip_ci(inputs, git))
+
+    def test_converted_to_draft_without_run_on_draft_label_skips(self):
+        """Converting to draft stays a deliberate way to stop in-flight CI."""
+        inputs = self._inputs(event_action="converted_to_draft", is_draft_pr=True)
+        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        self.assertTrue(cm.should_skip_ci(inputs, git))
 
     def test_draft_pr_skips(self):
         """Draft PR without ci:run-on-draft skips CI."""

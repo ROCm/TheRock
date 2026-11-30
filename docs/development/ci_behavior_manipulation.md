@@ -74,22 +74,26 @@ nothing runs.
 
 Converting a pull request back to draft also triggers the workflows, so any
 in-flight build and test is cancelled instead of finishing a run nobody is
-waiting on. With `ci:run-on-draft` present the new run builds and tests again
-rather than skipping, so remove that label first if you only want to stop the
-run.
+waiting on. To stop an in-flight run this way, remove `ci:run-on-draft` first:
+with that label the pull request already ignores draft state, so converting to
+draft is treated as a no-op and the run keeps going. See
+[Events that do not affect CI](#events-that-do-not-affect-ci).
 
 `push`, `schedule`, and `workflow_dispatch` runs are unaffected.
 
-#### Labels that do not affect CI
+#### Events that do not affect CI
 
 The workflows trigger on the `labeled` event so that adding a `ci:...` or
-`test:...` label starts a run immediately. GitHub cannot filter that event by
-label name, so adding *any* label starts a run — including labels CI never
-reads, such as `documentation` or `project: amdsmi`.
+`test:...` label starts a run immediately, and on the draft transitions so that
+marking a pull request ready for review does the same. GitHub cannot filter
+those event types by payload content, so events that cannot change any job
+decision still start a run.
 
-A run triggered by adding such a label skips all builds and tests, and it does
-not cancel the pull request's in-flight run. Only labels with one of these
-prefixes re-trigger CI:
+Such a run skips all builds, tests, and the manifest diff report, and it does
+not cancel the pull request's in-flight run. Two cases qualify.
+
+**1. A label CI never reads**, such as `documentation` or `project: amdsmi`.
+Only labels with one of these prefixes re-trigger CI:
 
 | Prefix           | Example              |
 | ---------------- | -------------------- |
@@ -99,21 +103,26 @@ prefixes re-trigger CI:
 | `test_runner:`   | `test_runner:oem`    |
 | `build_variant:` | `build_variant:asan` |
 
-This only applies to the `labeled` event. A `push` to the branch always
-re-evaluates every label currently on the pull request, so a label that was
-skipped here still takes effect on the next run.
+**2. A draft transition on a pull request labeled `ci:run-on-draft`.** That
+label makes CI ignore draft state, so it already built and tested the pull
+request as a draft. Marking it ready for review (or converting it back) would
+only restart identical work. Without the label both transitions behave as
+described under [Draft pull requests](#draft-pull-requests).
+
+A `push` to the branch always re-evaluates the pull request's full state, so
+anything skipped here still takes effect on the next run.
 
 Two places implement this and must be kept in sync:
 
-- `CI_AFFECTING_LABEL_PREFIXES` in
+- `noop_event_reason()` in
   [`configure_multi_arch_ci.py`](../../build_tools/github_actions/configure_multi_arch_ci.py)
   decides whether to skip the jobs.
 - The `concurrency.group` expression in
   [`multi_arch_ci.yml`](../../.github/workflows/multi_arch_ci.yml) and
   [`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml)
   puts these runs in their own group so they cannot cancel the in-flight run.
-  GitHub evaluates `concurrency` before any job starts, so this list cannot be
-  read from Python.
+  GitHub evaluates `concurrency` before any job starts, so it cannot call the
+  Python.
 
 Removing a label (`unlabeled`) does not trigger the workflows at all. Push a
 commit or re-run the workflow to pick up a label removal.
@@ -133,8 +142,8 @@ these inputs. They apply only to `pull_request` events and are ignored on
 CI is skipped by the first matching check:
 
 1. The `ci:skip` label is present.
-1. The run was triggered by adding a label that does not affect CI. See
-   [Labels that do not affect CI](#labels-that-do-not-affect-ci).
+1. The run was triggered by an event that cannot change a job decision. See
+   [Events that do not affect CI](#events-that-do-not-affect-ci).
 1. The pull request is a draft without the `ci:run-on-draft` label.
 1. `pull_request_opt_in_label` is set and the pull request lacks it.
 1. `pull_request_opt_out_label` is set and the pull request has it. The opt-out

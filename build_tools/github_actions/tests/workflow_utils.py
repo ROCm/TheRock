@@ -176,6 +176,36 @@ def get_required_workflow_dispatch_inputs(workflow: dict) -> set:
     return required
 
 
+def find_workflows_with_pull_request_type(event_type: str) -> list[str]:
+    """Returns filenames of workflows whose on.pull_request.types has event_type.
+
+    For a workflow with:
+        on:
+          pull_request:
+            types:
+              - labeled
+              - opened
+
+    find_workflows_with_pull_request_type("labeled") includes its filename.
+    """
+    matches = []
+    for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        workflow = load_workflow(path)
+        if not isinstance(workflow, dict):
+            continue
+        # PyYAML parses the unquoted YAML key `on:` as boolean True.
+        on_block = workflow.get("on") or workflow.get(True)
+        if not isinstance(on_block, dict):
+            continue
+        pull_request = on_block.get("pull_request")
+        if not isinstance(pull_request, dict):
+            continue
+        types = pull_request.get("types")
+        if isinstance(types, list) and event_type in types:
+            matches.append(path.name)
+    return matches
+
+
 def get_transitive_workflow_uses(root_filenames: list[str]) -> set[str]:
     """Returns all workflow filenames transitively referenced via reusable workflow calls.
 
