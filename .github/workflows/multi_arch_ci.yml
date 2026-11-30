@@ -17,6 +17,14 @@ on:
       - release/therock-*
   workflow_dispatch:
     inputs:
+      # --- Source ---
+      # Decouples the workflow code from the source code being built: dispatch
+      # from the branch holding the workflow changes you want, then point this
+      # at the source ref to build. Empty = build the dispatched ref itself.
+      ref:
+        type: string
+        description: "Branch, tag, or SHA of the source to build (empty = the ref this workflow was dispatched from)"
+        default: ""
       # --- Build targets ---
       linux_amdgpu_families:
         type: string
@@ -149,6 +157,7 @@ on:
       # which creates a branch and then builds it) must pass this. Reusable
       # workflows otherwise run against the calling workflow's commit.
       ref:
+        description: "Branch, tag, or SHA of the source to build (empty = the caller's commit)"
         type: string
         default: ""
   pull_request:
