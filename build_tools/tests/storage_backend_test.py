@@ -676,6 +676,16 @@ class TestS3StorageBackendMaxPoolConnections(unittest.TestCase):
             self.assertEqual(config.max_pool_connections, 20)
 
 
+class TestS3StorageBackendProfile(unittest.TestCase):
+    def test_profile_name_uses_named_session(self):
+        with mock.patch("boto3.Session") as mock_session:
+            backend = create_storage_backend(profile_name="dest")
+            client = backend.s3_client
+
+            mock_session.assert_called_once_with(profile_name="dest")
+            self.assertIs(client, mock_session.return_value.client.return_value)
+
+
 # ---------------------------------------------------------------------------
 # LocalStorageBackend.list_files
 # ---------------------------------------------------------------------------

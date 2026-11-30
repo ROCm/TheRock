@@ -311,9 +311,11 @@ class S3StorageBackend(StorageBackend):
         *,
         dry_run: bool = False,
         upload_concurrency: int = _S3_DEFAULT_UPLOAD_CONCURRENCY,
+        profile_name: str | None = None,
     ):
         self._dry_run = dry_run
         self._upload_concurrency = upload_concurrency
+        self._profile_name = profile_name
         self._s3_client = None
 
     @property
@@ -329,6 +331,9 @@ class S3StorageBackend(StorageBackend):
         2. Assume role providers
         3. Shared credentials file (``AWS_SHARED_CREDENTIALS_FILE``)
 
+        With ``profile_name``, credentials come from that named profile
+        instead, so one process can read and write with different roles.
+
         Unlike `S3Backend` in `artifact_backend.py`, this class does
         **not** fall back to `signature_version=UNSIGNED` when no
         credentials are found. StorageBackend is used for uploads, which
@@ -339,10 +344,12 @@ class S3StorageBackend(StorageBackend):
             import boto3
             from botocore.config import Config
 
-            self._s3_client = boto3.client(
-                "s3",
-                config=Config(max_pool_connections=self._upload_concurrency),
-            )
+            config = Config(max_pool_connections=self._upload_concurrency)
+            if self._profile_name:
+                session = boto3.Session(profile_name=self._profile_name)
+                self._s3_client = session.client("s3", config=config)
+            else:
+                self._s3_client = boto3.client("s3", config=config)
         return self._s3_client
 
     def list_files(
@@ -546,6 +553,7 @@ def create_storage_backend(
     staging_dir: Path | None = None,
     dry_run: bool = False,
     upload_concurrency: int | None = None,
+    profile_name: str | None = None,
 ) -> StorageBackend:
     """Create a storage backend.
 
@@ -556,10 +564,12 @@ def create_storage_backend(
         dry_run: If ``True``, the backend logs actions without writing.
         upload_concurrency: Max concurrent uploads for S3 (default: 10).
             Ignored for local backends.
+        profile_name: Named AWS profile for S3 credentials (default: the
+            boto3 default chain). Ignored for local backends.
     """
     if staging_dir is not None:
         return LocalStorageBackend(staging_dir, dry_run=dry_run)
-    kwargs: dict = {"dry_run": dry_run}
+    kwargs: dict = {"dry_run": dry_run, "profile_name": profile_name}
     if upload_concurrency is not None:
         kwargs["upload_concurrency"] = upload_concurrency
     return S3StorageBackend(**kwargs)

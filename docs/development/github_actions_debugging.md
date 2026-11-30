@@ -60,7 +60,10 @@ Follow these steps:
 
 1. Copy the rocm packages for that version from the "nightly" release bucket to
    the "dev" release bucket by triggering
-   https://github.com/ROCm/TheRock/actions/workflows/copy_release.yml.
+   https://github.com/ROCm/TheRock/actions/workflows/copy_release.yml with the
+   `structured` layout. It defaults to a dry run that lists the files it would
+   copy; uncheck `dry_run` to copy them. Files already in "dev" are never
+   replaced.
 
    ![copy_release_workflow_dispatch](assets/copy_release_workflow_dispatch.jpg)
 

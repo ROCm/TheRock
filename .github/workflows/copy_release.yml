@@ -7,9 +7,37 @@ on:
   workflow_dispatch:
     inputs:
       rocm_version:
-        description: ROCm version to copy from nightly releases to dev releases, e.g. 7.14.0a20260617 (see https://rocm.nightlies.amd.com/whl-multi-arch/)
+        description: ROCm version to copy, e.g. 10.3.0a20261120 (see https://nightly.repo.amd.com/rocm/whl-next/rocm/)
         type: string
+        required: true
+      layout:
+        description: >-
+          "structured" copies the repo.amd.com index (https://nightly.repo.amd.com/rocm/whl-next/);
+          "legacy-v4" copies the older v4/whl buckets.
+        type: choice
+        options:
+          - structured
+          - legacy-v4
+        default: structured
+      source_release_type:
+        description: (structured) Release type to copy from
+        type: choice
+        options:
+          - nightly
+          - prerelease
+        default: nightly
+      dest_release_type:
+        description: (structured) Release type to copy to
+        type: choice
+        options:
+          - dev
+        default: dev
+      dry_run:
+        description: (structured) Only list the files that would be copied
+        type: boolean
+        default: true
       python_version:
+        description: (legacy-v4) Python version of the torch and JAX wheels to copy
         type: choice
         options:
           - "3.10"
@@ -20,30 +48,84 @@ on:
           - "3.15"
         default: "3.12"
       include_torch:
-        description: Copy 'torch' packages in addition to 'rocm' packages?
+        description: (legacy-v4) Copy 'torch' packages in addition to 'rocm' packages?
         type: boolean
         default: false
       include_jax:
-        description: Copy 'jax' packages in addition to 'rocm' packages?
+        description: (legacy-v4) Copy 'jax' packages in addition to 'rocm' packages?
         type: boolean
         default: false
 permissions:
   contents: read
 
 run-name: >-
-  Copy nightly -> dev |
+  Copy ${{ inputs.layout }} |
   rocm ${{ inputs.rocm_version }} |
-  py ${{ inputs.python_version }} |
-  extras: ${{
-    inputs.include_torch && inputs.include_jax && 'PyTorch + JAX' ||
-    inputs.include_torch && 'PyTorch' ||
-    inputs.include_jax && 'JAX' ||
-    'none'
+  ${{
+    inputs.layout == 'structured' && format('{0} -> {1}{2}',
+      inputs.source_release_type,
+      inputs.dest_release_type,
+      inputs.dry_run && ' (dry run)' || '') ||
+    format('nightly -> dev | py {0}', inputs.python_version)
   }}
 
 jobs:
-  copy_python_packages:
-    name: Copy nightly -> dev | rocm ${{ inputs.rocm_version }} | py ${{ inputs.python_version }}
+  copy_structured_python_packages:
+    name: Copy structured | rocm ${{ inputs.rocm_version }} | ${{ inputs.source_release_type }} -> ${{ inputs.dest_release_type }}
+    if: ${{ inputs.layout == 'structured' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python requirements
+        run: pip install -r build_tools/packaging/requirements.txt
+
+      - name: Configure AWS credentials (source)
+        uses: ./.github/actions/configure_aws_product_publication_credentials
+        with:
+          release_type: ${{ inputs.source_release_type }}
+          product: core
+          aws_profile: source
+
+      - name: Configure AWS credentials (destination)
+        uses: ./.github/actions/configure_aws_product_publication_credentials
+        with:
+          release_type: ${{ inputs.dest_release_type }}
+          product: core
+          aws_profile: dest
+
+      - name: Copy ROCm packages
+        env:
+          ROCM_VERSION: ${{ inputs.rocm_version }}
+          SOURCE_RELEASE_TYPE: ${{ inputs.source_release_type }}
+          DEST_RELEASE_TYPE: ${{ inputs.dest_release_type }}
+          EXECUTE: ${{ !inputs.dry_run && '--execute' || '' }}
+        run: |
+          python build_tools/packaging/copy_structured_python_packages.py \
+            --version="${ROCM_VERSION}" \
+            --source-release-type="${SOURCE_RELEASE_TYPE}" \
+            --dest-release-type="${DEST_RELEASE_TYPE}" \
+            --source-profile=source \
+            --dest-profile=dest \
+            ${EXECUTE}
+
+  copy_legacy_python_packages:
+    name: Copy legacy v4 nightly -> dev | rocm ${{ inputs.rocm_version }} | py ${{ inputs.python_version }}
+    if: ${{ inputs.layout == 'legacy-v4' }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read
