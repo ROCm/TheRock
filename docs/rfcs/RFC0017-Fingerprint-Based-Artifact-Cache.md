@@ -1,7 +1,7 @@
 ---
 author: Ameya Mallya (ammallya), Erman Gurses (erman-gurses)
 created: 2026-10-26
-modified: 2026-11-23
+modified: 2026-11-29
 status: draft
 discussion: https://github.com/ROCm/TheRock/issues/8651
 ---
@@ -139,12 +139,13 @@ entries from authorized producers become visible to readers.
 
 #### Consumer flow
 
-The stage job that uses restored outputs also computes fingerprints and builds
-misses. It must use the same stage configuration procedure as producer builds,
-such as `configure_stage.py`, with an identical, pinned set of
-fingerprint-relevant settings rather than merely "equivalent" ones. Different
-configuration modes can produce different fingerprints from the same sources, so
-the consumer treats any fingerprint it cannot reproduce as a miss.
+CI makes the reuse decision once, in a dedicated step before the stage builds, so
+that stages whose restore groups are all cached can be skipped and partially
+cached stages build only their misses. It must use the same stage configuration
+procedure as producer builds, such as `configure_stage.py`, with an identical,
+pinned set of fingerprint-relevant settings rather than merely "equivalent" ones.
+Different configuration modes can produce different fingerprints from the same
+sources, so the consumer treats any fingerprint it cannot reproduce as a miss.
 
 1. Configure the prepared sources and save the expected artifact fingerprints.
 1. Query the artifact cache index in a batch and produce a hit/miss plan.
@@ -155,6 +156,9 @@ the consumer treats any fingerprint it cannot reproduce as a miss.
    fingerprints to match their values before restoration.
 1. Build uncached projects and run the selected downstream work and tests.
 
+Steps 1 to 5 complete before any stage is skipped, so a failed check still leaves
+the stage to build.
+
 A lookup hit is only a candidate. Missing objects, transfer errors, invalid
 checksums, restoration failures, or changed post-restoration fingerprints must fall back to a source build for the affected restore group: remove its restored state and prebuilt markers, then reconfigure. Restoration of a restore group is all-or-nothing; if the fallback itself is interrupted, the next configure must detect and clear any orphaned prebuilt markers before building. Failed reuse must not leave prebuilt state that suppresses that build.
 
@@ -164,6 +168,10 @@ than teaching every consumer to resolve database pointers. A hit therefore still
 pays archive transfer and saves only compute; this is a deliberate cost, measured
 alongside reuse, and a candidate future optimization once downstream jobs can
 fetch from the original object pointers the database retains.
+
+A stage is skipped only when every restore group it produces has been restored
+and verified. A restore group that fails verification is treated as a miss, and
+the stage that produces it runs.
 
 #### Producer flow
 
@@ -191,6 +199,11 @@ implementation plan.
 
 Local use remains an explicit script-driven lookup and bootstrap operation.
 Ordinary CMake invocations do not automatically access the remote cache.
+
+The reuse decision is reported in the CI run summary, per stage: which restore
+groups hit, which missed, which stages are skipped, and which still run. The same
+decision logic serves Linux and Windows CI; fingerprints and cache entries are
+per platform.
 
 ### 3. Remote cache database: storage and lookup
 
@@ -282,23 +295,26 @@ For **each milestone from 2 through 8**:
    versus a source build, with fallback demonstrated — not merely a successful
    restore.
 
-| Milestone                                                        | Deliverable                                                                                                                                                                                                                                                                                                    |
-| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **1. Fingerprint generation and upload**                         | Generate fingerprints and upload them with archives and checksums; [#9921](https://github.com/ROCm/TheRock/pull/9921).                                                                                                                                                                                         |
-| **2. Validate AMD LLVM with the static artifact cache index**    | Integrate lookup, population, verification, and restoration of the `amd-llvm` artifact (subprojects `amd-llvm`, `amd-comgr`, and `hipcc`) in the compiler/runtime stage job. Use manually recorded entries and keep uncached projects building normally; [#10026](https://github.com/ROCm/TheRock/pull/10026). |
-| **3. Connect the remote cache database and revalidate AMD LLVM** | Replace static lookup with automated trusted publication and remote lookup. Repeat validation across independent CI runs, including authorization, history queries, recovery, and operational ownership.                                                                                                       |
-| **4. Expand to base projects and upstream dependencies**         | Enable the base subprojects `rocm-cmake` and `rocm-half`, fetched dependencies/sysdeps, and base helpers such as `therock-aux-overlay`. Audit fetch recipes, wrappers, and patches.                                                                                                                            |
-| **5. Expand to remaining compiler and supporting projects**      | Enable `hipify` and other eligible separate Git checkouts or subtrees in dependency order.                                                                                                                                                                                                                     |
-| **6. Expand to ROCm Systems**                                    | Enable runtime/HIP, profiler, debugger, emulation, and communication projects, including their shared sources, wrappers, and helpers.                                                                                                                                                                          |
-| **7. Expand to ROCm Libraries (generic artifacts)**              | Enable libraries and providers for generic outputs, accounting for shared generators. Device/split outputs are out of scope for this milestone.                                                                                                                                                                |
-| **8. Device-specific and split artifact support**                | Implement split/device fingerprint generation and restoration rules. Gated on the `target`-as-key-coordinate model above and its per-class no-coupling validation under [#9525](https://github.com/ROCm/TheRock/issues/9525).                                                                                  |
-| **9. Retire baseline-run reuse**                                 | Remove legacy selection and stage-copy decisions after required workflows demonstrate reliable reuse, fallback, downstream tests, and measurable savings.                                                                                                                                                      |
+| Milestone                                                        | Deliverable                                                                                                                                                                                                                                                                                                |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1a. Fingerprint generation and upload**                        | Generate fingerprints and upload them with archives and checksums; [#9921](https://github.com/ROCm/TheRock/pull/9921).                                                                                                                                                                                     |
+| **1b. CI reuse decision step (dry-run)**                         | Add the CI step that decides reuse before the stage builds: derive fingerprints, query the static artifact cache index, and report per stage what would hit, miss, or be skipped, without restoring anything. Validate it on a feature branch first, with shared Linux and Windows logic.                  |
+| **2. Validate AMD LLVM with the static artifact cache index**    | Integrate lookup, population, verification, and restoration of the `amd-llvm` artifact (subprojects `amd-llvm`, `amd-comgr`, and `hipcc`) in CI before the stage builds. Use manually recorded entries and keep uncached projects building normally; [#10026](https://github.com/ROCm/TheRock/pull/10026). |
+| **3. Connect the remote cache database and revalidate AMD LLVM** | Replace static lookup with automated trusted publication and remote lookup. Repeat validation across independent CI runs, including authorization, history queries, recovery, and operational ownership.                                                                                                   |
+| **4. Expand to base projects and upstream dependencies**         | Enable the base subprojects `rocm-cmake` and `rocm-half`, fetched dependencies/sysdeps, and base helpers such as `therock-aux-overlay`. Audit fetch recipes, wrappers, and patches.                                                                                                                        |
+| **5. Expand to remaining compiler and supporting projects**      | Enable `hipify` and other eligible separate Git checkouts or subtrees in dependency order.                                                                                                                                                                                                                 |
+| **6. Expand to ROCm Systems**                                    | Enable runtime/HIP, profiler, debugger, emulation, and communication projects, including their shared sources, wrappers, and helpers.                                                                                                                                                                      |
+| **7. Expand to ROCm Libraries (generic artifacts)**              | Enable libraries and providers for generic outputs, accounting for shared generators. Device/split outputs are out of scope for this milestone.                                                                                                                                                            |
+| **8. Device-specific and split artifact support**                | Implement split/device fingerprint generation and restoration rules. Gated on the `target`-as-key-coordinate model above and its per-class no-coupling validation under [#9525](https://github.com/ROCm/TheRock/issues/9525).                                                                              |
+| **9. Retire baseline-run reuse**                                 | Remove legacy selection and stage-copy decisions after required workflows demonstrate reliable reuse, fallback, downstream tests, and measurable savings.                                                                                                                                                  |
 
 AMD LLVM's upstream dependencies must contribute correctly to its fingerprints
 from milestone 2, even while those dependencies build from source. Milestone 4
 enables reuse of their own artifacts. Later expansion follows declared
 dependencies, including cross-repository inputs. In-tree helpers are validated
-with the artifacts containing their outputs.
+with the artifacts containing their outputs. Skipping a whole stage becomes
+possible only as milestones 2 through 7 cover every restore group the stage
+produces.
 
 Use the input fixes applicable to each tested configuration. A same-location
 prototype does not demonstrate cross-location stability. Track implementation
@@ -344,4 +360,6 @@ in end-to-end build time.
 - Trusted producer eligibility, write permissions, publication retries/concurrency,
   retention, and recovery.
 - CI mode precedence, restore ownership, and fallback implementation.
+- Cost of deriving fingerprints (source acquisition and configure) before the
+  reuse decision.
 - Quantitative rollout criteria and conditions for retiring baseline-run reuse.
