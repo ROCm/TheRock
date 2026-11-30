@@ -1,0 +1,50 @@
+From 5b88be3aa76834da2e23f6f38ad92e13520483f5 Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Mon, 30 Nov 2026 19:38:44 +0000
+Subject: [PATCH] rocjitsu: mark x86-only dispatch flags [[maybe_unused]] on
+ ppc64le
+
+integer_validated()'s `flags` parameter (wmma_fp8_integer.cpp) and div_fixup
+run()'s `numeric_flags` local are consumed only by the x86 SIMD dispatch paths
+(#if defined(RJ_ARITH_HAVE_AVX512VNNI / X86_64_V4 / X86_64_V3)). On ppc64le none
+of those macros are defined, so the scalar fallback leaves them unused and the
+-Werror build fails with -Werror=unused-parameter / -Werror=unused-variable.
+x86_64 is unaffected since the entities are used there.
+
+Mark both [[maybe_unused]] -- arch-neutral, no #if guard needed.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ emulation/rocjitsu/lib/arith/src/fp/div_fixup.cpp          | 2 +-
+ emulation/rocjitsu/lib/arith/src/wmma/wmma_fp8_integer.cpp | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/emulation/rocjitsu/lib/arith/src/fp/div_fixup.cpp b/emulation/rocjitsu/lib/arith/src/fp/div_fixup.cpp
+index 35bdfbc92a9..e61c2611976 100644
+--- a/emulation/rocjitsu/lib/arith/src/fp/div_fixup.cpp
++++ b/emulation/rocjitsu/lib/arith/src/fp/div_fixup.cpp
+@@ -147,7 +147,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
+   // this numeric policy; architecture-specific OMOD gating happens before run.
+   // RDNA directed-half packing remains scalar; the inherited CDNA half model
+   // always narrows to nearest, and its SIMD recovery already honors guest rounding.
+-  const uint64_t numeric_flags = flags | (Cdna ? RJ_ARITH_FP_IEEE_MODE : 0);
++  [[maybe_unused]] const uint64_t numeric_flags = flags | (Cdna ? RJ_ARITH_FP_IEEE_MODE : 0);
+ #if defined(RJ_ARITH_HAVE_X86_64_V4)
+   if ((Width != 16 || Cdna || !(flags & RJ_ARITH_FP_ROUND_MASK)) &&
+       rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+diff --git a/emulation/rocjitsu/lib/arith/src/wmma/wmma_fp8_integer.cpp b/emulation/rocjitsu/lib/arith/src/wmma/wmma_fp8_integer.cpp
+index 6b5298e6d80..9c19f0dbd1c 100644
+--- a/emulation/rocjitsu/lib/arith/src/wmma/wmma_fp8_integer.cpp
++++ b/emulation/rocjitsu/lib/arith/src/wmma/wmma_fp8_integer.cpp
+@@ -206,7 +206,7 @@ template <int Bits, int K>
+ 
+ // Dispatch a validated gfx12 Wave32 INT8/INT4 tile.
+ template <int Bits, int K>
+-int integer_validated(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
++int integer_validated([[maybe_unused]] uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
+                       const uint32_t *const *a, const uint32_t *const *b,
+                       const uint32_t *const *c) {
+ #if defined(RJ_ARITH_HAVE_AVX512VNNI)
+-- 
+2.52.0
+
