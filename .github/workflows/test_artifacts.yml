@@ -179,10 +179,7 @@ jobs:
     if: ${{ inputs.tests_enabled }}
     runs-on: ubuntu-26.04
     outputs:
-      sanity_component: ${{ steps.configure.outputs.sanity_component }}
-      components: ${{ steps.configure.outputs.components }}
-      platform: ${{ steps.configure.outputs.platform }}
-      shard_arr: ${{ steps.configure.outputs.shard_arr }}
+      test_config: ${{ steps.configure.outputs.test_config }}
     steps:
       - name: "Quartz - started - test ROCm artifacts"
         continue-on-error: true
@@ -254,7 +251,7 @@ jobs:
   test_sanity_check:
     name: 'Test Sanity Check'
     needs: configure_test_matrix
-    if: ${{ fromJSON(needs.configure_test_matrix.outputs.sanity_component).test_runner != '' }}
+    if: ${{ fromJSON(needs.configure_test_matrix.outputs.test_config).sanity_component.test_runner != '' }}
     uses: './.github/workflows/test_component.yml'
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
@@ -266,9 +263,9 @@ jobs:
       # Otherwise, use the runner selected by fetch_test_configurations.py.
       # Keep in sync with _manual_test_runs_on() in fetch_test_configurations.py:
       # container options are built for the runner chosen here.
-      test_runs_on: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_runs_on) || fromJSON(needs.configure_test_matrix.outputs.sanity_component).test_runner }}
-      platform: ${{ needs.configure_test_matrix.outputs.platform }}
-      component: ${{ needs.configure_test_matrix.outputs.sanity_component }}
+      test_runs_on: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_runs_on) || fromJSON(needs.configure_test_matrix.outputs.test_config).sanity_component.test_runner }}
+      platform: ${{ fromJSON(needs.configure_test_matrix.outputs.test_config).platform }}
+      component: ${{ toJSON(fromJSON(needs.configure_test_matrix.outputs.test_config).sanity_component) }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
@@ -286,14 +283,13 @@ jobs:
       ${{
         !failure() &&
         !cancelled() &&
-        needs.configure_test_matrix.outputs.components != '' &&
-        needs.configure_test_matrix.outputs.components != '[]' &&
-        !inputs.sanity_check_only_for_family
+        !inputs.sanity_check_only_for_family &&
+        join(fromJSON(needs.configure_test_matrix.outputs.test_config || '{"components":[]}').components.*.job_name, '') != ''
       }}
     strategy:
       fail-fast: false
       matrix:
-        components: ${{ fromJSON(needs.configure_test_matrix.outputs.components || '[]') }}
+        components: ${{ fromJSON(needs.configure_test_matrix.outputs.test_config || '{"components":[]}').components }}
     uses: './.github/workflows/test_component.yml'
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
@@ -323,7 +319,7 @@ jobs:
             matrix.components.multi_gpu_runner) ||
           matrix.components.test_runner
         }}
-      platform: ${{ needs.configure_test_matrix.outputs.platform }}
+      platform: ${{ fromJSON(needs.configure_test_matrix.outputs.test_config).platform }}
       component: ${{ toJSON(matrix.components) }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
