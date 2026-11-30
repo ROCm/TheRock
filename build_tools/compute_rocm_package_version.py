@@ -104,6 +104,7 @@ def normalize_build_variant(build_variant: str) -> str:
         "asan-debug"  -> "asan.debug"
         "host-asan"   -> "host.asan"
         "host_asan"   -> "host.asan"
+        "host-asan-debug" -> "host.asan.debug"
     """
     normalized = _LOCAL_LABEL_SEPARATORS.sub(".", build_variant.strip().lower())
     return normalized.strip(".")
@@ -262,9 +263,10 @@ def compute_version(
             )
 
     # Handle wheel packages (Python packaging standards)
-    # Build version using parts: base_version + release_segment + local_parts
-    # The release segment is appended directly and is either a pre-release
-    # segment ("a20261007", "rc2") or a development release segment (".dev0"):
+    # Build version using parts: base_version + pre_release_tag + local_parts
+    # Appended directly; either a pre-release segment ("a20261007", "rc2") or a
+    # developmental release segment (".dev0"). Note that the PEP 440 "release
+    # segment" is the base version itself (7.99.0), not this suffix:
     # https://packaging.python.org/en/latest/specifications/version-specifiers/
     # Local parts are joined: first with "+", rest with "."
     if package_type == "wheel":
@@ -277,7 +279,7 @@ def compute_version(
             _log(f"Full version  : '{rocm_package_version}'")
             return rocm_package_version
 
-        release_segment = ""
+        pre_release_tag = ""
         local_parts: list[str] = []
 
         if release_type == "release":
@@ -286,20 +288,20 @@ def compute_version(
             # Development release (".devN"), not a pre-release:
             # https://packaging.python.org/en/latest/specifications/version-specifiers/#developmental-releases
             git_sha = get_git_sha(override_git_sha=override_git_sha)
-            release_segment = ".dev0"
+            pre_release_tag = ".dev0"
             local_parts.append(git_sha)
         elif release_type == "nightly":
             # Pre-release, alpha segment ("aN"):
             # https://packaging.python.org/en/latest/specifications/version-specifiers/#pre-releases
-            release_segment = f"a{current_date}"
+            pre_release_tag = f"a{current_date}"
         elif release_type == "nightly-bkc":
             # Pre-release, alpha segment pinned to the BKC base date.
-            release_segment = f"a{release_metadata['base-date']}"
+            pre_release_tag = f"a{release_metadata['base-date']}"
             local_parts.append(f"bkc.{current_date}")
         elif release_type == "prerelease":
             # Pre-release, release candidate segment ("rcN"):
             # https://packaging.python.org/en/latest/specifications/version-specifiers/#pre-releases
-            release_segment = f"rc{prerelease_version}"
+            pre_release_tag = f"rc{prerelease_version}"
         else:
             raise ValueError(
                 f"Unhandled release type '{release_type}' for wheel packages"
@@ -313,8 +315,8 @@ def compute_version(
                 local_parts.append(normalized_variant)
                 _log(f"Build variant : '{build_variant}' -> '{normalized_variant}'")
 
-        # Compose final version: base + release_segment + local_parts
-        rocm_package_version = base_version + release_segment
+        # Compose final version: base + pre_release_tag + local_parts
+        rocm_package_version = base_version + pre_release_tag
         if local_parts:
             rocm_package_version += "+" + ".".join(local_parts)
 

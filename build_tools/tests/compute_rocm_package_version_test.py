@@ -257,11 +257,11 @@ class PythonPackageVersionTest(unittest.TestCase):
     def test_versions_are_valid_and_canonical(self):
         # Version() rejects non-PEP 440 versions such as "7.10.0~rc0".
         # See https://packaging.python.org/en/latest/specifications/version-specifiers/.
-        versions = self._compute_versions_by_release_type()
-
-        for release_type, version in versions.items():
-            with self.subTest(release_type=release_type):
-                self.assertEqual(str(Version(version)), version)
+        for build_variant in (None, "asan", "asan-debug", "host-asan", "tsan"):
+            versions = self._compute_versions_by_release_type(build_variant)
+            for release_type, version in versions.items():
+                with self.subTest(release_type=release_type, variant=build_variant):
+                    self.assertEqual(str(Version(version)), version)
 
     def test_versions_sort_by_release_type(self):
         # pip install --upgrade selects the greatest available version, so enforce:
@@ -290,10 +290,11 @@ class PythonPackageVersionTest(unittest.TestCase):
         )
 
     @staticmethod
-    def _compute_versions_by_release_type() -> dict[str, str]:
+    def _compute_versions_by_release_type(build_variant=None) -> dict[str, str]:
         common_args = {
             "package_type": "wheel",
             "override_base_version": "7.10.0",
+            "build_variant": build_variant,
         }
         return {
             "dev": compute_rocm_package_version.compute_version(
@@ -816,6 +817,21 @@ class MainFunctionTest(unittest.TestCase):
             ),
             # Other sanitizers work too
             ("nightly", None, "tsan", r"^7\.99\.0a[0-9]{8}\+tsan$", "tsan supported"),
+            # BKC appends to the existing local segment; prerelease starts one
+            (
+                "nightly-bkc",
+                None,
+                "host-asan",
+                r"^7\.99\.0a20260811\+bkc\.[0-9]{8}\.host\.asan$",
+                "nightly-bkc .host.asan",
+            ),
+            (
+                "prerelease",
+                None,
+                "host-asan",
+                r"^7\.99\.0rc2\+host\.asan$",
+                "prerelease +host.asan",
+            ),
         ]
         for release_type, git_sha, variant, pattern, desc in test_cases:
             with self.subTest(desc=desc):
@@ -824,28 +840,10 @@ class MainFunctionTest(unittest.TestCase):
                     build_variant=variant,
                     override_base_version="7.99.0",
                     override_git_sha=git_sha,
+                    prerelease_version=2,
+                    version_data=TEST_BKC_VERSION_DATA,
                 )
                 self.assertRegex(version, pattern)
-
-    def test_nightly_bkc_variant_suffix(self):
-        """nightly-bkc appends the variant to the existing bkc local segment."""
-        version = compute_rocm_package_version.compute_version(
-            release_type="nightly-bkc",
-            build_variant="host-asan",
-            override_base_version="7.99.0",
-            version_data=TEST_BKC_VERSION_DATA,
-        )
-        self.assertRegex(version, r"^7\.99\.0a20260811\+bkc\.[0-9]{8}\.host\.asan$")
-
-    def test_prerelease_variant_suffix(self):
-        """prerelease has no local segment, so the variant starts one with +."""
-        version = compute_rocm_package_version.compute_version(
-            release_type="prerelease",
-            prerelease_version=2,
-            build_variant="host-asan",
-            override_base_version="7.99.0",
-        )
-        self.assertEqual(version, "7.99.0rc2+host.asan")
 
     def test_release_variant_no_suffix(self):
         """Empty or 'release' build variant does not add suffix."""
@@ -859,41 +857,6 @@ class MainFunctionTest(unittest.TestCase):
                 # Should just be base version + nightly suffix, no variant
                 self.assertRegex(version, r"^7\.99\.0a[0-9]{8}$")
 
-    def test_wheel_versions_are_pep440_canonical(self):
-        """Every release type x variant must round-trip through packaging."""
-        release_types = [
-            "ci",
-            "dev",
-            "dev-bkc",
-            "nightly",
-            "nightly-bkc",
-            "prerelease",
-            "release",
-        ]
-        variants = [None, "release", "asan", "asan-debug", "host-asan", "tsan"]
-        for release_type in release_types:
-            for variant in variants:
-                with self.subTest(release_type=release_type, variant=variant):
-                    version = compute_rocm_package_version.compute_version(
-                        release_type=release_type,
-                        build_variant=variant,
-                        prerelease_version=2,
-                        override_base_version="7.99.0",
-                        override_git_sha="abcdef1234567890",
-                        version_data=TEST_BKC_VERSION_DATA,
-                    )
-                    # Canonical form must be stable: pip/packaging will not
-                    # renormalize the version we publish.
-                    self.assertEqual(str(Version(version)), version)
-                    if variant and variant != "release":
-                        self.assertTrue(
-                            version.endswith(
-                                compute_rocm_package_version.normalize_build_variant(
-                                    variant
-                                )
-                            )
-                        )
-
 
 # Unit tests for the PEP 440 local version label helper.
 class NormalizeBuildVariantTest(unittest.TestCase):
@@ -903,6 +866,7 @@ class NormalizeBuildVariantTest(unittest.TestCase):
             ("asan", "asan"),
             ("asan-debug", "asan.debug"),
             ("host-asan", "host.asan"),
+            ("host-asan-debug", "host.asan.debug"),
             ("host_asan", "host.asan"),
             ("host.asan", "host.asan"),
             ("HOST-ASAN", "host.asan"),
