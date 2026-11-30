@@ -1225,7 +1225,7 @@ def add_legacy_system32_feature(
     and one that LOWERS a level must become false once Installed. Otherwise the
     feature falls back to Level 0 during uninstall, REMOVE=ALL skips level-0
     features, its components are orphaned, and the product stays registered in
-    Add/Remove Programs with the install directory already gone (ROCM-35150).
+    Add/Remove Programs with the install directory already gone.
 
     No-op when the package declares no legacy DLLs.
     """
