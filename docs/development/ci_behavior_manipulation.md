@@ -72,60 +72,53 @@ To get CI signal on a draft:
 If a pull request has both `ci:skip` and `ci:run-on-draft`, `ci:skip` wins and
 nothing runs.
 
-Converting a pull request back to draft also triggers the workflows, so any
-in-flight build and test is cancelled instead of finishing a run nobody is
-waiting on. To stop an in-flight run this way, remove `ci:run-on-draft` first:
-with that label the pull request already ignores draft state, so converting to
-draft is treated as a no-op and the run keeps going. See
-[Events that do not affect CI](#events-that-do-not-affect-ci).
+Converting back to draft also triggers the workflows, cancelling any in-flight
+run rather than finishing one nobody is waiting on. The `ci:run-on-draft` label
+decides which way that goes: remove it first to stop the run, add it first to
+keep it going. See [Events that do not affect CI](#events-that-do-not-affect-ci).
 
 `push`, `schedule`, and `workflow_dispatch` runs are unaffected.
 
 #### Events that do not affect CI
 
-The workflows trigger on the `labeled` event so that adding a `ci:...` or
-`test:...` label starts a run immediately, and on the draft transitions so that
-marking a pull request ready for review does the same. GitHub cannot filter
-those event types by payload content, so events that cannot change any job
-decision still start a run.
+The workflows trigger on `labeled` and on the draft transitions so that adding a
+`ci:...` label or marking a pull request ready for review starts a run
+immediately. GitHub cannot filter those event types by payload content, so
+events that change no job decision still start a run.
 
-Such a run skips all builds, tests, and the manifest diff report, and it does
-not cancel the pull request's in-flight run. Two cases qualify.
+Such a run skips all builds and tests, skips the manifest diff report, and does
+not cancel the pull request's in-flight run. It is the only kind of skipped run
+that drops the manifest diff; every other skip still reports it. Three cases
+qualify:
 
-**1. A label CI never reads**, such as `documentation` or `project: amdsmi`.
-Only labels with one of these prefixes re-trigger CI:
+1. **A label CI never reads**, such as `documentation` or `project: amdsmi`.
+   Only the `ci:`, `test:`, `test_filter:`, `test_runner:`, and
+   `build_variant:` prefixes re-trigger CI.
+1. **Adding `ci:run-on-draft` to a pull request open for review**, where the
+   label decides nothing until the pull request is a draft.
+1. **A draft transition on a pull request already labeled `ci:run-on-draft`.**
+   That label makes CI ignore draft state, so it already built and tested the
+   pull request as a draft and the transition would only restart identical
+   work. Without the label, see [Draft pull requests](#draft-pull-requests).
 
-| Prefix           | Example              |
-| ---------------- | -------------------- |
-| `ci:`            | `ci:gfx94X-dcgpu`    |
-| `test:`          | `test:rocprim`       |
-| `test_filter:`   | `test_filter:quick`  |
-| `test_runner:`   | `test_runner:oem`    |
-| `build_variant:` | `build_variant:asan` |
+Cases 2 and 3 compose: label a running pull request **first**, then convert it
+to draft, and the in-flight run survives. Converting first cancels it, because
+until the label is there a draft means "skip CI".
 
-**2. A draft transition on a pull request labeled `ci:run-on-draft`.** That
-label makes CI ignore draft state, so it already built and tested the pull
-request as a draft. Marking it ready for review (or converting it back) would
-only restart identical work. Without the label both transitions behave as
-described under [Draft pull requests](#draft-pull-requests).
+A `push` always re-evaluates the pull request's full state, so anything skipped
+here takes effect on the next run. Removing a label (`unlabeled`) does not
+trigger the workflows at all.
 
-A `push` to the branch always re-evaluates the pull request's full state, so
-anything skipped here still takes effect on the next run.
-
-Two places implement this and must be kept in sync:
+Two places implement this and must be kept in sync, because GitHub evaluates
+`concurrency` before any job starts and so cannot call the Python:
 
 - `noop_event_reason()` in
   [`configure_multi_arch_ci.py`](../../build_tools/github_actions/configure_multi_arch_ci.py)
-  decides whether to skip the jobs.
+  skips the jobs.
 - The `concurrency.group` expression in
   [`multi_arch_ci.yml`](../../.github/workflows/multi_arch_ci.yml) and
   [`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml)
-  puts these runs in their own group so they cannot cancel the in-flight run.
-  GitHub evaluates `concurrency` before any job starts, so it cannot call the
-  Python.
-
-Removing a label (`unlabeled`) does not trigger the workflows at all. Push a
-commit or re-run the workflow to pick up a label removal.
+  puts the run in its own group so it cannot cancel the in-flight run.
 
 #### Per-workflow label inputs
 

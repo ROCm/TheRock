@@ -49,6 +49,7 @@ Outputs (written to GITHUB_OUTPUT):
     linux_build_config    : JSON object with build config, or "" if skipped
     windows_build_config  : JSON object with build config, or "" if skipped
     enable_build_jobs     : "true" or "false"
+    is_noop_event         : "true" or "false" (see noop_event_reason)
     test_type             : "quick", "standard", "comprehensive", or "full"
 """
 
@@ -1020,6 +1021,9 @@ def noop_event_reason(ci_inputs: CIInputs) -> str | None:
     build and test jobs, and the workflows put them in their own concurrency
     group so they cannot cancel the pull request's in-flight run.
 
+    The reason is a sentence fragment that reads after "CI was skipped: ". It
+    reaches the job summary as markdown, hence the backticks.
+
     Keep in sync with the `concurrency.group` expression in
     .github/workflows/multi_arch_ci.yml and multi_arch_ci_asan.yml.
     """
@@ -1028,14 +1032,27 @@ def noop_event_reason(ci_inputs: CIInputs) -> str | None:
     # Applying any label starts a run because the `labeled` event cannot be
     # filtered by label name. A label CI never reads changes no job selection.
     if action == "labeled" and not is_ci_affecting_label(ci_inputs.event_label):
-        return f"label '{ci_inputs.event_label}' does not affect CI job decisions"
+        return f"the `{ci_inputs.event_label}` label does not affect CI job decisions"
+
+    # RUN_ON_DRAFT_LABEL only decides anything on a draft. Adding it first is
+    # how a pull request keeps its in-flight run across a switch to draft, so
+    # that event must not cancel the very run it is meant to preserve.
+    if (
+        action == "labeled"
+        and ci_inputs.event_label == RUN_ON_DRAFT_LABEL
+        and not ci_inputs.is_draft_pr
+    ):
+        return (
+            f"the `{RUN_ON_DRAFT_LABEL}` label only applies to draft pull requests "
+            "and this one is open for review"
+        )
 
     # Draft state is only a job decision without RUN_ON_DRAFT_LABEL. With that
     # label CI already ran the pull request as a draft, so marking it ready for
     # review (or back to draft) would only restart identical work.
     if action in DRAFT_TRANSITION_ACTIONS and RUN_ON_DRAFT_LABEL in ci_inputs.pr_labels:
         return (
-            f"'{action}' on a pull request labeled '{RUN_ON_DRAFT_LABEL}' leaves "
+            f"`{action}` on a pull request labeled `{RUN_ON_DRAFT_LABEL}` leaves "
             "every job decision unchanged"
         )
 
@@ -2536,6 +2553,10 @@ def write_outputs(
     output_vars = {
         # Workflow YAML references this as 'enable_build_jobs'
         "enable_build_jobs": json.dumps(outputs.is_ci_enabled),
+        # Jobs worth running even when CI is skipped, such as the manifest diff
+        # report, gate on this instead of enable_build_jobs so a draft or a
+        # path-filtered run still gets them.
+        "is_noop_event": json.dumps(noop_event_reason(ci_inputs) is not None),
         "linux_build_config": json.dumps(linux.to_dict()) if linux else "",
         "windows_build_config": json.dumps(windows.to_dict()) if windows else "",
         "test_type": test_type,

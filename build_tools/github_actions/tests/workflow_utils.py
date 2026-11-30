@@ -179,29 +179,19 @@ def get_required_workflow_dispatch_inputs(workflow: dict) -> set:
 def find_workflows_with_pull_request_type(event_type: str) -> list[str]:
     """Returns filenames of workflows whose on.pull_request.types has event_type.
 
-    For a workflow with:
-        on:
-          pull_request:
-            types:
-              - labeled
-              - opened
-
-    find_workflows_with_pull_request_type("labeled") includes its filename.
+    Skips workflows using the list or string forms of `on`, which cannot carry
+    event types.
     """
+
+    def as_dict(value) -> dict:
+        return value if isinstance(value, dict) else {}
+
     matches = []
     for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
-        workflow = load_workflow(path)
-        if not isinstance(workflow, dict):
-            continue
+        workflow = as_dict(load_workflow(path))
         # PyYAML parses the unquoted YAML key `on:` as boolean True.
-        on_block = workflow.get("on") or workflow.get(True)
-        if not isinstance(on_block, dict):
-            continue
-        pull_request = on_block.get("pull_request")
-        if not isinstance(pull_request, dict):
-            continue
-        types = pull_request.get("types")
-        if isinstance(types, list) and event_type in types:
+        on_block = as_dict(workflow.get("on") or workflow.get(True))
+        if event_type in (as_dict(on_block.get("pull_request")).get("types") or []):
             matches.append(path.name)
     return matches
 

@@ -398,27 +398,27 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         )
         self.assertTrue(inputs.is_draft_pr)
 
-    def test_pull_request_extracts_labeled_action(self):
-        """A 'labeled' event carries the action and the added label's name."""
-        inputs = _run_from_environ(
+    def test_pull_request_extracts_action_and_added_label(self):
+        """Only a 'labeled' event carries a label; other actions leave it empty."""
+        labeled = _run_from_environ(
             event_name="pull_request",
             event_payload={
                 "action": "labeled",
-                "label": {"name": "documentation", "id": 1},
-                "pull_request": {"labels": [{"name": "documentation", "id": 1}]},
+                "label": {"name": "documentation"},
+                "pull_request": {"labels": [{"name": "documentation"}]},
             },
         )
-        self.assertEqual(inputs.event_action, "labeled")
-        self.assertEqual(inputs.event_label, "documentation")
+        self.assertEqual(
+            (labeled.event_action, labeled.event_label), ("labeled", "documentation")
+        )
 
-    def test_pull_request_without_label_action_has_no_event_label(self):
-        """Actions other than 'labeled' carry no label in the payload."""
-        inputs = _run_from_environ(
+        synchronized = _run_from_environ(
             event_name="pull_request",
             event_payload={"action": "synchronize", "pull_request": {}},
         )
-        self.assertEqual(inputs.event_action, "synchronize")
-        self.assertEqual(inputs.event_label, "")
+        self.assertEqual(
+            (synchronized.event_action, synchronized.event_label), ("synchronize", "")
+        )
 
     def test_non_pull_request_event_is_never_draft(self):
         """Draft state is only read for pull_request events.
@@ -594,18 +594,21 @@ class TestNoopEventChecksMatchWorkflows(unittest.TestCase):
     drift apart.
     """
 
+    def setUp(self):
+        # Discovered rather than hardcoded so a new workflow that opts in to
+        # 'labeled' is covered without anyone remembering to update a list.
+        self.workflows = find_workflows_with_pull_request_type("labeled")
+        self.groups = {
+            name: " ".join(
+                load_workflow(WORKFLOWS_DIR / name)["concurrency"]["group"].split()
+            )
+            for name in self.workflows
+        }
+
     @property
-    def workflows(self):
-        """Every workflow the 'labeled' event can start, discovered from YAML.
-
-        Discovered rather than hardcoded so a new workflow that opts in to
-        'labeled' is covered without anyone remembering to update this list.
-        """
-        return find_workflows_with_pull_request_type("labeled")
-
-    def _concurrency_group(self, filename):
-        workflow = load_workflow(WORKFLOWS_DIR / filename)
-        return workflow["concurrency"]["group"]
+    def expression(self):
+        """The group expression, which every workflow shares (tested below)."""
+        return next(iter(self.groups.values()))
 
     def test_discovery_finds_the_known_workflows(self):
         """Guard against discovery silently matching nothing."""
@@ -613,50 +616,57 @@ class TestNoopEventChecksMatchWorkflows(unittest.TestCase):
             set(self.workflows), {"multi_arch_ci.yml", "multi_arch_ci_asan.yml"}
         )
 
-    def test_workflows_check_every_prefix(self):
-        """Each Python prefix has a matching startsWith() in the expression."""
-        for filename in self.workflows:
-            group = self._concurrency_group(filename)
-            for prefix in cm.CI_AFFECTING_LABEL_PREFIXES:
-                with self.subTest(workflow=filename, prefix=prefix):
-                    self.assertIn(
-                        f"startsWith(github.event.label.name, '{prefix}')", group
-                    )
+    def test_workflows_share_one_expression(self):
+        """One copy to keep in sync, so the rest of these tests check just it."""
+        self.assertEqual(len(set(self.groups.values())), 1, self.groups)
 
-    def test_workflows_check_no_extra_prefixes(self):
-        """The expression has no startsWith() beyond the Python prefixes."""
-        pattern = re.compile(r"startsWith\(github\.event\.label\.name, '([^']*)'\)")
-        for filename in self.workflows:
-            with self.subTest(workflow=filename):
-                found = set(pattern.findall(self._concurrency_group(filename)))
-                self.assertEqual(found, set(cm.CI_AFFECTING_LABEL_PREFIXES))
-
-    def test_workflows_check_every_draft_transition_action(self):
-        """Each Python draft action has a matching test in the expression."""
-        for filename in self.workflows:
-            group = self._concurrency_group(filename)
-            for action in cm.DRAFT_TRANSITION_ACTIONS:
-                with self.subTest(workflow=filename, action=action):
-                    self.assertIn(f"github.event.action == '{action}'", group)
-
-    def test_workflows_check_no_extra_draft_transition_actions(self):
-        """The expression tests no action beyond 'labeled' and the draft pair."""
-        pattern = re.compile(r"github\.event\.action == '([^']*)'")
-        expected = {"labeled", *cm.DRAFT_TRANSITION_ACTIONS}
-        for filename in self.workflows:
-            with self.subTest(workflow=filename):
-                found = set(pattern.findall(self._concurrency_group(filename)))
-                self.assertEqual(found, expected)
-
-    def test_workflows_check_the_run_on_draft_label(self):
-        """Draft transitions are exempted by RUN_ON_DRAFT_LABEL, not a literal."""
-        for filename in self.workflows:
-            with self.subTest(workflow=filename):
-                self.assertIn(
-                    "contains(github.event.pull_request.labels.*.name, "
-                    f"'{cm.RUN_ON_DRAFT_LABEL}')",
-                    self._concurrency_group(filename),
+    def test_expression_matches_the_python_constants(self):
+        """Prefixes and draft actions are copied from the Python constants."""
+        self.assertEqual(
+            set(
+                re.findall(
+                    r"startsWith\(github\.event\.label\.name, '([^']*)'\)",
+                    self.expression,
                 )
+            ),
+            set(cm.CI_AFFECTING_LABEL_PREFIXES),
+        )
+        self.assertEqual(
+            json.loads(re.search(r"fromJSON\('(\[[^']*\])'\)", self.expression)[1]),
+            list(cm.DRAFT_TRANSITION_ACTIONS),
+        )
+        # Every other action goes through the fromJSON array above, so a new
+        # direct comparison means someone added a case here but not in Python.
+        self.assertEqual(
+            set(re.findall(r"github\.event\.action == '([^']*)'", self.expression)),
+            {"labeled"},
+        )
+
+    def test_expression_covers_both_run_on_draft_cases(self):
+        """Both no-op cases keyed on RUN_ON_DRAFT_LABEL reach the expression."""
+        # Labeling a pull request that is already open for review.
+        self.assertIn(
+            f"github.event.label.name == '{cm.RUN_ON_DRAFT_LABEL}' "
+            "&& !github.event.pull_request.draft",
+            self.expression,
+        )
+        # A draft transition on a pull request that already has the label.
+        self.assertIn(
+            "contains(github.event.pull_request.labels.*.name, "
+            f"'{cm.RUN_ON_DRAFT_LABEL}')",
+            self.expression,
+        )
+
+    def test_manifest_diff_gates_on_the_noop_output(self):
+        """Dropping the report on any skip would cost reviewers real signal.
+
+        A draft that bumps submodule pointers still wants its manifest diff, so
+        this job gates on is_noop_event rather than on enable_build_jobs.
+        """
+        workflow = load_workflow(WORKFLOWS_DIR / "multi_arch_ci.yml")
+        condition = workflow["jobs"]["manifest_diff"]["if"]
+        self.assertIn("needs.setup.outputs.is_noop_event != 'true'", condition)
+        self.assertNotIn("enable_build_jobs", condition)
 
 
 class TestShouldSkipCI(unittest.TestCase):
@@ -690,73 +700,73 @@ class TestShouldSkipCI(unittest.TestCase):
         git = cm.GitContext(changed_files=["CMakeLists.txt"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
-    def test_labeled_event_with_non_ci_label_skips(self):
-        """Adding a label CI does not read changes no job decision."""
-        for label in ["documentation", "project: amdsmi", "bug", "testing"]:
+    def test_labeled_event_gate(self):
+        """Only labels CI reads re-trigger a run."""
+        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        skip_by_label = {
+            "documentation": True,
+            "project: amdsmi": True,
+            "testing": True,  # Prefix trap: close to 'test:' but not a match.
+            "ci:gfx94X-dcgpu": False,
+            "test:rocprim": False,
+            "test_filter:quick": False,
+            "test_runner:oem": False,
+            "build_variant:asan": False,
+        }
+        for label, expected_skip in skip_by_label.items():
             with self.subTest(label=label):
                 inputs = self._inputs(
-                    event_action="labeled",
-                    event_label=label,
-                    pr_labels=[label],
+                    event_action="labeled", event_label=label, pr_labels=[label]
                 )
-                git = cm.GitContext(changed_files=["CMakeLists.txt"])
-                self.assertTrue(cm.should_skip_ci(inputs, git))
-
-    def test_labeled_event_with_ci_affecting_label_runs(self):
-        """Adding a label CI reads re-runs with the new job decisions."""
-        for label in [
-            "ci:skip-pytorch",
-            "ci:gfx94X-dcgpu",
-            "ci:build:gfx950",
-            "ci:test:gfx110x",
-            "ci:platform:linux",
-            "test:rocprim",
-            "test_filter:quick",
-            "test_runner:oem",
-            "build_variant:asan",
-        ]:
-            with self.subTest(label=label):
-                inputs = self._inputs(
-                    event_action="labeled",
-                    event_label=label,
-                    pr_labels=[label],
-                )
-                git = cm.GitContext(changed_files=["CMakeLists.txt"])
-                self.assertFalse(cm.should_skip_ci(inputs, git))
+                self.assertEqual(cm.should_skip_ci(inputs, git), expected_skip)
 
     def test_non_labeled_events_ignore_the_label_gate(self):
         """Only 'labeled' events are gated; a PR's other labels are irrelevant."""
+        git = cm.GitContext(changed_files=["CMakeLists.txt"])
         for action in ["opened", "synchronize", "ready_for_review"]:
             with self.subTest(action=action):
                 inputs = self._inputs(event_action=action, pr_labels=["documentation"])
-                git = cm.GitContext(changed_files=["CMakeLists.txt"])
                 self.assertFalse(cm.should_skip_ci(inputs, git))
 
-    def test_draft_transition_with_run_on_draft_label_skips(self):
-        """Under ci:run-on-draft, CI already ran, so toggling draft is a no-op."""
-        for action in cm.DRAFT_TRANSITION_ACTIONS:
-            with self.subTest(action=action):
+    def test_draft_transitions(self):
+        """Toggling draft is a no-op only under ci:run-on-draft."""
+        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        run_on_draft = [cm.RUN_ON_DRAFT_LABEL]
+        cases = [
+            # (action, pr_labels, is_draft_pr, expected_skip)
+            # With the label CI already ran the PR as a draft, so both
+            # transitions would only restart identical work.
+            ("ready_for_review", run_on_draft, False, True),
+            ("converted_to_draft", run_on_draft, True, True),
+            # Without it the draft was skipped, so this is the first real run.
+            ("ready_for_review", [], False, False),
+            # Converting back stays a deliberate way to stop in-flight CI, here
+            # via the plain draft check rather than the no-op gate.
+            ("converted_to_draft", [], True, True),
+        ]
+        for action, pr_labels, is_draft_pr, expected_skip in cases:
+            with self.subTest(action=action, pr_labels=pr_labels):
                 inputs = self._inputs(
-                    event_action=action,
-                    pr_labels=["ci:run-on-draft"],
-                    # converted_to_draft reports draft=True, ready_for_review
-                    # reports draft=False. Neither changes the outcome.
-                    is_draft_pr=action == "converted_to_draft",
+                    event_action=action, pr_labels=pr_labels, is_draft_pr=is_draft_pr
                 )
-                git = cm.GitContext(changed_files=["CMakeLists.txt"])
-                self.assertTrue(cm.should_skip_ci(inputs, git))
+                self.assertEqual(cm.should_skip_ci(inputs, git), expected_skip)
 
-    def test_ready_for_review_without_run_on_draft_label_runs(self):
-        """Without the label the draft was skipped, so this is the first run."""
-        inputs = self._inputs(event_action="ready_for_review", is_draft_pr=False)
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
-        self.assertFalse(cm.should_skip_ci(inputs, git))
+    def test_labeling_run_on_draft_depends_on_draft_state(self):
+        """The label decides nothing until the pull request is a draft.
 
-    def test_converted_to_draft_without_run_on_draft_label_skips(self):
-        """Converting to draft stays a deliberate way to stop in-flight CI."""
-        inputs = self._inputs(event_action="converted_to_draft", is_draft_pr=True)
+        Labeling first and converting second is how ROCm/TheRock#9885 asks to
+        flip a pull request to draft without losing its in-flight CI.
+        """
         git = cm.GitContext(changed_files=["CMakeLists.txt"])
-        self.assertTrue(cm.should_skip_ci(inputs, git))
+        for is_draft_pr, expected_skip in [(False, True), (True, False)]:
+            with self.subTest(is_draft_pr=is_draft_pr):
+                inputs = self._inputs(
+                    event_action="labeled",
+                    event_label=cm.RUN_ON_DRAFT_LABEL,
+                    pr_labels=[cm.RUN_ON_DRAFT_LABEL],
+                    is_draft_pr=is_draft_pr,
+                )
+                self.assertEqual(cm.should_skip_ci(inputs, git), expected_skip)
 
     def test_draft_pr_skips(self):
         """Draft PR without ci:run-on-draft skips CI."""
@@ -3538,17 +3548,53 @@ class TestFormatSummary(unittest.TestCase):
         self.assertIn("draft", result)
         self.assertIn("ci:run-on-draft", result)
 
+    def test_noop_event_summary_reports_the_real_reason(self):
+        """A no-op run must not be reported as a changed-files skip.
+
+        The summary's reason list is a hand-maintained copy of the order in
+        should_skip_ci(), so a missing branch silently falls through to the
+        catch-all rather than failing.
+        """
+        noop_inputs = [
+            self._inputs(
+                event_name="pull_request",
+                event_action="labeled",
+                event_label="documentation",
+                pr_labels=["documentation"],
+            ),
+            self._inputs(
+                event_name="pull_request",
+                event_action="labeled",
+                event_label=cm.RUN_ON_DRAFT_LABEL,
+                pr_labels=[cm.RUN_ON_DRAFT_LABEL],
+            ),
+            self._inputs(
+                event_name="pull_request",
+                event_action="converted_to_draft",
+                pr_labels=[cm.RUN_ON_DRAFT_LABEL],
+                is_draft_pr=True,
+            ),
+        ]
+        for inputs in noop_inputs:
+            with self.subTest(action=inputs.event_action, label=inputs.event_label):
+                result = format_summary(inputs, cm.CIOutputs.skipped())
+                self.assertIn(cm.noop_event_reason(inputs), result)
+                self.assertNotIn("no CI-relevant files changed", result)
+
 
 class TestWriteOutputs(unittest.TestCase):
     """Test writing CI configuration to GitHub Actions output files."""
 
-    def _write_outputs(self, outputs: cm.CIOutputs) -> tuple[str, str]:
+    def _write_outputs(self, outputs: cm.CIOutputs, **overrides) -> tuple[str, str]:
         ci_inputs = cm.CIInputs(
-            run_id="12345",
-            event_name="push",
-            commit_ref="main",
-            base_ref="HEAD^1",
-            build_variant="release",
+            **{
+                "run_id": "12345",
+                "event_name": "push",
+                "commit_ref": "main",
+                "base_ref": "HEAD^1",
+                "build_variant": "release",
+                **overrides,
+            }
         )
 
         # Redirect GitHub Actions outputs to temporary files so these unit tests
@@ -3592,6 +3638,27 @@ class TestWriteOutputs(unittest.TestCase):
         # workflow steps can use them.
         self.assertIn("enable_build_jobs=false", github_output)
         self.assertTrue(step_summary.startswith("## Multi-Arch CI Configuration"))
+
+    def test_noop_event_output_is_narrower_than_enable_build_jobs(self):
+        """manifest_diff gates on is_noop_event, so the two must not coincide.
+
+        Every skip sets enable_build_jobs=false, but only an event that decides
+        nothing new sets is_noop_event=true. A draft or a path-filtered run must
+        keep its manifest diff report.
+        """
+        skipped = cm.CIOutputs.skipped()
+
+        github_output, _ = self._write_outputs(skipped)
+        self.assertIn("is_noop_event=false", github_output)
+
+        github_output, _ = self._write_outputs(
+            skipped,
+            event_name="pull_request",
+            event_action="labeled",
+            event_label="documentation",
+            pr_labels=["documentation"],
+        )
+        self.assertIn("is_noop_event=true", github_output)
 
     def test_platform_outputs_follow_selected_stages(self):
         """Linux-only stages must not launch Windows artifact consumers.
