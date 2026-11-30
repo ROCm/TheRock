@@ -166,11 +166,15 @@ def _build_report_header(
     amdgpu_family: str,
     package_index_url: str,
     pytorch_git_ref: str,
+    rocm_package_index_url: str = "",
 ) -> list[str]:
     """Build the PyTorch Test Report header lines."""
     pytorch_repo_org = "pytorch" if pytorch_git_ref == "nightly" else "ROCm"
     pytorch_web_url = f"https://github.com/{pytorch_repo_org}/pytorch"
     index_url = f"{package_index_url}/{amdgpu_family}/"
+    extra_index_arg = (
+        f"--extra-index-url={rocm_package_index_url} " if rocm_package_index_url else ""
+    )
 
     lines = [
         "## PyTorch Test Report",
@@ -179,6 +183,10 @@ def _build_report_header(
         f"* Python version: `{python_version}`",
         f"* GPU family: `{amdgpu_family}`",
         f"* Package index: {index_url}",
+    ]
+    if rocm_package_index_url:
+        lines.append(f"* ROCm package index: {rocm_package_index_url}")
+    lines += [
         f"* PyTorch source code: {pytorch_web_url}/tree/{pytorch_git_ref}",
         "",
         "To reproduce, see [Running/testing PyTorch]"
@@ -190,7 +198,7 @@ def _build_report_header(
         f"git clone --branch {pytorch_git_ref} {pytorch_web_url}.git",
         "",
         "# Install torch and test requirements",
-        f"pip install --index-url={index_url} torch=={torch_version}",
+        f"pip install --index-url={index_url} {extra_index_arg}torch=={torch_version}",
         "pip install -r pytorch/.ci/docker/requirements-ci.txt",
         "```",
         "",
@@ -206,6 +214,7 @@ def write_combined_summary(
     python_version: str = "",
     package_index_url: str = "",
     pytorch_git_ref: str = "",
+    rocm_package_index_url: str = "",
 ) -> None:
     """Scan all artifact directories and write one combined table."""
     lines: list[str] = []
@@ -218,6 +227,7 @@ def write_combined_summary(
                 amdgpu_family,
                 package_index_url,
                 pytorch_git_ref,
+                rocm_package_index_url,
             )
         )
 
@@ -322,6 +332,10 @@ def main() -> int:
         default=os.getenv("PACKAGE_INDEX_URL", ""),
     )
     parser.add_argument(
+        "--rocm-package-index-url",
+        default=os.getenv("ROCM_PACKAGE_INDEX_URL", ""),
+    )
+    parser.add_argument(
         "--pytorch-git-ref",
         default=os.getenv("PYTORCH_GIT_REF", ""),
     )
@@ -341,6 +355,7 @@ def main() -> int:
             python_version=args.python_version,
             package_index_url=args.package_index_url,
             pytorch_git_ref=args.pytorch_git_ref,
+            rocm_package_index_url=args.rocm_package_index_url,
         )
         return 0
 
