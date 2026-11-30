@@ -68,9 +68,8 @@ MaxText ones: `llama3_1_8b`, the dense baseline, and `deepseek2_16b`, which adds
 mixture-of-experts routing with shared experts, MLA attention and YaRN RoPE.
 MaxText checks the most of any target (per-step TFLOP/s and step time on all 8
 GPUs, against one final number for the others) and needs no downloaded data.
-`mixtral_8x7b` and `gpt_oss_20b` peak at 69-92% of a 288 GB MI355X and run out
-of memory on a 192 GB gfx942, so neither list has them, while these two stay
-under half.
+These two fit a gfx942's memory; `mixtral_8x7b` and `gpt_oss_20b` run out of it,
+so neither list has them.
 
 ## `small_tests.txt`
 
