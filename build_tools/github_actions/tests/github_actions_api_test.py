@@ -21,6 +21,7 @@ from github_actions_api import (
     gha_fetch_text_file_contents,
     gha_job_summary_mirror_path,
     gha_load_github_event,
+    gha_query_last_workflow_run,
     gha_query_prs_for_commit,
     gha_query_recent_branch_commits,
     gha_query_workflow_run_by_id,
@@ -889,14 +890,16 @@ class GitHubActionsUtilsTest(unittest.TestCase):
     @_skip_unless_authenticated_github_api_is_available
     def test_gha_query_workflow_run_by_id(self):
         """Test querying a workflow run by its ID."""
-        run_id = os.environ.get("GITHUB_RUN_ID")
-        repository = self._saved_env.get("GITHUB_REPOSITORY")
-        if not run_id or not repository:
-            self.skipTest("Requires a current GitHub Actions run")
+        repository = "ROCm/TheRock"
+        # Discover a recent run instead of depending on a historical run's retention.
+        last_run = gha_query_last_workflow_run(
+            repository, workflow_name="multi_arch_ci.yml"
+        )
+        self.assertIsNotNone(last_run, "Expected a recent successful workflow run")
 
-        # query the current run
-        workflow_run = gha_query_workflow_run_by_id(repository, run_id)
+        workflow_run = gha_query_workflow_run_by_id(repository, str(last_run["id"]))
         self.assertEqual(workflow_run["repository"]["full_name"], repository)
+        self.assertEqual(workflow_run["id"], last_run["id"])
 
         # Verify fields depended on by WorkflowOutputRoot and find_artifacts_for_commit
         self.assertIn("id", workflow_run)
@@ -915,12 +918,18 @@ class GitHubActionsUtilsTest(unittest.TestCase):
     @_skip_unless_authenticated_github_api_is_available
     def test_gha_query_workflow_runs_for_commit_found(self):
         """Test querying workflow runs for a commit that has runs."""
-        # https://github.com/ROCm/TheRock/commit/77f0cb2112d1d0aaae0de6088a6e4337f2488233
+        repository = "ROCm/TheRock"
+        workflow_name = "multi_arch_ci.yml"
+        # Use a commit known to have a recent run of the workflow being queried.
+        last_run = gha_query_last_workflow_run(repository, workflow_name=workflow_name)
+        self.assertIsNotNone(last_run, "Expected a recent successful workflow run")
+
         runs = gha_query_workflow_runs_for_commit(
-            "ROCm/TheRock", "ci.yml", "77f0cb2112d1d0aaae0de6088a6e4337f2488233"
+            repository, workflow_name, last_run["head_sha"]
         )
         self.assertIsInstance(runs, list)
         self.assertGreater(len(runs), 0)
+        self.assertIn(last_run["id"], [run["id"] for run in runs])
 
         # Verify fields depended on by WorkflowOutputRoot and find_artifacts_for_commit
         run = runs[0]
