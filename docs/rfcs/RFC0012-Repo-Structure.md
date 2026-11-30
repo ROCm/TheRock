@@ -270,10 +270,13 @@ retention) are captured in *Per-stream specializations* further down.
 
     - tarball — Linux archive format, **primarily `.tar.gz`**.
 
-    - zip — **Windows only**; the `.zip` archive is the Windows
-      equivalent of the Linux tarball and is not produced for Linux
-      distros or macOS. macOS `.zip` files are signed bundle
-      archives, not unpack-anywhere SDK archives, and live under
+    - zip — **Windows SDK archives only**; the `.zip` archive is
+      the Windows equivalent of the Linux tarball and is not produced
+      for Linux distros. A single Windows OS variant agnostic `.zip`
+      is published in `zip/` as one build covers all supported Windows
+      versions. macOS signed bundle archives share the `.zip`
+      extension but are a different artifact class — not
+      unpack-anywhere SDK archives — and live under
       `macos-installers/`.
 
     - windows-installers — Windows installer artifacts (`.exe`,
@@ -296,15 +299,22 @@ retention) are captured in *Per-stream specializations* further down.
       ship.
 
     - macos-installers — macOS installer artifacts (`.pkg`, `.dmg`)
-      and signed archives (`.zip`). Organized into **one subfolder
-      per supported CPU architecture**, using Apple's arch names:
+      and signed bundle archives (`.zip`). The folder is named for
+      symmetry with `windows-installers/` and holds both classes.
+      Organized into **one subfolder per supported CPU
+      architecture**, using Apple's arch names:
 
       - `arm64/` — Apple Silicon. The only supported macOS
         architecture.
 
       Intel (`x86_64`) is **not** supported and has no folder.
       `x86_64/` and `universal2/` are reserved names should that
-      change.
+      change. `universal2` is a fat binary rather than a CPU
+      architecture, so a `universal2/` folder is **mutually exclusive**
+      with the per-arch folders: if a universal artifact is published
+      it replaces them rather than sitting beside them, so that a
+      consumer resolving a path from `uname -m` never has two valid
+      candidates.
 
       macOS artifacts are **not** partitioned by OS version. The
       minimum supported macOS version is carried inside the artifact
@@ -315,10 +325,13 @@ retention) are captured in *Per-stream specializations* further down.
       Architecture, not OS version, is the discriminator that changes
       the bits.
 
-      Per-arch variants (debug, etc.) follow the same
-      `<arch>-<variant>/` sibling-folder rule used for Linux distros
-      and Windows OS versions (e.g. `arm64-debug/`) if and when they
-      ship.
+      Layout for per-arch build variants (debug, asan, etc.) is
+      **TBD**. The native Linux packages diverged from the
+      `<name>/<variant>` nesting rule and ship as `packages/` and
+      `packages-asan/` siblings instead, and the equivalent layout for
+      Linux debug packages is not specified yet either. Variant layout
+      is settled once across all platforms rather than fixed here for
+      macOS alone.
 
     - linux-installers — Linux installer artifacts, including the
       runfile installer (`.run` self-extracting installer for
@@ -492,33 +505,26 @@ retention) are captured in *Per-stream specializations* further down.
 
 #### macOS artifact requirements
 
-Every macOS artifact published to `repo.amd.com` must be **signed with
-an AMD Developer ID certificate, notarized by Apple, and stapled**
-(`xcrun stapler staple`) before upload. Gatekeeper rejects unstapled
-artifacts on a default-configured Mac, so an unstapled upload is a
-broken download rather than a degraded one.
+Every macOS artifact published to the `weekly`, `rc`, and `stable`
+streams must be **signed with an AMD Developer ID certificate,
+notarized by Apple, and stapled** (`xcrun stapler staple`) before
+upload. Gatekeeper rejects unstapled artifacts on a default-configured
+Mac, so on those streams an unstapled upload is a broken download
+rather than a degraded one.
 
-- `dev` and `nightly` may publish un-notarized builds if the stream
-  index page states that a Gatekeeper override is required. `weekly`,
-  `rc`, and `stable` must not.
-- Stapling is required so first-launch validation succeeds offline.
-- The signing identity and notarization Team ID are recorded in the
-  build's release notes, the same way the GPG key is recorded for
-  native Linux packages.
+- `dev` and `nightly` builds may be unsigned and un-notarized. Those
+  streams target developers who can run an unsigned build, and the
+  stream index page states that a Gatekeeper override is required.
+- Stapling is required on the signed streams so that first-launch
+  validation succeeds offline.
 - Where signing happens is out of scope. The signed, stapled artifact
   is the publishable unit — the publish pipeline uploads, it never
   signs.
 
-**No macOS repository package.** There is no `amdrocm-repo-*` artifact
-for macOS and none is planned. Homebrew taps, MacPorts portfiles, and
-similar third-party channels are out of scope; macOS consumers download
-directly from the stream subdomain or install the wheel from `whl/` /
-`whl-next/`.
-
-**Indexing.** Server-side index generation does not yet exist for
-`windows-installers/` or `macos-installers/`. Until it does, an
-`index.html` for each is generated and uploaded by the publishing team.
-Both trees are covered by a single indexing work item.
+**No macOS repository package.** Homebrew taps, MacPorts portfiles,
+and similar third-party channels are out of scope; macOS consumers
+download directly from the stream subdomain or install the wheel from
+`whl/` / `whl-next/`. See *Repository Package* for the rule itself.
 
 #### Per-stream specializations
 
