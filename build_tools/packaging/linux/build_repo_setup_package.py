@@ -885,8 +885,8 @@ def build_context(args: argparse.Namespace, profile: dict) -> dict:
         "legacy_installer_package": LEGACY_INSTALLER_PACKAGE,
         # tdnf checks a package's signature before importing the key named by
         # gpgkey=, so the first ROCm package install from a signed stream fails
-        # and a retry succeeds. The package cannot import the key itself (see the spec's
-        # %post), so it tells the user how to.
+        # and a retry succeeds. The package cannot import the key itself (see
+        # the spec's %post), so it tells the user how to.
         "import_key_hint": signed and profile["family"] == "azl",
     }
 
