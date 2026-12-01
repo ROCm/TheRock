@@ -995,10 +995,9 @@ test_matrix = {
             "linux": ["gfx942", "gfx950", "gfx90a", "gfx125X-dcgpu"],
         },
         # gfx125X-dcgpu's test_type_for_family caps GPU-runner jobs only, so this job keeps
-        # the requested tier where gfx125X GPU tests are gated (presubmit, postsubmit,
-        # ci:cpu-test-only). In CI, where they run, configure passes quick and this job is
-        # skipped. gfx125X is advisory while dbsync under rocjitsu's gfx1250 emulation is
-        # qualified.
+        # the requested tier on gfx125X whether its GPU tests run or are gated. It is
+        # skipped only when quick is requested. gfx125X is advisory while dbsync under
+        # rocjitsu's gfx1250 emulation is qualified.
         "expect_failure": {
             "linux": ["gfx125X-dcgpu"],
         },

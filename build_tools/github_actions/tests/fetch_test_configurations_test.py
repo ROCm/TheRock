@@ -597,8 +597,16 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         job = self._dbsync_job("gfx125X-dcgpu", True, "gfx1250", "quick")
         self.assertIs(job["expect_failure"], True)
 
+    def test_miopen_dbsync_gfx1250_scheduled_on_cpu_runner_when_gpu_tests_run(self):
+        # The workflows pass the requested tier, and the family's quick cap only
+        # applies to GPU-runner jobs, so this CPU-runner job also runs on nightly.
+        os.environ["TEST_TYPE"] = "comprehensive"
+        job = self._dbsync_job("gfx125X-dcgpu", False, "gfx1250", "quick")
+        self.assertIsNotNone(job)
+        self.assertTrue(job["linux_cpu_runner"])
+        self.assertEqual(job["test_type"], "comprehensive")
+
     def test_miopen_dbsync_gfx1250_excluded_when_quick_is_requested(self):
-        # Where gfx125X GPU tests run, configure passes TEST_TYPE=quick.
         os.environ["TEST_TYPE"] = "quick"
         self.assertIsNone(self._dbsync_job("gfx125X-dcgpu", False, "gfx1250", "quick"))
 
