@@ -533,26 +533,106 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         )
         self.assertEqual(inputs.external_repo, "")
 
+    def test_changed_projects_preserved_without_additional_sources(self):
+        """The caller's project scope applies when no other sources are selected."""
+        configs = {
+            "no external repo": "",
+            "caller only": json.dumps(
+                {"repository": "ROCm/rocm-libraries", "ref": "a" * 40}
+            ),
+            "empty optional ref": json.dumps(
+                {
+                    "repository": "ROCm/rocm-libraries",
+                    "ref": "a" * 40,
+                    "repositories": [{"repository": "ROCm/llvm-project", "ref": ""}],
+                }
+            ),
+        }
+        for name, external_repo in configs.items():
+            with self.subTest(name=name):
+                inputs = _run_from_environ(
+                    event_name="workflow_dispatch",
+                    event_payload={},
+                    extra_env={
+                        "EXTERNAL_REPO": external_repo,
+                        "CHANGED_PROJECTS": "rocblas,hipblas",
+                    },
+                )
+                self.assertEqual(inputs.changed_projects, ["rocblas", "hipblas"])
+
+    def test_additional_sources_construct_inputs_without_caller_project_scope(self):
+        """A caller's project list cannot scope changes in other repositories."""
+        for caller in (None, "ROCm/rocm-libraries"):
+            with self.subTest(caller=caller):
+                config = {
+                    "repositories": [
+                        {"repository": "ROCm/llvm-project", "ref": "b" * 40}
+                    ]
+                }
+                if caller:
+                    config.update(repository=caller, ref="a" * 40)
+                inputs = _run_from_environ(
+                    event_name="workflow_dispatch",
+                    event_payload={},
+                    extra_env={
+                        "EXTERNAL_REPO": json.dumps(config),
+                        "CHANGED_PROJECTS": "rocblas,hipblas",
+                    },
+                )
+                self.assertEqual(inputs.changed_projects, [])
+
 
 class TestGitContext(unittest.TestCase):
     """Test GitContext methods."""
 
-    def test_from_external_repo_creates_context_with_repo_name(self):
-        """from_external_repo creates context with repo name as changed file."""
-        git = cm.GitContext.from_external_repo("rocm-libraries")
-        self.assertEqual(git.changed_files, ["rocm-libraries"])
-        self.assertEqual(git.submodule_paths, ["rocm-libraries"])
+    def test_dispatch_without_source_overrides_uses_empty_context(self):
+        inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="workflow_dispatch",
+            commit_ref="main",
+            base_ref=None,
+            build_variant="release",
+        )
+        with patch.object(cm.GitContext, "empty", wraps=cm.GitContext.empty) as empty:
+            context = cm.GitContext.from_inputs(inputs)
+        empty.assert_called_once_with()
+        self.assertEqual(context, cm.GitContext.empty())
 
-    def test_from_external_repo_has_submodule_changes(self):
-        """from_external_repo sets has_submodule_changes to True."""
-        git = cm.GitContext.from_external_repo("rocm-libraries")
-        self.assertTrue(git.has_submodule_changes)
+    @patch(
+        "configure_multi_arch_ci.get_changed_files_for_external_repo",
+        return_value=["source.cpp"],
+    )
+    def test_top_level_source_uses_its_checkout_path_for_stage_analysis(
+        self, mock_diff
+    ):
+        inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="HEAD^",
+            build_variant="release",
+            external_repo=json.dumps({"repository": "ROCm/rocgdb", "ref": "a" * 40}),
+        )
+        context = cm.GitContext.from_inputs(inputs)
+        self.assertEqual(context.changed_files, ["debug-tools/rocgdb/source"])
+        self.assertTrue(context.has_submodule_changes)
+        self.assertEqual(context.external_changed_files, ["source.cpp"])
+        mock_diff.assert_called_once()
 
-    def test_from_external_repo_empty_name(self):
-        """from_external_repo handles empty name."""
-        git = cm.GitContext.from_external_repo("")
-        self.assertEqual(git.changed_files, [""])
-        self.assertEqual(git.submodule_paths, [""])
+    def test_source_overrides_without_diff_base_keep_changed_files_unknown(self):
+        inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="workflow_dispatch",
+            commit_ref="main",
+            base_ref=None,
+            build_variant="release",
+            external_repo=json.dumps(
+                {"repositories": [{"repository": "ROCm/HIPIFY", "ref": "a" * 40}]}
+            ),
+        )
+        context = cm.GitContext.from_inputs(inputs)
+        self.assertIsNone(context.changed_files)
+        self.assertEqual(context.submodule_paths, ["compiler/hipify"])
 
 
 # ---------------------------------------------------------------------------
@@ -1012,11 +1092,12 @@ class TestDecideJobs(unittest.TestCase):
     def test_external_repo_ci_only_change_is_quick(self):
         """An external repo diff confined to TheRock CI plumbing → quick tests.
 
-        from_external_repo() makes has_submodule_changes unconditionally True,
-        so this must win over the submodule rule to take effect at all.
+        The caller's submodule path is marked changed, so this must win over
+        the submodule rule to take effect at all.
         """
-        git = cm.GitContext.from_external_repo(
-            "rocm-libraries",
+        git = cm.GitContext(
+            changed_files=["rocm-libraries"],
+            submodule_paths=["rocm-libraries"],
             external_changed_files=[".github/workflows/therock-multi-arch-ci.yml"],
         )
         result = cm.decide_jobs(
@@ -1045,8 +1126,10 @@ class TestDecideJobs(unittest.TestCase):
             ],
         }.items():
             with self.subTest(case=case):
-                git = cm.GitContext.from_external_repo(
-                    "rocm-libraries", external_changed_files=files
+                git = cm.GitContext(
+                    changed_files=["rocm-libraries"],
+                    submodule_paths=["rocm-libraries"],
+                    external_changed_files=files,
                 )
                 result = cm.decide_jobs(
                     self._inputs(
@@ -1060,8 +1143,9 @@ class TestDecideJobs(unittest.TestCase):
 
     def test_external_repo_ci_change_yields_to_test_filter_label(self):
         """The quick downgrade is still overridable by an explicit label."""
-        git = cm.GitContext.from_external_repo(
-            "rocm-libraries",
+        git = cm.GitContext(
+            changed_files=["rocm-libraries"],
+            submodule_paths=["rocm-libraries"],
             external_changed_files=[".github/workflows/therock-ci.yml"],
         )
         result = cm.decide_jobs(
@@ -1238,7 +1322,10 @@ class TestDecideJobs(unittest.TestCase):
                     inputs = _run_from_environ(event_name, **event_args)
                     result = cm.decide_jobs(
                         inputs,
-                        git_context=cm.GitContext.from_external_repo("rocm-libraries"),
+                        git_context=cm.GitContext(
+                            changed_files=["rocm-libraries"],
+                            submodule_paths=["rocm-libraries"],
+                        ),
                         targets=cm.TargetSelection(linux_families=["gfx110X-all"]),
                     )
 
@@ -1357,7 +1444,10 @@ class TestDecideJobs(unittest.TestCase):
         )
 
         # Create git context as if from external repo
-        git = cm.GitContext.from_external_repo("rocm-libraries")
+        git = cm.GitContext(
+            changed_files=["rocm-libraries"],
+            submodule_paths=["rocm-libraries"],
+        )
 
         # Verify GitContext is set up correctly
         self.assertEqual(git.changed_files, ["rocm-libraries"])
@@ -3506,6 +3596,82 @@ class TestConfigurePipeline(unittest.TestCase):
         cm._get_published_rocm_version.cache_clear()
         self.addCleanup(cm._get_published_rocm_version.cache_clear)
 
+    @patch.dict(os.environ, {"STAGE_REUSE_MODE": "off"})
+    @patch("configure_multi_arch_ci.get_git_commit_hash", return_value="c" * 40)
+    @patch("configure_multi_arch_ci.get_git_submodule_paths", return_value=[])
+    @patch("configure_multi_arch_ci.get_git_modified_paths", return_value=["README.md"])
+    def test_source_overrides_prevent_unrelated_docs_only_skip(
+        self, mock_diff, mock_submodules, mock_commit
+    ):
+        inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="HEAD^",
+            build_variant="release",
+            built_rocm_version="10.2.0.dev0+abcdef",
+            external_repo=json.dumps(
+                {
+                    "repositories": [
+                        {"repository": "ROCm/llvm-project", "ref": "a" * 40},
+                        {"repository": "ROCm/HIPIFY", "ref": "b" * 40},
+                    ]
+                }
+            ),
+        )
+        context = cm.GitContext.from_inputs(inputs)
+        self.assertEqual(
+            context.changed_files, ["README.md", "compiler/amd-llvm", "compiler/hipify"]
+        )
+        self.assertTrue(context.has_submodule_changes)
+        self.assertEqual(context.diff_base_ref, "HEAD^")
+        mock_diff.assert_called_once_with("HEAD^")
+        outputs = cm.configure(inputs, context)
+        self.assertTrue(outputs.is_ci_enabled)
+        self.assertTrue(outputs.builds.windows.build_rocm)
+        self.assertEqual(outputs.jobs.test_rocm.test_type, "standard")
+        summary = format_summary(inputs, outputs)
+        self.assertIn("ROCm/llvm-project@aaaaaaa", summary)
+        self.assertIn("ROCm/HIPIFY@bbbbbbb", summary)
+
+    def test_empty_source_list_preserves_therock_skip_behavior(self):
+        inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="HEAD^",
+            build_variant="release",
+            external_repo='{"repositories":[{"repository":"ROCm/HIPIFY","ref":""}]}',
+        )
+        outputs = cm.configure(inputs, cm.GitContext(changed_files=["README.md"]))
+        self.assertFalse(outputs.is_ci_enabled)
+
+    @patch.dict(os.environ, {"STAGE_REUSE_MODE": "off"})
+    def test_additional_override_prevents_caller_docs_only_skip(self):
+        inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="HEAD^",
+            build_variant="release",
+            built_rocm_version="10.2.0.dev0+abcdef",
+            external_repo=json.dumps(
+                {
+                    "repository": "ROCm/rocm-libraries",
+                    "ref": "a" * 40,
+                    "repositories": [
+                        {"repository": "ROCm/llvm-project", "ref": "b" * 40}
+                    ],
+                }
+            ),
+        )
+        git = cm.GitContext.from_inputs(inputs)
+        self.assertEqual(git.changed_files, ["rocm-libraries", "compiler/amd-llvm"])
+        self.assertIsNone(git.external_changed_files)
+        outputs = cm.configure(inputs, git)
+        self.assertTrue(outputs.is_ci_enabled)
+        self.assertEqual(outputs.jobs.test_rocm.test_type, "standard")
+
     def test_skipped_outputs(self):
         """CIOutputs.skipped produces empty, disabled outputs."""
         outputs = cm.CIOutputs.skipped()
@@ -4337,7 +4503,10 @@ class TestTriggerHelpers(unittest.TestCase):
                     build_variant="release",
                     external_repo='{"repository":"ROCm/rocm-libraries","ref":"main"}',
                 )
-                git_context = cm.GitContext.from_external_repo("rocm-libraries")
+                git_context = cm.GitContext(
+                    changed_files=["rocm-libraries"],
+                    submodule_paths=["rocm-libraries"],
+                )
                 triggers = cm._get_current_triggers(ci_inputs, git_context)
                 self.assertEqual(triggers, expected)
 

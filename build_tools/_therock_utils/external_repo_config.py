@@ -1,64 +1,221 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Parse the external source configuration passed between TheRock CI jobs.
+"""Source selection and caller build options for TheRock CI.
 
 Data flow:
-    1. A repository calling TheRock's reusable workflows supplies an external_repo
-       JSON input, for example:
-
-           {
-               "repository": "ROCm/rocm-libraries",
-               "ref": "0123456789abcdef0123456789abcdef01234567",
-               "extra_cmake_options": "-DTHEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE=ON"
-           }
-
-       ref is the commit selected for the run, including the merge SHA for PRs.
-
-    2. Early in CI setup, github_actions/detect_external_repo_config.py reads
-       that input and resolves repository to its TheRock submodule path. Its
-       config_json output adds submodule_path and preserves repository, ref,
-       and caller build options, adding defaults for omitted options:
+    1. A caller supplies the external_repo JSON input. For one repository, use
+       top-level "repository", "submodule_path", and "ref" fields:
 
            {
                "repository": "ROCm/rocm-libraries",
                "submodule_path": "rocm-libraries",
-               "ref": "0123456789abcdef0123456789abcdef01234567",
+               "ref": "aaaaaaa...",
+               "extra_cmake_options": "-DTHEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE=ON"
+           }
+
+       For multiple repositories, use "repositories", with build options
+       alongside the list:
+
+           {
+               "repositories": [
+                   {"repository": "ROCm/llvm-project", "ref": "aaaaaaa..."},
+                   {"repository": "ROCm/HIPIFY", "ref": "bbbbbbb..."}
+               ],
+               "extra_cmake_options": "-DFOO=ON"
+           }
+
+       "submodule_path" is optional when "repository" is supplied: TheRock
+       obtains the path from .gitmodules. The top-level source fields and
+       "repositories" can also be used together. Each "ref" selects the commit
+       to build, including the merge SHA for PRs. SHAs are abbreviated here;
+       active overrides require full commit SHAs. Empty list refs leave the
+       corresponding TheRock submodule pin unchanged.
+
+    2. Early in CI setup, github_actions/detect_external_repo_config.py reads
+       that input and emits a config_json output describing the repositories
+       to build and the caller's build options. "extra_cmake_options",
+       "projects", and "family_overrides" propagate from the input, with
+       defaults of "", "", and {} when omitted. For the single-repository
+       example above, the output is:
+
+           {
+               "repositories": [{
+                   "repository": "ROCm/rocm-libraries",
+                   "ref": "aaaaaaa..."
+               }],
                "extra_cmake_options": "-DTHEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE=ON",
                "projects": "",
                "family_overrides": {}
            }
 
-    3. Downstream workflows pass the resolved JSON as EXTERNAL_REPO_CONFIG.
-       Scripts use this module to parse it and access the resolved submodule
-       path, ref, and other configuration fields needed by each consumer.
+    3. Build workflows pass config_json as EXTERNAL_REPO_CONFIG. Source fetching
+       checks out the selected commits at their .gitmodules paths; manifest
+       generation records those source selections. Each consumer also receives
+       the caller build options it needs.
 
-This module parses both shapes:
+parse_external_repo() reads the caller input and returns source selections plus
+caller diff coordinates such as event_name, base_sha/head_sha, and pr_number.
 
-    parse_external_repo() handles the caller-supplied input from step 1,
-    returning an ExternalRepoInput with the diff coordinates (event_name,
-    base_sha/head_sha, pr_number) CI needs to attribute a change.
-
-    parse_and_validate_external_repo_config() handles the resolved JSON from
-    step 2, validating the shared submodule_path and ref fields and preserving
-    repository and additional options without interpreting them.
-
-Repository-to-path resolution happens during CI setup; consumers decide how to
-use the parsed configuration.
+parse_and_validate_external_repo_config() reads EXTERNAL_REPO_CONFIG and returns
+the requested sources with submodule paths and caller build options. It accepts
+both the top-level source fields and a "repositories" list.
 """
 
+import configparser
 import json
 import logging
+from pathlib import Path
 import typing
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
+
+
+def repository_paths(gitmodules_path: Path | None = None) -> dict[str, str]:
+    """Map lowercase repository names to paths from TheRock's .gitmodules.
+
+    For example, the returned mapping includes:
+
+        {
+            "llvm-project": "compiler/amd-llvm",
+            "hipify": "compiler/hipify",
+            "rocm-libraries": "rocm-libraries",
+            "rocgdb": "debug-tools/rocgdb/source",
+        }
+    """
+    if gitmodules_path is None:
+        gitmodules_path = Path(__file__).resolve().parents[2] / ".gitmodules"
+    modules = configparser.ConfigParser(interpolation=None)
+    with gitmodules_path.open(encoding="utf-8") as stream:
+        modules.read_file(stream)
+    paths = {}
+    for section in modules.sections():
+        name = modules[section]["url"].rstrip("/").rsplit("/", 1)[-1]
+        name = name.removesuffix(".git").lower()
+        if name in paths:
+            raise ValueError(f"Ambiguous submodule repository: {name}")
+        paths[name] = modules[section]["path"]
+    return paths
+
+
+def resolve_repository_path(repository: str) -> str:
+    """Resolve a repository name to its .gitmodules path, ignoring case.
+
+    For example:
+
+        >>> resolve_repository_path("ROCm/llvm-project")
+        'compiler/amd-llvm'
+        >>> resolve_repository_path("HIPIFY")
+        'compiler/hipify'
+        >>> resolve_repository_path("ROCm/rocgdb")
+        'debug-tools/rocgdb/source'
+
+    The owner is identifying metadata; checkout remotes still come from
+    .gitmodules. Unknown repository names raise ValueError.
+    """
+    if not isinstance(repository, str) or not repository.strip():
+        raise ValueError("A repository name or owner/repo is required")
+    name = repository.rsplit("/", 1)[-1].lower()
+    paths = repository_paths()
+    if name not in paths:
+        raise ValueError(f"Unknown external repository: {name}")
+    return paths[name]
+
+
+def normalize_repositories(config: dict) -> list[dict]:
+    """Merge top-level source fields and repositories, ignoring empty list refs.
+
+    This only normalizes the schema. resolve_repositories() adds submodule
+    paths and checks for conflicting pins after all identities are resolved.
+
+    For example, this input combines both forms (SHAs abbreviated):
+
+        {
+            "repository": "ROCm/rocm-systems",
+            "ref": "aaaaaaa...",
+            "repositories": [
+                {"repository": "ROCm/HIPIFY", "ref": "bbbbbbb..."},
+                {"repository": "ROCm/llvm-project", "ref": ""}
+            ]
+        }
+
+    The result is one list, with the empty LLVM override omitted:
+
+        [
+            {"repository": "ROCm/rocm-systems", "ref": "aaaaaaa..."},
+            {"repository": "ROCm/HIPIFY", "ref": "bbbbbbb..."}
+        ]
+
+    Sources can also use a path directly, for example
+    {"submodule_path": "compiler/hipify", "ref": "bbbbbbb..."}.
+    """
+    entries = config.get("repositories", [])
+    if not isinstance(entries, list):
+        raise ValueError("'repositories' must be a list")
+    sources = []
+
+    # Keep the existing top-level form strict: its source must have a ref.
+    if "repository" in config or "submodule_path" in config:
+        source = {
+            key: config[key]
+            for key in ("repository", "submodule_path", "ref")
+            if key in config
+        }
+        _validate_source(source)
+        sources.append(source)
+
+    # List entries can use empty workflow inputs to leave a gitlink unchanged.
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("Each repositories entry must be a JSON object")
+        if entry.get("ref") == "":
+            continue
+        _validate_source(entry)
+        sources.append(dict(entry))
+
+    return sources
+
+
+def _validate_source(source: dict) -> None:
+    """Require repository/ref or submodule_path/ref strings for a source."""
+    identity = "repository" if "repository" in source else "submodule_path"
+    for key in (identity, "ref"):
+        value = source.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"'{key}' must be a non-empty string")
+
+
+def resolve_repositories(config: dict) -> list[dict]:
+    """Add paths to normalized sources, for example HIPIFY -> compiler/hipify.
+
+    {"repository": "ROCm/HIPIFY", "ref": "bbbbbbb..."} becomes
+    {"repository": "ROCm/HIPIFY", "ref": "bbbbbbb...", "submodule_path": "compiler/hipify"}.
+    Existing submodule_path fields must agree with .gitmodules.
+    Identical pins are deduplicated by path; conflicting pins raise ValueError.
+    """
+    sources_by_path = {}
+    for source in normalize_repositories(config):
+        if "repository" in source:
+            path = resolve_repository_path(source["repository"])
+            if source.get("submodule_path", path) != path:
+                raise ValueError(
+                    f"Repository {source['repository']!r} does not match submodule_path {source['submodule_path']!r}"
+                )
+            source["submodule_path"] = path
+
+        # Compare actual checkout targets, including aliases and path-based inputs.
+        path = source["submodule_path"]
+        if path in sources_by_path and sources_by_path[path]["ref"] != source["ref"]:
+            raise ValueError(f"Conflicting refs for {path}")
+        sources_by_path.setdefault(path, source)
+    return list(sources_by_path.values())
 
 
 @dataclass
 class ExternalRepoInput:
-    """Schema for the step-1 external_repo JSON blob passed by calling repos.
+    """Source selections and CI metadata from the external_repo input.
 
-    Distinct from the step-2 resolved config, which carries submodule_path and
-    is modeled by detect_external_repo_config.ExternalRepoConfig.
+    The repositories list contains all requested sources, including any
+    top-level repository/ref selection.
 
     Fields:
         repository: "owner/name" of the calling repo (e.g. "ROCm/rocm-libraries").
@@ -71,9 +228,10 @@ class ExternalRepoInput:
         base_ref: Fallback base for the local git-diff path.
         skip_ci_config: Path to the caller's skip-CI TOML.
         family_overrides: Per-family overrides; consumed by setup_multi_arch.yml.
+        repositories: Sources requested for this run, each with repository/ref.
     """
 
-    repository: str
+    repository: str = ""
     ref: str | None = None
     event_name: str = ""
     base_sha: str | None = None
@@ -82,6 +240,7 @@ class ExternalRepoInput:
     base_ref: str | None = None
     skip_ci_config: str | None = None
     family_overrides: dict | None = None
+    repositories: list[dict] = field(default_factory=list)
 
     # Expected types for each field, used by __post_init__ for validation.
     _FIELD_TYPES: typing.ClassVar[dict[str, tuple[type, ...]]] = {
@@ -94,10 +253,13 @@ class ExternalRepoInput:
         "base_ref": (str,),
         "skip_ci_config": (str,),
         "family_overrides": (dict,),
+        "repositories": (list,),
     }
 
     def __post_init__(self):
-        if not self.repository or "/" not in self.repository:
+        if not isinstance(self.repository, str) or (
+            self.repository and "/" not in self.repository
+        ):
             raise ValueError(
                 f"external_repo.repository must be 'owner/name', "
                 f"got {self.repository!r}"
@@ -121,12 +283,22 @@ class ExternalRepoInput:
         """Short repo name (the part after the slash)."""
         return self.repository.split("/")[-1]
 
+    @property
+    def has_additional_sources(self) -> bool:
+        """Whether selected sources extend beyond the caller's repository."""
+        return any(
+            source["repository"].lower() != self.repository.lower()
+            for source in self.repositories
+        )
+
 
 def parse_external_repo(raw: str) -> ExternalRepoInput:
     """Parse and validate the external_repo JSON blob.
 
-    Raises ValueError for malformed JSON, non-object payloads, missing or
-    invalid ``repository``, or fields with wrong types.
+    Accepts repository/ref, repositories, or both, alongside caller CI metadata.
+    Empty list refs leave the corresponding submodule pin unchanged.
+    Raises ValueError for malformed fields; source consumers check path
+    resolution and conflicting pins through resolve_repositories().
     """
     try:
         data = json.loads(raw)
@@ -137,6 +309,20 @@ def parse_external_repo(raw: str) -> ExternalRepoInput:
         raise ValueError(
             f"external_repo must be a JSON object, got: {type(data).__name__}"
         )
+
+    if "repositories" not in data and not data.get("repository"):
+        raise ValueError("external_repo requires 'repository' or 'repositories'")
+    source_config = data
+    if data.get("ref") is None or data.get("ref") == "":
+        # Caller metadata can name a repository without selecting a source pin.
+        source_config = {
+            key: value for key, value in data.items() if key != "repository"
+        }
+    repositories = normalize_repositories(source_config)
+    for entry in repositories:
+        if "/" not in entry["repository"]:
+            raise ValueError("external_repo.repository must be 'owner/name'")
+    data["repositories"] = repositories
 
     # Coerce pr_number from string to int (callers may interpolate via ${{ }}).
     pr_number = data.get("pr_number")
@@ -168,22 +354,34 @@ def parse_and_validate_external_repo_config(raw: str | None) -> dict | None:
     """Decode and validate a serialized EXTERNAL_REPO_CONFIG value.
 
     ``raw`` is JSON text, typically supplied through the environment. None or an
-    empty string returns None; otherwise require an object with nonblank string
-    submodule_path/ref fields and preserve additional options.
+    empty string returns None. Both repository/ref and repositories inputs
+    are accepted, for example:
+
+        {"repository": "ROCm/rocm-systems", "ref": "0123456789abcdef0123456789abcdef01234567"}
+        {"repositories": [{"repository": "ROCm/HIPIFY", "ref": "0123456789abcdef0123456789abcdef01234567"}]}
+
+    Each returned source includes its submodule_path from .gitmodules. Inputs
+    may also supply submodule_path explicitly. Other top-level build options
+    are preserved.
 
     Malformed JSON raises json.JSONDecodeError; invalid fields raise ValueError.
-    Validation does not establish a full commit SHA, matching submodule path, or
-    remote reachability.
+    Path-only configs are checked against .gitmodules by source consumers.
+    Commit format and reachability are checked during source fetching.
     """
     if not raw:
         return None
     config = json.loads(raw)
     if not isinstance(config, dict):
         raise ValueError("EXTERNAL_REPO_CONFIG must be a JSON object")
-    for field in ("submodule_path", "ref"):
-        value = config.get(field)
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(
-                f"EXTERNAL_REPO_CONFIG '{field}' must be a non-empty string"
-            )
-    return config
+    if not {"repositories", "repository", "submodule_path"} & config.keys():
+        raise ValueError(
+            "EXTERNAL_REPO_CONFIG 'submodule_path' must be a non-empty string"
+        )
+    return {
+        **{
+            key: value
+            for key, value in config.items()
+            if key not in {"repository", "ref", "submodule_path"}
+        },
+        "repositories": resolve_repositories(config),
+    }

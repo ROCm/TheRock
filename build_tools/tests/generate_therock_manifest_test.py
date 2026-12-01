@@ -1,5 +1,6 @@
 """Tests for generate_therock_manifest.py."""
 
+import json
 import os
 import sys
 import unittest
@@ -8,7 +9,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
-from generate_therock_manifest import build_manifest_schema
+from generate_therock_manifest import (
+    build_manifest_schema,
+    build_partial_manifest_schema,
+)
+from _therock_utils.external_repo_config import parse_and_validate_external_repo_config
 
 
 class ManifestSchemaTest(unittest.TestCase):
@@ -86,7 +91,9 @@ class ManifestSchemaTest(unittest.TestCase):
             manifest = build_manifest_schema(
                 Path("unused"),
                 "therock-commit",
-                external_repo_config=external_repo_config,
+                external_repo_config=parse_and_validate_external_repo_config(
+                    json.dumps(external_repo_config)
+                ),
             )
 
         rows = {row["submodule_name"]: row for row in manifest["submodules"]}
@@ -102,6 +109,74 @@ class ManifestSchemaTest(unittest.TestCase):
             "https://github.com/ROCm/rocm-libraries.git",
         )
         self.assertEqual(rows["rocm-libraries"]["patches"], ["local.patch"])
+
+    def _build_manifest(self, config: dict, *, partial: bool) -> dict:
+        entries = [
+            {"name": name, "path": path, "url": f"https://github.com/ROCm/{name}.git"}
+            for name, path in (
+                ("rocm-libraries", "rocm-libraries"),
+                ("rocm-systems", "rocm-systems"),
+                ("rocgdb", "debug-tools/rocgdb/source"),
+            )
+        ]
+        with (
+            patch(
+                "generate_therock_manifest.list_submodules_from_gitmodules_at_commit",
+                return_value=entries,
+            ),
+            patch(
+                "generate_therock_manifest.list_submodules_from_gitmodules_file",
+                return_value=entries,
+            ),
+            patch("generate_therock_manifest.submodule_pin", return_value="c" * 40),
+            patch(
+                "generate_therock_manifest.patches_for_submodule_by_name",
+                return_value=[],
+            ),
+        ):
+            if partial:
+                return build_partial_manifest_schema(
+                    Path("unused"), external_repo_config=config
+                )
+            return build_manifest_schema(
+                Path("unused"), "therock-commit", external_repo_config=config
+            )
+
+    def test_multiple_overrides_replace_only_the_selected_pins(self) -> None:
+        config = {
+            "repositories": [
+                {"submodule_path": "rocm-libraries", "ref": "a" * 40},
+                {"submodule_path": "rocm-systems", "ref": "b" * 40},
+            ]
+        }
+        for partial in (False, True):
+            with self.subTest(partial=partial):
+                manifest = self._build_manifest(config, partial=partial)
+                self.assertEqual(
+                    {
+                        row["submodule_path"]: row["pin_sha"]
+                        for row in manifest["submodules"]
+                    },
+                    {
+                        "rocm-libraries": "a" * 40,
+                        "rocm-systems": "b" * 40,
+                        "debug-tools/rocgdb/source": None if partial else "c" * 40,
+                    },
+                )
+
+    def test_rejects_any_override_missing_from_gitmodules(self) -> None:
+        config = {
+            "repositories": [
+                {"submodule_path": "rocm-systems", "ref": "a" * 40},
+                {"submodule_path": "missing", "ref": "b" * 40},
+            ]
+        }
+        for partial in (False, True):
+            with (
+                self.subTest(partial=partial),
+                self.assertRaisesRegex(ValueError, "missing"),
+            ):
+                self._build_manifest(config, partial=partial)
 
 
 if __name__ == "__main__":

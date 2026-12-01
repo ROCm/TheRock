@@ -66,7 +66,11 @@ _BUILD_TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 sys.path.insert(0, str(_BUILD_TOOLS_DIR / "packaging" / "python"))
 from _therock_utils.build_topology import get_topology
-from _therock_utils.external_repo_config import parse_external_repo
+from _therock_utils.external_repo_config import (
+    ExternalRepoInput,
+    parse_external_repo,
+    resolve_repository_path,
+)
 from _therock_utils.workflow_outputs import WorkflowOutputRoot
 
 from amdgpu_family_matrix import (
@@ -344,6 +348,39 @@ class CIInputs:
     # Non-empty when an external repo calls TheRock workflows
     external_repo: str = ""
 
+    @property
+    def external_repo_input(self) -> ExternalRepoInput | None:
+        """Read source overrides and caller metadata from the input JSON."""
+        return parse_external_repo(self.external_repo) if self.external_repo else None
+
+    @property
+    def has_external_caller(self) -> bool:
+        """Whether `external_repo` names the repository calling TheRock's CI.
+
+        The top-level `repository`, for example `ROCm/rocm-libraries`, identifies
+        the caller whose event metadata and changed-project list describe the
+        run. Entries in `repositories` select sources to build; they do not
+        identify a caller. A configuration containing only `repositories`
+        therefore returns False here, even when it selects external sources.
+        """
+        return bool(self.external_repo_input and self.external_repo_input.repository)
+
+    @property
+    def has_additional_source_overrides(self) -> bool:
+        """Whether selected sources include a repository other than the caller.
+
+        For example, a `ROCm/rocm-libraries` caller also selecting an
+        `ROCm/llvm-project` ref returns True: the caller's changed-project list
+        and file diff cannot describe all sources being tested. CI must account
+        for those other sources when selecting builds and tests.
+
+        Without a top-level caller `repository`, any selected source returns
+        True. Selecting only the caller's own repository returns False, as do
+        an empty source list and optional entries with empty refs.
+        """
+        config = self.external_repo_input
+        return bool(config and config.has_additional_sources)
+
     def log(self) -> None:
         """Log parsed inputs for CI diagnostics."""
         print("CIInputs:")
@@ -517,6 +554,12 @@ class CIInputs:
                 "Windows", windows_test_labels, build_stages, allowed_labels
             )
 
+        external_repo = os.environ.get("EXTERNAL_REPO", "")
+        source_config = parse_external_repo(external_repo) if external_repo else None
+        changed_projects = _parse_comma_list(os.environ.get("CHANGED_PROJECTS", ""))
+        if source_config and source_config.has_additional_sources:
+            changed_projects = []
+
         inputs = CIInputs(
             run_id=run_id,
             event_name=event_name,
@@ -553,8 +596,8 @@ class CIInputs:
             # Which repo to query for baseline_run_id. Defaults to THEROCK_REPOSITORY.
             baseline_repository=os.environ.get("BASELINE_REPOSITORY")
             or os.environ.get("THEROCK_REPOSITORY", ""),
-            changed_projects=_parse_comma_list(os.environ.get("CHANGED_PROJECTS", "")),
-            external_repo=os.environ.get("EXTERNAL_REPO", ""),
+            changed_projects=changed_projects,
+            external_repo=external_repo,
         )
         inputs.validate()
         return inputs
@@ -587,54 +630,83 @@ class GitContext:
     external_changed_files: list[str] | None = None
 
     @staticmethod
-    def from_repo(base_ref: str) -> "GitContext":
-        """Compute from the actual repo. Only called from main()."""
-        print(f"Computing GitContext using base ref {base_ref!r}")
-        diff_head_commit = get_git_commit_hash("HEAD")
-        diff_base_commit = get_git_commit_hash(base_ref)
-        print(f"Diff commit range: {diff_base_commit} -> {diff_head_commit}")
-        changed_files = get_git_modified_paths(base_ref)
-        submodule_paths = list(get_git_submodule_paths() or [])
+    def from_inputs(ci_inputs: CIInputs) -> "GitContext":
+        """Collect the event's diff and selected source paths before construction.
+
+        For a TheRock pull request or push, include its changed files alongside
+        every explicitly selected submodule. For an external caller, include
+        its submodule path and any other selected sources. The caller's file
+        diff is usable for test-depth decisions only when no other sources
+        are selected. Without a diff base, leave changed_files unknown so CI
+        does not filter out potentially affected builds.
+        """
+        config = ci_inputs.external_repo_input
+        source_paths = (
+            [
+                resolve_repository_path(source["repository"])
+                for source in config.repositories
+            ]
+            if config
+            else []
+        )
+        changed_files = None
+        submodule_paths = None
+        external_changed_files = None
+        diff_head_commit = None
+        diff_base_commit = None
+        diff_base_ref = None
+
+        if ci_inputs.has_external_caller:
+            caller_path = resolve_repository_path(config.repository)
+            print(f"External repo detected: {config.repository} ({caller_path})")
+            changed_files = [caller_path]
+            submodule_paths = [caller_path]
+            if ci_inputs.has_additional_source_overrides:
+                print("Additional sources selected; caller diff alone cannot scope CI")
+            else:
+                external_changed_files = get_changed_files_for_external_repo(
+                    asdict(config)
+                )
+        elif (ci_inputs.is_pull_request or ci_inputs.is_push) and ci_inputs.base_ref:
+            print("=== Git Diff ===")
+            diff_base_ref = ci_inputs.base_ref
+            print(f"Computing GitContext using base ref {diff_base_ref!r}")
+            diff_head_commit = get_git_commit_hash("HEAD")
+            diff_base_commit = get_git_commit_hash(diff_base_ref)
+            print(f"Diff commit range: {diff_base_commit} -> {diff_head_commit}")
+            changed_files = get_git_modified_paths(diff_base_ref)
+            submodule_paths = list(get_git_submodule_paths() or [])
+        else:
+            print("No diff base is available; running without changed-file filtering")
+            if not source_paths:
+                return GitContext.empty()
+
+        if source_paths:
+            print(f"Selected source overrides: {', '.join(source_paths)}")
+            if changed_files is not None:
+                changed_files = list(dict.fromkeys(changed_files + source_paths))
+            submodule_paths = list(
+                dict.fromkeys((submodule_paths or []) + source_paths)
+            )
+
         return GitContext(
             changed_files=changed_files,
             submodule_paths=submodule_paths,
-            diff_base_ref=base_ref,
+            diff_base_ref=diff_base_ref,
             diff_base_commit=diff_base_commit,
             diff_head_commit=diff_head_commit,
+            external_changed_files=external_changed_files,
         )
 
     @staticmethod
     def empty() -> "GitContext":
-        """Empty context with no git data.
+        """Create a context with no diff or selected source paths.
 
-        This should typically be used for schedule/workflow_dispatch events
-        where we don't want to diff against a prior commit.
+        Used when a run has no diff base and no source overrides, for example
+        a scheduled build or a manual dispatch using TheRock's source pins.
+        Unknown changed files disable changed-file filtering.
         """
         return GitContext()
-
-    @staticmethod
-    def from_external_repo(
-        external_repo_name: str,
-        external_changed_files: list[str] | None = None,
-    ) -> "GitContext":
-        """Create context for external repo builds (e.g., rocm-libraries).
-
-        For external repos, we treat the repo name as both a changed file and
-        a submodule path so that stage reuse analysis can determine which
-        TheRock stages are affected. The calling repo's own diff is carried
-        separately, in external_changed_files, and drives skip-CI and test
-        depth decisions.
-
-        Note: has_submodule_changes will be True, but _get_current_triggers()
-        ignores this for external repos since submodule_bump only applies to
-        TheRock itself (when its submodule pointers are updated).
-        """
-        print(f"External repo detected: {external_repo_name}")
-        return GitContext(
-            changed_files=[external_repo_name],
-            submodule_paths=[external_repo_name],
-            external_changed_files=external_changed_files,
-        )
 
     @property
     def has_submodule_changes(self) -> bool | None:
@@ -967,9 +1039,9 @@ def load_external_repo_skip_patterns(ci_inputs: CIInputs) -> list[str] | None:
     Resolved once per run and shared by skip-CI evaluation and test-depth
     selection, both of which must agree on which paths are docs-only noise.
     """
-    if not ci_inputs.external_repo:
+    if not ci_inputs.has_external_caller:
         return None
-    skip_ci_config = parse_external_repo(ci_inputs.external_repo).skip_ci_config
+    skip_ci_config = ci_inputs.external_repo_input.skip_ci_config
     if not skip_ci_config:
         return None
     return load_skip_ci_patterns_for_external_repo(skip_ci_config)
@@ -1030,8 +1102,8 @@ def should_skip_ci(
     # 2a. External repo builds: evaluate the calling repo's diff (fetched once
     # in main()) against the skip patterns from its TOML config. This allows
     # external repos to skip TheRock CI when only docs/metadata files changed.
-    if ci_inputs.external_repo:
-        repo_name = parse_external_repo(ci_inputs.external_repo).repo_name
+    if ci_inputs.has_external_caller and not ci_inputs.has_additional_source_overrides:
+        repo_name = ci_inputs.external_repo_input.repo_name
         if external_skip_patterns is None:
             external_skip_patterns = load_external_repo_skip_patterns(ci_inputs)
 
@@ -1043,7 +1115,7 @@ def should_skip_ci(
             return True
 
     # 2b. Local repo (TheRock): check changed files against built-in skip patterns.
-    if not ci_inputs.external_repo and git_context.changed_files is not None:
+    if not ci_inputs.has_external_caller and git_context.changed_files is not None:
         print(f"  Checking {len(git_context.changed_files)} changed file(s)...")
         if not is_ci_run_required(git_context.changed_files):
             print("  TheRock: CI can be skipped")
@@ -1599,7 +1671,7 @@ def decide_jobs(
     #   * {"rocm_python"}        for Python packaging changes
     # An unavailable diff includes all groups and "no CI-relevant changes"
     # produces an empty set.
-    if ci_inputs.external_repo:
+    if ci_inputs.has_external_caller:
         affected_jobs = {"rocm"}
     else:
         affected_jobs = get_jobs_for_changes(git_context.changed_files)
@@ -1835,7 +1907,7 @@ def _get_current_triggers(ci_inputs: CIInputs, git_context: GitContext) -> set[s
 
     # Context-based triggers (can stack on top of event triggers)
     # submodule_bump only applies to TheRock, not external repos.
-    if git_context.has_submodule_changes is True and not ci_inputs.external_repo:
+    if git_context.has_submodule_changes is True and not ci_inputs.has_external_caller:
         triggers.add("submodule_bump")
 
     return triggers
@@ -2567,37 +2639,7 @@ def main():
     )
     ci_inputs = CIInputs.from_environ()
 
-    # Check if this is an external repo build (e.g., rocm-libraries calling TheRock workflows)
-    if ci_inputs.external_repo:
-        # External repo: use repo name for stage reuse analysis.
-        external_repo = parse_external_repo(ci_inputs.external_repo)
-
-        # Fetch the calling repo's diff once here; both skip-CI and test depth
-        # read it off the context.
-        git_context = GitContext.from_external_repo(
-            external_repo.repo_name,
-            external_changed_files=get_changed_files_for_external_repo(
-                asdict(external_repo)
-            ),
-        )
-    elif (ci_inputs.is_pull_request or ci_inputs.is_push) and ci_inputs.base_ref:
-        # 'pull_request' and 'push' events can use the list of changed files
-        # compared to the "prior commit" to affect job selections/options.
-        print("=== Git Diff ===")
-        git_context = GitContext.from_repo(base_ref=ci_inputs.base_ref)
-        print()
-    elif ci_inputs.is_pull_request or ci_inputs.is_push:
-        # Some push events, such as branch creation, do not have a reliable
-        # base ref for changed-file filtering. Run without path filters.
-        print("=== Git Diff ===")
-        print("No diff base is available; running without changed-file filtering")
-        print()
-        git_context = GitContext.empty()
-    else:
-        # 'workflow_dispatch' and 'schedule' events don't have as natural
-        # a "prior commit" to compare against.
-        git_context = GitContext.empty()
-
+    git_context = GitContext.from_inputs(ci_inputs)
     outputs = configure(ci_inputs, git_context)
     write_outputs(ci_inputs=ci_inputs, outputs=outputs)
 

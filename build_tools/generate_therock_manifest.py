@@ -198,15 +198,7 @@ def build_manifest_schema(
     # Build rows with pins (from tree) and patch lists
     rows = []
 
-    external_repo_submodule_path = None
-    external_repo_ref = None
-    external_repo_matched = False
-
-    # Override the pin by resolved path and ref. The repository field is CI
-    # metadata; manifest URLs come from TheRock's .gitmodules, as in checkout.
-    if external_repo_config:
-        external_repo_submodule_path = external_repo_config["submodule_path"]
-        external_repo_ref = external_repo_config["ref"]
+    overrides = manifest_source_overrides(external_repo_config, entries)
 
     for e in sorted(entries, key=lambda x: x["path"] or ""):
         # Normal TheRock build: use the submodule gitlink from the TheRock tree.
@@ -214,9 +206,7 @@ def build_manifest_schema(
 
         # External-repo CI may build a different commit than the gitlink pinned
         # in TheRock. Record the commit actually built in the manifest.
-        if external_repo_submodule_path and e["path"] == external_repo_submodule_path:
-            pin = external_repo_ref
-            external_repo_matched = True
+        pin = overrides.get(e["path"], pin)
         rows.append(
             {
                 "submodule_name": e["name"],
@@ -225,11 +215,6 @@ def build_manifest_schema(
                 "pin_sha": pin,
                 "patches": patches_for_submodule_by_name(repo_root, e["name"]),
             }
-        )
-    if external_repo_config and not external_repo_matched:
-        raise ValueError(
-            f"External repo submodule path {external_repo_submodule_path!r} "
-            "does not match a TheRock submodule path"
         )
     manifest = {
         "the_rock_commit": the_rock_commit,
@@ -251,6 +236,20 @@ def build_manifest_schema(
     return manifest
 
 
+def manifest_source_overrides(
+    config: dict | None, entries: list[dict]
+) -> dict[str, str]:
+    """Validate and index all intended pins, including sources omitted by a stage."""
+    sources = config["repositories"] if config else []
+    overrides = {source["submodule_path"]: source["ref"] for source in sources}
+    missing = overrides.keys() - {entry["path"] for entry in entries}
+    if missing:
+        raise ValueError(
+            f"External repo paths {sorted(missing)!r} do not match TheRock submodule paths"
+        )
+    return overrides
+
+
 def build_partial_manifest_schema(
     repo_root: Path,
     github_job: str | None = None,
@@ -266,22 +265,12 @@ def build_partial_manifest_schema(
     # Build rows without pins, since gitlink SHAs are not available without git metadata.
     rows = []
 
-    external_repo_submodule_path = None
-    external_repo_ref = None
-    external_repo_matched = False
-
-    # Override the pin by resolved path and ref. The repository field is CI
-    # metadata; manifest URLs come from TheRock's .gitmodules, as in checkout.
-    if external_repo_config:
-        external_repo_submodule_path = external_repo_config["submodule_path"]
-        external_repo_ref = external_repo_config["ref"]
+    overrides = manifest_source_overrides(external_repo_config, entries)
 
     for e in sorted(entries, key=lambda x: x["path"] or ""):
         pin = None
 
-        if external_repo_submodule_path and e["path"] == external_repo_submodule_path:
-            pin = external_repo_ref
-            external_repo_matched = True
+        pin = overrides.get(e["path"], pin)
         rows.append(
             {
                 "submodule_name": e["name"],
@@ -290,11 +279,6 @@ def build_partial_manifest_schema(
                 "pin_sha": pin,
                 "patches": patches_for_submodule_by_name(repo_root, e["name"]),
             }
-        )
-    if external_repo_config and not external_repo_matched:
-        raise ValueError(
-            f"External repo submodule path {external_repo_submodule_path!r} "
-            "does not match a TheRock submodule path"
         )
     manifest = {
         "the_rock_commit": None,
