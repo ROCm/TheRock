@@ -950,8 +950,7 @@ test_matrix = {
     # list from AMDGPU_FAMILIES, sparse-builds the pinned rocjitsu KMD, and runs StaticFDBSync once
     # per CU with a CU-corrected config. include_family restricts it to the arches rocjitsu has a
     # KMD config for: gfx942, whose FAMILY_MAP entry covers both CU variants -- MI300X (304 CU) and
-    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU, and
-    # MI250X GCD, 110 CU -- also in a single job; advisory, see expect_failure below).
+    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU).
     # It also covers the Navi targets whose shipped SystemDB passes under rocjitsu: gfx1100
     # (gfx110060, 96 CU), gfx1200 (gfx120020, 32 CU) and gfx1201 (gfx120140, 64 CU).
     # linux_cpu_runner: no scarce GPU test runner needed; uses the default no_rocm Ubuntu container
@@ -984,10 +983,6 @@ test_matrix = {
                 "gfx1200",
                 "gfx1201",
             ],
-        },
-        # gfx90a is advisory while dbsync under rocjitsu's cdna2 emulation is qualified.
-        "expect_failure": {
-            "linux": ["gfx90a"],
         },
         "total_shards_dict": {
             "linux": 1,
@@ -1274,13 +1269,15 @@ test_matrix = {
         "total_shards_dict": {"linux": 1},
         "exclude_family": {
             # rocprofiler-compute supports gfx908, gfx90a, gfx942, gfx950,
-            # gfx115X, gfx120X and gfx1250 (see TheRock#2892)
+            # gfx115X and gfx1250 (see TheRock#2892)
             "linux": [
                 "gfx1030",
                 "gfx1100",
                 "gfx1101",
                 "gfx1102",
                 "gfx1103",
+                "gfx1200",
+                "gfx1201",
                 # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
                 "gfx125X-dcgpu",
             ],
