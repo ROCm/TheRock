@@ -3839,6 +3839,8 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
             "wsl_per_family_info",
             "build_runs_on_tarballs",
             "build_runs_on_native_package",
+            # System tests (test_system.yml) are Linux-only.
+            "system_tests_filters",
         }
         self.assertEqual(
             yaml_fields,
@@ -4321,6 +4323,20 @@ class TestTriggerHelpers(unittest.TestCase):
         )
         triggers = cm._get_current_triggers(ci_inputs, git_context)
         self.assertEqual(triggers, {"presubmit", "submodule_bump"})
+
+    def test_determine_system_tests_filters(self):
+        """System test tier follows the CI stage; submodule_bump wins."""
+        test_cases = [
+            ({"presubmit"}, "quick"),
+            ({"postsubmit"}, "standard"),
+            ({"presubmit", "submodule_bump"}, "standard"),
+            ({"postsubmit", "submodule_bump"}, "standard"),
+            ({"nightly"}, "comprehensive"),
+            (set(), "standard"),
+        ]
+        for triggers, expected in test_cases:
+            with self.subTest(triggers=sorted(triggers)):
+                self.assertEqual(cm._determine_system_tests_filters(triggers), expected)
 
     def test_get_current_triggers_external_repo_no_submodule_bump(self):
         """submodule_bump only applies to TheRock, not external repos."""
