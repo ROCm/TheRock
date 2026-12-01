@@ -468,14 +468,13 @@ jobs:
     if: ${{ inputs.dry_run != true && needs.setup-windows.outputs.windows_build_config != '' }}
     permissions:
       contents: read
-    uses: ./.github/workflows/build_windows_driver.yml
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/multi_arch_ci_windows_driver.yml
     with:
-      build_runs_on: ${{ fromJSON(needs.setup-windows.outputs.windows_build_config).build_runs_on_large }}
-      dist_amdgpu_families: ${{ fromJSON(needs.setup-windows.outputs.windows_build_config).dist_amdgpu_families }}
+      windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || 'all' }}
       rocm_package_version: ${{ needs.setup-windows.outputs.rocm_package_version }}
       release_type: dev
-      repository: ${{ github.repository }}
-      ref: ${{ github.sha }}
       comgr_dll_name: amd_comgr_3.dll
       llvm_sha: ${{ needs.create-branch.outputs.llvm_sha }}
       hipify_sha: ${{ needs.create-branch.outputs.hipify_sha }}
