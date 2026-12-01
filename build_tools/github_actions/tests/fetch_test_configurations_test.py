@@ -1932,9 +1932,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     def test_test_type_for_family_splits_gpu_and_cpu_runner_jobs(self):
         """One run on a quick family caps GPU-runner jobs and keeps CPU-runner jobs.
 
-        The workflows pass the requested tier as TEST_TYPE. A family with a GPU
-        runner and a CPU runner gets quick on the former and the requested tier on
-        the latter.
+        A family with a GPU runner and a CPU runner gets quick on the former and
+        the requested tier on the latter.
         """
         os.environ["TEST_TYPE"] = "comprehensive"
         os.environ["TEST_RUNS_ON_CPU"] = "some-cpu-runner"
@@ -1959,6 +1958,23 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(jobs["tt-split-gpu"]["test_runner"], "some-gpu-runner")
         self.assertEqual(jobs["tt-split-cpu"]["test_type"], "comprehensive")
         self.assertEqual(jobs["tt-split-cpu"]["test_runner"], "some-cpu-runner")
+
+    def test_gfx125x_family_caps_only_gpu_runner_jobs(self):
+        """gfx125X-dcgpu's matrix entry caps its GPU-runner jobs at quick only."""
+        os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
+        os.environ["TEST_TYPE"] = "comprehensive"
+        os.environ["TEST_RUNS_ON"] = "some-gpu-runner"
+        os.environ["TEST_RUNS_ON_CPU"] = "some-cpu-runner"
+
+        fetch_test_configurations.run()
+        jobs = {j["job_name"]: j for j in self._get_components()}
+
+        # hipfile is a CPU-runner job, so it keeps the requested tier.
+        self.assertEqual(jobs["hipfile"]["test_runner"], "some-cpu-runner")
+        self.assertEqual(jobs["hipfile"]["test_type"], "comprehensive")
+        gpu_jobs = [j for j in jobs.values() if j["test_runner"] != "some-cpu-runner"]
+        self.assertGreater(len(gpu_jobs), 0)
+        self.assertEqual({j["test_type"] for j in gpu_jobs}, {"quick"})
 
 
 class JobTestTypeTest(unittest.TestCase):
