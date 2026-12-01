@@ -631,7 +631,7 @@ def nightly_sub_folder(run_id: str, *, today: date | None = None) -> str:
 
 
 def get_container_image_map(os_profiles: list[str]) -> dict[str, str]:
-    """Map each OS profile to its container image (for a build matrix)."""
+    """Map each OS profile to its container image (for a per-profile matrix)."""
     return {profile: get_container_image(profile) for profile in os_profiles}
 
 
@@ -644,13 +644,14 @@ _SHAPE_BUILD_ID = "build_id"
 
 
 def cmd_repo_setup_params(args: argparse.Namespace) -> int:
-    """Emit every parameter the amd-repo-setup build matrix needs, in one output.
+    """Emit every parameter the amd-repo-setup jobs need, in one output.
 
-    Outputs: ``os_profiles`` and ``images`` (JSON, the matrix), then the stream
-    the build line configures and what follows from it -- `stream`,
-    `repo_base_url`, `gpg_key_url`, `repo_sub_folder`, `version_suffix`.
+    Outputs: `os_profiles` and `images` (JSON: the profiles to build, and the
+    image to test each one in), then the stream the build line configures and
+    what follows from it -- `stream`, `repo_base_url`, `gpg_key_url`,
+    `repo_sub_folder`, `version_suffix`.
     A line with no public stream gets all five empty, which callers read as
-    "no package for this line"; the matrix is still emitted.
+    "no package for this line"; the profiles and images are still emitted.
     """
     # Deferred: build_repo_setup_package imports jinja2 at module level, and this
     # script's other subcommands run in a workflow job that installs no Python

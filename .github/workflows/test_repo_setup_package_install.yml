@@ -3,8 +3,8 @@
 
 # Install each distro's published amd-repo-setup package and check the
 # repository it configures resolves. Runs after publish, because the package
-# points at the published repository. Each distro runs in the image its
-# package was built in.
+# points at the published repository. Each distro runs in the image
+# get_url_repo_params.py maps it to.
 
 name: Test amd-repo-setup Install
 
