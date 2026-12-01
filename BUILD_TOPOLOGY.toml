@@ -449,6 +449,41 @@ artifact_deps = ["sysdeps", "sysdeps-libpciaccess"]  # hwloc depends on numactl 
 feature_group = "CORE"
 disable_platforms = ["windows"]
 
+[artifacts.sysdeps-userspace-rcu]
+artifact_group = "third-party-sysdeps"
+type = "target-neutral"
+artifact_deps = []
+feature_group = "LTTNG"  # Off by default (see THEROCK_ENABLE_LTTNG); dependency of lttng-ust
+disable_platforms = ["windows"]
+
+[artifacts.sysdeps-lttng-ust]
+artifact_group = "third-party-sysdeps"
+type = "target-neutral"
+artifact_deps = ["sysdeps-userspace-rcu"]  # lttng-ust resolves userspace-rcu via pkg-config
+feature_group = "LTTNG"  # Off by default (see THEROCK_ENABLE_LTTNG)
+disable_platforms = ["windows"]
+
+[artifacts.sysdeps-popt]
+artifact_group = "third-party-sysdeps"
+type = "target-neutral"
+artifact_deps = []
+feature_group = "LTTNG"  # Off by default (see THEROCK_ENABLE_LTTNG); dependency of lttng-tools
+disable_platforms = ["windows"]
+
+[artifacts.sysdeps-libxml2]
+artifact_group = "third-party-sysdeps"
+type = "target-neutral"
+artifact_deps = []
+feature_group = "LTTNG"  # Off by default (see THEROCK_ENABLE_LTTNG); dependency of lttng-tools
+disable_platforms = ["windows"]
+
+[artifacts.sysdeps-lttng-tools]
+artifact_group = "third-party-sysdeps"
+type = "target-neutral"
+artifact_deps = ["sysdeps-lttng-ust", "sysdeps-popt", "sysdeps-libxml2"]
+feature_group = "LTTNG"  # Off by default (see THEROCK_ENABLE_LTTNG)
+disable_platforms = ["windows"]
+
 # --- Third-party libraries ---
 # Unlike third-party-sysdeps, these libraries are not given special treatment for portable distribution.
 
@@ -496,6 +531,13 @@ artifact_group = "third-party-libs"
 type = "target-neutral"
 artifact_deps = []
 feature_group = "CORE"
+
+[artifacts.tracelogging]
+artifact_group = "third-party-libs"
+type = "target-neutral"
+artifact_deps = ["sysdeps-lttng-ust"]
+feature_group = "LTTNG"  # Off by default (see THEROCK_ENABLE_LTTNG)
+disable_platforms = ["windows"]  # Windows uses the Windows SDK's TraceLoggingProvider.h
 
 [artifacts.grpc]
 artifact_group = "third-party-libs"
@@ -658,10 +700,18 @@ type = "target-specific"
 artifact_deps = ["core-runtime", "core-hip", "fftw3", "rand", "rocprofiler-sdk"]
 source_paths = ["rocfft", "hipfft"]
 
+# NOTE: libhipcxx must be declared before prim (prim requires it). Features are
+# emitted in this file's order within an artifact group, and therock_add_feature
+# requires dependencies to be defined first.
+[artifacts.libhipcxx]
+artifact_group = "math-libs"
+type = "target-specific"
+artifact_deps = ["core-runtime", "core-hip", "amd-llvm"]
+
 [artifacts.prim]
 artifact_group = "math-libs"
 type = "target-specific"
-artifact_deps = ["core-runtime", "core-hip", "rand"]
+artifact_deps = ["core-runtime", "core-hip", "rand", "libhipcxx"]
 source_paths = ["rocprim", "hipcub", "rocthrust", "primbench", "hipccl", "hipccl3"]
 
 [artifacts.sparse]
@@ -698,11 +748,6 @@ artifact_group = "math-libs"
 type = "target-specific"
 artifact_deps = ["core-runtime", "core-hip", "composable-kernel"]
 
-[artifacts.libhipcxx]
-artifact_group = "math-libs"
-type = "target-specific"
-artifact_deps = ["core-runtime", "core-hip", "amd-llvm", "prim"]
-
 [artifacts.hipthreads]
 # target-neutral: libhipthreads.a is a static archive of device bitcode that is
 # identical across per-arch shards. Built for all targets once.
@@ -718,16 +763,16 @@ source_paths = ["mxdatagenerator"]
 
 # --- ML Libraries (per-arch) ---
 
-[artifacts.miopen]
-artifact_group = "ml-libs"
-type = "target-specific"
-artifact_deps = ["core-runtime", "core-hip", "blas", "composable-kernel", "rand", "rocprofiler-sdk"]
-split_databases = ["miopen"]
-
 [artifacts.hipdnn]
 artifact_group = "ml-libs"
 type = "target-neutral"
 artifact_deps = ["core-runtime", "core-hip", "spdlog"]
+
+[artifacts.miopen]
+artifact_group = "ml-libs"
+type = "target-specific"
+artifact_deps = ["core-runtime", "core-hip", "blas", "composable-kernel", "hipdnn", "rand", "rocprofiler-sdk"]
+split_databases = ["miopen"]
 
 [artifacts.hipdnn-integration-tests]
 artifact_group = "ml-libs"
