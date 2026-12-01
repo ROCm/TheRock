@@ -648,13 +648,14 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 self.assertIsNone(self._dbsync_job(target, False, target))
 
     def test_miopen_dbsync_navi_is_blocking(self):
-        # test_component.yml reads this boolean, so assert the emitted value, not
-        # just the declaration.
+        # test_component.yml reads the emitted expect_failure, so check the job, not
+        # just the declaration. The key is absent when no family is advisory.
         cases = self._NAVI_DBSYNC_FAMILIES + [(t, t) for t in self._NAVI_DBSYNC_TARGETS]
         for family, targets in cases:
             with self.subTest(family=family):
                 job = self._dbsync_job(family, False, targets)
-                self.assertIs(job["expect_failure"], False)
+                self.assertIsNotNone(job)
+                self.assertFalse(job.get("expect_failure"))
 
     def test_miopen_dbsync_navi_scheduled_on_cpu_runner_when_gpu_gated(self):
         # The Navi families carry tests_on_trigger ["nightly"], so the GPU runner is
