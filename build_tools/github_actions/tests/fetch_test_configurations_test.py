@@ -579,11 +579,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             ["gfx942", "gfx950", "gfx90a", "gfx125X-dcgpu"],
         )
 
-    def test_miopen_dbsync_declares_gfx90a_and_gfx1250_advisory(self):
+    def test_miopen_dbsync_declares_only_gfx1250_advisory(self):
         config = fetch_test_configurations.test_matrix["miopen-dbsync"]
-        self.assertEqual(
-            config["expect_failure"], {"linux": ["gfx90a", "gfx125X-dcgpu"]}
-        )
+        self.assertEqual(config["expect_failure"], {"linux": ["gfx125X-dcgpu"]})
 
     def test_miopen_dbsync_gfx1250_scheduled_on_cpu_runner_when_gpu_gated(self):
         # gfx125X GPU tests are gated on presubmit and its family caps GPU jobs at
@@ -610,9 +608,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertTrue(job["linux_cpu_runner"])
         self.assertTrue(job["test_runner"])
 
-    def test_miopen_dbsync_gfx90a_is_advisory(self):
+    def test_miopen_dbsync_gfx90a_is_blocking(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
-        self.assertTrue(job["expect_failure"])
+        self.assertIsNotNone(job)
+        self.assertFalse(job.get("expect_failure"))
 
     def test_miopen_dbsync_gfx950_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx950-dcgpu", True, "gfx950")

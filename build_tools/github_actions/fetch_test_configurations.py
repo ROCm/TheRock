@@ -970,9 +970,8 @@ test_matrix = {
     # list from AMDGPU_FAMILIES, sparse-builds the pinned rocjitsu KMD, and runs StaticFDBSync once
     # per CU with a CU-corrected config. include_family restricts it to the arches rocjitsu has a
     # KMD config for: gfx942, whose FAMILY_MAP entry covers both CU variants -- MI300X (304 CU) and
-    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), gfx90a (MI210, 104 CU, and
-    # MI250X GCD, 110 CU -- also in a single job; advisory, see expect_failure below), and gfx1250
-    # (256 CU, family gfx125X-dcgpu; advisory while it is qualified).
+    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), gfx90a (MI210, 104 CU), and
+    # gfx1250 (256 CU, family gfx125X-dcgpu; advisory while it is qualified).
     # linux_cpu_runner: no scarce GPU test runner needed; uses the default no_rocm Ubuntu container
     # (the runner sudo-apt-installs cmake/build-essential/libdrm-dev to build rocjitsu).
     "miopen-dbsync": {
@@ -996,11 +995,11 @@ test_matrix = {
         },
         # gfx125X-dcgpu's test_type_for_family caps GPU-runner jobs only, so this job keeps
         # the requested tier where gfx125X GPU tests are gated (presubmit, postsubmit,
-        # ci:cpu-test-only). Where they run, configure passes quick and this job is skipped.
-        # gfx90a and gfx125X are advisory while dbsync under rocjitsu's cdna2 and gfx1250
-        # emulation is qualified.
+        # ci:cpu-test-only). In CI, where they run, configure passes quick and this job is
+        # skipped. gfx125X is advisory while dbsync under rocjitsu's gfx1250 emulation is
+        # qualified.
         "expect_failure": {
-            "linux": ["gfx90a", "gfx125X-dcgpu"],
+            "linux": ["gfx125X-dcgpu"],
         },
         "total_shards_dict": {
             "linux": 1,
@@ -1287,15 +1286,13 @@ test_matrix = {
         "total_shards_dict": {"linux": 1},
         "exclude_family": {
             # rocprofiler-compute supports gfx908, gfx90a, gfx942, gfx950,
-            # gfx115X and gfx1250 (see TheRock#2892)
+            # gfx115X, gfx120X and gfx1250 (see TheRock#2892)
             "linux": [
                 "gfx1030",
                 "gfx1100",
                 "gfx1101",
                 "gfx1102",
                 "gfx1103",
-                "gfx1200",
-                "gfx1201",
                 # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
                 "gfx125X-dcgpu",
             ],
