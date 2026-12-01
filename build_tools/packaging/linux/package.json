@@ -2182,6 +2182,77 @@
         ]
       },
       {
+        "Artifact": "sysdeps-userspace-rcu",
+        "Artifact_Subdir": [
+          {
+            "Name": "userspace-rcu",
+            "Components": [
+              "lib",
+              "dev"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "sysdeps-lttng-ust",
+        "Artifact_Subdir": [
+          {
+            "Name": "lttng-ust",
+            "Components": [
+              "lib",
+              "dev"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "sysdeps-popt",
+        "Artifact_Subdir": [
+          {
+            "Name": "popt",
+            "Components": [
+              "lib",
+              "dev"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "sysdeps-libxml2",
+        "Artifact_Subdir": [
+          {
+            "Name": "libxml2",
+            "Components": [
+              "lib",
+              "dev"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "sysdeps-lttng-tools",
+        "Artifact_Subdir": [
+          {
+            "Name": "lttng-tools",
+            "Components": [
+              "lib",
+              "dev"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "tracelogging",
+        "Artifact_Subdir": [
+          {
+            "Name": "tracelogging",
+            "Components": [
+              "dev"
+            ]
+          }
+        ]
+      },
+      {
         "Artifact": "elfio",
         "Artifact_Subdir": [
           {
