@@ -258,6 +258,17 @@ jobs:
       BUILD_RELEASE_TYPE: ${{ inputs.release_type }}
       BUILD_VARIANT: ${{ inputs.build_variant }}
       PACKAGE_DIST_DIR: ${{ github.workspace }}/output/packages/dist
+      # Use the index if given; else the find-links page; else default to the
+      # nightly repo.amd.com aggregate index. The default is applied here rather
+      # than on the input because GitHub reverts an emptied input to its default,
+      # which would make the two inputs impossible to use exclusively.
+      ROCM_INDEX_URL: >-
+        ${{
+          inputs.rocm_package_index_url
+          || (inputs.rocm_package_find_links_url == '' && 'https://nightly.repo.amd.com/rocm/whl-next'
+          || '')
+        }}
+      ROCM_FIND_LINKS: ${{ inputs.rocm_package_find_links_url }}
       optional_build_prod_arguments: ""
       # TODO: Move the sccache bucket and IAM role mapping into a shared script.
       SCCACHE_BUCKET: >-
@@ -279,6 +290,9 @@ jobs:
       torchvision_version: ${{ steps.pytorch-versions.outputs.torchvision_version }}
       triton_version: ${{ steps.pytorch-versions.outputs.triton_version }}
       package_index_url: ${{ steps.publish-pytorch-wheels.outputs.package_index_url }}
+      # Tests resolve the wheel's pinned ROCm version from here when the
+      # publish index does not host it (e.g. dev torch against nightly ROCm).
+      rocm_package_index_url: ${{ env.ROCM_INDEX_URL }}
       summary: ${{ steps.summary.outputs.summary }}
     steps:
       - name: "Quartz - started - build PyTorch wheels"
@@ -422,16 +436,8 @@ jobs:
           echo "targets=${targets}" >> "$GITHUB_OUTPUT"
 
       - name: Build PyTorch wheels
-        # Default to the nightly repo.amd.com aggregate ROCm index when neither source is
-        # provided so a bare manual dispatch works; setting either input
-        # overrides it. The default is applied here rather than on the input
-        # because GitHub reverts an emptied input back to its declared default,
-        # which would make the two inputs impossible to use exclusively.
+        # ROCM_INDEX_URL and ROCM_FIND_LINKS come from the job-level env.
         env:
-          # Use the index if given; else the find-links page; else default to
-          # the nightly repo.amd.com aggregate index (both empty is the bare-dispatch case).
-          ROCM_INDEX_URL: ${{ inputs.rocm_package_index_url || (inputs.rocm_package_find_links_url == '' && 'https://nightly.repo.amd.com/rocm/whl-next' || '') }}
-          ROCM_FIND_LINKS: ${{ inputs.rocm_package_find_links_url }}
           AMDGPU_TARGETS: ${{ steps.expand.outputs.targets }}
         # determine_version.py emits multiple arguments from a parsed ROCm version.
         # Trust that repository script to produce this intentional shell fragment.
@@ -640,6 +646,7 @@ jobs:
       amdgpu_family: ${{ matrix.amdgpu_family }}
       test_runs_on: ${{ matrix.test_runs_on }}
       package_index_url: ${{ needs.build_pytorch_wheels.outputs.package_index_url }}
+      rocm_package_index_url: ${{ needs.build_pytorch_wheels.outputs.rocm_package_index_url }}
       python_version: ${{ inputs.python_version }}
       torch_version: ${{ needs.build_pytorch_wheels.outputs.torch_version }}
       # TODO(#5110): pass manifest_url here and let test_pytorch_wheels.yml use
