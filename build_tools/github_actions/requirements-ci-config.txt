@@ -1,0 +1,6 @@
+# CI dependencies for the configure jobs that attribute components to their
+# external monorepo (configure_multi_arch_ci.py, determine_rocm_test_dependencies.py)
+# by statically parsing the super-project CMake. Kept small on purpose: these jobs
+# gate the whole run, so they install this file rather than requirements.txt.
+# requirements-test.txt pulls this in, so the pin lives here only.
+cmake-parser==0.9.2

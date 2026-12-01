@@ -295,6 +295,11 @@ jobs:
             --override-git-sha="${CHECKOUT_COMMIT}" \
             --build-variant="${BUILD_VARIANT}"
 
+      # configure_multi_arch_ci.py reads the external monorepo layout from the
+      # CMake parser.
+      - name: Installing CI configuration dependencies
+        run: pip install -r build_tools/github_actions/requirements-ci-config.txt
+
       # Note: the script reads PR labels, the base ref, etc. from the event
       # payload (GITHUB_EVENT_PATH). That is the original event that started
       # the workflow run, which may not directly map to the "inputs" on

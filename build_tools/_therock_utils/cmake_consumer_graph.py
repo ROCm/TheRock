@@ -64,6 +64,10 @@ from cmake_parser import ast as cmake_ast
 from cmake_parser.lexer import Token
 from cmake_parser.parser import parse_tree
 
+# Repository-root-relative source roots of the external monorepos
+# (THEROCK_ROCM_{LIBRARIES,SYSTEMS}_SOURCE_DIR defaults). The parser assumes this
+# layout and does not honor a cache override.
+EXTERNAL_MONOREPO_ROOTS = ("rocm-libraries", "rocm-systems")
 
 _VARIABLE_REFERENCE_PATTERN = re.compile(r"\$\{([^}]+)\}")
 
@@ -222,12 +226,7 @@ class AnalysisResult:
         root, or that did not resolve (see ``_resolve_source_dir_section``), yield
         nothing.
         """
-        # Default source roots (THEROCK_ROCM_{LIBRARIES,SYSTEMS}_SOURCE_DIR); the
-        # parser assumes the default layout and does not honor a cache override.
-        roots = (
-            self.repository_root / "rocm-libraries",
-            self.repository_root / "rocm-systems",
-        )
+        roots = tuple(self.repository_root / name for name in EXTERNAL_MONOREPO_ROOTS)
         for subproject in self.subprojects.values():
             key = subproject.name.lower()
             for source_dir in subproject.external_source_dirs:

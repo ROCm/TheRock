@@ -66,6 +66,7 @@ _BUILD_TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 sys.path.insert(0, str(_BUILD_TOOLS_DIR / "packaging" / "python"))
 from _therock_utils.build_topology import get_topology
+from _therock_utils.cmake_consumer_graph import EXTERNAL_MONOREPO_ROOTS
 from _therock_utils.external_repo_config import parse_external_repo
 from _therock_utils.workflow_outputs import WorkflowOutputRoot
 
@@ -107,12 +108,6 @@ from stage_reuse_decision import (
 )
 
 _NULL_GIT_SHA = "0" * 40
-
-# Committed { graph key -> external monorepo(s) } map, read to tell a submodule
-# bump that whole-superrepo test scoping is defined for from one that it is not.
-_SUPERREPO_MAP_PATH = (
-    _BUILD_TOOLS_DIR.parent / "test_tools" / "therock_superrepo_map.json"
-)
 
 
 # ---------------------------------------------------------------------------
@@ -2535,16 +2530,12 @@ def resolve_changed_projects(ci_inputs: CIInputs, git_context: GitContext) -> st
     every rocm-systems test, a rocm-systems bump still runs everything).
 
     Any other bump -- amd-llvm, say -- stays empty, i.e. all tests, since only
-    the superrepos have the graph attribution to scope by.
+    the external monorepos carry the source attribution to scope by.
     """
     if ci_inputs.changed_projects:
         return ",".join(ci_inputs.changed_projects)
     bumped = git_context.lone_submodule_bump
-    if bumped is None:
-        return ""
-    superrepo_map = json.loads(_SUPERREPO_MAP_PATH.read_text())
-    superrepos = {repo for repos in superrepo_map.values() for repo in repos}
-    return bumped if bumped in superrepos else ""
+    return bumped if bumped in EXTERNAL_MONOREPO_ROOTS else ""
 
 
 def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:

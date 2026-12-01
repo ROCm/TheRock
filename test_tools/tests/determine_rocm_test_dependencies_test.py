@@ -74,9 +74,10 @@ _GRAPH = {
     "amd-dbgapi": {"consumers": ["rocgdb"]},
 }
 
-# Superrepo attribution fixture, mirroring the real split: rocm-libraries is a
-# leaf (nothing in rocm-systems consumes it), rocm-systems reaches everything,
-# and rocgdb is deliberately unattributed (separately submoduled upstream).
+# Superrepo attribution fixture, standing in for a live build_superrepo_map()
+# parse. Mirrors the real split: rocm-libraries is a leaf (nothing in
+# rocm-systems consumes it), rocm-systems reaches everything, and rocgdb is
+# deliberately unattributed (separately submoduled upstream).
 _SUPERREPO_MAP = {
     "amdsmi": ["rocm-systems"],
     "amd-dbgapi": ["rocm-systems"],
@@ -113,14 +114,11 @@ test_include = ["rocgdb-cpu"]
 
 
 def _write_fixture(root: Path, graph: dict | None = None, policies: str | None = None):
-    """Populate ``root/test_tools/`` with a graph + superrepo map + policy file."""
+    """Populate ``root/test_tools/`` with a graph + policy file."""
     test_tools = root / "test_tools"
     test_tools.mkdir(parents=True, exist_ok=True)
     (test_tools / "therock_consumer_graph.json").write_text(
         json.dumps(_GRAPH if graph is None else graph, indent=2, sort_keys=True) + "\n"
-    )
-    (test_tools / "therock_superrepo_map.json").write_text(
-        json.dumps(_SUPERREPO_MAP, indent=2, sort_keys=True) + "\n"
     )
     (test_tools / "test_policies.toml").write_text(
         _POLICIES if policies is None else policies
@@ -995,66 +993,30 @@ class TestValidatePolicies(_FixtureTestCase):
 # rule.
 # ---------------------------------------------------------------------------
 class TestSuperrepoSelection(_FixtureTestCase):
+    def _select(self, superrepo: str) -> set:
+        return get_superrepo_subprojects_to_test(
+            [superrepo], self.root, superrepo_map=_SUPERREPO_MAP
+        )
+
     def test_leaf_superrepo_drops_the_other_one(self) -> None:
         # Nothing in rocm-systems consumes rocm-libraries, so every
         # rocm-systems key drops out. rocgdb is unattributed, so it stays.
         self.assertEqual(
-            get_superrepo_subprojects_to_test(["rocm-libraries"], self.root),
+            self._select("rocm-libraries"),
             {"hipblaslt", "miopen", "rocblas", "rocroller", "rocgdb"},
         )
 
     def test_upstream_superrepo_reaches_everything(self) -> None:
-        self.assertEqual(
-            get_superrepo_subprojects_to_test(["rocm-systems"], self.root),
-            set(_GRAPH),
-        )
+        self.assertEqual(self._select("rocm-systems"), set(_GRAPH))
 
-    def test_cli_emits_star_when_nothing_is_dropped(self) -> None:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPT),
-                "--therock-dir",
-                str(self.root),
-                "--changed-projects",
-                "rocm-systems",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "*")
-
-    def test_cli_scopes_leaf_superrepo(self) -> None:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPT),
-                "--therock-dir",
-                str(self.root),
-                "--changed-projects",
-                "rocm-libraries",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(
-            set(json.loads(proc.stdout.strip())),
-            {
-                "hipblaslt",
-                "miopen",
-                "miopen-dbsync",
-                "rocblas",
-                "rocroller",
-                "rocgdb-cpu",
-                "rocgdb-gpu",
-            },
-        )
+    def test_unattributed_keys_are_never_dropped(self) -> None:
+        # rocgdb has no entry in the map: absent is unknown, not unaffected.
+        self.assertNotIn("rocgdb", _SUPERREPO_MAP)
+        self.assertIn("rocgdb", self._select("rocm-libraries"))
 
     def test_project_token_still_takes_the_graph_walk(self) -> None:
-        # A superrepo name mixed with project detail is not a superrepo bump;
-        # the project-level walk (which is strictly more precise) wins.
+        # A project path is not a superrepo bump; the graph walk (strictly more
+        # precise) runs and never touches the superrepo map.
         proc = subprocess.run(
             [
                 sys.executable,
