@@ -276,13 +276,17 @@ def installed_product_files(product_code: str) -> list[Path]:
     return files
 
 
-def verify_payload(package: str, install_dir: Path) -> None:
+def verify_payload(
+    package: str, install_dir: Path, extra_roots: tuple[Path, ...] = ()
+) -> None:
     """Assert the product's own installed files exist under the install dir.
 
     Resolves the package's ProductCode (by DisplayName) and asks Windows
     Installer which files it installed, then requires every such file to exist on
-    disk and live under ``install_dir``. Because the file list comes from the
-    product itself, this establishes that *this* package delivered its payload.
+    disk and live under ``install_dir`` (or one of ``extra_roots``, e.g. System32
+    for a ``LEGACY_SYSTEM32_INSTALL=1`` install, whose legacy DLL copies are part
+    of the product's payload). Because the file list comes from the product
+    itself, this establishes that *this* package delivered its payload.
     """
     product_code = find_product_code(PACKAGES[package].product_name)
     # installed_product_files returns only real payload files that exist on disk,
@@ -293,16 +297,19 @@ def verify_payload(package: str, install_dir: Path) -> None:
             f"product {package!r} ({product_code}) reports no installed payload "
             "files on disk"
         )
-    install_dir = install_dir.resolve()
-    outside = [f for f in files if install_dir not in f.resolve().parents]
+    roots = [install_dir.resolve()] + [r.resolve() for r in extra_roots]
+    outside = [
+        f for f in files if not any(root in f.resolve().parents for root in roots)
+    ]
     if outside:
         raise RuntimeError(
-            f"payload files for {package!r} installed outside {install_dir}: "
+            f"payload files for {package!r} installed outside "
+            f"{', '.join(str(r) for r in roots)}: "
             f"{', '.join(str(f) for f in outside)}"
         )
     print(
         f"[PASS] payload present for {package!r}: {len(files)} files under "
-        f"{install_dir}"
+        f"{', '.join(str(r) for r in roots)}"
     )
 
 
@@ -447,10 +454,12 @@ class WindowsPackageInstallTest:
                 install_dir = install_dir_for(
                     package, self.rocm_version, self.program_files
                 )
-                verify_payload(package, install_dir)
                 if self.legacy_system32:
+                    # The System32 copies are part of this product's payload.
+                    verify_payload(package, install_dir, (self.system32,))
                     verify_system32_present(package, self.system32)
                 else:
+                    verify_payload(package, install_dir)
                     verify_system32_absent(package, self.system32)
             # The discovery key is shared/version-scoped (not per-package); verify
             # it once against the (shared) install directory.
