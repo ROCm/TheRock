@@ -38,6 +38,10 @@ on:
         description: "Also uninstall and verify a clean teardown."
         type: boolean
         default: true
+      legacy_system32:
+        description: "Install with LEGACY_SYSTEM32_INSTALL=1 (System32 DLL copies) and verify they are added, then removed on uninstall."
+        type: boolean
+        default: false
       repository:
         description: "Repository to checkout. Defaults to github.repository."
         type: string
@@ -75,6 +79,9 @@ on:
       run_uninstall:
         type: boolean
         default: true
+      legacy_system32:
+        type: boolean
+        default: false
       repository:
         type: string
         default: ""
@@ -88,7 +95,7 @@ on:
 permissions:
   contents: read
 
-run-name: Test Windows MSI install (${{ inputs.packages }}, ${{ inputs.rocm_version }})
+run-name: Test Windows MSI install (${{ inputs.packages }}, ${{ inputs.rocm_version }}${{ inputs.legacy_system32 && ', legacy System32' || '' }})
 
 jobs:
   test:
@@ -103,6 +110,8 @@ jobs:
       RELEASE_TYPE: ${{ inputs.release_type }}
       PACKAGES: ${{ inputs.packages }}
       ROCM_VERSION: ${{ inputs.rocm_version }}
+      # "true"/"false": switches both tests into legacy System32 mode.
+      LEGACY_SYSTEM32_INSTALL: ${{ inputs.legacy_system32 }}
       # Download target; the install/uninstall tests consume these files via
       # MSI_DIR and never touch the network themselves.
       MSI_DIR: ${{ github.workspace }}/msi-packages
