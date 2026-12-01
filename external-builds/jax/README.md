@@ -104,7 +104,7 @@ pip install "jax[rocm7-device-gfx950]" \
 A nightly ROCm uses `https://nightly.repo.amd.com/rocm/whl-next/` as that
 extra index.
 
-JAX 0.10.2 through 0.12.0 predate the extras. On those branches `with-rocm`
+JAX 0.10.2 through 0.12.1 predate the extras. On those branches `with-rocm`
 still depends on the older `amd_*_instinct` packages, and there is no
 `device-*` extra, so install them by name:
 
@@ -113,10 +113,10 @@ pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
     "rocm[libraries,device-gfx942]"
 
 pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
-    "jax_rocm10_plugin==0.12.0" \
-    "jax_rocm10_pjrt==0.12.0"
+    "jax_rocm10_plugin==0.12.1" \
+    "jax_rocm10_pjrt==0.12.1"
 
-pip install "jax==0.12.0"
+pip install "jax==0.12.1"
 ```
 
 Pin `jax`, the plugin, and PJRT to the same version. Use `jax_rocm7_*` for a
@@ -133,7 +133,7 @@ This repository builds the following ROCm-enabled JAX artifacts:
 
 > [!NOTE]
 > jaxlib is **not built** for supported JAX versions (0.10.2+); it is installed
-> from upstream PyPI (e.g. `pip install jaxlib==0.12.0`). Only
+> from upstream PyPI (e.g. `pip install jaxlib==0.12.1`). Only
 > **`jax_rocm<major>_pjrt`** and **`jax_rocm<major>_plugin`** are built.
 
 ### How building with TheRock differs from upstream
