@@ -4257,8 +4257,13 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
         self.assertNotEqual(family_enabled["test-runs-on"], "")
         self.assertIn("test-runs-on-multi-gpu", family_enabled)
 
-    def test_test_type_for_family_override(self):
-        """test_type_for_family forces quick test type despite global full."""
+    def test_test_type_for_family_left_to_fetch(self):
+        """configure passes no family test_type, even when GPU tests run.
+
+        fetch_test_configurations.py applies test_type_for_family to GPU-runner jobs
+        only. A family test_type here would reach it as TEST_TYPE and cap the CPU
+        jobs too.
+        """
         # gfx125x only tests on nightly, so use schedule event
         ci_inputs = cm.CIInputs(
             run_id="12345",
@@ -4275,7 +4280,13 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
 
         self.assertIsNotNone(family_info)
         self.assertNotEqual(family_info["test-runs-on"], "")
-        self.assertEqual(family_info.get("test_type"), "quick")
+        self.assertNotIn("test_type", family_info)
+
+    def test_workflows_pass_requested_test_type(self):
+        """No workflow reads a per-family test_type from the configure matrix."""
+        for workflow_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            with self.subTest(workflow=workflow_path.name):
+                self.assertNotIn("family_info.test_type", workflow_path.read_text())
 
 
 # ---------------------------------------------------------------------------
@@ -4647,19 +4658,17 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         self.assertNotEqual(entry["test-runs-on-2gpu"], entry["test-runs-on-multi-gpu"])
         self.assertNotEqual(entry["test-runs-on-4gpu"], entry["test-runs-on-multi-gpu"])
 
-    def test_label_keeps_requested_tier_on_quick_family(self):
-        """test_type_for_family lowers the tier only while GPU tests still run.
+    def test_quick_family_passes_no_test_type(self):
+        """The family tier cap is left to fetch_test_configurations.py.
 
-        With the label, the family's CPU-only jobs run at the requested tier.
+        With or without the label, the entry carries no test_type, so the CPU-only
+        jobs on a quick family run at the requested tier.
         """
-        entry = self._expand(["ci:cpu-test-only"], family="gfx125x", test=True)
-        self.assertEqual(entry["test-runs-on"], "")
-        self.assertNotIn("test_type", entry)
-
-    def test_without_label_quick_family_forces_quick(self):
-        entry = self._expand(family="gfx125x", test=True)
-        self.assertNotEqual(entry["test-runs-on"], "")
-        self.assertEqual(entry["test_type"], "quick")
+        for labels in ([], ["ci:cpu-test-only"]):
+            with self.subTest(labels=labels):
+                entry = self._expand(labels, family="gfx125x", test=True)
+                self.assertEqual(entry["test-runs-on"] == "", bool(labels))
+                self.assertNotIn("test_type", entry)
 
 
 if __name__ == "__main__":
