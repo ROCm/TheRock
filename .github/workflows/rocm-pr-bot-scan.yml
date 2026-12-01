@@ -6,7 +6,6 @@
 # Refs:
 # https://github.com/ROCm/TheRock-PR-Bot/tree/main/docs/ROCM_PR_BOT_FAQ.md
 name: ROCm PR Bot Scan
-
 on:
   # SECURITY: pull_request_target runs in the BASE-repo context, so secrets and
   # a write token are available even for PRs opened from FORKS.
