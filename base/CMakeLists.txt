@@ -125,6 +125,9 @@ therock_cmake_subproject_declare(rocprofiler-register
   BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocprofiler-register"
   USE_DIST_AMDGPU_TARGETS
   BACKGROUND_BUILD
+  CMAKE_ARGS
+    # TODO: Wire up to THEROCK_BUILD_TESTING once we run rocprofiler-register tests.
+    -DROCPROFILER_REGISTER_BUILD_TESTS=OFF
   INTERFACE_LINK_DIRS
     "lib"
   INTERFACE_INSTALL_RPATH_DIRS
