@@ -591,7 +591,8 @@ test_matrix = {
             _get_artifact_path("share/hipblaslt/tensilelite/requirements-test.txt"),
         ],
         "test_script": (
-            "TEST_CATEGORY=rocjitsu-quick ROCJITSU_SUITE_TIMEOUT=11700 python "
+            "TEST_CATEGORY=rocjitsu-quick ROCJITSU_SUITE_TIMEOUT=11700 "
+            "PYTEST_NUM_WORKERS=4 ROCJITSU_ENGINE_THREADS=8 python "
             + _get_artifact_path(
                 "share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py"
             )
@@ -635,7 +636,7 @@ test_matrix = {
         "fetch_artifact_args": "--blas --tests --rocjitsu",
         "timeout_minutes": 210,
         "test_script": (
-            "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 "
+            "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
             "ROCJITSU_SUITE_TIMEOUT=11700 ROCJITSU_REPORT_DIR=rocjitsu-report "
             "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- "
             "./hipblaslt-test "
@@ -665,7 +666,7 @@ test_matrix = {
         "fetch_artifact_args": "--sparse --blas --tests --rocjitsu",
         "timeout_minutes": 210,
         "test_script": (
-            "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 "
+            "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
             "ROCJITSU_SUITE_TIMEOUT=11700 ROCJITSU_REPORT_DIR=rocjitsu-report "
             "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- ./hipsparselt-test"
         ),
