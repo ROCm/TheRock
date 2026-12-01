@@ -95,17 +95,14 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
     list(APPEND optional_miopen_build_deps hipDNN)
   endif()
 
-  # The packaged miopen-dbsync test (projects/miopen/test/gtest/dbsync) runs MIOpen under
-  # rocjitsu/mirage. These are test-time tools, not runtime dependencies of MIOpen: BUILD_DEPS
-  # orders the build and records the edge in the consumer graph, without distributing them
-  # with the miopen artifacts. Both are optional (EMULATION feature, Linux only). The consumer
-  # graph edge this adds must not make emulator changes select the MIOpen tests; see
-  # [component.rocjitsu] / [component.mirage] in test_tools/test_policies.toml.
+  # The packaged miopen-dbsync test uses these tools at test runtime.
+  # See test_tools/test_policies.toml for emulator-only test selection.
+  set(optional_miopen_runtime_deps)
   if(THEROCK_ENABLE_ROCJITSU)
-    list(APPEND optional_miopen_build_deps rocjitsu)
+    list(APPEND optional_miopen_runtime_deps rocjitsu)
   endif()
   if(THEROCK_ENABLE_MIRAGE)
-    list(APPEND optional_miopen_build_deps mirage)
+    list(APPEND optional_miopen_runtime_deps mirage)
   endif()
 
   if(MSVC)
@@ -151,6 +148,7 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
       therock-FunctionalPlus
       ${optional_miopen_build_deps}
     RUNTIME_DEPS
+      ${optional_miopen_runtime_deps}
       hipBLAS-common
       hip-clr
       hipBLAS

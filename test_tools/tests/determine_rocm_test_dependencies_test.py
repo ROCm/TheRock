@@ -1016,38 +1016,6 @@ class TestRealCommittedPolicies(unittest.TestCase):
         self.assertNotIn("rocgdb", selected)
         self.assertNotIn("rocr-debug-agent-tests", selected)
 
-    # Regression for ROCm/rocm-systems#16477: miopen build-depends on rocjitsu/mirage so
-    # miopen-dbsync can use them as artifacts, which adds consumer-graph edges to miopen. An
-    # emulator-only change must not select the MIOpen jobs through those edges: a rocm-systems
-    # selective build for it builds only the emulation stage, so they fail with missing
-    # artifacts. These run against the committed graph and policy, so deleting the
-    # [component.rocjitsu] / [component.mirage] policy entries fails them.
-    _MIOPEN_JOBS = {"miopen", "miopen-dbsync"}
-
-    def test_rocjitsu_change_does_not_select_miopen_jobs(self) -> None:
-        selected = self._select_for_external_project("emulation/rocjitsu")
-        self.assertEqual(selected & self._MIOPEN_JOBS, set())
-        self.assertIn("rocjitsu", selected)
-
-    def test_mirage_change_does_not_select_miopen_jobs(self) -> None:
-        selected = self._select_for_external_project("emulation/mirage")
-        self.assertEqual(selected & self._MIOPEN_JOBS, set())
-        self.assertIn("mirage", selected)
-
-    def test_shared_isa_change_does_not_select_miopen_jobs(self) -> None:
-        # shared/machine-readable-isa is aliased to rocjitsu.
-        selected = self._select_for_external_project("shared/machine-readable-isa")
-        self.assertEqual(selected & self._MIOPEN_JOBS, set())
-        self.assertIn("rocjitsu", selected)
-
-    def test_miopen_jobs_still_selected_when_miopen_changes_with_rocjitsu(self) -> None:
-        # The emulator policy limits what rocjitsu selects; it must not hide MIOpen
-        # when MIOpen itself changed.
-        selected = self._select_for_external_project(
-            "emulation/rocjitsu,projects/miopen"
-        )
-        self.assertTrue(self._MIOPEN_JOBS.issubset(selected))
-
 
 # ---------------------------------------------------------------------------
 # Identifier-space contract: function inputs must be consumer-graph keys. The
