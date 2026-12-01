@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import platform as platform_module
+import shlex
 from collections.abc import Collection
 from pathlib import Path
 
@@ -116,6 +117,7 @@ _BASE_CONTAINER_OPTIONS = [
 #   -e ROCR_VISIBLE_DEVICES - Pass host's GPU isolation env var to container (used on ARC runners)
 # wsl: the GPU is only /dev/dxg (no /dev/kfd or /dev/dri), with its driver
 #   libraries in /usr/lib/wsl on the host.
+# rocjitsu: no GPU devices; the emulator interposes /dev/kfd in-process.
 _GPU_CONTAINER_OPTIONS = {
     "linux": [
         "--security-opt seccomp=unconfined",
@@ -134,7 +136,80 @@ _GPU_CONTAINER_OPTIONS = {
         "-v /usr/lib/wsl:/usr/lib/wsl",
         "-e LD_LIBRARY_PATH=/usr/lib/wsl/lib",
     ],
+    "rocjitsu": [],
 }
+
+# rj jobs (platform "rocjitsu") run the Linux build under the rocjitsu GPU
+# emulator on a CPU runner. The emulator is far slower than hardware, so each
+# component's step timeout is scaled up, capped below test_component.yml's
+# 210-minute job timeout to leave room for setup.
+_RJ_TIMEOUT_MULTIPLIER = 4
+_RJ_MAX_TIMEOUT_MINUTES = 180
+
+
+def _get_rocjitsu_config(amdgpu_families: str) -> str:
+    """The rocjitsu config that emulates this family's GPU."""
+    family_key = amdgpu_families.split("-")[0].lower()
+    all_families = get_all_families_for_trigger_types(
+        ["presubmit", "postsubmit", "nightly"]
+    )
+    config = all_families.get(family_key, {}).get("linux", {}).get("rocjitsu-config")
+    if not config:
+        raise ValueError(f"{amdgpu_families} has no rocjitsu-config for rj tests")
+    return config
+
+
+def _rocjitsu_test_script(
+    test_script: str, rocjitsu_config: str, batches: int = 1
+) -> str:
+    """Run test_script, and every process it starts, on the emulated GPU.
+
+    Daemon mode shares one emulated GPU between all the processes (e.g. ctest
+    and its test executables). HSA_ENABLE_DXG_DETECTION=0 keeps the runtime off
+    the WSL /dev/dxg path, which would bypass the emulator's /dev/kfd interposer.
+    HSA_HOTSWAP_ENABLE is cleared so the HSA hotswap tool never rewrites code
+    objects: rj tests run them as built.
+
+    Emulated device memory lives in host RAM and a test process does not give
+    it back until it exits. With batches > 1, the shard runs as that many
+    consecutive sub-shards (shard k of T becomes sub-shards k, k+T, ... of
+    T*batches), each with a fresh emulator and test process. A failing batch
+    fails the shard after the remaining batches run.
+    """
+    emulate = (
+        "env -u HSA_HOTSWAP_ENABLE HSA_ENABLE_DXG_DETECTION=0 "
+        '"${THEROCK_BIN_DIR}/rocjitsu" --daemon '
+        f'--config "${{OUTPUT_ARTIFACTS_DIR}}/share/rocjitsu/configs/{rocjitsu_config}" '
+        f"-- bash -c {shlex.quote(test_script)}"
+    )
+    if batches <= 1:
+        return emulate
+    return (
+        f"rj_rc=0; for ((rj_batch = 0; rj_batch < {batches}; rj_batch++)); do "
+        "SHARD_INDEX=$((SHARD_INDEX + TOTAL_SHARDS * rj_batch)) "
+        f"TOTAL_SHARDS=$((TOTAL_SHARDS * {batches})) "
+        f"{emulate} || rj_rc=1; done; exit $rj_rc"
+    )
+
+
+def _apply_rocjitsu(job_config: dict, rocjitsu_config: str) -> dict:
+    """Adapt a component's job config to run under the rocjitsu emulator."""
+    job_config = dict(job_config)
+    job_config["fetch_artifact_args"] = (
+        f"{job_config['fetch_artifact_args']} --rocjitsu"
+    )
+    job_config["test_script"] = _rocjitsu_test_script(
+        job_config["test_script"],
+        rocjitsu_config,
+        batches=job_config.get("rocjitsu_batches", 1),
+    )
+    job_config["timeout_minutes"] = min(
+        job_config["timeout_minutes"] * _RJ_TIMEOUT_MULTIPLIER,
+        _RJ_MAX_TIMEOUT_MINUTES,
+    )
+    job_config["rocjitsu_config"] = rocjitsu_config
+    return job_config
+
 
 # Options that Apptainer-backed runners do not support: they always run as the
 # invoking user and cannot grant capabilities, so requesting them fails the job.
@@ -227,9 +302,10 @@ def _build_container_options(
     runner = job_config.get("multi_gpu_runner") or job_config.get("test_runner")
 
     # Drop options the Apptainer runners for this family or label do not support.
-    # CPU-only jobs run on docker runners whatever the family, so keep theirs.
+    # CPU-only and rj jobs run on docker runners whatever the family, so keep theirs.
     if (
         not job_config.get("linux_cpu_runner", False)
+        and platform != "rocjitsu"
         and any(family in amdgpu_families for family in _APPTAINER_FAMILIES)
     ) or runner in apptainer_labels:
         options_parts = [
@@ -604,10 +680,22 @@ test_matrix = {
         "fetch_artifact_args": "--blas --tests",
         "timeout_minutes": 180,
         "test_script": f"python {_get_script_path('test_runner.py')}",
-        "platform": ["linux", "windows"],
+        # "rocjitsu": under the GPU emulator on a CPU runner (ci:rj:gfx* labels).
+        "platform": ["linux", "windows", "rocjitsu"],
         "total_shards_dict": {
             "linux": 6,
             "windows": 1,
+            # The quick set is ~3900 cases, ~3 hours serially on a 32-core
+            # host under gfx1250 emulation.
+            "rocjitsu": 10,
+        },
+        # Under emulation each test holds ~1-1.5 GB of host RAM (more for large
+        # fp8 cases) until its process exits, so each rj shard runs as 40
+        # processes of ~10 cases. Batches of ~20 cases peaked above 30 GB.
+        "rocjitsu_batches": 40,
+        # Advisory under emulation until its results are trusted.
+        "expect_failure": {
+            "rocjitsu": ["gfx94X-dcgpu", "gfx950-dcgpu", "gfx125X-dcgpu", "gfx90a"],
         },
         "exclude_family": {
             "linux": [
@@ -1806,8 +1894,9 @@ def run():
             job_config_data["shard_arr"] = [i + 1 for i in range(total_shards)]
             job_config_data["total_shards"] = total_shards
 
-            # If the test type is quick tests, we only need one shard for the test job
-            if test_type == "quick":
+            # If the test type is quick tests, we only need one shard for the test job.
+            # rj jobs always run quick, and emulation needs their shards even then.
+            if test_type == "quick" and platform != "rocjitsu":
                 job_config_data["total_shards"] = 1
                 job_config_data["shard_arr"] = [1]
 
@@ -1939,6 +2028,12 @@ def run():
             component["whole_node"] = True
             logging.info(f"  {job_name}: whole node, using runner: {whole_node_runner}")
         components_with_runners.append(component)
+
+    if platform == "rocjitsu" and components_with_runners:
+        rocjitsu_config = _get_rocjitsu_config(amdgpu_families)
+        components_with_runners = [
+            _apply_rocjitsu(c, rocjitsu_config) for c in components_with_runners
+        ]
 
     # Build container options for all components (concatenates base, GPU, and job-specific options)
     all_components = [

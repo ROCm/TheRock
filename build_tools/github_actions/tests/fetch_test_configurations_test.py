@@ -4,8 +4,11 @@
 
 from pathlib import Path
 import os
+import shlex
+import subprocess
 import sys
 import json
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -1579,6 +1582,166 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(set(jobs), {"hip-tests", "rocrtst"})
         for job in jobs.values():
             self.assertFalse(job["expect_failure"], job["job_name"])
+
+    # -----------------------
+    # rocjitsu platform (rj: the Linux build under the GPU emulator on a CPU runner)
+    # -----------------------
+
+    _RJ_RUNNER = "aws-linux-scale-rocm-large"
+    _RJ_PROBE_SCRIPT = "python probe.py --flag 'a b' && echo \"done\""
+
+    def _run_rj(self, family_linux=None, timeout_minutes=30):
+        sys.argv = ["fetch_test_configurations.py", "--platform=rocjitsu"]
+        os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
+        os.environ["TEST_RUNS_ON"] = self._RJ_RUNNER
+        os.environ["TEST_TYPE"] = "quick"
+        fetch_test_configurations.test_matrix["rj-probe"] = {
+            "job_name": "rj-probe",
+            "fetch_artifact_args": "--blas --tests",
+            "timeout_minutes": timeout_minutes,
+            "test_script": self._RJ_PROBE_SCRIPT,
+            "platform": ["linux", "rocjitsu"],
+            "expect_failure": {"rocjitsu": ["gfx125X-dcgpu"]},
+        }
+        if family_linux is None:
+            family_linux = {
+                "test-runs-on": "linux-mi455-gpu-rocm",
+                "rocjitsu-config": "gfx1250_mi455x.json",
+            }
+        fetch_test_configurations.get_all_families_for_trigger_types = lambda _: {
+            "gfx125x": {"linux": family_linux}
+        }
+        fetch_test_configurations.run()
+        return {job["job_name"]: job for job in self._get_components()}
+
+    def test_rj_selects_components_listing_rocjitsu(self):
+        jobs = self._run_rj()
+        expected = {
+            name
+            for name, job in fetch_test_configurations.test_matrix.items()
+            if "rocjitsu" in job["platform"]
+        }
+        self.assertEqual(set(jobs), expected)
+        self.assertEqual(self.gha_output["platform"], "rocjitsu")
+        self.assertIsNone(json.loads(self.gha_output["sanity_component"]))
+
+    def test_rj_job_runs_under_the_emulator(self):
+        probe = self._run_rj()["rj-probe"]
+        self.assertEqual(probe["test_runner"], self._RJ_RUNNER)
+        self.assertTrue(probe["expect_failure"])
+        self.assertEqual(probe["shard_arr"], [1])
+        self.assertEqual(probe["fetch_artifact_args"], "--blas --tests --rocjitsu")
+        self.assertEqual(probe["rocjitsu_config"], "gfx1250_mi455x.json")
+        self.assertEqual(probe["timeout_minutes"], 120)
+        self.assertNotIn("/dev/kfd", probe["container_options"])
+        self.assertNotIn("/dev/dri", probe["container_options"])
+        self.assertIn("--user 0:0", probe["container_options"])
+
+        argv = shlex.split(probe["test_script"])
+        self.assertEqual(
+            argv[:6],
+            [
+                "env",
+                "-u",
+                "HSA_HOTSWAP_ENABLE",
+                "HSA_ENABLE_DXG_DETECTION=0",
+                "${THEROCK_BIN_DIR}/rocjitsu",
+                "--daemon",
+            ],
+        )
+        self.assertEqual(
+            argv[6:8],
+            [
+                "--config",
+                "${OUTPUT_ARTIFACTS_DIR}/share/rocjitsu/configs/gfx1250_mi455x.json",
+            ],
+        )
+        # The original shell program reaches bash intact.
+        self.assertEqual(argv[8:], ["--", "bash", "-c", self._RJ_PROBE_SCRIPT])
+
+    def test_rj_quick_keeps_component_shards(self):
+        """rj runs are always quick, but emulation still needs the shards."""
+        hipblaslt = self._run_rj()["hipblaslt"]
+        self.assertEqual(hipblaslt["shard_arr"], list(range(1, 11)))
+        self.assertEqual(hipblaslt["total_shards"], 10)
+        self.assertTrue(hipblaslt["expect_failure"])
+
+    def test_linux_quick_still_runs_one_shard(self):
+        os.environ["AMDGPU_FAMILIES"] = "gfx950-dcgpu"
+        os.environ["TEST_TYPE"] = "quick"
+        os.environ["TEST_LABELS"] = json.dumps(["test:hipblaslt"])
+        fetch_test_configurations.run()
+        jobs = {job["job_name"]: job for job in self._get_components()}
+        self.assertEqual(jobs["hipblaslt"]["shard_arr"], [1])
+        self.assertFalse(jobs["hipblaslt"]["expect_failure"])
+
+    def _run_batched(self, test_script, batches, shard_index, total_shards):
+        """Run a batched rj script against a stub launcher; return (rc, stdout)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "rocjitsu"
+            # Drop the launcher options up to "--", then run the command.
+            stub.write_text(
+                '#!/bin/bash\nwhile [[ "$1" != "--" ]]; do shift; done\nshift\nexec "$@"\n'
+            )
+            stub.chmod(0o755)
+            script = fetch_test_configurations._rocjitsu_test_script(
+                test_script, "cfg.json", batches=batches
+            )
+            env = {
+                "PATH": os.environ["PATH"],
+                "THEROCK_BIN_DIR": tmp,
+                "OUTPUT_ARTIFACTS_DIR": tmp,
+                "SHARD_INDEX": str(shard_index),
+                "TOTAL_SHARDS": str(total_shards),
+            }
+            result = subprocess.run(
+                ["bash", "-c", script], env=env, capture_output=True, text=True
+            )
+            return result.returncode, result.stdout.split()
+
+    def test_rj_batches_cover_the_shard_with_fresh_processes(self):
+        rc, out = self._run_batched(
+            'echo "$SHARD_INDEX/$TOTAL_SHARDS"', 4, shard_index=3, total_shards=10
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, ["3/40", "13/40", "23/40", "33/40"])
+
+    def test_rj_failing_batch_fails_the_shard_after_all_batches(self):
+        rc, out = self._run_batched(
+            'echo "$SHARD_INDEX"; [[ $SHARD_INDEX != 11 ]]',
+            3,
+            shard_index=1,
+            total_shards=10,
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, ["1", "11", "21"])
+
+    def test_rj_hipblaslt_runs_in_batches(self):
+        hipblaslt = self._run_rj()["hipblaslt"]
+        self.assertIn("rj_batch < 40", hipblaslt["test_script"])
+
+    def test_rj_timeout_is_capped(self):
+        probe = self._run_rj(timeout_minutes=120)["rj-probe"]
+        self.assertEqual(probe["timeout_minutes"], 180)
+
+    def test_rj_requires_rocjitsu_config(self):
+        with self.assertRaisesRegex(ValueError, "no rocjitsu-config"):
+            self._run_rj(family_linux={"test-runs-on": "linux-mi455-gpu-rocm"})
+
+    def test_rj_expect_failure_does_not_leak_into_linux(self):
+        fetch_test_configurations.test_matrix["rj-probe"] = {
+            "job_name": "rj-probe",
+            "fetch_artifact_args": "--blas --tests",
+            "timeout_minutes": 30,
+            "test_script": self._RJ_PROBE_SCRIPT,
+            "platform": ["linux", "rocjitsu"],
+            "expect_failure": {"rocjitsu": ["gfx94X-dcgpu"]},
+        }
+        fetch_test_configurations.run()
+        probe = {job["job_name"]: job for job in self._get_components()}["rj-probe"]
+        self.assertFalse(probe["expect_failure"])
+        self.assertNotIn("rocjitsu", probe["test_script"])
+        self.assertNotIn("rocjitsu_config", probe)
 
     # -----------------------
     # ASAN sandbox runner selection

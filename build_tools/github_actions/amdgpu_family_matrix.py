@@ -297,6 +297,12 @@ amdgpu_family_info_matrix dictionary fields:
 - test-runs-on-kernel: (optional) dict of kernel-specific runner labels, keyed by kernel type (e.g. "oem")
 - test-runs-on-wsl: (optional, linux only) GitHub runner label for WSL-hosted GPU runners. With the
     ci:run-wsl label, the Linux build is also tested there, for components listing "wsl" in their platform.
+- rocjitsu-config: (optional, linux only) rocjitsu emulator config (a file in share/rocjitsu/configs)
+    that emulates this family's GPU. Its presence makes the family "rj"-capable: a ci:rj:<family>
+    label also tests the Linux build under the emulator on a CPU runner, for components listing
+    "rocjitsu" in their platform, independently of the family's real-hardware tests.
+- test-runs-on-rocjitsu: (optional, linux only) CPU runner label for rj tests. Defaults to the
+    large CPU build pool.
 - family: (required) AMD GPU family name, used for test selection and artifact fetching
 - fetch-gfx-targets: (required) list of gfx targets to fetch split test artifacts for (e.g. ["gfx942", "gfx942:xnack+"])
 - build_variants: (optional) list of build variants to build for this architecture (e.g. ["release", "asan"])
@@ -347,6 +353,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on-4gpu-labels": [
                 {"label": "linux-gfx942-4gpu-ossci-rocm", "count": 2},
             ],
+            "rocjitsu-config": "gfx942_cdna3_kmd.json",
             "family": "gfx94X-dcgpu",
             # Individual GPU target(s) on the test runner, for fetching split artifacts.
             # TODO(#3444): ASAN variants may need xnack suffix expansion (e.g. gfx942:xnack+).
@@ -482,6 +489,9 @@ amdgpu_family_info_matrix = {
         "linux": {
             # NOTE: MI455 runner supply is very limited.
             "test-runs-on": "linux-mi455-gpu-rocm",
+            # Must emulate the shipping gfx1250 revision (nonzero revision_id);
+            # amdgpu_family_matrix_test.py checks the config.
+            "rocjitsu-config": "gfx1250_mi455x.json",
             "family": "gfx125X-dcgpu",
             "fetch-gfx-targets": ["gfx1250"],
             # gfx1250 has xnack enabled by default and is not in the
@@ -510,6 +520,7 @@ amdgpu_family_info_matrix = {
     "gfx90a": {
         "linux": {
             "test-runs-on": "linux-gfx90a-1gpu-ossci-rocm",
+            "rocjitsu-config": "gfx90a_mi210_kmd.json",
             "family": "gfx90a",
             "fetch-gfx-targets": ["gfx90a"],
             "build_variants": ["release", "asan-debug", "host-asan"],
@@ -541,6 +552,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "linux-gfx950-1gpu-ccs-ossci-rocm",
             "test-runs-on-sandbox": "linux-gfx950-1gpu-asan-sandbox-rocm",
             "test-runs-on-multi-gpu": "linux-gfx950-8gpu-ccs-ossci-rocm",
+            "rocjitsu-config": "gfx950_mi355x_kmd.json",
             # No 2-GPU pool yet, so components asking for one (rccl) are skipped
             # on this family rather than taking an 8-GPU node.
             "family": "gfx950-dcgpu",
@@ -845,6 +857,7 @@ def _extract_runner_labels_from_v1(external_config: dict) -> dict:
         *MULTI_GPU_RUNNER_KEYS,
         "test-runs-on-kernel",
         "test-runs-on-wsl",
+        "test-runs-on-rocjitsu",
     }
 
     for _trigger, families in gpu_families.items():
@@ -1055,6 +1068,56 @@ WSL_RUN_LABEL = "ci:run-wsl"
 CI_LABEL_REQUIRED_ARTIFACTS: dict[str, list[str]] = {
     WSL_RUN_LABEL: ["wsl-rocdxg"],
 }
+
+# Per-family opt-in label prefix for testing a family's Linux build under the
+# rocjitsu GPU emulator ("rj"), e.g. ci:rj:gfx125x. The family part is trimmed
+# like the other arch labels (ci:rj:gfx125X-dcgpu -> gfx125x).
+RJ_LABEL_PREFIX = "ci:rj:"
+
+# The rj test jobs install and run the emulator from these artifacts.
+RJ_REQUIRED_ARTIFACTS = ["rocjitsu"]
+
+# Test tier for rj jobs. Emulation is far slower than hardware, so they stay on
+# the quick tier whatever the run's own tier is.
+RJ_TEST_TYPE = "quick"
+
+
+def parse_rj_label(label: str) -> str | None:
+    """Family key named by a ci:rj:<family> label, or None for other labels."""
+    lowered = label.lower()
+    if not lowered.startswith(RJ_LABEL_PREFIX + "gfx"):
+        return None
+    return lowered.removeprefix(RJ_LABEL_PREFIX).split("-")[0]
+
+
+def get_ci_label_required_artifacts(labels: list[str]) -> list[str]:
+    """Artifacts that the CI control labels need beyond the components' own."""
+    required = {
+        a for label in labels for a in CI_LABEL_REQUIRED_ARTIFACTS.get(label, [])
+    }
+    if any(parse_rj_label(label) for label in labels):
+        required.update(RJ_REQUIRED_ARTIFACTS)
+    return sorted(required)
+
+
+def get_rocjitsu_test_runner(platform_info: dict, *, build_variant: str) -> str:
+    """CPU runner for a family's rj (rocjitsu-emulated) tests, or "" for none.
+
+    platform_info is the family's "linux" entry. Unlike WSL, rj tests do not
+    follow the family's real-hardware test decision: the point is testing
+    families whose hardware is scarce or absent. A family needs a
+    rocjitsu-config to be rj-capable. ASAN builds are not tested under rj.
+    """
+    if not platform_info.get("rocjitsu-config") or "asan" in build_variant:
+        return ""
+    runner = platform_info.get("test-runs-on-rocjitsu", "")
+    if runner:
+        return runner
+    linux_runners = get_build_runner_labels().get("linux", {})
+    labels_config = linux_runners.get("sanitizer") or linux_runners.get("default")
+    if not labels_config:
+        return ""
+    return select_weighted_label(labels_config, "rocjitsu-test-runner (linux)")
 
 
 def get_wsl_test_runner(

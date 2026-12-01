@@ -23,5 +23,40 @@ class ImportTest(unittest.TestCase):
         import print_driver_gpu_info  # noqa: F401
 
 
+class CheckEmulatedGpuTest(unittest.TestCase):
+    """The rj sanity check on the GPU agents the rocjitsu emulator presents."""
+
+    def check(self, output, targets):
+        import print_driver_gpu_info
+
+        return print_driver_gpu_info.check_emulated_gpu(output, targets)
+
+    def test_expected_target_with_shipping_revision(self):
+        ok, message = self.check("gfx1250 1\n", ["gfx1250"])
+        self.assertTrue(ok, message)
+
+    def test_gfx1250_revision_zero_fails(self):
+        ok, message = self.check("gfx1250 0\n", ["gfx1250"])
+        self.assertFalse(ok)
+        self.assertIn("revision 0", message)
+
+    def test_revision_zero_is_fine_for_other_targets(self):
+        ok, message = self.check("gfx942 0\n", ["gfx942"])
+        self.assertTrue(ok, message)
+
+    def test_wrong_target_fails(self):
+        ok, message = self.check("gfx1250 1\n", ["gfx950"])
+        self.assertFalse(ok)
+        self.assertIn("gfx950", message)
+
+    def test_no_agents_fails(self):
+        ok, _ = self.check("rocjitsu: could not start\n", ["gfx1250"])
+        self.assertFalse(ok)
+
+    def test_no_expected_targets_accepts_any_agent(self):
+        ok, message = self.check("noise\ngfx950 0\n", [])
+        self.assertTrue(ok, message)
+
+
 if __name__ == "__main__":
     unittest.main()

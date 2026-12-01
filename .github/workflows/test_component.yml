@@ -51,7 +51,7 @@ jobs:
     name: >-
       Test ${{ fromJSON(inputs.component).job_name }}
       (shard ${{ matrix.shard }}/${{ fromJSON(inputs.component).total_shards }})
-      (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || '' }})
+      (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || inputs.platform == 'rocjitsu' && ', rj' || '' }})
       ${{ fromJSON(inputs.component).expect_failure == true && '(xfail)' || '' }}
     runs-on: ${{ inputs.test_runs_on }}
     continue-on-error: ${{ fromJSON(inputs.component).expect_failure == true }}
@@ -168,8 +168,17 @@ jobs:
             python ./build_tools/github_actions/configure_asan_env.py \
               --artifacts-dir "${{ env.OUTPUT_ARTIFACTS_DIR }}"
 
+      - name: Emulated GPU sanity check (rj)
+        if: ${{ inputs.platform == 'rocjitsu' }}
+        timeout-minutes: 10
+        env:
+          ROCJITSU_CONFIG: ${{ fromJSON(inputs.component).rocjitsu_config }}
+        run: |
+          python ./build_tools/print_driver_gpu_info.py \
+            --rocjitsu-config "${ROCJITSU_CONFIG}"
+
       - name: Driver / GPU sanity check
-        if: ${{ !fromJSON(inputs.component).linux_cpu_runner }}
+        if: ${{ !fromJSON(inputs.component).linux_cpu_runner && inputs.platform != 'rocjitsu' }}
         timeout-minutes: 3
         env:
           # Preload ASAN runtime so Python can load ASAN-instrumented libraries
@@ -236,7 +245,7 @@ jobs:
           STEP_NAME: >-
             Test ${{ fromJSON(inputs.component).job_name }}
             (shard ${{ matrix.shard }}/${{ fromJSON(inputs.component).total_shards }})
-            (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || '' }})
+            (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || inputs.platform == 'rocjitsu' && ', rj' || '' }})
             ${{ fromJSON(inputs.component).expect_failure == true && '(xfail)' || '' }}
         # This input is intentionally a shell program from fetch_test_configurations.py,
         # including command chains and per-command environment assignments. Callers
