@@ -26,6 +26,20 @@ name: Multi-Arch Build (Windows)
 on:
   workflow_call:
     inputs:
+      comgr_dll_name:
+        description: "Comgr DLL filename for the Windows driver variant."
+        type: string
+        default: "amd_comgr.dll"
+      llvm_sha:
+        description: "Optional Windows driver compiler gitlink override; supply all three SHAs together."
+        type: string
+        default: ""
+      hipify_sha:
+        type: string
+        default: ""
+      spirv_sha:
+        type: string
+        default: ""
       artifact_group:
         type: string
       matrix_per_family_json:
@@ -56,15 +70,15 @@ on:
           prebuilt_stages, no artifacts exist for these stages afterwards.
       build_runs_on_large:
         type: string
-        default: "aws-windows-scale-rocm-prod-mix"
+        default: "az-windows-scale-rocm-default-prod"
         description: "Build runner label for CPU-intensive stages (selected by configure script with weighted distribution)"
       build_runs_on_small:
         type: string
-        default: "aws-windows-scale-rocm-prod-mix"
+        default: "az-windows-scale-rocm-default-prod"
         description: "Build runner label for low-CPU stages (no dedicated small pool for Windows yet, defaults to standard pool)"
       build_runs_on_medium:
         type: string
-        default: "aws-windows-scale-rocm-prod-mix"
+        default: "az-windows-scale-rocm-default-prod"
         description: "Build runner label for medium-CPU stages (no dedicated medium pool for Windows yet, defaults to standard pool)"
       rocm_package_version:
         type: string
@@ -87,6 +101,17 @@ on:
       quartz_tracking_id:
         type: string
         default: ""
+
+    outputs:
+      comgr_artifact_url:
+        description: "Driver Comgr download."
+        value: ${{ jobs.compiler-runtime.outputs.comgr_artifact_url }}
+      runtime_artifact_url:
+        description: "Driver HIP/OpenCL runtime download."
+        value: ${{ jobs.compiler-runtime.outputs.runtime_artifact_url }}
+      logs_artifact_url:
+        description: "Driver build logs."
+        value: ${{ jobs.compiler-runtime.outputs.logs_artifact_url }}
 
 permissions:
   contents: read
@@ -116,6 +141,10 @@ jobs:
     uses: ./.github/workflows/multi_arch_build_windows_artifacts.yml
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
+      comgr_dll_name: ${{ inputs.comgr_dll_name }}
+      llvm_sha: ${{ inputs.llvm_sha }}
+      hipify_sha: ${{ inputs.hipify_sha }}
+      spirv_sha: ${{ inputs.spirv_sha }}
       stage_name: compiler-runtime
       stage_display_name: "Stage - Compiler Runtime"
       timeout_minutes: 480  # 8 hours (compiler is big)

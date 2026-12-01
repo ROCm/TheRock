@@ -583,30 +583,32 @@ loader required by those runtimes. From a configured Windows build environment:
 python build_tools/fetch_sources.py --stage compiler-runtime --depth 1
 cmake -B build-driver -S . --preset windows-release-driver \
   -DTHEROCK_DIST_AMDGPU_FAMILIES=gfx110X-all
-cmake --build build-driver --target amd-comgr+stage hip-clr+stage ocl-clr+stage
-python build_tools/validate_windows_driver.py --build-dir build-driver
+cmake --build build-driver --target therock-validate-windows-driver
 ```
 
-Multi-Arch CI and Multi-Arch Release accept `build_windows_driver: true` to
-add this build when Windows is selected. The option defaults to `false`,
-including for scheduled releases. The reusable
-[`build_windows_driver.yml`](../../.github/workflows/build_windows_driver.yml)
-workflow can also be called independently. Driver builds use the triggering
-repository and commit for TheRock's build scripts. Dispatch the workflow in
-TheRock (or a source fork) at the desired revision; a conflicting `repository`
-or `ref` input is rejected. Cross-repository callers must dispatch into TheRock
-instead of enabling this option in their own workflow run. The compiler bumper
-supplies its three compiler SHAs separately, changing only their submodule pins.
+The validation target builds the required component stages and checks the
+runtime DLLs and Comgr DLL/PDB, including when `THEROCK_BUILD_TESTING=OFF`.
 
-The reusable workflow's `comgr_dll_name` input defaults to `amd_comgr.dll`.
-It sets `THEROCK_COMGR_DLL_NAME` for Comgr and the HIP/OpenCL runtime loaders,
-and validates the matching DLL and PDB. Compiler bump driver builds select
-`amd_comgr_3.dll`. For local builds, pass the same filename to CMake with
-`-DTHEROCK_COMGR_DLL_NAME=amd_comgr_3.dll` and to the validator with
-`--comgr-dll-name amd_comgr_3.dll`.
+Add `ci:windows-driver` to a pull request to run the driver variant through
+[`multi_arch_ci_windows_driver.yml`](../../.github/workflows/multi_arch_ci_windows_driver.yml).
+This workflow calls the main Multi-Arch CI workflow with `build_variant: windows-driver`, using its normal Windows setup and compiler/runtime stage.
+It can also be called as a reusable workflow or dispatched manually with
+`windows_amdgpu_families`. The variant builds only Comgr and the runtimes;
+other stages, ROCm GPU tests, packages, and frameworks are disabled even if
+other PR labels request them. Ordinary nightly releases remain unchanged.
+
+The `comgr_dll_name` input defaults to `amd_comgr.dll`. It sets
+`THEROCK_COMGR_DLL_NAME` for Comgr and the HIP/OpenCL runtime loaders,
+and the validation target checks the matching DLL and PDB. Compiler bump
+driver builds select `amd_comgr_3.dll`. For local builds, add
+`-DTHEROCK_COMGR_DLL_NAME=amd_comgr_3.dll` when configuring CMake.
+
+The compiler bumper supplies `llvm_sha`, `hipify_sha`, and `spirv_sha` together
+to build its exact compiler revisions while retaining the triggering revision
+of TheRock's build scripts. These inputs override only the three submodule pins.
 
 The workflow attaches `windows-driver-comgr` (including the Comgr PDB),
 `windows-driver-runtime`, and `windows-driver-logs` to its GitHub Actions run.
-These downloads have separate names and storage from the standard Windows
-stage artifacts. Driver builds use a fresh build tree and do not reuse the
-standard compiler/runtime artifacts.
+Driver builds use a fresh build tree and skip standard stage artifact reuse
+and S3 uploads, keeping both artifacts and logs separate from the ordinary
+Windows build in the same run.

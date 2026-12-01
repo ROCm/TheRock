@@ -51,10 +51,6 @@ on:
         description: Run full PyTorch tests after scheduled nightly Linux PyTorch wheel builds complete.
         type: boolean
         default: false
-      build_windows_driver:
-        description: "Also build separate Windows driver Comgr and runtime artifacts."
-        type: boolean
-        default: false
       build_pytorch:
         description: "Build PyTorch wheels"
         type: boolean
@@ -76,6 +72,10 @@ on:
         description: "Enable Quartz release-lineage tracking (off by default)."
         type: boolean
         default: false
+      enable_repo_setup_package:
+        description: "Build and publish the amd-repo-setup package (dev, nightly, prerelease; on by default)."
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       release_type:
@@ -104,10 +104,6 @@ on:
         description: Run full PyTorch tests after scheduled nightly Linux PyTorch wheel builds complete.
         type: boolean
         default: false
-      build_windows_driver:
-        description: "Also build separate Windows driver Comgr and runtime artifacts."
-        type: boolean
-        default: false
       build_pytorch:
         description: "Build PyTorch wheels"
         type: boolean
@@ -129,6 +125,10 @@ on:
         description: "Enable Quartz release-lineage tracking (off by default)."
         type: boolean
         default: false
+      enable_repo_setup_package:
+        description: "Build and publish the amd-repo-setup package (on by default)."
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -184,8 +184,10 @@ jobs:
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
+      build_date: ${{ needs.setup.outputs.rocm_build_date }}
       test_type: ${{ needs.setup.outputs.test_type }}
       release_type: ${{ inputs.release_type }}
+      enable_repo_setup_package: ${{ inputs.enable_repo_setup_package }}
       repository: ${{ inputs.repository || github.repository }}
       ref: ${{ needs.setup.outputs.ref }}
       run_full_pytorch_tests: ${{ inputs.run_full_pytorch_tests }}
@@ -205,7 +207,6 @@ jobs:
     uses: ./.github/workflows/multi_arch_release_windows.yml
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
-      build_windows_driver: ${{ inputs.build_windows_driver == true }}
       build_config: ${{ needs.setup.outputs.windows_build_config }}
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}

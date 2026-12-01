@@ -17,6 +17,35 @@ on:
       - release/therock-*
   workflow_dispatch:
     inputs:
+      # --- Source ---
+      # Decouples the workflow code from the source code being built: dispatch
+      # from the branch holding the workflow changes you want, then point this
+      # at the source ref to build. Empty = build the dispatched ref itself.
+      ref:
+        type: string
+        description: "Branch, tag, or SHA of the source to build (empty = the ref this workflow was dispatched from)"
+        default: ""
+      build_variant:
+        description: "Build variant (windows-driver builds only Comgr and runtimes)."
+        type: choice
+        default: release
+        options:
+          - release
+          - windows-driver
+      comgr_dll_name:
+        description: "Comgr DLL filename for the Windows driver variant."
+        type: string
+        default: "amd_comgr.dll"
+      llvm_sha:
+        description: "Optional Windows driver compiler gitlink override; supply all three SHAs together."
+        type: string
+        default: ""
+      hipify_sha:
+        type: string
+        default: ""
+      spirv_sha:
+        type: string
+        default: ""
       # --- Build targets ---
       linux_amdgpu_families:
         type: string
@@ -56,10 +85,6 @@ on:
         type: boolean
         default: true
         description: "Build native Linux packages and run install tests"
-      build_windows_driver:
-        description: "Also build separate Windows driver Comgr and runtime artifacts."
-        type: boolean
-        default: false
       build_native_windows:
         type: boolean
         default: true
@@ -101,6 +126,31 @@ on:
           reuse and test filtering (empty = run all tests).
   workflow_call:
     inputs:
+      build_variant:
+        type: string
+        default: release
+      comgr_dll_name:
+        description: "Comgr DLL filename for the Windows driver variant."
+        type: string
+        default: "amd_comgr.dll"
+      llvm_sha:
+        description: "Optional Windows driver compiler gitlink override; supply all three SHAs together."
+        type: string
+        default: ""
+      hipify_sha:
+        type: string
+        default: ""
+      spirv_sha:
+        type: string
+        default: ""
+      release_type:
+        description: "Release type used for package versioning and ccache."
+        type: string
+        default: ci
+      rocm_package_version:
+        description: "Optional Windows driver package version override."
+        type: string
+        default: ""
       linux_amdgpu_families:
         type: string
         default: ""
@@ -128,10 +178,6 @@ on:
       build_native_linux:
         type: boolean
         default: true
-      build_windows_driver:
-        description: "Also build separate Windows driver Comgr and runtime artifacts."
-        type: boolean
-        default: false
       build_native_windows:
         type: boolean
         default: true
@@ -153,6 +199,24 @@ on:
       changed_projects:
         type: string
         default: ""
+      # Callers that build a ref other than their own (e.g. compiler_bump.yml,
+      # which creates a branch and then builds it) must pass this. Reusable
+      # workflows otherwise run against the calling workflow's commit.
+      ref:
+        description: "Branch, tag, or SHA of the source to build (empty = the caller's commit)"
+        type: string
+        default: ""
+    outputs:
+      comgr_artifact_url:
+        description: "Driver Comgr download."
+        value: ${{ jobs.windows_build_and_test.outputs.comgr_artifact_url }}
+      runtime_artifact_url:
+        description: "Driver HIP/OpenCL runtime download."
+        value: ${{ jobs.windows_build_and_test.outputs.runtime_artifact_url }}
+      logs_artifact_url:
+        description: "Driver build logs."
+        value: ${{ jobs.windows_build_and_test.outputs.logs_artifact_url }}
+
   pull_request:
     types:
       - labeled
@@ -178,19 +242,21 @@ concurrency:
   # `github.workflow`: each workflow gets its own concurrency group
   # `github.head_ref`: the branch name (only defined for pull_request events)
   # `github.run_id`  : fallback, unique for each run
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ inputs.build_variant || 'release' }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   setup:
     uses: ./.github/workflows/setup_multi_arch.yml
     with:
-      build_variant: "release"
+      build_variant: ${{ inputs.build_variant || 'release' }}
+      release_type: ${{ inputs.release_type || 'ci' }}
+      ref: ${{ inputs.ref || '' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
-      # No opt-in label (always runs) and no opt-out label (only ci:skip skips).
-      pull_request_opt_in_label: ""
+      # Driver coverage is opt-in on PRs; standard release CI always runs.
+      pull_request_opt_in_label: ${{ inputs.build_variant == 'windows-driver' && 'ci:windows-driver' || '' }}
       pull_request_opt_out_label: ""
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
@@ -217,11 +283,15 @@ jobs:
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
       test_labels: ${{ needs.setup.outputs.linux_test_labels }}
+      release_type: ${{ inputs.release_type || 'ci' }}
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       changed_projects: ${{ inputs.changed_projects || '' }}
+      # Pin to the commit setup resolved, but only when a caller asked for a
+      # specific ref. Otherwise stay on the default triggering-ref behavior.
+      ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
     permissions:
       contents: read
       id-token: write
@@ -236,13 +306,18 @@ jobs:
       }}
     uses: ./.github/workflows/multi_arch_ci_windows.yml
     with:
-      build_windows_driver: ${{ inputs.build_windows_driver == true }}
+      comgr_dll_name: ${{ inputs.comgr_dll_name }}
+      llvm_sha: ${{ inputs.build_variant == 'windows-driver' && inputs.llvm_sha || '' }}
+      hipify_sha: ${{ inputs.build_variant == 'windows-driver' && inputs.hipify_sha || '' }}
+      spirv_sha: ${{ inputs.build_variant == 'windows-driver' && inputs.spirv_sha || '' }}
       build_config: ${{ needs.setup.outputs.windows_build_config }}
       test_labels: ${{ needs.setup.outputs.windows_test_labels }}
-      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
+      release_type: ${{ inputs.release_type || 'ci' }}
+      rocm_package_version: ${{ inputs.build_variant == 'windows-driver' && inputs.rocm_package_version || needs.setup.outputs.rocm_package_version }}
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       changed_projects: ${{ inputs.changed_projects || '' }}
+      ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
     permissions:
       contents: read
       id-token: write
@@ -251,7 +326,7 @@ jobs:
     name: Manifest Diff
     # Refs are auto-derived from push / pull_request events only.
     # For manual runs, dispatch manifest-diff.yml directly with explicit refs.
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+    if: ${{ inputs.build_variant != 'windows-driver' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     uses: ./.github/workflows/manifest-diff.yml
     permissions:
       contents: read

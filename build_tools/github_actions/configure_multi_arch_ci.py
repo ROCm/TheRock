@@ -887,6 +887,9 @@ class BuildConfig:
     build_runs_on_large: str = ""
     build_runs_on_small: str = ""
     build_runs_on_medium: str = ""
+    build_runs_on_native_package: str = ""
+    # Release tarballs use a Linux container, including for Windows artifacts.
+    build_runs_on_tarballs: str = ""
     # Prebuilt stage configuration — set by configure() from JobDecisions.
     prebuilt_stages: list[str] = field(default_factory=list)
     # Stages excluded from the build graph entirely (no build, no artifact copy).
@@ -1641,6 +1644,30 @@ def decide_jobs(
             build_jax=JobGroupDecision(action=build_jax_action),
         )
 
+    if ci_inputs.build_variant == "windows-driver":
+        # Driver binaries use different build settings from standard stage
+        # artifacts. Always rebuild them and leave distribution jobs off.
+        print("  Windows driver build: compiler-runtime only, without stage reuse")
+        return JobDecisions(
+            build_rocm=BuildRocmDecision(
+                action=JobAction.RUN,
+                stage_decisions={
+                    stage: (
+                        JobAction.RUN if stage == "compiler-runtime" else JobAction.SKIP
+                    )
+                    for stage in _get_all_build_stages()
+                },
+            ),
+            test_rocm=TestRocmDecision(
+                action=JobAction.SKIP,
+                test_type_reason="Windows driver artifacts are validated by the build",
+            ),
+            build_rocm_python=JobGroupDecision(action=JobAction.SKIP),
+            build_pytorch=JobGroupDecision(action=JobAction.SKIP),
+            test_pytorch=JobGroupDecision(action=JobAction.SKIP),
+            build_jax=JobGroupDecision(action=JobAction.SKIP),
+        )
+
     # Build ROCm.
     stage_reuse_mode = StageReuseMode.from_environ()
 
@@ -2117,6 +2144,12 @@ def _expand_build_config_for_platform(
     build_runs_on_medium = select_build_runner(
         platform, build_variant, size="medium", triggers=triggers
     )
+    build_runs_on_native_package = select_build_runner(
+        platform, build_variant, size="native_package", triggers=triggers
+    )
+    build_runs_on_tarballs = select_build_runner(
+        "linux", build_variant, size="large", triggers=triggers
+    )
 
     pytorch_build_matrix: list[dict[str, str]] = []
     build_pytorch = jobs.build_pytorch.action == JobAction.RUN
@@ -2270,6 +2303,8 @@ def _expand_build_config_for_platform(
         build_runs_on_large=build_runs_on_large,
         build_runs_on_small=build_runs_on_small,
         build_runs_on_medium=build_runs_on_medium,
+        build_runs_on_native_package=build_runs_on_native_package,
+        build_runs_on_tarballs=build_runs_on_tarballs,
         test_python_packages_matrix=test_python_packages_matrix,
         prebuilt_stages=jobs.build_rocm.prebuilt_stages,
         skip_stages=jobs.build_rocm.skipped_stages,
