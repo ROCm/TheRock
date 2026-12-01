@@ -158,23 +158,26 @@ _APPTAINER_UNSUPPORTED_OPTIONS = [
 _APPTAINER_WHOLE_NODE_LABELS = {
     "linux-gfx950-1gpu-crusoe-rocm": "linux-gfx950-8gpu-crusoe-rocm",
 }
-# The profiler tests read every GPU's KFD topology in /sys.
-_APPTAINER_WHOLE_NODE_JOBS = ["rocprofiler-sdk"]
 # Extra options per job on _APPTAINER_RUNNER_LABELS. Crusoe nodes are VMs: the
 # kernel-replay pageable copy runs ~3 GB/s there (hipMemcpy itself 42-57 GB/s).
 _APPTAINER_JOB_OPTIONS = {
     "rocprofiler-sdk": ["-e ROCPROFILER_KR_MIN_SNAP_GBPS=2"],
 }
 # Labels that pool draws skip for these jobs (single-GPU draws only; a manual run
-# can still pick them). Their managed-memory / KFD SVM tests fail only on Crusoe
-# (amdgpu 6.16.13; OSSCI 6.19.14 passes).
-# TODO(#10157): remove these entries once the tests pass on Crusoe.
+# can still pick them). Every entry is temporary: its TODO names the issue that
+# decides when it can be removed.
 # Same strings as _APPTAINER_RUNNER_LABELS, but a separate list used only here.
 _CRUSOE_LABELS = ["linux-gfx950-1gpu-crusoe-rocm", "linux-gfx950-8gpu-crusoe-rocm"]
 _POOL_EXCLUDED_LABELS = {
+    # Managed-memory / KFD SVM tests: SVM is off on Crusoe (amdgpu 6.16.13;
+    # OSSCI 6.19.14 passes).
+    # TODO(#10157, ITAISE-3492): remove once the tests pass on Crusoe.
     "hip-tests": _CRUSOE_LABELS,
     "libhipcxx_amdclang": _CRUSOE_LABELS,
     "rocprofiler-systems": _CRUSOE_LABELS,
+    # GetGpuCpuLinks* cannot read other GPUs' KFD topology under the per-GPU
+    # device cgroup. TODO(ROCm/rocm-systems#16410): remove once amdsmi is fixed.
+    "amdsmi": _CRUSOE_LABELS,
 }
 
 
@@ -334,8 +337,8 @@ _rocgdb_common = {
 # expression. "multi_gpu_runner" routes to multi-GPU machines.
 #
 # "whole_node" is set by the loop below, not in test_matrix: on a 1-GPU
-# Apptainer label (see _APPTAINER_WHOLE_NODE_LABELS), multi-GPU components and
-# _APPTAINER_WHOLE_NODE_JOBS move to the same cluster's whole-node label, and
+# Apptainer label (see _APPTAINER_WHOLE_NODE_LABELS), multi-GPU components move
+# to the same cluster's whole-node label, and
 # test_artifacts.yml keeps them there even when a manual test_runs_on is set.
 #
 # A multi-GPU component ("multi_gpu" in its entry) draws from the family's 8-GPU
@@ -474,6 +477,7 @@ test_matrix = {
         "exclude_family": {
             # rocroller does not support gfx110X architectures (see TheRock#6693)
             # rocroller does not plan to support Linux and Windows gfx115X architectures
+            # rocroller has no gfx117X arch definition (only target names, rocm-libraries#13322)
             "linux": [
                 "gfx1100",
                 "gfx1101",
@@ -483,6 +487,7 @@ test_matrix = {
                 "gfx1151",
                 "gfx1152",
                 "gfx1153",
+                "gfx117X-all",
             ],
             "windows": [
                 "gfx1100",
@@ -493,6 +498,7 @@ test_matrix = {
                 "gfx1151",
                 "gfx1152",
                 "gfx1153",
+                "gfx117X-all",
             ],
         },
     },
@@ -950,10 +956,7 @@ test_matrix = {
     # (the runner sudo-apt-installs cmake/build-essential/libdrm-dev to build rocjitsu).
     "miopen-dbsync": {
         "job_name": "miopen-dbsync",
-        # --rocjitsu/--mirage ship the emulator so the runner can use it from the dist instead
-        # of building rocjitsu itself. Until the runner script switches over it still builds its
-        # own copy and ignores these.
-        "fetch_artifact_args": "--blas --miopen --rand --tests --rocjitsu --mirage",
+        "fetch_artifact_args": "--blas --miopen --rand --tests",
         # Standard/comprehensive/full only: "test_types" makes the framework skip this
         # job entirely on the `quick` tier -- no job is scheduled, so no artifact fetch
         # or rocjitsu build is paid for on quick (the runner script also self-skips on
@@ -1937,9 +1940,7 @@ def run():
         whole_node_runner = _APPTAINER_WHOLE_NODE_LABELS.get(
             manual_runner or component.get("test_runner") or test_runs_on_default
         )
-        if whole_node_runner and (
-            "multi_gpu_runner" in component or job_name in _APPTAINER_WHOLE_NODE_JOBS
-        ):
+        if whole_node_runner and "multi_gpu_runner" in component:
             component["multi_gpu_runner"] = whole_node_runner
             # Tells test_artifacts.yml not to replace it with the test_runs_on input.
             component["whole_node"] = True
