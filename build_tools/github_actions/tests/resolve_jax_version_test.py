@@ -142,7 +142,8 @@ class ResolveJaxVersionTest(unittest.TestCase):
                 self.assertIn(
                     "bazel_options=--bazel_options=--config=asan_shared"
                     " --bazel_options=--copt=-fsanitize=address"
-                    " --bazel_options=--copt=-fno-gpu-sanitize"
+                    " --bazel_options=--copt=-Xarch_device"
+                    " --bazel_options=--copt=-fno-sanitize=all"
                     " --bazel_options=--linkopt=-fsanitize=address",
                     lines,
                 )

@@ -60,11 +60,13 @@ WHEELS = {
 }
 
 # The ROCm toolchain pinned by the JAX release branches has no asan feature, so
-# --config=asan_shared alone does not instrument. GPU kernels stay uninstrumented.
+# --config=asan_shared alone does not instrument. The device opt-out must follow
+# -fsanitize=address; -fno-gpu-sanitize breaks HIP compiles on ROCm 10.0 Clang.
 ASAN_BAZEL_OPTIONS = (
     "--bazel_options=--config=asan_shared"
     " --bazel_options=--copt=-fsanitize=address"
-    " --bazel_options=--copt=-fno-gpu-sanitize"
+    " --bazel_options=--copt=-Xarch_device"
+    " --bazel_options=--copt=-fno-sanitize=all"
     " --bazel_options=--linkopt=-fsanitize=address"
 )
 
