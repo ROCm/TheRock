@@ -946,7 +946,9 @@ def build_rpm_package(
     with tempfile.TemporaryDirectory(
         prefix="amd-repo-setup-", ignore_cleanup_errors=True
     ) as scratch:
-        _build_rpm_package(args, profile, context, Path(scratch), dest_dir)
+        _build_rpm_package(
+            args, profile, context, build_dir=Path(scratch), dest_dir=dest_dir
+        )
 
 
 def _build_rpm_package(
@@ -1012,7 +1014,9 @@ def build_deb_package(
     with tempfile.TemporaryDirectory(
         prefix="amd-repo-setup-", ignore_cleanup_errors=True
     ) as scratch:
-        _build_deb_package(args, profile, context, Path(scratch), dest_dir)
+        _build_deb_package(
+            args, profile, context, scratch=Path(scratch), dest_dir=dest_dir
+        )
 
 
 def _build_deb_package(
@@ -1203,7 +1207,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         p.error(f"--gpg-key-file is not a file: {str(args.gpg_key_file)!r}")
     if args.gpg_key_url and not _valid_repo_base_url(args.gpg_key_url):
         p.error(
-            f"--gpg-key-url must be an https URL with no credentials, query or fragment: {_redact_credentials(args.gpg_key_url)!r}"
+            "--gpg-key-url must be an https URL with no credentials, query or "
+            f"fragment: {_redact_credentials(args.gpg_key_url)!r}"
         )
     build_id_shape = stream_shape(args.stream) == _BUILD_ID
     if build_id_shape and not args.repo_sub_folder:
@@ -1218,7 +1223,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         p.error(f"--version-suffix has an unexpected format: {args.version_suffix!r}")
     if not _valid_repo_base_url(args.repo_base_url):
         p.error(
-            f"--repo-base-url must be an https URL with no credentials, query or fragment: {_redact_credentials(args.repo_base_url)!r}"
+            "--repo-base-url must be an https URL with no credentials, query or "
+            f"fragment: {_redact_credentials(args.repo_base_url)!r}"
         )
     if args.repo_sub_folder and not _SUB_FOLDER_RE.match(args.repo_sub_folder):
         p.error(f"--repo-sub-folder has an unexpected format: {args.repo_sub_folder!r}")

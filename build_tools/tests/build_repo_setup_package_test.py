@@ -1897,7 +1897,11 @@ def _dev_argv(os_profile: str, dest: str) -> list[str]:
 
 
 def _fake_package_tools(monkeypatch, *, fail: bool = False) -> list[Path]:
-    """Fake rpmbuild and dpkg-buildpackage; return the scratch dirs they used."""
+    """Fake rpmbuild and dpkg-buildpackage; return the scratch dirs they used.
+
+    The real tools are not on every test host (Windows CI has neither), so the
+    fakes write a package where each tool would.
+    """
     scratch_dirs = []
 
     def run(argv, cwd=None, **kwargs):
