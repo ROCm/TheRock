@@ -2114,6 +2114,32 @@ def test_rpm_name_is_not_version_pinned():
     assert "10.0.0" not in ours["name"]
 
 
+@pytest.mark.parametrize(
+    "stream,base,sub,expected",
+    [
+        ("stable", STABLE_BASE, "", "AMD ROCm"),
+        ("rc", RC_BASE, "", "AMD ROCm"),
+        ("nightly", NIGHTLY_BASE, NIGHTLY_SUB, "AMD ROCm 10.3.0~20261127-45914248706"),
+        ("dev", DEV_BASE, NIGHTLY_SUB, "AMD ROCm 10.3.0~20261127-45914248706"),
+    ],
+)
+def test_rpm_name_names_the_build_only_for_one_build_streams(
+    stream, base, sub, expected
+):
+    # A nightly or dev repo is one build, so its name says which one; stable and
+    # rc serve every retained version and keep the plain name.
+    extra = ["--os-profile", "rhel10", "--stream", stream, "--repo-base-url", base]
+    extra += ["--rocm-version", "10.3.0~20261127", "--version-suffix", "45914248706"]
+    if sub:
+        extra += ["--repo-sub-folder", sub]
+    args = _args(*extra)
+    out = _render(
+        "template/repo/rpm/amdrocm.repo.j2",
+        brp.build_context(args, brp.OS_PROFILES["rhel10"]),
+    )
+    assert _fields(out, "=")["name"] == expected
+
+
 @pytest.mark.parametrize("profile", ["rhel8", "rhel10", "sles16"])
 def test_rpm_repo_matches_the_published_install_instructions(profile):
     ours = _fields(_rpm_repo("stable", STABLE_BASE, profile=profile), "=")

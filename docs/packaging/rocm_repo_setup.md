@@ -95,7 +95,9 @@ stream, so the two are supplied separately when building the package:
 > Dev repositories are unsigned, so the dev package disables signature
 > verification (`gpgcheck=0` / apt `Trusted: yes`) and ships no key.
 >
-> More importantly, a nightly or dev repo file names **one specific build**.
+> More importantly, a nightly or dev repo file names **one specific build**. On
+> rpm distros the repository's name says which one, for example
+> `AMD ROCm 10.3.0~20261127-45914248706` in `dnf repolist` or `zypper lr`.
 > Retention prunes old builds, so the package stops resolving once the build it
 > points at is removed — `apt update` or `dnf makecache` then fails against it —
 > and the package must be rebuilt to follow the stream. Use `stable` for anything

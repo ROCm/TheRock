@@ -413,6 +413,22 @@ def stream_shape(stream: str) -> str:
         ) from e
 
 
+def repo_name(stream: str, rocm_version: str, version_suffix: str) -> str:
+    """Return the repository's display name (rpm ``name=``).
+
+    A stable or rc repository serves every retained version, so its name names
+    none. A nightly or dev repository is one build, so its name carries that
+    build's version, e.g. ``AMD ROCm 10.3.0~20261127-45914248706``, and
+    ``dnf repolist`` / ``zypper lr`` show which build is configured.
+
+    Raises:
+        ValueError: If the stream is unknown.
+    """
+    if stream_shape(stream) == _BUILD_ID:
+        return f"{REPO_NAME} {rocm_version}-{version_suffix}"
+    return REPO_NAME
+
+
 def is_signed(stream: str) -> bool:
     """Whether this stream's public repository is signed.
 
@@ -856,7 +872,7 @@ def build_context(args: argparse.Namespace, profile: dict) -> dict:
     return {
         "pkg_name": PACKAGE_NAME,
         "repo_id": repo_id(args.stream),
-        "name": REPO_NAME,
+        "name": repo_name(args.stream, args.rocm_version, args.version_suffix),
         "baseurl": repo_baseurl(
             args.repo_base_url,
             profile["pkg_type"],
