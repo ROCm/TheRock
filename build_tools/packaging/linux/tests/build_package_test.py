@@ -861,8 +861,9 @@ class CreateVersionedRpmPackageTest(BuildPackageTestCase):
 
     @patch.object(rpm_package, "move_packages_to_destination", return_value=[])
     @patch.object(rpm_package, "package_with_rpmbuild")
+    @patch.object(rpm_package.platform, "machine", return_value=TEST_BUILD_ARCH)
     def test_fft_host_generates_spec_file(
-        self, _mock_rpmbuild: object, _mock_move: object
+        self, _mock_machine: object, _mock_rpmbuild: object, _mock_move: object
     ) -> None:
         cfg = _kpack_config(self.temp_dir, pkg_type=TEST_PKG_TYPE_RPM)
         _stage_package_artifacts(
