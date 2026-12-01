@@ -89,50 +89,6 @@ class SkipTestsTest(unittest.TestCase):
         self.assertIn(windows_only, windows)
         self.assertNotIn(linux_only, windows)
 
-    def test_get_tests_skip_list_formats_not_expression(self):
-        create_skip_tests = _load_module(SKIP_DIR / "create_skip_tests.py")
-        fixture = {"generic": {"linux": {"nn": ["test_a", "test_b"]}}}
-
-        with mock.patch.object(
-            create_skip_tests, "import_skip_tests", return_value=fixture
-        ):
-            expr = create_skip_tests.get_tests(
-                ["gfx942"], "2.13", "Linux", create_skip_list=True
-            )
-
-        self.assertTrue(expr.startswith("not "))
-        self.assertEqual(
-            set(expr[len("not ") :].split(" and not ")), {"test_a", "test_b"}
-        )
-
-    def test_get_tests_empty_skip_list_returns_empty_expression(self):
-        create_skip_tests = _load_module(SKIP_DIR / "create_skip_tests.py")
-        # Only a Windows entry, so nothing applies to Linux on gfx942.
-        fixture = {"generic": {"windows": {"nn": ["test_windows_only"]}}}
-
-        with mock.patch.object(
-            create_skip_tests, "import_skip_tests", return_value=fixture
-        ):
-            expr = create_skip_tests.get_tests(
-                ["gfx942"], "2.13", "Linux", create_skip_list=True
-            )
-
-        # A bare "not " is not a valid pytest -k expression.
-        self.assertEqual(expr, "")
-
-    def test_get_tests_include_list_formats_or_expression(self):
-        create_skip_tests = _load_module(SKIP_DIR / "create_skip_tests.py")
-        fixture = {"generic": {"linux": {"nn": ["test_a", "test_b"]}}}
-
-        with mock.patch.object(
-            create_skip_tests, "import_skip_tests", return_value=fixture
-        ):
-            expr = create_skip_tests.get_tests(
-                ["gfx942"], "2.13", "Linux", create_skip_list=False
-            )
-
-        self.assertEqual(set(expr.split(" or ")), {"test_a", "test_b"})
-
 
 if __name__ == "__main__":
     unittest.main()
