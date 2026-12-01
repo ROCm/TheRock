@@ -18,54 +18,34 @@ its text does not identify its value.
 The fixture has three subprojects: `args_source` gets the arguments,
 `args_consumer` has a runtime dependency on it, and `args_control` is
 unrelated. The tests drive `cmake/therock_subproject.cmake` through this small
-superproject, so they need no submodules and no compiler.
+superproject, using the shared setup in `therock_fingerprint_test_utils.py`, so
+they need no submodules and no compiler.
 """
 
-import subprocess
-import sys
-import tempfile
-import textwrap
 import unittest
 from pathlib import Path
 
-THEROCK_ROOT = Path(__file__).resolve().parents[2]
+from therock_fingerprint_test_utils import (
+    FingerprintTestCase,
+    ProjectFingerprints,
+    cmake_project_setup,
+    write,
+)
+
 PROJECTS = ("args_source", "args_consumer", "args_control")
-ProjectFingerprints = dict[str, str]
 
 
-def write(path: Path, contents: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(textwrap.dedent(contents), encoding="utf-8")
+class CMakeArgumentFingerprintTest(FingerprintTestCase):
+    required_tools = ("cmake", "ninja")
 
-
-class CMakeArgumentFingerprintTest(unittest.TestCase):
     def setUp(self) -> None:
-        temporary = tempfile.TemporaryDirectory(prefix="therock-cmake-args-")
-        self.addCleanup(temporary.cleanup)
-        # Resolve Windows 8.3 temporary paths before passing them to CMake.
-        root = Path(temporary.name).resolve()
-        self.source = root / "source"
-        self.build = root / "build"
+        super().setUp()
+        self.source = self.root / "source"
+        self.build = self.root / "build"
         write(
             self.source / "CMakeLists.txt",
             f"""
-            cmake_minimum_required(VERSION 3.25)
-            project(argument_fingerprints NONE)
-            set(THEROCK_SOURCE_DIR "{THEROCK_ROOT.as_posix()}")
-            set(THEROCK_BINARY_DIR "${{CMAKE_BINARY_DIR}}")
-            list(APPEND CMAKE_MODULE_PATH "${{THEROCK_SOURCE_DIR}}/cmake")
-            # Use the interpreter running the tests; `FindPython` is slow,
-            # especially on Windows.
-            set(Python3_EXECUTABLE "{Path(sys.executable).as_posix()}")
-            # therock_subproject.cmake fingerprints this file. The fixture
-            # declares no flags, so an empty state file is enough.
-            set(ROCM_BUILD_FLAGS_STATE_FILE "${{CMAKE_BINARY_DIR}}/flags.cmake")
-            file(WRITE "${{ROCM_BUILD_FLAGS_STATE_FILE}}" "# no flags\\n")
-            include(therock_globals)
-            include(therock_sanitizers)
-            include(therock_flag_utils)
-            include(therock_default_targets)
-            include(therock_subproject)
+            {cmake_project_setup("argument_fingerprints")}
             set(DECLARED_ARGS "" CACHE STRING "Declared configure arguments")
             option(IMPORT_STAGE "Exercise prebuilt fingerprint calculation" OFF)
             set(TEST_ARG_VALUE "" CACHE STRING "Value of a target property")
@@ -117,20 +97,6 @@ class CMakeArgumentFingerprintTest(unittest.TestCase):
                 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/probe.txt" DESTINATION share)
                 """,
             )
-
-    def run_command(self, *args: str | Path) -> None:
-        result = subprocess.run(
-            [str(arg) for arg in args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        self.assertEqual(
-            result.returncode,
-            0,
-            f"Command failed: {args}\n{result.stdout}\n{result.stderr}",
-        )
 
     def configure(
         self,
@@ -234,10 +200,14 @@ class CMakeArgumentFingerprintTest(unittest.TestCase):
         self.assert_propagation(baseline, changed)
         self.assertEqual(baseline, self.configure(("-DVALUE=baseline",), prebuilt=True))
 
-    def test_configure_time_values_in_generator_expressions(self) -> None:
-        """Text-only generator expressions are hashed as text."""
+    def test_text_only_generator_expressions_are_hashed_as_text(self) -> None:
+        """Text-only generator expressions are hashed as text.
+
+        The second form, `$<$<BOOL:...>:...>`, is the conditional form TheRock
+        uses for zlib; it must not be mistaken for an unknown expression.
+        """
         first = ("-DVALUE=$<IF:$<BOOL:1>,first,second>",)
-        second = ("-DVALUE=$<IF:$<BOOL:0>,first,second>",)
+        second = ("-DVALUE=$<$<BOOL:1>:second>",)
         baseline = self.configure(first)
         self.assertEqual(self.configured_output(), "first\n")
         changed = self.configure(second)
@@ -251,9 +221,12 @@ class CMakeArgumentFingerprintTest(unittest.TestCase):
 
         The argument text stays the same while the property it reads changes,
         and CMake evaluates it after fingerprints are computed, so the text
-        cannot identify the value.
+        cannot identify the value. The unknown expression is nested inside
+        text-only ones, so every expression in the argument must be checked.
         """
-        unknown = ("-DVALUE=$<TARGET_PROPERTY:args_source,TEST_ARG_VALUE>",)
+        unknown = (
+            "-DVALUE=$<IF:$<BOOL:1>,$<TARGET_PROPERTY:args_source,TEST_ARG_VALUE>,none>",
+        )
         invalid = ("args_source", "args_consumer")
         baseline = self.configure()
         first = self.configure(unknown, property_value="first", invalid=invalid)
