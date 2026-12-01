@@ -6,6 +6,11 @@
 set(_dnn_providers_source_inputs
   "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/dnn-providers/cmake")
 
+set(_hipdnn_skip_tests ON)
+if(THEROCK_BUILD_TESTING)
+  set(_hipdnn_skip_tests OFF)
+endif()
+
 # Most libraries need to depend on the profiler, but is conditionally only used
 # on Posix.
 set(optional_profiler_deps)
@@ -30,7 +35,7 @@ if(THEROCK_ENABLE_HIPDNN)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DHIP_DNN_SKIP_TESTS=${_hipdnn_skip_tests}"
       -DHIP_DNN_BUILD_PLUGINS=OFF
       -DHIP_DNN_GENERATE_SDK_HEADERS=OFF
       -DENABLE_CLANG_TIDY=OFF
@@ -249,7 +254,7 @@ if(THEROCK_ENABLE_MIOPENPROVIDER AND _miopen_enabled)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DHIP_DNN_SKIP_TESTS=${_hipdnn_skip_tests}"
       -DENABLE_CLANG_TIDY=OFF
       -DENABLE_CLANG_FORMAT=OFF
     CMAKE_INCLUDES
@@ -301,7 +306,11 @@ if(THEROCK_ENABLE_HIPBLASLTPROVIDER)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      # TODO: hipBLASLt-provider reads HIPDNN_SKIP_TESTS. The rename is handled by
+      # https://github.com/ROCm/TheRock/pull/3824, tracked in
+      # https://github.com/ROCm/rocm-libraries/issues/4997 and
+      # https://github.com/ROCm/TheRock/issues/3792.
+      "-DHIP_DNN_SKIP_TESTS=${_hipdnn_skip_tests}"
       -DENABLE_CLANG_TIDY=OFF
       -DENABLE_CLANG_FORMAT=OFF
     CMAKE_INCLUDES
@@ -416,7 +425,7 @@ if(THEROCK_ENABLE_HIPDNN_SAMPLES AND _hipdnn_samples_enabled)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DHIP_DNN_SKIP_TESTS=${_hipdnn_skip_tests}"
     CMAKE_INCLUDES
       therock_explicit_finders.cmake
     COMPILER_TOOLCHAIN
