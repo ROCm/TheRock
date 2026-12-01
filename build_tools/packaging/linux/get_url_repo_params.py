@@ -995,7 +995,7 @@ def main(argv: list[str] | None = None) -> int:
         type=str,
         required=True,
         choices=["deb", "rpm"],
-        help="Package type whose OS profiles form the build matrix",
+        help="Package type whose OS profiles to build",
     )
     p_rp.add_argument(
         "--release-type",

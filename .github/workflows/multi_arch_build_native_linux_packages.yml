@@ -329,8 +329,8 @@ jobs:
 
   # Build the amd-repo-setup package for every OS profile of this package type,
   # check each one and upload it to this run's artifacts bucket, under
-  # amd-repo-setup/<os_profile>/. Nothing in a package depends on the build host,
-  # so like build_native_packages, every distro builds in this one image.
+  # amd-repo-setup/<os_profile>/. Nothing a package installs depends on the build
+  # host, so like build_native_packages, every distro builds in this one image.
   stage_repo_setup_package:
     name: Stage amd-repo-setup (${{ inputs.native_package_type }})
     needs: [resolve_repo_setup_params]

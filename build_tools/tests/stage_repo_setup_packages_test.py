@@ -3,8 +3,9 @@
 
 """Unit tests for stage_repo_setup_packages.py.
 
-The per-package scripts are replaced by a small script of the same names, run as
-a real subprocess, that records its arguments and fails when a test asks it to.
+The per-package scripts are replaced by copies of a small script, under the same
+names, run as real subprocesses. It records its arguments and fails when a test
+asks it to.
 """
 
 import json
