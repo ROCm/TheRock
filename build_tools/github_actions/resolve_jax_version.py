@@ -49,10 +49,8 @@ from pathlib import Path
 _BUILD_TOOLS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 
-from github_actions.configure_jax_release_matrix import (
-    ASAN_BUILD_VARIANTS,
-    BUILD_VARIANTS,
-)
+from _therock_utils.python_package_publishing import is_asan_variant
+from github_actions.configure_jax_release_matrix import BUILD_VARIANTS
 from github_actions.determine_version import derive_version_suffix
 from github_actions.github_actions_api import gha_set_output
 
@@ -132,7 +130,7 @@ def main(argv: list[str] | None = None) -> None:
             "ml_wheel_version_suffix": suffix,
             "wheels": ",".join(WHEELS[args.wheel_type]),
             "bazel_options": (
-                ASAN_BAZEL_OPTIONS if args.build_variant in ASAN_BUILD_VARIANTS else ""
+                ASAN_BAZEL_OPTIONS if is_asan_variant(args.build_variant) else ""
             ),
         }
     )

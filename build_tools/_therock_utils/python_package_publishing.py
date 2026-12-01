@@ -70,6 +70,13 @@ BUILD_VARIANTS = tuple(
     )
 )
 
+# Device and host ASAN, each also as a -debug (RelWithDebInfo) build.
+ASAN_BUILD_VARIANTS = tuple(v for v in BUILD_VARIANTS if "asan" in v)
+
+
+def is_asan_variant(build_variant: str) -> bool:
+    return build_variant in ASAN_BUILD_VARIANTS
+
 
 def build_variant_index_suffix(build_variant: str) -> str | None:
     """Return the index suffix for a build variant, for ``get_python_index``.
@@ -87,7 +94,7 @@ def build_variant_index_suffix(build_variant: str) -> str | None:
             f"build_variant={build_variant!r} is invalid, must be one of "
             f"{BUILD_VARIANTS}"
         )
-    if "asan" in build_variant:
+    if is_asan_variant(build_variant):
         return "asan"
     if build_variant == "release":
         return None

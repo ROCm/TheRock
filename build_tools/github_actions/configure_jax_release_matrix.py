@@ -12,6 +12,10 @@ from pathlib import Path
 _BUILD_TOOLS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 
+from _therock_utils.python_package_publishing import (
+    ASAN_BUILD_VARIANTS,
+    is_asan_variant,
+)
 from github_actions.github_actions_api import gha_set_output
 
 RELEASE_TYPES = [
@@ -120,7 +124,6 @@ CI_JAX_REFS = {
 
 # TheRock build variants a JAX release accepts. An ASAN release builds only
 # the CI ref and Python, untested, against its own ASAN ROCm packages.
-ASAN_BUILD_VARIANTS = ("asan", "asan-debug", "host-asan", "host-asan-debug")
 BUILD_VARIANTS = ("release", *ASAN_BUILD_VARIANTS)
 
 
@@ -214,7 +217,7 @@ def generate_jax_matrix_for_release_type(
     if release_type in ("dev-bkc", "nightly-bkc"):
         return []
 
-    defaults_type = "ci" if build_variant in ASAN_BUILD_VARIANTS else release_type
+    defaults_type = "ci" if is_asan_variant(build_variant) else release_type
     versions = python_versions or _default_python_versions(
         release_type=defaults_type,
         platform=platform,
