@@ -4,7 +4,7 @@
 
 r"""Download a run's amd-repo-setup package for one distro.
 
-The reverse of ``upload_repo_setup_package.py``: it finds the package that
+The reverse of `upload_repo_setup_package.py`: it finds the package that
 upload put in the run's artifacts bucket and downloads it, so a test can
 install it.
 
@@ -12,7 +12,7 @@ install it.
 
 The artifacts buckets are publicly readable, so this needs no credentials: it
 lists the distro's folder and downloads the one package over https. The
-bucket comes from ``WorkflowOutputRoot``, the same way upload picks it.
+bucket comes from `WorkflowOutputRoot`, the same way upload picks it.
 
 Usage:
   python build_tools/packaging/linux/fetch_repo_setup_package.py \
@@ -44,11 +44,10 @@ from _therock_utils.workflow_outputs import WorkflowOutputRoot
 # Accept exactly what upload writes.
 from upload_repo_setup_package import _FILENAME_RE, _OS_PROFILE_RE, _RUN_ID_RE
 
-_TIMEOUT_SEC = 60
 _KEY_RE = re.compile(r"<Key>([^<]*)</Key>")
 
 
-def parse_args(argv=None) -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Download a run's amd-repo-setup package for one distro.",
     )
@@ -77,9 +76,9 @@ def _bucket_url(bucket: str) -> str:
 
 
 def find_package(listing: str, folder: str, pkg_type: str) -> str:
-    """Return the one package's object key in an S3 listing of ``folder``.
+    """Return the one package's object key in an S3 listing of `folder`.
 
-    The folder also holds a server-made ``index.html``, so only keys of this
+    The folder also holds a server-made `index.html`, so only keys of this
     package type count. Anything other than exactly one is an error rather than
     a guess about which file to test.
     """
@@ -99,7 +98,8 @@ def find_package(listing: str, folder: str, pkg_type: str) -> str:
 
 
 def fetch(args: argparse.Namespace) -> Path:
-    """Download the package into ``args.dest_dir`` and return its path."""
+    """Download the package into `args.dest_dir` and return its path."""
+    timeout_sec = 60
     root = WorkflowOutputRoot.from_workflow_run(
         run_id=args.run_id, platform="linux", release_type=args.release_type
     )
@@ -107,7 +107,7 @@ def fetch(args: argparse.Namespace) -> Path:
     base = _bucket_url(root.bucket)
     query = urllib.parse.urlencode({"list-type": "2", "prefix": folder})
     print(f"Listing {base}/{folder}")
-    with urllib.request.urlopen(f"{base}/?{query}", timeout=_TIMEOUT_SEC) as resp:
+    with urllib.request.urlopen(f"{base}/?{query}", timeout=timeout_sec) as resp:
         listing = resp.read().decode("utf-8")
     key = find_package(listing, folder, args.pkg_type)
 
@@ -115,13 +115,13 @@ def fetch(args: argparse.Namespace) -> Path:
     dest = args.dest_dir / key.rsplit("/", 1)[1]
     args.dest_dir.mkdir(parents=True, exist_ok=True)
     print(f"Downloading {url}")
-    with urllib.request.urlopen(url, timeout=_TIMEOUT_SEC) as resp:
+    with urllib.request.urlopen(url, timeout=timeout_sec) as resp:
         dest.write_bytes(resp.read())
     print(f"Downloaded: {dest}")
     return dest
 
 
-def main(argv=None) -> None:
+def main(argv: list[str] | None = None) -> None:
     fetch(parse_args(argv))
 
 
