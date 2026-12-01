@@ -65,8 +65,9 @@ from pathlib import Path
 _BUILD_TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 sys.path.insert(0, str(_BUILD_TOOLS_DIR / "packaging" / "python"))
+sys.path.insert(0, str(_BUILD_TOOLS_DIR.parent / "test_tools"))
+from determine_rocm_test_dependencies import SUPERREPO_TOKENS
 from _therock_utils.build_topology import get_topology
-from _therock_utils.cmake_consumer_graph import EXTERNAL_MONOREPO_ROOTS
 from _therock_utils.external_repo_config import parse_external_repo
 from _therock_utils.workflow_outputs import WorkflowOutputRoot
 
@@ -2535,7 +2536,7 @@ def resolve_changed_projects(ci_inputs: CIInputs, git_context: GitContext) -> st
     if ci_inputs.changed_projects:
         return ",".join(ci_inputs.changed_projects)
     bumped = git_context.lone_submodule_bump
-    return bumped if bumped in EXTERNAL_MONOREPO_ROOTS else ""
+    return bumped if bumped in SUPERREPO_TOKENS else ""
 
 
 def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:

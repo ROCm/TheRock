@@ -58,10 +58,10 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "build_tools" / "github_actions")
 )
 from github_actions_api import gha_get_pr_labels, gha_set_output
-from _therock_utils.cmake_consumer_graph import (
-    EXTERNAL_MONOREPO_ROOTS,
-    RepositoryAnalyzer,
-)
+
+# _therock_utils.cmake_consumer_graph is imported lazily: it needs the
+# third-party cmake-parser package, which only the whole-superrepo path uses.
+# Project-level selection keeps working from a bare checkout without it.
 
 # Level -> BFS walk depth over `consumers` edges:
 #   depth 0    = self only
@@ -146,6 +146,13 @@ _EXTERNAL_SUBTREE_ALIASES = {
 }
 
 _EXTERNAL_ONLY_NAMESPACES = ("shared/", "dnn-providers/", "emulation/")
+
+# The external monorepos, named as the --changed-projects tokens that mean "this
+# whole repo was bumped". Spelled out here so classifying a token costs nothing:
+# the CMake parser (and its third-party dependency) is only reached once a token
+# turns out to be one of these. Pinned to the parser's EXTERNAL_MONOREPO_ROOTS by
+# test_tools/tests/determine_rocm_test_dependencies_test.py.
+SUPERREPO_TOKENS = ("rocm-libraries", "rocm-systems")
 
 _CI_TEST_SELECTOR_ALIASES = {
     # The cuDNN sample corpus is the only CI for hipDNN's cuDNN compatibility
@@ -239,6 +246,17 @@ def load_superrepo_map(therock_dir: Path | None = None) -> dict[str, list[str]]:
     amd-llvm, synthetic nodes such as tensilelite); absent means *unknown*, not
     *unaffected*.
     """
+    try:
+        from _therock_utils.cmake_consumer_graph import RepositoryAnalyzer
+    except ImportError as exc:
+        # Deliberately fatal: silently falling back to the project-level walk
+        # would treat "rocm-libraries" as an unknown project and select nothing.
+        raise ImportError(
+            "Attributing components to their external monorepo needs the CMake "
+            "parser: pip install -r "
+            "build_tools/github_actions/requirements-ci-config.txt"
+        ) from exc
+
     root = Path(therock_dir) if therock_dir is not None else _TEST_TOOLS_DIR.parent
     return RepositoryAnalyzer(root).analyze().build_superrepo_map()
 
@@ -742,7 +760,7 @@ def main():
     changed = [p.lower() for p in changed or []]
 
     result: set[str] | None = None
-    if changed and set(changed) <= set(EXTERNAL_MONOREPO_ROOTS):
+    if changed and set(changed) <= set(SUPERREPO_TOKENS):
         # Bare monorepo names ("rocm-libraries") mean a whole-superrepo bump
         # with no project-level detail -- a submodule bump, or an external-repo
         # run that reported no changed projects. Scope it from the graph.

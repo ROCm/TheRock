@@ -38,6 +38,7 @@ SCRIPT = Path(__file__).parent.parent / "determine_rocm_test_dependencies.py"
 sys.path.insert(0, str(THEROCK_DIR / "test_tools"))
 
 from determine_rocm_test_dependencies import (  # noqa: E402
+    SUPERREPO_TOKENS,
     _normalize_changed_project,
     explain_component,
     get_subprojects_to_test,
@@ -993,6 +994,13 @@ class TestValidatePolicies(_FixtureTestCase):
 # rule.
 # ---------------------------------------------------------------------------
 class TestSuperrepoSelection(_FixtureTestCase):
+    def test_tokens_match_the_parser(self) -> None:
+        # SUPERREPO_TOKENS is spelled out so classifying a token needs no CMake
+        # parser import; it must stay equal to what the parser attributes to.
+        from _therock_utils.cmake_consumer_graph import EXTERNAL_MONOREPO_ROOTS
+
+        self.assertEqual(SUPERREPO_TOKENS, EXTERNAL_MONOREPO_ROOTS)
+
     def _select(self, superrepo: str) -> set:
         return get_superrepo_subprojects_to_test(
             [superrepo], self.root, superrepo_map=_SUPERREPO_MAP
