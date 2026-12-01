@@ -164,31 +164,12 @@ def _rocjitsu_test_script(
 ) -> str:
     """Run test_script, and every process it starts, on the emulated GPU.
 
-    Daemon mode shares one emulated GPU between all the processes (e.g. ctest
-    and its test executables). HSA_ENABLE_DXG_DETECTION=0 keeps the runtime off
-    the WSL /dev/dxg path, which would bypass the emulator's /dev/kfd interposer.
-    HSA_HOTSWAP_ENABLE is cleared so the HSA hotswap tool never rewrites code
-    objects: rj tests run them as built.
-
-    Emulated device memory lives in host RAM and a test process does not give
-    it back until it exits. With batches > 1, the shard runs as that many
-    consecutive sub-shards (shard k of T becomes sub-shards k, k+T, ... of
-    T*batches), each with a fresh emulator and test process. A failing batch
-    fails the shard after the remaining batches run.
+    See run_under_rocjitsu.py, which also explains `batches`.
     """
-    emulate = (
-        "env -u HSA_HOTSWAP_ENABLE HSA_ENABLE_DXG_DETECTION=0 "
-        '"${THEROCK_BIN_DIR}/rocjitsu" --daemon '
-        f'--config "${{OUTPUT_ARTIFACTS_DIR}}/share/rocjitsu/configs/{rocjitsu_config}" '
-        f"-- bash -c {shlex.quote(test_script)}"
-    )
-    if batches <= 1:
-        return emulate
     return (
-        f"rj_rc=0; for ((rj_batch = 0; rj_batch < {batches}; rj_batch++)); do "
-        "SHARD_INDEX=$((SHARD_INDEX + TOTAL_SHARDS * rj_batch)) "
-        f"TOTAL_SHARDS=$((TOTAL_SHARDS * {batches})) "
-        f"{emulate} || rj_rc=1; done; exit $rj_rc"
+        f"python {_get_script_path('run_under_rocjitsu.py')} "
+        f"--config {shlex.quote(rocjitsu_config)} --batches {batches} "
+        f"--script {shlex.quote(test_script)}"
     )
 
 

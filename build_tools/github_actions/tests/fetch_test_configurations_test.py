@@ -5,10 +5,8 @@
 from pathlib import Path
 import os
 import shlex
-import subprocess
 import sys
 import json
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -1637,27 +1635,20 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertNotIn("/dev/dri", probe["container_options"])
         self.assertIn("--user 0:0", probe["container_options"])
 
-        argv = shlex.split(probe["test_script"])
+        # The original shell program reaches the emulator wrapper intact.
         self.assertEqual(
-            argv[:6],
+            shlex.split(probe["test_script"]),
             [
-                "env",
-                "-u",
-                "HSA_HOTSWAP_ENABLE",
-                "HSA_ENABLE_DXG_DETECTION=0",
-                "${THEROCK_BIN_DIR}/rocjitsu",
-                "--daemon",
-            ],
-        )
-        self.assertEqual(
-            argv[6:8],
-            [
+                "python",
+                "build_tools/github_actions/test_executable_scripts/run_under_rocjitsu.py",
                 "--config",
-                "${OUTPUT_ARTIFACTS_DIR}/share/rocjitsu/configs/gfx1250_mi455x.json",
+                "gfx1250_mi455x.json",
+                "--batches",
+                "1",
+                "--script",
+                self._RJ_PROBE_SCRIPT,
             ],
         )
-        # The original shell program reaches bash intact.
-        self.assertEqual(argv[8:], ["--", "bash", "-c", self._RJ_PROBE_SCRIPT])
 
     def test_rj_quick_keeps_component_shards(self):
         """rj runs are always quick, but emulation still needs the shards."""
@@ -1675,50 +1666,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(jobs["hipblaslt"]["shard_arr"], [1])
         self.assertFalse(jobs["hipblaslt"]["expect_failure"])
 
-    def _run_batched(self, test_script, batches, shard_index, total_shards):
-        """Run a batched rj script against a stub launcher; return (rc, stdout)."""
-        with tempfile.TemporaryDirectory() as tmp:
-            stub = Path(tmp) / "rocjitsu"
-            # Drop the launcher options up to "--", then run the command.
-            stub.write_text(
-                '#!/bin/bash\nwhile [[ "$1" != "--" ]]; do shift; done\nshift\nexec "$@"\n'
-            )
-            stub.chmod(0o755)
-            script = fetch_test_configurations._rocjitsu_test_script(
-                test_script, "cfg.json", batches=batches
-            )
-            env = {
-                "PATH": os.environ["PATH"],
-                "THEROCK_BIN_DIR": tmp,
-                "OUTPUT_ARTIFACTS_DIR": tmp,
-                "SHARD_INDEX": str(shard_index),
-                "TOTAL_SHARDS": str(total_shards),
-            }
-            result = subprocess.run(
-                ["bash", "-c", script], env=env, capture_output=True, text=True
-            )
-            return result.returncode, result.stdout.split()
-
-    def test_rj_batches_cover_the_shard_with_fresh_processes(self):
-        rc, out = self._run_batched(
-            'echo "$SHARD_INDEX/$TOTAL_SHARDS"', 4, shard_index=3, total_shards=10
-        )
-        self.assertEqual(rc, 0)
-        self.assertEqual(out, ["3/40", "13/40", "23/40", "33/40"])
-
-    def test_rj_failing_batch_fails_the_shard_after_all_batches(self):
-        rc, out = self._run_batched(
-            'echo "$SHARD_INDEX"; [[ $SHARD_INDEX != 11 ]]',
-            3,
-            shard_index=1,
-            total_shards=10,
-        )
-        self.assertEqual(rc, 1)
-        self.assertEqual(out, ["1", "11", "21"])
-
     def test_rj_hipblaslt_runs_in_batches(self):
         hipblaslt = self._run_rj()["hipblaslt"]
-        self.assertIn("rj_batch < 40", hipblaslt["test_script"])
+        argv = shlex.split(hipblaslt["test_script"])
+        self.assertEqual(argv[argv.index("--batches") + 1], "40")
 
     def test_rj_timeout_is_capped(self):
         probe = self._run_rj(timeout_minutes=120)["rj-probe"]

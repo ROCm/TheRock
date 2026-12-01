@@ -332,7 +332,8 @@ def run_rocjitsu_sanity(rocjitsu_config: str) -> int:
 
     env = dict(os.environ)
     # Without this the runtime takes the WSL /dev/dxg path when it exists and
-    # bypasses the emulator's /dev/kfd interposer.
+    # bypasses the emulator's /dev/kfd interposer. Keep in sync with
+    # emulator_env() in github_actions/test_executable_scripts/run_under_rocjitsu.py.
     env["HSA_ENABLE_DXG_DETECTION"] = "0"
     emulate = [str(launcher), "--daemon", "--config", str(config), "--"]
 

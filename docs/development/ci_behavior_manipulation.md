@@ -206,8 +206,11 @@ Notes:
   tier: emulation is far slower than hardware.
 - Components opt in by listing `"rocjitsu"` in their `platform` in
   [`fetch_test_configurations.py`](../../build_tools/github_actions/fetch_test_configurations.py).
-  They stay advisory (`expect_failure`) until their results are trusted, so rj
-  jobs never block a pull request.
+  They stay advisory (`expect_failure`) until their results are trusted, so a
+  failing rj test does not fail the run.
+- Emulated device memory lives in host RAM and a test process keeps it until it
+  exits, so a component can run each rj shard as several fresh processes
+  (`rocjitsu_batches`).
 - rj jobs run on the family's `test-runs-on-rocjitsu` runner from the CI config,
   or the large CPU build pool when none is configured.
 - The label also works on `workflow_dispatch` through the `pr_labels` input.
