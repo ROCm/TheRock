@@ -106,7 +106,7 @@ from github_actions_api import (
     str2bool,
 )
 from get_latest_python_package_version import get_latest_python_package_version
-from stage_impact import stages_owned_by_projects
+from stage_impact import stages_affected_by_subprojects
 from stage_reuse_decision import (
     AutoStageReuse,
     StageReuseMode,
@@ -155,36 +155,37 @@ def _parse_prebuilt_stages(raw: str) -> list[str]:
     return stages
 
 
-def _drop_stages_owned_by_changed_projects(
+def _drop_stages_affected_by_changed_projects(
     prebuilt_stages: list[str],
     changed_projects: list[str],
     repo_projects: list[str],
 ) -> list[str]:
-    """Remove prebuilt stages that a changed project compiles into.
+    """Remove prebuilt stages that a changed subproject compiles into.
 
     A caller's prebuilt_stages list names the stages its repository never
     affects, so copying them from a baseline is safe. That premise breaks for a
-    monorepo whose projects span several stages: rocm-libraries owns RPP in
+    monorepo whose subprojects span several stages: rocm-libraries holds RPP in
     cv-libs and everything else in math-libs/ml-libs, so a run that changes RPP
     must not copy cv-libs or it ships an RPP that does not match the run.
-
-    Callers used to special-case this in their own workflow YAML, keyed on a
-    changed_projects value they computed themselves. Deciding it here puts it on
-    the same changed_projects every other scoping decision reads, and keeps the
-    caller's prebuilt_stages a plain static list.
 
     An empty changed_projects means the scope could not be narrowed, not that
     nothing changed, so it cannot be read as "no stage was invalidated" -- a
     diff touching RPP and one unattributable path lands here, and honoring the
     caller's list would copy cv-libs and ship the wrong RPP. repo_projects, the
-    whole registry of projects the caller owns, is the sound upper bound on what
-    such a run may have changed, so it stands in for the scope.
+    full registry of subprojects in the calling repository, is the sound upper
+    bound on what such a run may have changed, so it stands in for the scope.
+
+    TODO(#8651): a caller should not have to name its prebuilt stages at all.
+    The dynamic job graph already records which stages a run affects, so under
+    a generalized artifact cache this filtering stops being a correction
+    applied to a static caller-supplied list and becomes a property of the
+    cache lookup itself.
     """
-    owned = stages_owned_by_projects(changed_projects or repo_projects)
-    dropped = [stage for stage in prebuilt_stages if stage in owned]
+    affected = stages_affected_by_subprojects(changed_projects or repo_projects)
+    dropped = [stage for stage in prebuilt_stages if stage in affected]
     if dropped:
         logging.info(
-            "[STAGE-REUSE] rebuilding %s: owned by %s",
+            "[STAGE-REUSE] rebuilding %s: affected by %s",
             ", ".join(dropped),
             (
                 f"changed projects {', '.join(changed_projects)}"
@@ -192,7 +193,7 @@ def _drop_stages_owned_by_changed_projects(
                 else "the calling repo, whose scope could not be narrowed"
             ),
         )
-    return [stage for stage in prebuilt_stages if stage not in owned]
+    return [stage for stage in prebuilt_stages if stage not in affected]
 
 
 def _resolve_skipped_stages(build_stages: list[str]) -> list[str]:
@@ -999,6 +1000,10 @@ class CIOutputs:
     windows_test_labels: list[str] = field(default_factory=list)
     # Project paths this run is scoped to, for external repo runs. Empty means
     # downstream test selection covers every project.
+    # TODO: this should not be limited to external repo runs. Per RFC0013, a
+    # submodule-bump PR in TheRock that only moves rocm-libraries should scope
+    # to the projects that submodule contributes, ideally to the individual
+    # subprojects the bump touches rather than the whole repository.
     changed_projects: list[str] = field(default_factory=list)
 
     @staticmethod
@@ -1028,12 +1033,17 @@ def load_external_repo_skip_patterns(ci_inputs: CIInputs) -> list[str] | None:
 
 
 def resolve_repo_projects(ci_inputs: CIInputs) -> list[str]:
-    """Every project the calling repository owns.
+    """Every subproject the calling repository contains.
 
     The upper bound on what one of its runs can change, so it stands in for
     changed_projects wherever a run could not be narrowed. setup_multi_arch.yml
     sparse-checks out the caller's .github directory, which carries this subtree
     registry alongside the skip-CI config.
+
+    TODO(#7782): stop reading this registry, and delete the repo config files
+    from the component repositories. The build system already knows which paths
+    belong to which subprojects and which artifacts those subprojects feed, so
+    this second source of truth only adds a way for the two to disagree.
     """
     if not ci_inputs.external_repo:
         return []
@@ -1052,10 +1062,10 @@ def resolve_changed_projects(
 ) -> list[str]:
     """Project scope for this run, derived from the calling repo's diff.
 
-    External repos used to compute this themselves and pass it in. Deriving it
-    here instead keeps breadth and depth decisions on the same diff and the same
-    skip-CI patterns, both already resolved for this run. An explicitly supplied
-    changed_projects input still wins, so a caller can pin the scope.
+    Deciding breadth here keeps it on the same diff and the same skip-CI
+    patterns that depth selection reads, both already resolved for this run. An
+    explicitly supplied changed_projects input still wins, so a caller can pin
+    the scope.
     """
     if not ci_inputs.external_repo or ci_inputs.changed_projects:
         return ci_inputs.changed_projects
@@ -1669,6 +1679,7 @@ def decide_jobs(
     git_context: GitContext,
     targets: TargetSelection,
     external_skip_patterns: list[str] | None = None,
+    changed_projects: list[str] | None = None,
     repo_projects: list[str] | None = None,
 ) -> JobDecisions:
     """Determine which job groups to run, skip, or satisfy with prebuilt files.
@@ -1676,6 +1687,9 @@ def decide_jobs(
     scopes automatic stage reuse to the platforms and families actually being
     built, so a stage is only reused when its artifacts exist for every one of
     those platforms.
+    ``changed_projects`` is the resolved project scope from
+    ``resolve_changed_projects()``, and ``repo_projects`` the calling repo's
+    full subproject registry that stands in for it when it is empty.
     """
 
     pr_labels = ci_inputs.pr_labels
@@ -1782,9 +1796,12 @@ def decide_jobs(
         stage_decisions = {}
         explicit_prebuilt_stages: list[str] = []
         if ci_inputs.prebuilt_stages:
-            explicit_prebuilt_stages = _drop_stages_owned_by_changed_projects(
-                _parse_prebuilt_stages(ci_inputs.prebuilt_stages),
-                ci_inputs.changed_projects,
+            requested_prebuilt_stages = _parse_prebuilt_stages(
+                ci_inputs.prebuilt_stages
+            )
+            explicit_prebuilt_stages = _drop_stages_affected_by_changed_projects(
+                requested_prebuilt_stages,
+                changed_projects or [],
                 repo_projects or [],
             )
             for stage in explicit_prebuilt_stages:
@@ -1842,13 +1859,13 @@ def decide_jobs(
         for stage in skipped_stages:
             stage_decisions[stage] = JobAction.SKIP
 
-    # Artifact-level reuse keys on the changed files alone. changed_projects
-    # names the projects a run is *scoped* to, which is a test-selection answer:
-    # it says nothing about the artifacts that consume them, so narrowing the
-    # rebuild set to it marks every consumer reusable. A rocPRIM-only scope
-    # would rebuild prim and copy rocBLAS, shipping a rocBLAS built against the
-    # old rocPRIM. Stage-level reuse is coarse enough to stay safe here; making
-    # it artifact-granular is TheRock#3399.
+    # Artifact reuse is a build decision (RFC0013 step 3), so it comes solely
+    # from compute_auto_stage_reuse(), which derives it from the changed files
+    # and the build graph that relates artifacts to their consumers.
+    # changed_projects answers the separate question of which projects this run
+    # tests (RFC0013 step 2) and carries no consumer information, so it is not
+    # an input here.
+    # TODO(#3399): make reuse artifact-granular rather than stage-granular.
     rebuild_artifacts: list[str] = (
         list(auto_stage_reuse.rebuild_artifacts) if auto_stage_reuse else []
     )
@@ -2615,14 +2632,11 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
     print("Result: CI will run")
 
     print("\n=== Scoping the run to changed projects ===")
-    # The caller's full project registry backs both the narrowing itself and the
-    # prebuilt-stage fallback for when narrowing fails.
+    # The caller's full subproject registry backs both the narrowing itself and
+    # the prebuilt-stage fallback for when narrowing fails.
     repo_projects = resolve_repo_projects(ci_inputs)
-    ci_inputs = replace(
-        ci_inputs,
-        changed_projects=resolve_changed_projects(
-            ci_inputs, git_context, external_skip_patterns, repo_projects
-        ),
+    changed_projects = resolve_changed_projects(
+        ci_inputs, git_context, external_skip_patterns, repo_projects
     )
 
     print("\n=== Selecting GPU target families ===")
@@ -2637,6 +2651,7 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
         git_context=git_context,
         targets=targets,
         external_skip_patterns=external_skip_patterns,
+        changed_projects=changed_projects,
         repo_projects=repo_projects,
     )
     jobs.log()
@@ -2656,7 +2671,7 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
         jobs=jobs,
         linux_test_labels=ci_inputs.linux_test_labels,
         windows_test_labels=ci_inputs.windows_test_labels,
-        changed_projects=ci_inputs.changed_projects,
+        changed_projects=changed_projects,
     )
 
 

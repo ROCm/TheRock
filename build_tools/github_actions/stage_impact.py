@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
-from _therock_utils.build_topology import BuildTopology, SourceSet
+from _therock_utils.build_topology import BuildTopology, SourceSet, get_topology
 
 
 @dataclass(frozen=True)
@@ -392,8 +392,6 @@ def analyze_stage_impact(
 ) -> StageImpactResult:
     """Convenience helper for one-shot stage-impact analysis."""
     if topology is None:
-        from _therock_utils.build_topology import get_topology
-
         topology = get_topology()
 
     analyzer = StageImpactAnalyzer(topology=topology, rules=rules)
@@ -420,8 +418,6 @@ def analyze_artifact_impact_from_projects(
         (rebuild_artifacts, reusable_artifacts) tuple of sorted artifact name lists.
     """
     if topology is None:
-        from _therock_utils.build_topology import get_topology
-
         topology = get_topology()
 
     # Collect artifacts with source_paths mappings (derived from topology)
@@ -449,24 +445,22 @@ def analyze_artifact_impact_from_projects(
     return sorted(rebuild_artifacts), sorted(reusable_artifacts)
 
 
-def stages_owned_by_projects(
+def stages_affected_by_subprojects(
     changed_projects: Sequence[str],
     topology: Optional[BuildTopology] = None,
 ) -> Set[str]:
-    """Build stages that compile the artifacts the given projects own.
+    """Build stages that compile the artifacts the given subprojects produce.
 
-    Producing stages only, not their dependency closure: a changed project
+    Producing stages only, not their dependency closure: a changed subproject
     invalidates the stage that compiles it, while the stages it builds on top
     of are unaffected. "projects/rpp" resolves to the rpp artifact and so to
     cv-libs; it does not drag in compiler-runtime.
 
-    Projects with no artifact of their own resolve to nothing, so a caller must
+    Subprojects that produce no artifact resolve to nothing, so a caller must
     treat an empty result as "no stage is known to be invalidated" rather than
     "no stage is invalidated".
     """
     if topology is None:
-        from _therock_utils.build_topology import get_topology
-
         topology = get_topology()
 
     rebuild_artifacts, _ = analyze_artifact_impact_from_projects(

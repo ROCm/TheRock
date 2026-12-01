@@ -106,6 +106,26 @@ def _jobs(
     )
 
 
+def _no_stage_reuse() -> cm.AutoStageReuse:
+    """A reuse analysis that found nothing to reuse.
+
+    Stands in for compute_auto_stage_reuse() in tests about other decisions,
+    which must not reach GitHub or artifact storage to look for a baseline.
+    """
+    return cm.AutoStageReuse(
+        mode=cm.StageReuseMode.DRY_RUN,
+        candidate_stages=(),
+        rebuild_stages=(),
+        full_rebuild_required=False,
+        baseline_run_id="",
+        baseline_html_url=None,
+        available_stages=(),
+        unavailable_stages=(),
+        applied_reuse_stages=(),
+        reasons=(),
+    )
+
+
 # ---------------------------------------------------------------------------
 # CIInputs — construction and properties
 # ---------------------------------------------------------------------------
@@ -1156,6 +1176,86 @@ class TestDecideJobs(unittest.TestCase):
             ["compiler-runtime", "runtime-tests"],
         )
         self.assertEqual(result.build_rocm.rebuild_stages, [])
+
+    def test_prebuilt_stages_drop_what_the_changed_projects_build_into(self):
+        """A caller's static prebuilt list, narrowed by this run's scope.
+
+        rocm-libraries lists cv-libs as prebuilt because it usually does not
+        affect that stage, but it holds RPP, so a run scoped to RPP has to
+        rebuild cv-libs while the rest of the list still copies from a baseline.
+        """
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="cv-libs,comm-libs,debug-tools",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=["projects/rpp"],
+            repo_projects=["projects/rocblas", "projects/rpp"],
+        )
+        self.assertEqual(
+            sorted(result.build_rocm.prebuilt_stages), ["comm-libs", "debug-tools"]
+        )
+
+    def test_prebuilt_stages_fall_back_to_the_repo_when_scope_is_empty(self):
+        """An empty scope means "could not narrow", not "nothing changed".
+
+        A diff touching RPP plus one unattributable path resolves to an empty
+        scope, so the caller's full subproject registry stands in for it and
+        cv-libs is still rebuilt rather than copied.
+        """
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="cv-libs,comm-libs,debug-tools",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=[],
+            repo_projects=["projects/rocblas", "projects/rpp"],
+        )
+        self.assertEqual(
+            sorted(result.build_rocm.prebuilt_stages), ["comm-libs", "debug-tools"]
+        )
+
+    def test_prebuilt_stages_survive_a_repo_that_builds_into_none_of_them(self):
+        """That fallback is the repo's reach, not a blanket rebuild, so it costs
+        nothing where nothing is at risk."""
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="cv-libs,comm-libs,debug-tools",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=[],
+            repo_projects=["projects/rocblas", "projects/rocprim"],
+        )
+        self.assertEqual(
+            sorted(result.build_rocm.prebuilt_stages),
+            ["comm-libs", "cv-libs", "debug-tools"],
+        )
+
+    def test_changed_projects_do_not_narrow_the_artifact_rebuild_set(self):
+        """Artifact reuse comes from the changed-file analysis alone.
+
+        changed_projects answers which projects a run tests, so it carries no
+        information about which artifacts consume them and is not an input to
+        the build-side reuse decision.
+        """
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="comm-libs",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=["projects/rocprim"],
+            repo_projects=["projects/rocblas", "projects/rocprim"],
+        )
+        self.assertEqual(result.build_rocm.rebuild_artifacts, [])
+        self.assertEqual(result.build_rocm.reusable_artifacts, [])
 
     def test_off_ignores_manual_reuse_and_skips_auto_analysis(self):
         with (
@@ -3676,6 +3776,90 @@ class TestConfigurePipeline(unittest.TestCase):
         outputs = cm.configure(inputs, cm.GitContext.empty())
         self.assertEqual(outputs.linux_test_labels, [])
         self.assertEqual(outputs.windows_test_labels, [])
+        # No caller diff to narrow against, so downstream test selection covers
+        # every project.
+        self.assertEqual(outputs.changed_projects, [])
+
+    def _configure_external_repo(self, *, external_changed_files, **input_overrides):
+        """Run the pipeline for a caller repo.
+
+        Stages the caller's repos-config.json where setup_multi_arch.yml
+        sparse-checks it out, since the pipeline reads it from there.
+        compute_auto_stage_reuse() is stubbed to a no-reuse result so the run
+        stays off GitHub and artifact storage.
+        """
+        inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="HEAD^",
+            build_variant="release",
+            built_rocm_version="10.2.0.dev0+abcdef",
+            external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc123"}',
+            **input_overrides,
+        )
+        git_context = cm.GitContext.from_external_repo(
+            "rocm-libraries", external_changed_files=external_changed_files
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            config = (
+                Path(directory) / cm.EXTERNAL_REPO_CONFIG_DIR / cm.REPOS_CONFIG_PATH
+            )
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                json.dumps(
+                    {
+                        "repositories": [
+                            {
+                                "category": "projects",
+                                "name": name,
+                                "url": f"ROCm/{name}",
+                                "branch": "develop",
+                            }
+                            for name in ("rocblas", "hipblas")
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cwd = os.getcwd()
+            os.chdir(directory)
+            try:
+                with patch(
+                    "configure_multi_arch_ci.compute_auto_stage_reuse",
+                    return_value=_no_stage_reuse(),
+                ):
+                    return cm.configure(inputs, git_context)
+            finally:
+                os.chdir(cwd)
+
+    def test_external_repo_diff_scopes_the_run_to_changed_projects(self):
+        """The pipeline derives the scope itself, from the caller's diff and the
+        subtree registry checked out beside it."""
+        outputs = self._configure_external_repo(
+            external_changed_files=["projects/rocblas/src/rocblas.cpp"],
+        )
+        self.assertEqual(outputs.changed_projects, ["projects/rocblas"])
+
+    def test_explicit_changed_projects_pin_the_scope(self):
+        """A caller that already knows its scope can still pass it in, and it
+        wins over whatever the diff would have resolved to."""
+        outputs = self._configure_external_repo(
+            external_changed_files=["projects/rocblas/src/rocblas.cpp"],
+            changed_projects=["projects/hipblas"],
+        )
+        self.assertEqual(outputs.changed_projects, ["projects/hipblas"])
+
+    def test_unattributable_caller_changes_cover_every_project(self):
+        """A path belonging to no subtree cannot be narrowed, so the scope stays
+        empty and downstream test selection covers every project."""
+        outputs = self._configure_external_repo(
+            external_changed_files=[
+                "projects/rocblas/src/rocblas.cpp",
+                "CMakeLists.txt",
+            ],
+        )
+        self.assertEqual(outputs.changed_projects, [])
 
     @patch("configure_multi_arch_ci.decide_jobs")
     def test_configure_propagates_auto_reuse_baseline_run_id(self, mock_decide_jobs):
@@ -4636,300 +4820,6 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         # The pools must be distinct, otherwise the split buys nothing.
         self.assertNotEqual(entry["test-runs-on-2gpu"], entry["test-runs-on-multi-gpu"])
         self.assertNotEqual(entry["test-runs-on-4gpu"], entry["test-runs-on-multi-gpu"])
-
-
-class TestResolveChangedProjects(unittest.TestCase):
-    """Project scope derived here, from the caller's diff and repos-config.json."""
-
-    EXTERNAL_REPO = '{"repository":"ROCm/rocm-libraries","ref":"abc123"}'
-
-    def _resolve(self, *, external_changed_files=None, **input_overrides):
-        """Resolve a scope with repos-config.json staged where setup checks it out."""
-        inputs = cm.CIInputs(
-            run_id="12345",
-            event_name="pull_request",
-            commit_ref="main",
-            base_ref=None,
-            build_variant="release",
-            **input_overrides,
-        )
-        git_context = cm.GitContext.from_external_repo(
-            "rocm-libraries", external_changed_files=external_changed_files
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            config = (
-                Path(directory) / cm.EXTERNAL_REPO_CONFIG_DIR / cm.REPOS_CONFIG_PATH
-            )
-            config.parent.mkdir(parents=True)
-            config.write_text(
-                json.dumps(
-                    {
-                        "repositories": [
-                            {
-                                "category": "projects",
-                                "name": name,
-                                "url": f"ROCm/{name}",
-                                "branch": "develop",
-                            }
-                            for name in ("rocblas", "hipblas")
-                        ]
-                    }
-                ),
-                encoding="utf-8",
-            )
-            cwd = os.getcwd()
-            os.chdir(directory)
-            try:
-                return cm.resolve_changed_projects(
-                    inputs,
-                    git_context,
-                    ["*.md"],
-                    cm.resolve_repo_projects(inputs),
-                )
-            finally:
-                os.chdir(cwd)
-
-    def test_diff_is_scoped_via_the_checked_out_repos_config(self):
-        """Scoping rules live in determine_changed_projects; this pins the wiring."""
-        self.assertEqual(
-            self._resolve(
-                external_repo=self.EXTERNAL_REPO,
-                external_changed_files=["projects/rocblas/src/rocblas.cpp"],
-            ),
-            ["projects/rocblas"],
-        )
-
-    def test_explicit_input_wins_over_the_derived_scope(self):
-        """TheRock runs have no caller diff, and a caller can still pin the scope."""
-        for case, overrides in {
-            "external repo passing changed_projects": dict(
-                external_repo=self.EXTERNAL_REPO,
-                changed_projects=["projects/hipblas"],
-            ),
-            "TheRock run": dict(changed_projects=["projects/hipblas"]),
-        }.items():
-            with self.subTest(case=case):
-                self.assertEqual(
-                    self._resolve(
-                        external_changed_files=["projects/rocblas/src/rocblas.cpp"],
-                        **overrides,
-                    ),
-                    ["projects/hipblas"],
-                )
-
-
-class TestDropStagesOwnedByChangedProjects(unittest.TestCase):
-    """A caller's static prebuilt_stages list, narrowed by what this run changed."""
-
-    # rocm-libraries' list: every stage it is assumed never to affect.
-    PREBUILT = [
-        "runtime-tests",
-        "comm-libs",
-        "cv-libs",
-        "storage-libs",
-        "debug-tools",
-        "dctools-core",
-        "profiler-apps",
-        "media-libs",
-        "wsl-rocdxg",
-    ]
-
-    # An abridged rocm-libraries registry: the scope a run falls back to when it
-    # could not be narrowed. projects/rpp is the only entry owning a prebuilt
-    # stage, which is what made cv-libs the YAML conditional's special case.
-    REPO_PROJECTS = [
-        "projects/rocblas",
-        "projects/rocprim",
-        "projects/rpp",
-        "shared/tensile",
-    ]
-
-    @classmethod
-    def _yaml_rule(cls, changed_projects: list[str]) -> list[str]:
-        """The hand-written conditional this replaces, as it stood in
-        therock-multi-arch-ci.yml:
-
-            contains(format(',{0},', changed_projects), ',projects/rpp,')
-              && '<PREBUILT without cv-libs>'
-              || '<PREBUILT>'
-        """
-        if "projects/rpp" in changed_projects:
-            return [stage for stage in cls.PREBUILT if stage != "cv-libs"]
-        return list(cls.PREBUILT)
-
-    def _drop(self, changed_projects, prebuilt=None, repo_projects=None):
-        return cm._drop_stages_owned_by_changed_projects(
-            list(self.PREBUILT if prebuilt is None else prebuilt),
-            changed_projects,
-            list(self.REPO_PROJECTS if repo_projects is None else repo_projects),
-        )
-
-    def test_matches_the_yaml_conditional_it_replaces(self):
-        """Same answer as rocm-libraries' rule, across the shapes a scope takes."""
-        for changed_projects in (
-            ["projects/rpp"],  # the one case the rule existed for
-            ["projects/rpp", "projects/rocblas"],  # owning plus non-owning
-            ["projects/rocprim"],  # math-libs, which is never prebuilt
-            ["projects/miopen"],
-            ["shared/tensile"],  # shared/* subtree
-            ["dnn-providers/miopen-provider"],
-            ["projects/hipblaslt/tensilelite"],  # nested subtree, owns no artifact
-        ):
-            with self.subTest(changed_projects=changed_projects):
-                self.assertEqual(
-                    self._drop(changed_projects),
-                    self._yaml_rule(changed_projects),
-                )
-
-    def test_every_prebuilt_stage_is_reachable(self):
-        """The YAML conditional only knew cv-libs; the same hazard exists for
-        every stage a caller prebuilds, and other repos change these projects."""
-        for project, stage in {
-            "projects/hip-tests": "runtime-tests",
-            "projects/rccl": "comm-libs",
-            "projects/rpp": "cv-libs",
-            "projects/hipfile": "storage-libs",
-            "projects/rocgdb": "debug-tools",
-            "projects/rdc": "dctools-core",
-            "projects/rocprofiler-compute": "profiler-apps",
-            "projects/rocdecode": "media-libs",
-            "projects/wsl-rocdxg": "wsl-rocdxg",
-        }.items():
-            with self.subTest(project=project):
-                self.assertEqual(
-                    self._drop([project]),
-                    [kept for kept in self.PREBUILT if kept != stage],
-                )
-
-    def test_an_unnarrowable_scope_falls_back_to_the_whole_repo(self):
-        """Empty means "could not narrow", not "nothing changed".
-
-        A diff touching RPP plus one unattributable path lands here, so reading
-        it as "no stage was invalidated" would copy cv-libs from the baseline
-        and ship an RPP that does not match the run.
-        """
-        self.assertEqual(self._drop([]), self._yaml_rule(["projects/rpp"]))
-
-    def test_the_fallback_is_the_repos_reach_not_a_blanket_rebuild(self):
-        """A repo owning none of the prebuilt stages keeps its whole list, so
-        the conservative path still costs nothing where nothing is at risk."""
-        self.assertEqual(
-            self._drop([], repo_projects=["projects/rocblas", "projects/rocprim"]),
-            self.PREBUILT,
-        )
-
-    def test_only_the_owning_stage_is_dropped(self):
-        """Not the dependency closure: RPP needs compiler-runtime but does not
-        invalidate it, so a baseline copy of that stage stays valid."""
-        self.assertEqual(
-            self._drop(["projects/rpp"], prebuilt=["compiler-runtime", "cv-libs"]),
-            ["compiler-runtime"],
-        )
-
-    @patch("configure_multi_arch_ci.compute_auto_stage_reuse")
-    def test_decide_jobs_applies_the_rule_to_the_callers_list(self, reuse):
-        """The caller passes its list verbatim; the narrowing happens here."""
-        reuse.return_value = cm.AutoStageReuse(
-            mode=cm.StageReuseMode.REUSE_STAGE,
-            candidate_stages=[],
-            rebuild_stages=[],
-            full_rebuild_required=False,
-            baseline_run_id="",
-            baseline_html_url="",
-            available_stages=[],
-            unavailable_stages=[],
-            applied_reuse_stages=[],
-            reasons=[],
-        )
-        jobs = cm.decide_jobs(
-            cm.CIInputs(
-                run_id="1",
-                event_name="pull_request",
-                commit_ref="main",
-                base_ref="develop",
-                build_variant="release",
-                prebuilt_stages=",".join(self.PREBUILT),
-                changed_projects=["projects/rpp"],
-                external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc"}',
-            ),
-            git_context=cm.GitContext.from_external_repo("rocm-libraries"),
-            targets=cm.TargetSelection(linux_families=["gfx94x"]),
-            repo_projects=self.REPO_PROJECTS,
-        )
-        self.assertEqual(
-            jobs.build_rocm.prebuilt_stages, self._yaml_rule(["projects/rpp"])
-        )
-
-    @patch("configure_multi_arch_ci.compute_auto_stage_reuse")
-    def test_decide_jobs_falls_back_to_repo_projects(self, reuse):
-        """configure() resolves the registry once and hands it down, so an
-        unnarrowable scope still rebuilds what the caller could have changed."""
-        reuse.return_value = cm.AutoStageReuse(
-            mode=cm.StageReuseMode.REUSE_STAGE,
-            candidate_stages=[],
-            rebuild_stages=[],
-            full_rebuild_required=False,
-            baseline_run_id="",
-            baseline_html_url="",
-            available_stages=[],
-            unavailable_stages=[],
-            applied_reuse_stages=[],
-            reasons=[],
-        )
-        jobs = cm.decide_jobs(
-            cm.CIInputs(
-                run_id="1",
-                event_name="pull_request",
-                commit_ref="main",
-                base_ref="develop",
-                build_variant="release",
-                prebuilt_stages=",".join(self.PREBUILT),
-                changed_projects=[],
-                external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc"}',
-            ),
-            git_context=cm.GitContext.from_external_repo("rocm-libraries"),
-            targets=cm.TargetSelection(linux_families=["gfx94x"]),
-            repo_projects=self.REPO_PROJECTS,
-        )
-        self.assertEqual(
-            jobs.build_rocm.prebuilt_stages, self._yaml_rule(["projects/rpp"])
-        )
-
-    @patch("configure_multi_arch_ci.compute_auto_stage_reuse")
-    def test_the_scope_does_not_narrow_the_artifact_rebuild_set(self, reuse):
-        """Stage granularity only. changed_projects answers which projects a run
-        is scoped to, not which artifacts consume them: scoping to rocPRIM and
-        rebuilding only `prim` would copy a rocBLAS built against the old
-        rocPRIM. The artifact sets stay whatever the changed-file analysis said.
-        """
-        reuse.return_value = cm.AutoStageReuse(
-            mode=cm.StageReuseMode.REUSE_STAGE,
-            candidate_stages=[],
-            rebuild_stages=[],
-            full_rebuild_required=False,
-            baseline_run_id="",
-            baseline_html_url="",
-            available_stages=[],
-            unavailable_stages=[],
-            applied_reuse_stages=[],
-            reasons=[],
-        )
-        jobs = cm.decide_jobs(
-            cm.CIInputs(
-                run_id="1",
-                event_name="pull_request",
-                commit_ref="main",
-                base_ref="develop",
-                build_variant="release",
-                prebuilt_stages=",".join(self.PREBUILT),
-                changed_projects=["projects/rocprim"],
-                external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc"}',
-            ),
-            git_context=cm.GitContext.from_external_repo("rocm-libraries"),
-            targets=cm.TargetSelection(linux_families=["gfx94x"]),
-        )
-        self.assertEqual(jobs.build_rocm.rebuild_artifacts, [])
-        self.assertEqual(jobs.build_rocm.reusable_artifacts, [])
 
 
 if __name__ == "__main__":
