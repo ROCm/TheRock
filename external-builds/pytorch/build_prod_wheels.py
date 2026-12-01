@@ -1569,6 +1569,13 @@ def do_build_apex(args: argparse.Namespace, apex_dir: Path, env: dict[str, str])
     env["BUILD_VERSION"] = build_version
     env["BUILD_NUMBER"] = args.pytorch_build_number
 
+    sanitizer = setup_pytorch_sanitizer.selected_sanitizer(args)
+    if sanitizer is not None:
+        setup_pytorch_sanitizer.enable_apex_asan(apex_dir)
+        env["LD_PRELOAD"] = setup_pytorch_sanitizer.sanitizer_runtime_preload(
+            env, sanitizer, "apex"
+        )
+
     remove_dir_if_exists(apex_dir / "dist")
     if args.clean:
         remove_dir_if_exists(apex_dir / "build")
@@ -1589,6 +1596,16 @@ def do_build_apex(args: argparse.Namespace, apex_dir: Path, env: dict[str, str])
     built_wheel = find_built_wheel(apex_dir / "dist", "apex")
     print(f"Found built wheel: {built_wheel}")
     copy_to_output(args, built_wheel)
+
+    if sanitizer is not None:
+        install_and_check_sanitizer_wheel(
+            sanitizer,
+            env,
+            built_wheel,
+            "apex",
+            "import apex; from apex.git_version_info_installed import version; "
+            "print(version)",
+        )
 
 
 def main(argv: list[str]):
@@ -1723,8 +1740,8 @@ def main(argv: list[str]):
         help="Build variant passed by the release workflow. release is a normal "
         "build. A variant containing asan, such as asan, asan-debug, "
         "host-asan, or host-asan-debug, builds torch with AddressSanitizer. "
-        "Any other name is an error. Triton and apex are not built. "
-        "Torchaudio and torchvision are built only when their --build-* flags "
+        "Any other name is an error. Triton is not built. Torchaudio, "
+        "torchvision, and apex are built only when their --build-* flags "
         "are set.",
     )
     build_p.add_argument(
