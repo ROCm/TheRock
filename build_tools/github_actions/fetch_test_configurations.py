@@ -3,17 +3,17 @@
 
 """
 This script determines what test configurations to run.
+The workflow helper selects `--platform` from the target runner labels.
 
 Outputs (written to $GITHUB_OUTPUT):
   - sanity_component: JSON object for sanity, or null when excluded. When
-    selected, sanity must pass before other components run. Its ``test_runner``
+    selected, sanity must pass before other components run. Its `test_runner`
     field is non-empty only on GPU runners.
   - components: JSON array of component configs for the regular test matrix
     (excludes sanity, which is output separately above).
-  - platform: lowercase OS name derived from RUNNER_OS.
-
-Required environment variables:
-  - RUNNER_OS (https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-what-your-workflow-does/store-information-in-variables#detecting-the-operating-system)
+  - platform: Target test platform from `--platform`. Defaults to the host OS.
+  - artifact_family: "generic" in generic scope, otherwise the requested
+    AMDGPU family.
 """
 
 import argparse
@@ -332,11 +332,10 @@ _rocgdb_common = {
 # "linux_cpu_runner: True" routes a component to the configured CPU test pool.
 # CPU tests run per family by default, as miopen-dbsync needs each family's
 # artifacts. Set "run_per_family: False" for a CPU test of generic artifacts,
-# such as rocgdb-cpu and hipfile. Multi-arch callers run these tests once per
-# build in a separate generic invocation using the global tier. Linux CI
-# selects a generic component if any test-eligible family's effective labels
-# select it. Standalone callers can use the default "all" scope to retain
-# single-call selection.
+# such as rocgdb-cpu and hipfile. Callers can use the generic scope to run these
+# tests once per build. Generic label overrides select a component if any
+# supplied family's effective labels select it. Standalone callers can use
+# the default "all" scope to retain single-call selection.
 # Generic tests require CPU routing and cannot set family-specific filters
 # or failure expectations. "multi_gpu_runner" routes to multi-GPU machines.
 #
@@ -1518,12 +1517,18 @@ def _select_component_labels(
     if not generic_overrides:
         return global_labels
 
-    family_labels = [
-        global_labels if labels is None else _expand_component_labels(labels)
-        for labels in generic_overrides
-    ]
-    # An unfiltered family selects every component allowed by the other filters.
-    return set().union(*family_labels) if all(family_labels) else set()
+    selected_labels: set[str] = set()
+    for override in generic_overrides:
+        if override is None:
+            family_labels = global_labels
+        else:
+            family_labels = _expand_component_labels(override)
+        # An empty filter means unrestricted selection, not zero components.
+        # One unrestricted family therefore removes the combined label filter.
+        if not family_labels:
+            return set()
+        selected_labels.update(family_labels)
+    return selected_labels
 
 
 def run() -> None:

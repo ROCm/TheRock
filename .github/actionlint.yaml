@@ -1,0 +1,8 @@
+# GitHub.com supports these workflow identity fields, but actionlint does not yet.
+# Remove this exception once actionlint recognizes them:
+# https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context
+# https://github.com/rhysd/actionlint/issues/757
+paths:
+  .github/workflows/test_artifacts.yml:
+    ignore:
+      - '^property "workflow_(repository|sha)" is not defined in object type \{check_run_id: number;'

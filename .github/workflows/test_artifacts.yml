@@ -52,7 +52,8 @@ on:
         description: >-
           Run all tests for this invocation, only per-family tests, or CPU
           tests of generic artifacts. Family scope requires a GPU family.
-          For generic scope, leave GPU family, targets, and runner empty,
+          For generic scope, leave amdgpu_families, amdgpu_targets, and
+          test_runs_on empty. Use test_runs_on_cpu to select the CPU runner,
           and leave sanity_check_only_for_family disabled.
         type: choice
         options: [all, family, generic]
@@ -155,7 +156,12 @@ on:
       test_labels:
         type: string
       generic_test_label_overrides:
-        description: "JSON array of eligible family label overrides for generic scope. Null entries use test_labels."
+        description: >-
+          JSON array of eligible family label overrides for generic scope.
+          [] means no family overrides and uses global test_labels.
+          [null] means one family inherits global test_labels.
+          [[]] means one family has no component label filter, so the combined
+          selection includes every component allowed by the other filters.
         type: string
         default: ""
       changed_projects:
@@ -192,7 +198,7 @@ run-name: Test Artifacts (${{ inputs.test_scope == 'generic' && 'generic' || inp
 
 jobs:
   configure_test_matrix:
-    name: "Configure test matrix (${{ inputs.amdgpu_families }}${{ contains(inputs.test_runs_on, 'wsl') && ', WSL' || '' }})"
+    name: Configure test matrix (${{ inputs.amdgpu_families || inputs.test_scope }})
     if: ${{ inputs.tests_enabled }}
     runs-on: ubuntu-26.04
     outputs:
@@ -213,13 +219,25 @@ jobs:
           gh_app_client_id: ${{ secrets.GH_APP_HAULY_CID }}
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
-      - name: Checking out repository
+      - name: Checkout test source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
           persist-credentials: false
           repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.ref }}
+
+      # Keep the helper at the workflow's version even when testing an older ref.
+      - name: Checkout workflow helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: build_tools/github_actions/configure_test_artifacts.py
+          sparse-checkout-cone-mode: false
 
       - name: Checkout CI config
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -248,9 +266,9 @@ jobs:
             --changed-projects "$CHANGED_PROJECTS" \
             --gha-output
 
-      - name: "Configuring CI options"
+      - name: Configure test matrix
         id: configure
-        shell: python
+        shell: bash
         env:
           ARTIFACT_GROUP: ${{ inputs.artifact_group }}
           AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
@@ -261,7 +279,6 @@ jobs:
           SANITY_CHECK_ONLY_FOR_FAMILY: ${{ inputs.sanity_check_only_for_family }}
           TEST_LABELS: ${{ inputs.test_labels }}
           GENERIC_TEST_LABEL_OVERRIDES: ${{ inputs.generic_test_label_overrides }}
-          TEST_PLATFORM: ${{ (contains(inputs.test_runs_on, 'windows') || contains(inputs.test_runs_on_cpu, 'windows')) && 'windows' || contains(inputs.test_runs_on, 'wsl') && 'wsl' || 'linux' }}
           PROJECTS_TO_TEST: ${{ steps.test_deps.outputs.projects_to_test }}
           SKIP_STAGES: ${{ inputs.skip_stages }}
           CI_CONFIG_PATH: ci-config
@@ -271,22 +288,12 @@ jobs:
           TEST_RUNS_ON: ${{ inputs.test_runs_on }}
           TEST_RUNS_ON_CPU: ${{ inputs.test_runs_on_cpu }}
         run: |
-          import os
-          import subprocess
-          import sys
-
-          generator = [sys.executable, "./build_tools/github_actions/fetch_test_configurations.py"]
-          args = ["--platform", os.environ["TEST_PLATFORM"]]
-          scope = os.environ["TEST_SCOPE"]
-          if scope == "generic" and os.environ["SANITY_CHECK_ONLY_FOR_FAMILY"].lower() == "true":
-              sys.exit("test_scope=generic cannot be combined with sanity_check_only_for_family.")
-          if scope != "all":
-              # Legacy generators silently ignore unrecognized arguments.
-              help_text = subprocess.check_output([*generator, "--help"], text=True)
-              if "--test-scope" not in help_text:
-                  sys.exit(f"The selected TheRock ref does not support test_scope={scope!r}. Use all or a newer ref.")
-              args.extend(["--test-scope", scope])
-          subprocess.run([*generator, *args], check=True)
+          python ./.workflow-tools/build_tools/github_actions/configure_test_artifacts.py \
+            --source-dir "$GITHUB_WORKSPACE" \
+            --test-scope "$TEST_SCOPE" \
+            --test-runs-on="$TEST_RUNS_ON" \
+            --test-runs-on-cpu="$TEST_RUNS_ON_CPU" \
+            --sanity-check-only-for-family "$SANITY_CHECK_ONLY_FOR_FAMILY"
 
   test_sanity_check:
     name: 'Test Sanity Check'
