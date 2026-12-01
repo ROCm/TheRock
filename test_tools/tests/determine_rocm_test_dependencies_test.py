@@ -75,9 +75,8 @@ _GRAPH = {
     "amd-dbgapi": {"consumers": ["rocgdb"]},
 }
 
-# Superrepo attribution fixture, standing in for a live build_superrepo_map()
-# parse. Mirrors the real split: rocm-libraries is a leaf (nothing in
-# rocm-systems consumes it), rocm-systems reaches everything, and rocgdb is
+# Stands in for a live build_superrepo_map() parse, mirroring the real split:
+# rocm-libraries is a leaf, rocm-systems reaches everything, and rocgdb is
 # deliberately unattributed (separately submoduled upstream).
 _SUPERREPO_MAP = {
     "amdsmi": ["rocm-systems"],
@@ -988,15 +987,13 @@ class TestValidatePolicies(_FixtureTestCase):
 
 
 # ---------------------------------------------------------------------------
-# Whole-superrepo bumps: a key is dropped only when the superrepo map puts it in
-# another monorepo AND no consumer edge reaches it. The asymmetry between
-# rocm-libraries and rocm-systems comes from the graph, not from a hardcoded
-# rule.
+# Whole-superrepo bumps: a key drops only when the map puts it in another
+# monorepo AND no consumer edge reaches it, so the rocm-libraries/rocm-systems
+# asymmetry comes from the graph rather than a hardcoded rule.
 # ---------------------------------------------------------------------------
 class TestSuperrepoSelection(_FixtureTestCase):
     def test_tokens_match_the_parser(self) -> None:
-        # SUPERREPO_TOKENS is spelled out so classifying a token needs no CMake
-        # parser import; it must stay equal to what the parser attributes to.
+        # Spelled out to avoid a parser import, so it must stay in step.
         from _therock_utils.cmake_consumer_graph import EXTERNAL_MONOREPO_ROOTS
 
         self.assertEqual(SUPERREPO_TOKENS, EXTERNAL_MONOREPO_ROOTS)
@@ -1023,8 +1020,8 @@ class TestSuperrepoSelection(_FixtureTestCase):
         self.assertIn("rocgdb", self._select("rocm-libraries"))
 
     def test_project_token_still_takes_the_graph_walk(self) -> None:
-        # A project path is not a superrepo bump; the graph walk (strictly more
-        # precise) runs and never touches the superrepo map.
+        # A project path is not a superrepo bump: the graph walk runs instead
+        # and never touches the superrepo map.
         proc = subprocess.run(
             [
                 sys.executable,
@@ -1090,8 +1087,8 @@ class TestRealCommittedPolicies(unittest.TestCase):
         selected = self._select_for_external_project("rocm-libraries")
         self.assertIn("rocblas", selected)
         self.assertIn("miopen", selected)
-        # tensilelite is synthetic, libhipcxx_amdclang separately submoduled:
-        # unattributed keys stay in, since absent means unknown, not unaffected.
+        # Unattributed keys stay in: tensilelite is synthetic,
+        # libhipcxx_amdclang separately submoduled.
         self.assertIn("tensilelite", selected)
         self.assertIn("libhipcxx_amdclang", selected)
         for component in ("hip-tests", "rccl", "rocprofiler-sdk", "amdsmi"):

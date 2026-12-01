@@ -64,9 +64,9 @@ from cmake_parser import ast as cmake_ast
 from cmake_parser.lexer import Token
 from cmake_parser.parser import parse_tree
 
-# Repository-root-relative source roots of the external monorepos
-# (THEROCK_ROCM_{LIBRARIES,SYSTEMS}_SOURCE_DIR defaults). The parser assumes this
-# layout and does not honor a cache override.
+# External monorepo roots, relative to the repository root. These are the
+# THEROCK_ROCM_{LIBRARIES,SYSTEMS}_SOURCE_DIR defaults; a cache override is not
+# honored.
 EXTERNAL_MONOREPO_ROOTS = ("rocm-libraries", "rocm-systems")
 
 _VARIABLE_REFERENCE_PATTERN = re.compile(r"\$\{([^}]+)\}")

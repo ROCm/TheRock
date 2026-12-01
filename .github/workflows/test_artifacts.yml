@@ -218,17 +218,15 @@ jobs:
         with:
           python-version: 3.12
 
-      # Lets determine_rocm_test_dependencies.py attribute each component to its
-      # external monorepo by statically parsing the super-project CMake, which is
-      # how a whole-superrepo bump is scoped.
-      - name: Installing CI configuration dependencies
-        run: pip install -r build_tools/github_actions/requirements-ci-config.txt
+      # Lets the next step attribute components to their external monorepo by
+      # parsing the super-project CMake. Pin matches requirements-test.txt.
+      - name: Installing the CMake parser
+        run: pip install cmake-parser==0.9.2
 
       - name: "Determine test dependencies"
         id: test_deps
         # Reads the committed consumer graph directly (no fetch/configure); kept
-        # in sync by test_consumer_graph_drift.yml. Superrepo attribution is
-        # parsed from the CMake on the spot, so it has nothing to keep in sync.
+        # in sync by test_consumer_graph_drift.yml.
         shell: bash
         env:
           CHANGED_PROJECTS: ${{ inputs.changed_projects }}

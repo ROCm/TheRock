@@ -654,11 +654,10 @@ class GitContext:
     def lone_submodule_bump(self) -> str | None:
         """The submodule path when the diff touches nothing else, else None.
 
-        A pure bump -- and an external repo run, whose context is synthesized to
-        look like one -- carries no detail about what moved inside the
-        submodule, so downstream test selection reads the name as a
-        whole-superrepo bump. Any other changed file means the run cannot be
-        scoped that way.
+        A pure bump -- and an external repo run, synthesized to look like one --
+        says nothing about what moved inside the submodule, so test selection
+        reads the name as a whole-superrepo bump. Any other changed file means
+        the run cannot be scoped that way.
         """
         if self.changed_files is None or self.submodule_paths is None:
             return None
@@ -968,8 +967,8 @@ class CIOutputs:
     # and PR test:* labels.
     linux_test_labels: list[str] = field(default_factory=list)
     windows_test_labels: list[str] = field(default_factory=list)
-    # What changed, for downstream test selection: either the caller's
-    # project-level list or, for a bare bump, the submodule name.
+    # For downstream test selection: the caller's project list, or for a bare
+    # bump the submodule name.
     changed_projects: str = ""
 
     @staticmethod
@@ -2524,14 +2523,11 @@ def write_outputs(
 def resolve_changed_projects(ci_inputs: CIInputs, git_context: GitContext) -> str:
     """What downstream test selection should scope to.
 
-    The caller's project-level list wins. Otherwise, a run that bumped exactly
-    one superrepo submodule and nothing else hands that superrepo's name down;
-    determine_rocm_test_dependencies.py reads it as a whole-superrepo bump and
-    scopes the test matrix from the consumer graph (a rocm-libraries bump drops
-    every rocm-systems test, a rocm-systems bump still runs everything).
-
-    Any other bump -- amd-llvm, say -- stays empty, i.e. all tests, since only
-    the external monorepos carry the source attribution to scope by.
+    The caller's project-level list wins. Otherwise a run that bumped exactly
+    one superrepo submodule hands that name down, which
+    determine_rocm_test_dependencies.py scopes from the consumer graph. Any
+    other bump -- amd-llvm, say -- stays empty (all tests), since only the
+    external monorepos carry the source attribution to scope by.
     """
     if ci_inputs.changed_projects:
         return ",".join(ci_inputs.changed_projects)

@@ -33,12 +33,9 @@ hand-maintained `test_tools/test_policies.toml`. A component with no table there
 uses the default level 4 (depth 1) with no include/exclude. See the schema
 reference in docs/rfcs/RFC0013-Consumer-Based-Test-Selection.md.
 
-Whole-superrepo bumps
----------------------
-When `--changed-projects` names only monorepos (e.g. `rocm-libraries`), there is
-no project-level detail to walk from, so `get_superrepo_subprojects_to_test()`
-scopes the run from the graph instead: everything, minus what the superrepo map
-proves lives in another monorepo and no consumer edge reaches.
+When `--changed-projects` names only monorepos (e.g. `rocm-libraries`) there is
+nothing to walk from, so `get_superrepo_subprojects_to_test()` selects
+everything the bump could reach instead. See its docstring.
 
 Example
 -------
@@ -58,10 +55,6 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "build_tools" / "github_actions")
 )
 from github_actions_api import gha_get_pr_labels, gha_set_output
-
-# _therock_utils.cmake_consumer_graph is imported lazily: it needs the
-# third-party cmake-parser package, which only the whole-superrepo path uses.
-# Project-level selection keeps working from a bare checkout without it.
 
 # Level -> BFS walk depth over `consumers` edges:
 #   depth 0    = self only
@@ -147,11 +140,9 @@ _EXTERNAL_SUBTREE_ALIASES = {
 
 _EXTERNAL_ONLY_NAMESPACES = ("shared/", "dnn-providers/", "emulation/")
 
-# The external monorepos, named as the --changed-projects tokens that mean "this
-# whole repo was bumped". Spelled out here so classifying a token costs nothing:
-# the CMake parser (and its third-party dependency) is only reached once a token
-# turns out to be one of these. Pinned to the parser's EXTERNAL_MONOREPO_ROOTS by
-# test_tools/tests/determine_rocm_test_dependencies_test.py.
+# --changed-projects tokens meaning "this whole monorepo was bumped". Spelled
+# out so classifying a token needs no CMake parser import; a test pins these to
+# the parser's EXTERNAL_MONOREPO_ROOTS.
 SUPERREPO_TOKENS = ("rocm-libraries", "rocm-systems")
 
 _CI_TEST_SELECTOR_ALIASES = {
@@ -160,9 +151,8 @@ _CI_TEST_SELECTOR_ALIASES = {
     "hipdnn": ["hipdnn", "hipdnn-cudnn-samples", "hipdnn_install"],
     "hipdnn_integration_tests": ["hipdnn-integration-tests"],
     "hipdnn_samples": ["hipdnn-samples"],
-    # Test-matrix jobs whose graph key has a different name. Without these a
-    # superrepo-scoped run (which emits an explicit list instead of "*") drops
-    # them silently.
+    # Test-matrix jobs whose graph key has a different name. A superrepo-scoped
+    # run emits an explicit list, so without these it drops them silently.
     "hipthreads": ["hipthreads", "hipthreads_examples"],
     "libhipcxx": ["libhipcxx", "libhipcxx_amdclang", "libhipcxx_hiprtc"],
     "miopen": ["miopen", "miopen-dbsync"],
@@ -239,22 +229,21 @@ def _load_consumer_graph(therock_dir: Path | None = None) -> dict:
 def load_superrepo_map(therock_dir: Path | None = None) -> dict[str, list[str]]:
     """Derive { graph key -> external monorepo(s) } from the super-project CMake.
 
-    Statically parsed on demand (no configure, no submodules, ~0.5s) rather than
-    read from a committed artifact, so attribution cannot go stale against the
-    CMake it describes. A key is absent when its sources are not statically
-    attributable to a monorepo root (third-party, separately submoduled such as
-    amd-llvm, synthetic nodes such as tensilelite); absent means *unknown*, not
-    *unaffected*.
+    Parsed on demand (no configure, no submodules, ~0.5s) so attribution cannot
+    go stale against the CMake it describes. A key is absent when its sources do
+    not statically resolve under a monorepo root (third-party, separately
+    submoduled such as amd-llvm, synthetic nodes such as tensilelite); absent
+    means *unknown*, not *unaffected*.
     """
+    # Imported here, not at module scope: only this path needs the third-party
+    # cmake-parser, and failing is better than the project-level walk treating
+    # "rocm-libraries" as an unknown project and selecting nothing.
     try:
         from _therock_utils.cmake_consumer_graph import RepositoryAnalyzer
     except ImportError as exc:
-        # Deliberately fatal: silently falling back to the project-level walk
-        # would treat "rocm-libraries" as an unknown project and select nothing.
         raise ImportError(
-            "Attributing components to their external monorepo needs the CMake "
-            "parser: pip install -r "
-            "build_tools/github_actions/requirements-ci-config.txt"
+            "Superrepo attribution needs the CMake parser: "
+            "pip install cmake-parser==0.9.2"
         ) from exc
 
     root = Path(therock_dir) if therock_dir is not None else _TEST_TOOLS_DIR.parent
@@ -455,20 +444,17 @@ def get_superrepo_subprojects_to_test(
 ) -> set[str]:
     """Return the graph keys to test for a bump of whole monorepo(s).
 
-    A superrepo bump carries no project-level detail, so start from everything
-    and drop only what the graph proves the bump cannot reach: a key is
-    excluded when the superrepo map attributes it to a *different* monorepo
-    and no consumer edge reaches it from anything the bumped monorepo builds.
-    Unattributed keys are never excluded (absent means unknown, not safe).
+    Such a bump carries no project-level detail, so start from everything and
+    drop only what the graph proves it cannot reach: a key goes only if the map
+    attributes it to a *different* monorepo AND no consumer edge reaches it.
+    Unattributed keys always stay (absent means unknown, not safe).
 
-    The asymmetry CI cares about falls out of the graph rather than being
-    hardcoded: nothing in rocm-systems consumes rocm-libraries (an invariant
-    asserted by build_tools/tests/cmake_consumer_graph_test.py), so a
-    rocm-libraries bump drops all of rocm-systems, while a rocm-systems bump
-    reaches the whole stack and drops nothing.
+    The asymmetry CI wants therefore comes from the graph, not a hardcoded rule:
+    nothing in rocm-systems consumes rocm-libraries (an invariant asserted by
+    build_tools/tests/cmake_consumer_graph_test.py), so a rocm-libraries bump
+    drops all of rocm-systems while a rocm-systems bump drops nothing.
 
-    `superrepo_map` defaults to a live parse of `therock_dir`; pass one to
-    select against attribution the caller already has.
+    `superrepo_map` defaults to a live parse of `therock_dir`.
     """
     graph = _load_consumer_graph(therock_dir)
     if superrepo_map is None:
@@ -761,14 +747,11 @@ def main():
 
     result: set[str] | None = None
     if changed and set(changed) <= set(SUPERREPO_TOKENS):
-        # Bare monorepo names ("rocm-libraries") mean a whole-superrepo bump
-        # with no project-level detail -- a submodule bump, or an external-repo
-        # run that reported no changed projects. Scope it from the graph.
+        # A submodule bump, or an external-repo run that reported no projects.
         result = get_superrepo_subprojects_to_test(changed, therock_dir)
         if result >= set(_load_consumer_graph(therock_dir)):
-            # The bump excludes nothing (rocm-systems underpins the whole
-            # stack), so keep "*" rather than an explicit list that an alias
-            # gap could silently shorten.
+            # Nothing was dropped, so keep "*" rather than an explicit list an
+            # alias gap could silently shorten.
             result = None
     elif changed:
         normalized = []
