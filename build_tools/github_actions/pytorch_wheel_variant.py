@@ -50,7 +50,7 @@ _COMPANION_FLAGS = {
 # Companions the asan variants build. Keep this in step with
 # SanitizerSpec.companions in external-builds/pytorch/setup_pytorch_sanitizer.py,
 # which rejects any other explicit companion build. A test compares the two.
-_ASAN_COMPANIONS = frozenset({"torchaudio", "torchvision", "apex"})
+_ASAN_COMPANIONS = frozenset({"torchaudio", "torchvision", "triton", "apex"})
 
 
 @dataclass(frozen=True)
@@ -73,6 +73,18 @@ class TorchWheelPlan:
         return " ".join(
             flag for name, flag in _COMPANION_FLAGS.items() if name in self.companions
         )
+
+    @property
+    def flash_attention_args(self) -> str:
+        """Keep flash attention off in a sanitizer build that builds Triton.
+
+        Building Triton turns flash attention on by default, which brings in
+        the aotriton and CK attention backends. They have not been brought up
+        under the sanitizer, so the sanitizer build leaves them off.
+        """
+        if self.build_variant_arg and "triton" in self.companions:
+            return "--no-enable-pytorch-flash-attention"
+        return ""
 
     @property
     def versions_args(self) -> str:
@@ -127,6 +139,7 @@ def github_env_lines(plan: TorchWheelPlan) -> list[str]:
     lines = [
         f"PYTORCH_BUILD_VARIANT_ARG={plan.build_variant_arg}",
         f"PYTORCH_COMPANION_ARGS={plan.companion_args}",
+        f"PYTORCH_FLASH_ATTENTION_ARGS={plan.flash_attention_args}",
         f"PYTORCH_SPLIT_TORCHVISION={flag(plan.split_torchvision)}",
         f"PYTORCH_VERSIONS_ARGS={plan.versions_args}",
     ]
