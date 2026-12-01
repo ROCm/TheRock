@@ -392,7 +392,8 @@ _rocgdb_common = {
 #
 # A family's "test_type_for_family" (amdgpu_family_matrix.py) caps the tier of its
 # GPU-runner jobs, e.g. to "quick" on families with few GPU runners. Components with
-# "linux_cpu_runner" use no GPU runner and keep the requested TEST_TYPE.
+# "linux_cpu_runner" use no GPU runner and keep the requested TEST_TYPE. The cap is
+# applied only here: the workflows pass the requested tier as TEST_TYPE.
 #
 # A component may mark itself advisory (non-blocking) on specific GPU families via
 # "expect_failure", a map keyed by platform whose value is a list of family entries,

@@ -1929,6 +1929,70 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         )
         self.assertIsNone(job)
 
+    def test_test_type_for_family_with_gpu_and_cpu_runners(self):
+        """configure's family entry and the requested tier reach fetch together.
+
+        A nightly run tests gfx125X on its GPU runner and on the CPU runner. The
+        workflows pass the requested tier as TEST_TYPE, so only the GPU-runner jobs
+        drop to the family's quick tier.
+        """
+        import configure_multi_arch_ci as cm
+
+        outputs = cm.configure(
+            cm.CIInputs(
+                run_id="1",
+                event_name="schedule",
+                commit_ref="main",
+                base_ref=None,
+                build_variant="release",
+                linux_amdgpu_families=["gfx125x"],
+                built_rocm_version="10.2.0.dev0+abcdef",
+            ),
+            cm.GitContext.empty(),
+        )
+        family_info = next(
+            fi
+            for fi in outputs.builds.linux.per_family_info
+            if fi["amdgpu_family"] == "gfx125X-dcgpu"
+        )
+        requested = outputs.jobs.test_rocm.test_type
+        self.assertNotEqual(requested, "quick")
+        self.assertNotEqual(family_info["test-runs-on"], "")
+        self.assertNotEqual(family_info["test-runs-on-cpu"], "")
+        self.assertNotIn("test_type", family_info)
+
+        # The env test_artifacts.yml gives fetch_test_configurations.py.
+        self._inject_job(
+            "tt-e2e-cpu", linux_cpu_runner=True, test_types=["standard", requested]
+        )
+        os.environ.update(
+            {
+                "AMDGPU_FAMILIES": family_info["amdgpu_family"],
+                "AMDGPU_TARGETS": family_info["amdgpu_targets"],
+                "TEST_RUNS_ON": family_info["test-runs-on"],
+                "TEST_RUNS_ON_CPU": family_info["test-runs-on-cpu"],
+                "TEST_TYPE": requested,
+                "PROJECTS_TO_TEST": "*",
+            }
+        )
+        fetch_test_configurations.run()
+        components = self._get_components()
+
+        cpu_jobs = {
+            j["job_name"]: j["test_type"]
+            for j in components
+            if j["test_runner"] == family_info["test-runs-on-cpu"]
+        }
+        gpu_tiers = {
+            j["test_type"]
+            for j in components
+            if j["test_runner"] == family_info["test-runs-on"]
+        }
+        self.assertIn("tt-e2e-cpu", cpu_jobs)
+        self.assertIn("hipfile", cpu_jobs)
+        self.assertEqual(set(cpu_jobs.values()), {requested})
+        self.assertEqual(gpu_tiers, {"quick"})
+
 
 class JobTestTypeTest(unittest.TestCase):
     """Tests for _job_test_type()."""
