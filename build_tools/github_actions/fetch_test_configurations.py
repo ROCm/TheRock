@@ -477,6 +477,7 @@ test_matrix = {
         "exclude_family": {
             # rocroller does not support gfx110X architectures (see TheRock#6693)
             # rocroller does not plan to support Linux and Windows gfx115X architectures
+            # rocroller has no gfx117X arch definition (only target names, rocm-libraries#13322)
             "linux": [
                 "gfx1100",
                 "gfx1101",
@@ -486,6 +487,7 @@ test_matrix = {
                 "gfx1151",
                 "gfx1152",
                 "gfx1153",
+                "gfx117X-all",
             ],
             "windows": [
                 "gfx1100",
@@ -496,6 +498,7 @@ test_matrix = {
                 "gfx1151",
                 "gfx1152",
                 "gfx1153",
+                "gfx117X-all",
             ],
         },
     },
@@ -947,8 +950,7 @@ test_matrix = {
     # list from AMDGPU_FAMILIES, sparse-builds the pinned rocjitsu KMD, and runs StaticFDBSync once
     # per CU with a CU-corrected config. include_family restricts it to the arches rocjitsu has a
     # KMD config for: gfx942, whose FAMILY_MAP entry covers both CU variants -- MI300X (304 CU) and
-    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU, and
-    # MI250X GCD, 110 CU -- also in a single job; advisory, see expect_failure below).
+    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU).
     # linux_cpu_runner: no scarce GPU test runner needed; uses the default no_rocm Ubuntu container
     # (the runner sudo-apt-installs cmake/build-essential/libdrm-dev to build rocjitsu).
     "miopen-dbsync": {
@@ -969,10 +971,6 @@ test_matrix = {
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
         "include_family": {
             "linux": ["gfx942", "gfx950", "gfx90a"],
-        },
-        # gfx90a is advisory while dbsync under rocjitsu's cdna2 emulation is qualified.
-        "expect_failure": {
-            "linux": ["gfx90a"],
         },
         "total_shards_dict": {
             "linux": 1,
