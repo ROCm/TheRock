@@ -2909,43 +2909,65 @@ class TestExpandBuildConfigs(unittest.TestCase):
         # Windows has no asan variant config at all.
         self.assertIsNone(result.windows)
 
-    def test_asan_pytorch_builds_python_packages(self):
-        """ASan skips Python packages unless PyTorch needs them from this run."""
+    @patch("configure_multi_arch_ci.get_latest_python_package_version")
+    def test_asan_python_packages_follow_requests_and_pytorch(self, lookup):
+        """ASan builds Python packages when requested or when PyTorch needs them.
+
+        Two rules apply: requested Python packages are built, and requested
+        PyTorch requires Python packages, either prebuilt or built from source.
+        """
         targets = cm.TargetSelection(linux_families=["gfx94x"])
-        enabled = cm.expand_build_configs(
-            ci_inputs=self._inputs(
-                event_name="workflow_dispatch",
-                build_variant="asan",
-                build_python_packages=False,
-            ),
-            git_context=cm.GitContext(),
-            targets=targets,
-            jobs=_jobs(build_pytorch=True),
+
+        def expand(*, build_python_packages, jobs):
+            return cm.expand_build_configs(
+                ci_inputs=self._inputs(
+                    event_name="workflow_dispatch",
+                    build_variant="asan",
+                    build_python_packages=build_python_packages,
+                ),
+                git_context=cm.GitContext(),
+                targets=targets,
+                jobs=jobs,
+            ).linux
+
+        # Python packages requested, no PyTorch: build them.
+        requested = expand(
+            build_python_packages=True, jobs=_jobs(build_pytorch=False)
         )
-        self.assertTrue(enabled.linux.build_pytorch)
-        self.assertTrue(enabled.linux.build_python_packages)
+        self.assertTrue(requested.build_python_packages)
+        self.assertFalse(requested.build_pytorch)
+
+        # PyTorch requested, Python packages not requested: built from source.
+        from_source = expand(
+            build_python_packages=False, jobs=_jobs(build_pytorch=True)
+        )
+        self.assertTrue(from_source.build_pytorch)
+        self.assertTrue(from_source.build_python_packages)
         self.assertEqual(
             {
                 (row["python_version"], row["pytorch_git_ref"])
-                for row in enabled.linux.pytorch_build_matrix
+                for row in from_source.pytorch_build_matrix
             },
             {("3.12", "release/2.13")},
         )
 
-        skipped = cm.expand_build_configs(
-            ci_inputs=self._inputs(
-                event_name="workflow_dispatch",
-                build_variant="asan",
-                build_python_packages=False,
-                build_pytorch=False,
-            ),
-            git_context=cm.GitContext(),
-            targets=targets,
-            jobs=_jobs(build_pytorch=False),
+        # PyTorch requested with published Python packages: no source build.
+        jobs = replace(
+            _jobs(build_pytorch=True),
+            build_rocm_python=cm.JobGroupDecision(action=cm.JobAction.PREBUILT),
         )
-        self.assertFalse(skipped.linux.build_pytorch)
-        self.assertFalse(skipped.linux.build_python_packages)
-        self.assertEqual(skipped.linux.pytorch_build_matrix, [])
+        lookup.return_value = "10.1.0"
+        published = expand(build_python_packages=False, jobs=jobs)
+        self.assertTrue(published.build_pytorch)
+        self.assertFalse(published.build_python_packages)
+
+        # Neither requested: no Python packages, no PyTorch.
+        neither = expand(
+            build_python_packages=False, jobs=_jobs(build_pytorch=False)
+        )
+        self.assertFalse(neither.build_pytorch)
+        self.assertFalse(neither.build_python_packages)
+        self.assertEqual(neither.pytorch_build_matrix, [])
 
     def test_variant_filters_by_trigger(self):
         """ASAN: based on event type, we run an expected ASAN build variant"""
