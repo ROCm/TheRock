@@ -711,6 +711,15 @@ class TestShouldSkipCI(unittest.TestCase):
         ci:run-all-archs) do not bypass either input.
         """
         cases = [
+            ("windows-driver", "ci:windows-driver", "", [], True),
+            ("windows-driver", "ci:windows-driver", "", ["ci:windows-driver"], False),
+            (
+                "windows-driver",
+                "ci:windows-driver",
+                "",
+                ["ci:windows-driver", "ci:skip"],
+                True,
+            ),
             ("host-asan", "ci:host-asan", "", ["ci:asan"], True),
             ("host-asan", "ci:host-asan", "", ["ci:host-asan"], False),
             ("asan", "ci:host-asan", "", ["ci:asan"], True),
@@ -1291,6 +1300,123 @@ class TestDecideJobs(unittest.TestCase):
             ["compiler-runtime", "profiler-apps"],
         )
         self.assertEqual(decision.rebuild_stages, ["math-libs"])
+
+    @patch.dict(os.environ, {"STAGE_REUSE_MODE": "reuse-stage"})
+    @patch("configure_multi_arch_ci.compute_auto_stage_reuse")
+    @patch("configure_multi_arch_ci.analyze_artifact_impact_from_projects")
+    def test_windows_driver_always_rebuilds_only_compiler_runtime(
+        self, mock_impact, mock_reuse
+    ):
+        inputs = self._inputs(
+            build_variant="windows-driver",
+            prebuilt_stages="all",
+            baseline_run_id="67890",
+            baseline_repository="ROCm/TheRock",
+            changed_projects=["clr"],
+            pr_labels=["test:rocblas", "ci:build-pytorch", "ci:build-jax"],
+        )
+        jobs = cm.decide_jobs(inputs, cm.GitContext(), cm.TargetSelection())
+
+        self.assertEqual(jobs.build_rocm.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.build_rocm.rebuild_stages, ["compiler-runtime"])
+        self.assertEqual(
+            set(jobs.build_rocm.skipped_stages),
+            set(cm._get_all_build_stages()) - {"compiler-runtime"},
+        )
+        self.assertEqual(jobs.build_rocm.prebuilt_stages, [])
+        self.assertEqual(jobs.build_rocm.baseline_run_id, "")
+        self.assertEqual(jobs.build_rocm.baseline_repository, "")
+        self.assertEqual(jobs.build_rocm.rebuild_artifacts, [])
+        self.assertEqual(jobs.build_rocm.reusable_artifacts, [])
+        self.assertIsNone(jobs.auto_stage_reuse)
+        for group in (
+            jobs.test_rocm,
+            jobs.build_rocm_python,
+            jobs.build_pytorch,
+            jobs.test_pytorch,
+            jobs.build_jax,
+        ):
+            self.assertEqual(group.action, cm.JobAction.SKIP)
+        mock_reuse.assert_not_called()
+        mock_impact.assert_not_called()
+
+    def test_windows_driver_disables_distribution_jobs_despite_pr_labels(self):
+        for event_name in ("pull_request", "workflow_dispatch", "schedule"):
+            with self.subTest(event_name=event_name):
+                inputs = self._inputs(
+                    event_name=event_name,
+                    build_variant="windows-driver",
+                    run_rocm_tests=True,
+                    build_pytorch=True,
+                    build_jax=True,
+                    pr_labels=[
+                        "ci:windows-driver",
+                        "ci:gfx110x",
+                        "ci:build-python-packages",
+                        "ci:build-native-windows",
+                        "ci:build-pytorch",
+                        "ci:build-jax",
+                        "test:rocblas",
+                    ],
+                )
+                targets = cm.TargetSelection(
+                    linux_families=["gfx94x"],
+                    windows_families=["gfx110x", "gfx1151", "gfx120x"],
+                    windows_test_only_families=["gfx110x"],
+                )
+                jobs = cm.decide_jobs(inputs, cm.GitContext(), targets)
+                builds = cm.expand_build_configs(
+                    ci_inputs=inputs,
+                    git_context=cm.GitContext(),
+                    targets=targets,
+                    jobs=jobs,
+                )
+                self.assertIsNone(builds.linux)
+                windows = builds.windows
+                self.assertEqual(windows.build_variant_label, "windows-driver")
+                self.assertEqual(
+                    windows.build_variant_cmake_preset, "windows-release-driver"
+                )
+                self.assertTrue(windows.build_rocm)
+                self.assertEqual(len(windows.per_family_info), 3)
+                self.assertTrue(
+                    all(
+                        not family["tests_enabled"]
+                        for family in windows.per_family_info
+                    )
+                )
+                self.assertFalse(windows.build_native_linux)
+                self.assertFalse(windows.build_native_windows)
+                self.assertFalse(windows.build_python_packages)
+                self.assertFalse(windows.build_pytorch)
+                self.assertFalse(windows.build_jax)
+                self.assertEqual(windows.test_python_packages_matrix, [])
+                self.assertEqual(windows.pytorch_build_matrix, [])
+                self.assertEqual(windows.jax_build_matrix, [])
+                self.assertEqual(windows.rocm_package_find_links_url, "")
+                self.assertEqual(windows.rocm_package_index_url, "")
+
+    def test_windows_driver_label_preserves_standard_release_configuration(self):
+        inputs = self._inputs(
+            pr_labels=["ci:windows-driver"],
+            built_rocm_version="10.2.0.dev0+abcdef",
+        )
+        targets = cm.TargetSelection(
+            linux_families=["gfx94x"], windows_families=["gfx110x"]
+        )
+        jobs = cm.decide_jobs(inputs, cm.GitContext(), targets)
+        builds = cm.expand_build_configs(
+            ci_inputs=inputs,
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=jobs,
+        )
+        self.assertEqual(jobs.build_rocm.skipped_stages, [])
+        self.assertEqual(jobs.test_rocm.action, cm.JobAction.RUN)
+        self.assertIsNotNone(builds.linux)
+        self.assertEqual(builds.windows.build_variant_cmake_preset, "windows-release")
+        self.assertTrue(builds.windows.build_python_packages)
+        self.assertTrue(builds.windows.build_native_windows)
 
     def test_build_stages_allowlist_skips_complement(self):
         """Stages outside the build_stages allowlist are skipped."""

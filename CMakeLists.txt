@@ -534,6 +534,8 @@ endif()
 # Testing
 ################################################################################
 
+therock_add_windows_driver_validation()
+
 if(THEROCK_BUILD_TESTING)
   if(NOT WIN32)
     add_executable(

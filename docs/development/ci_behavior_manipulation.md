@@ -109,7 +109,14 @@ without the `ci:asan` label is skipped even if it has `ci:gfx...` or
 TheRock's own workflows set the inputs as follows:
 
 - [`multi_arch_ci.yml`](../../.github/workflows/multi_arch_ci.yml) passes empty
-  values for both, so only the common skip checks apply.
+  values for both in the default `release` variant. The `windows-driver`
+  variant requires `ci:windows-driver` on pull requests.
+- [`multi_arch_ci_windows_driver.yml`](../../.github/workflows/multi_arch_ci_windows_driver.yml)
+  calls main CI with `build_variant: windows-driver`. Add `ci:windows-driver`
+  to build separate Comgr and HIP/OpenCL runtime artifacts with the driver
+  preset. This variant disables other stages, artifact reuse, GPU tests,
+  packages, and frameworks, regardless of their enabling labels. Architecture
+  labels select the Windows GPU families as usual.
 - [`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml)
   passes `pull_request_opt_in_label: "ci:asan"` and an empty opt-out label.
   Because the opt-in check runs before the `asan` variant check, a pull request
