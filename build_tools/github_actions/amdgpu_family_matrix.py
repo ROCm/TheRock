@@ -483,7 +483,9 @@ amdgpu_family_info_matrix = {
             # NOTE: MI455 runner supply is very limited.
             "test-runs-on": "linux-mi455-gpu-rocm",
             "family": "gfx125X-dcgpu",
-            "fetch-gfx-targets": ["gfx1250"],
+            # The family build also produces gfx1250-strict kernels, and the
+            # runtime on MI455 looks up the gfx1250-strict kpack archives.
+            "fetch-gfx-targets": ["gfx1250", "gfx1250-strict"],
             # gfx1250 has xnack enabled by default and is not in the
             # gfx942/gfx950 xnack+ munging list in therock_sanitizers.cmake,
             # so GPU_TARGETS stays plain "gfx1250" for these variants.
