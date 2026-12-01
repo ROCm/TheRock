@@ -628,7 +628,7 @@ if(THEROCK_ENABLE_LIBHIPCXX)
     DEFAULT_GPU_TARGETS
       gfx942  # Fixes issue with empty target list for unsupported architectures.
     CMAKE_ARGS
-      -DLIBHIPCXX_COPY_TO_BUILD=ON
+      -DLIBHIPCXX_COPY_TO_BUILD=${THEROCK_BUILD_TESTING}
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
