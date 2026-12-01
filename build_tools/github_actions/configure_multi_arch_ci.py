@@ -108,6 +108,12 @@ from stage_reuse_decision import (
 
 _NULL_GIT_SHA = "0" * 40
 
+# Committed { graph key -> external monorepo(s) } map, read to tell a submodule
+# bump that whole-superrepo test scoping is defined for from one that it is not.
+_SUPERREPO_MAP_PATH = (
+    _BUILD_TOOLS_DIR.parent / "test_tools" / "therock_superrepo_map.json"
+)
+
 
 # ---------------------------------------------------------------------------
 # Input parsing helpers
@@ -648,6 +654,23 @@ class GitContext:
             return None
         return bool(set(self.submodule_paths) & set(self.changed_files))
 
+    @property
+    def lone_submodule_bump(self) -> str | None:
+        """The submodule path when the diff touches nothing else, else None.
+
+        A pure bump -- and an external repo run, whose context is synthesized to
+        look like one -- carries no detail about what moved inside the
+        submodule, so downstream test selection reads the name as a
+        whole-superrepo bump. Any other changed file means the run cannot be
+        scoped that way.
+        """
+        if self.changed_files is None or self.submodule_paths is None:
+            return None
+        changed = set(self.changed_files)
+        if len(changed) == 1 and changed <= set(self.submodule_paths):
+            return changed.pop()
+        return None
+
     def log(self) -> None:
         """Log git context for CI diagnostics."""
         if self.changed_files is None:
@@ -949,6 +972,9 @@ class CIOutputs:
     # and PR test:* labels.
     linux_test_labels: list[str] = field(default_factory=list)
     windows_test_labels: list[str] = field(default_factory=list)
+    # What changed, for downstream test selection: either the caller's
+    # project-level list or, for a bare bump, the submodule name.
+    changed_projects: str = ""
 
     @staticmethod
     def skipped() -> "CIOutputs":
@@ -2473,6 +2499,7 @@ def write_outputs(
         "test_type": test_type,
         "linux_test_labels": outputs.linux_test_labels,
         "windows_test_labels": outputs.windows_test_labels,
+        "changed_projects": outputs.changed_projects,
     }
     gha_set_output(output_vars)
 
@@ -2496,6 +2523,28 @@ def write_outputs(
 # ---------------------------------------------------------------------------
 # Pipeline orchestration
 # ---------------------------------------------------------------------------
+
+
+def resolve_changed_projects(ci_inputs: CIInputs, git_context: GitContext) -> str:
+    """What downstream test selection should scope to.
+
+    The caller's project-level list wins. Otherwise, a run that bumped exactly
+    one superrepo submodule and nothing else hands that superrepo's name down;
+    determine_rocm_test_dependencies.py reads it as a whole-superrepo bump and
+    scopes the test matrix from the consumer graph (a rocm-libraries bump drops
+    every rocm-systems test, a rocm-systems bump still runs everything).
+
+    Any other bump -- amd-llvm, say -- stays empty, i.e. all tests, since only
+    the superrepos have the graph attribution to scope by.
+    """
+    if ci_inputs.changed_projects:
+        return ",".join(ci_inputs.changed_projects)
+    bumped = git_context.lone_submodule_bump
+    if bumped is None:
+        return ""
+    superrepo_map = json.loads(_SUPERREPO_MAP_PATH.read_text())
+    superrepos = {repo for repos in superrepo_map.values() for repo in repos}
+    return bumped if bumped in superrepos else ""
 
 
 def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
@@ -2552,6 +2601,7 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
         jobs=jobs,
         linux_test_labels=ci_inputs.linux_test_labels,
         windows_test_labels=ci_inputs.windows_test_labels,
+        changed_projects=resolve_changed_projects(ci_inputs, git_context),
     )
 
 

@@ -555,6 +555,63 @@ class TestGitContext(unittest.TestCase):
         self.assertEqual(git.submodule_paths, [""])
 
 
+class TestResolveChangedProjects(unittest.TestCase):
+    """What downstream test selection is told changed."""
+
+    _SUBMODULES = ["rocm-libraries", "rocm-systems", "amd-llvm"]
+
+    def _inputs(self, **kwargs):
+        return cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="main",
+            build_variant="release",
+            **kwargs,
+        )
+
+    def _resolve(self, changed_files, **input_kwargs):
+        return cm.resolve_changed_projects(
+            self._inputs(**input_kwargs),
+            cm.GitContext(
+                changed_files=changed_files, submodule_paths=self._SUBMODULES
+            ),
+        )
+
+    def test_lone_superrepo_bump_hands_down_its_name(self):
+        self.assertEqual(self._resolve(["rocm-libraries"]), "rocm-libraries")
+        self.assertEqual(self._resolve(["rocm-systems"]), "rocm-systems")
+
+    def test_external_repo_run_hands_down_its_name(self):
+        self.assertEqual(
+            cm.resolve_changed_projects(
+                self._inputs(), cm.GitContext.from_external_repo("rocm-libraries")
+            ),
+            "rocm-libraries",
+        )
+
+    def test_non_superrepo_bump_runs_everything(self):
+        # amd-llvm has no superrepo attribution to scope by.
+        self.assertEqual(self._resolve(["amd-llvm"]), "")
+
+    def test_bump_alongside_other_changes_runs_everything(self):
+        self.assertEqual(self._resolve(["rocm-libraries", "CMakeLists.txt"]), "")
+
+    def test_no_git_context_runs_everything(self):
+        self.assertEqual(
+            cm.resolve_changed_projects(self._inputs(), cm.GitContext()), ""
+        )
+
+    def test_caller_project_list_wins(self):
+        self.assertEqual(
+            self._resolve(
+                ["rocm-libraries"],
+                changed_projects=["projects/rocblas", "projects/rocprim"],
+            ),
+            "projects/rocblas,projects/rocprim",
+        )
+
+
 # ---------------------------------------------------------------------------
 # Step 2: Check Skip CI
 # ---------------------------------------------------------------------------

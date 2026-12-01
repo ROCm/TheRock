@@ -3,6 +3,7 @@
 
 """Tests for conservative CMake repository analysis."""
 
+import json
 import re
 from pathlib import Path
 
@@ -496,4 +497,22 @@ def test_superrepo_map_on_real_tree() -> None:
     assert offenders == [], (
         "rocm-systems now consumes rocm-libraries; scoped selection would "
         f"under-test these consumers: {offenders}"
+    )
+
+
+def test_committed_superrepo_map_is_current() -> None:
+    """The committed map CI selects from must match a fresh parse."""
+    repo_root = Path(__file__).resolve().parents[2]
+    committed = repo_root / "test_tools" / "therock_superrepo_map.json"
+    if not (
+        (repo_root / ".git").exists()
+        and committed.exists()
+        and (repo_root / "CMakeLists.txt").exists()
+    ):
+        pytest.skip("not a TheRock git checkout with a committed superrepo map")
+
+    result = RepositoryAnalyzer(repo_root).analyze()
+    assert json.loads(committed.read_text()) == result.build_superrepo_map(), (
+        "test_tools/therock_superrepo_map.json is stale; regenerate it with "
+        "`python build_tools/generate_consumer_graph.py`"
     )

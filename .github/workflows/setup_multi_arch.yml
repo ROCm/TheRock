@@ -163,6 +163,12 @@ on:
       windows_test_labels:
         description: ROCm projects to run Windows tests on. Optional filter.
         value: ${{ jobs.setup.outputs.windows_test_labels }}
+      changed_projects:
+        description: >-
+          The changed_projects input, or -- when the run bumped exactly one
+          submodule and nothing else -- that submodule's name, which test
+          selection reads as a whole-superrepo bump.
+        value: ${{ jobs.setup.outputs.changed_projects }}
       rocm_package_version:
         description: ROCm package version (primarily for Python packages).
         value: ${{ jobs.setup.outputs.rocm_package_version }}
@@ -202,6 +208,8 @@ jobs:
       test_type: ${{ steps.configure.outputs.test_type }}
       linux_test_labels: ${{ steps.configure.outputs.linux_test_labels }}
       windows_test_labels: ${{ steps.configure.outputs.windows_test_labels }}
+      # The changed_projects input, or the name of the lone bumped submodule.
+      changed_projects: ${{ steps.configure.outputs.changed_projects }}
       rocm_package_version: ${{ steps.rocm_package_version.outputs.rocm_package_version }}
       rocm_deb_package_version: ${{ steps.rocm_package_version.outputs.rocm_deb_package_version }}
       rocm_rpm_package_version: ${{ steps.rocm_package_version.outputs.rocm_rpm_package_version }}

@@ -41,6 +41,7 @@ from determine_rocm_test_dependencies import (  # noqa: E402
     _normalize_changed_project,
     explain_component,
     get_subprojects_to_test,
+    get_superrepo_subprojects_to_test,
     list_subprojects,
     validate_policies,
 )
@@ -73,6 +74,20 @@ _GRAPH = {
     "amd-dbgapi": {"consumers": ["rocgdb"]},
 }
 
+# Superrepo attribution fixture, mirroring the real split: rocm-libraries is a
+# leaf (nothing in rocm-systems consumes it), rocm-systems reaches everything,
+# and rocgdb is deliberately unattributed (separately submoduled upstream).
+_SUPERREPO_MAP = {
+    "amdsmi": ["rocm-systems"],
+    "amd-dbgapi": ["rocm-systems"],
+    "rdc": ["rocm-systems"],
+    "rocm-core": ["rocm-systems"],
+    "hipblaslt": ["rocm-libraries"],
+    "miopen": ["rocm-libraries"],
+    "rocblas": ["rocm-libraries"],
+    "rocroller": ["rocm-libraries"],
+}
+
 # Hand-maintained policy fixture.
 #   * rocm-core at level 3 -> transitive closure (the level-honored case).
 #   * amdsmi test_include adds hip-tests (a test-only value NOT in the graph,
@@ -98,11 +113,14 @@ test_include = ["rocgdb-cpu"]
 
 
 def _write_fixture(root: Path, graph: dict | None = None, policies: str | None = None):
-    """Populate ``root/test_tools/`` with a graph + policy file."""
+    """Populate ``root/test_tools/`` with a graph + superrepo map + policy file."""
     test_tools = root / "test_tools"
     test_tools.mkdir(parents=True, exist_ok=True)
     (test_tools / "therock_consumer_graph.json").write_text(
         json.dumps(_GRAPH if graph is None else graph, indent=2, sort_keys=True) + "\n"
+    )
+    (test_tools / "therock_superrepo_map.json").write_text(
+        json.dumps(_SUPERREPO_MAP, indent=2, sort_keys=True) + "\n"
     )
     (test_tools / "test_policies.toml").write_text(
         _POLICIES if policies is None else policies
@@ -971,6 +989,91 @@ class TestValidatePolicies(_FixtureTestCase):
 
 
 # ---------------------------------------------------------------------------
+# Whole-superrepo bumps: a key is dropped only when the superrepo map puts it in
+# another monorepo AND no consumer edge reaches it. The asymmetry between
+# rocm-libraries and rocm-systems comes from the graph, not from a hardcoded
+# rule.
+# ---------------------------------------------------------------------------
+class TestSuperrepoSelection(_FixtureTestCase):
+    def test_leaf_superrepo_drops_the_other_one(self) -> None:
+        # Nothing in rocm-systems consumes rocm-libraries, so every
+        # rocm-systems key drops out. rocgdb is unattributed, so it stays.
+        self.assertEqual(
+            get_superrepo_subprojects_to_test(["rocm-libraries"], self.root),
+            {"hipblaslt", "miopen", "rocblas", "rocroller", "rocgdb"},
+        )
+
+    def test_upstream_superrepo_reaches_everything(self) -> None:
+        self.assertEqual(
+            get_superrepo_subprojects_to_test(["rocm-systems"], self.root),
+            set(_GRAPH),
+        )
+
+    def test_cli_emits_star_when_nothing_is_dropped(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--therock-dir",
+                str(self.root),
+                "--changed-projects",
+                "rocm-systems",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "*")
+
+    def test_cli_scopes_leaf_superrepo(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--therock-dir",
+                str(self.root),
+                "--changed-projects",
+                "rocm-libraries",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            set(json.loads(proc.stdout.strip())),
+            {
+                "hipblaslt",
+                "miopen",
+                "miopen-dbsync",
+                "rocblas",
+                "rocroller",
+                "rocgdb-cpu",
+                "rocgdb-gpu",
+            },
+        )
+
+    def test_project_token_still_takes_the_graph_walk(self) -> None:
+        # A superrepo name mixed with project detail is not a superrepo bump;
+        # the project-level walk (which is strictly more precise) wins.
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--therock-dir",
+                str(self.root),
+                "--changed-projects",
+                "projects/rocroller",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            set(json.loads(proc.stdout.strip())), {"rocroller", "hipblaslt"}
+        )
+
+
+# ---------------------------------------------------------------------------
 # The real committed test_policies.toml validates against the real committed
 # graph, so a stale policy key is caught.
 # ---------------------------------------------------------------------------
@@ -1012,6 +1115,33 @@ class TestRealCommittedPolicies(unittest.TestCase):
         self.assertTrue(self._DEBUGGER_TESTS.issubset(selected))
         self.assertNotIn("rocgdb", selected)
         self.assertNotIn("rocr-debug-agent-tests", selected)
+
+    def test_rocm_libraries_bump_drops_rocm_systems_tests(self) -> None:
+        selected = self._select_for_external_project("rocm-libraries")
+        self.assertIn("rocblas", selected)
+        self.assertIn("miopen", selected)
+        # tensilelite is synthetic, libhipcxx_amdclang separately submoduled:
+        # unattributed keys stay in, since absent means unknown, not unaffected.
+        self.assertIn("tensilelite", selected)
+        self.assertIn("libhipcxx_amdclang", selected)
+        for component in ("hip-tests", "rccl", "rocprofiler-sdk", "amdsmi"):
+            self.assertNotIn(component, selected)
+
+    def test_rocm_systems_bump_runs_everything(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--therock-dir",
+                str(THEROCK_DIR),
+                "--changed-projects",
+                "rocm-systems",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "*")
 
 
 # ---------------------------------------------------------------------------
@@ -1119,7 +1249,9 @@ class TestIdentifierSpaceContract(_FixtureTestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             selected = set(json.loads(proc.stdout.strip()))
-            self.assertEqual(selected, {"hipdnn", "hipdnn-cudnn-samples"})
+            self.assertEqual(
+                selected, {"hipdnn", "hipdnn-cudnn-samples", "hipdnn_install"}
+            )
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

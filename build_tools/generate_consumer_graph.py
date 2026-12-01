@@ -8,6 +8,11 @@ Statically parses the tracked CMake files (no configure, no submodules) and writ
 the reverse-dependency consumer graph. See cmake_consumer_graph.py for the full
 description and limitations.
 
+Also writes test_tools/therock_superrepo_map.json (graph key -> external
+monorepo), which determine_rocm_test_dependencies.py reads to scope a
+whole-superrepo bump. Unlike the consumer graph it has no CMake-emitted
+counterpart, so this script is its only producer.
+
 ``--check`` analyzes in memory and diffs the result against the committed graph
 without writing, exiting non-zero on any difference. While the committed graph is
 still emitted by CMake, this parser is a conservative *superset* of it, so
@@ -29,6 +34,7 @@ from _therock_utils.cmake_consumer_graph import (
 THIS_SCRIPT_DIR = Path(__file__).resolve().parent
 THEROCK_DIR = THIS_SCRIPT_DIR.parent
 CONSUMER_GRAPH_PATH = THEROCK_DIR / "test_tools" / "therock_consumer_graph.json"
+SUPERREPO_MAP_PATH = THEROCK_DIR / "test_tools" / "therock_superrepo_map.json"
 
 
 def _write_json(path: Path, data: object) -> None:
@@ -89,6 +95,12 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"Wrote consumer graph for {len(graph)} subprojects to "
         f"{CONSUMER_GRAPH_PATH.relative_to(THEROCK_DIR).as_posix()}"
+    )
+    superrepo_map = result.build_superrepo_map()
+    _write_json(SUPERREPO_MAP_PATH, superrepo_map)
+    print(
+        f"Wrote superrepo map for {len(superrepo_map)} subprojects to "
+        f"{SUPERREPO_MAP_PATH.relative_to(THEROCK_DIR).as_posix()}"
     )
     return 0
 

@@ -229,7 +229,9 @@ jobs:
       rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
-      changed_projects: ${{ inputs.changed_projects || '' }}
+      # A caller's project-level list wins; otherwise setup hands down the
+      # name of the lone bumped submodule, which scopes test selection.
+      changed_projects: ${{ inputs.changed_projects || needs.setup.outputs.changed_projects }}
       # Pin to the commit setup resolved, but only when a caller asked for a
       # specific ref. Otherwise stay on the default triggering-ref behavior.
       ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
@@ -252,7 +254,9 @@ jobs:
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
-      changed_projects: ${{ inputs.changed_projects || '' }}
+      # A caller's project-level list wins; otherwise setup hands down the
+      # name of the lone bumped submodule, which scopes test selection.
+      changed_projects: ${{ inputs.changed_projects || needs.setup.outputs.changed_projects }}
       ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
     permissions:
       contents: read
