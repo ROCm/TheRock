@@ -216,14 +216,43 @@ class WorkflowEdge:
     passed_inputs: set
 
 
-def _parse_dispatch_inputs_keys(inputs_raw: str) -> set:
-    """Returns the input names in a benc-uk/workflow-dispatch inputs JSON string."""
+def parse_dispatch_inputs_json(inputs_raw: str) -> dict:
+    """Parses the JSON inputs string from a benc-uk/workflow-dispatch step.
+
+    For an action step with:
+        uses: benc-uk/workflow-dispatch@v1.2.4
+        with:
+          inputs: |
+            { "artifact_run_id": "${{ github.run_id }}",
+              "test_runs_on_cpu": ${{ toJSON(inputs.test_runs_on_cpu) }} }
+
+    Quotes the unexpanded toJSON expression before JSON parsing, returning:
+        {
+            "artifact_run_id": "${{ github.run_id }}",
+            "test_runs_on_cpu": "${{ toJSON(inputs.test_runs_on_cpu) }}",
+        }
+    """
     if not inputs_raw:
-        return set()
+        return {}
+
+    # Preserve expressions as placeholders: these tests validate input names and
+    # literal choices, while workflow-specific tests cover runtime values.
+    # Match quoted JSON strings first so existing placeholders are not re-encoded.
+    inputs_raw = re.sub(
+        r'"(?:[^"\\]|\\.)*"|(?P<expression>\$\{\{\s*toJSON\(.*?\)\s*\}\})',
+        lambda match: (
+            json.dumps(match.group("expression"))
+            if match.group("expression") is not None
+            else match.group(0)
+        ),
+        inputs_raw,
+        flags=re.DOTALL,
+    )
     parsed = json.loads(inputs_raw)
     if isinstance(parsed, dict):
-        return set(parsed.keys())
-    return set()
+        return parsed
+
+    return {}
 
 
 def get_workflow_edges(workflow: dict, source: str) -> list[WorkflowEdge]:
@@ -263,8 +292,8 @@ def get_workflow_edges(workflow: dict, source: str) -> list[WorkflowEdge]:
                     kind="dispatch",
                     label=step.get("name", "(unnamed)"),
                     target=with_block.get("workflow", ""),
-                    passed_inputs=_parse_dispatch_inputs_keys(
-                        with_block.get("inputs", "")
+                    passed_inputs=set(
+                        parse_dispatch_inputs_json(with_block.get("inputs", ""))
                     ),
                 )
             )

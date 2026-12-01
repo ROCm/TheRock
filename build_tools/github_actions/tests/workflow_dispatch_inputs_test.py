@@ -27,31 +27,10 @@ from workflow_utils import (
     get_required_workflow_dispatch_inputs,
     get_workflow_dispatch_inputs,
     load_workflow,
+    parse_dispatch_inputs_json,
 )
 
 WORKFLOW_DISPATCH_ACTION_NAME = "benc-uk/workflow-dispatch"
-
-
-def parse_dispatch_inputs_json(inputs_raw: str) -> dict:
-    """Parses the JSON inputs string from a benc-uk/workflow-dispatch step.
-
-    For an action step with:
-        uses: benc-uk/workflow-dispatch@v1.2.4
-        with:
-          inputs: |
-            { "amdgpu_family": "${{ matrix.amdgpu_family }}",
-              "release_type": "dev" }
-
-    Returns: {"amdgpu_family": "${{ matrix.amdgpu_family }}", "release_type": "dev"}
-    """
-    if not inputs_raw:
-        return {}
-
-    parsed = json.loads(inputs_raw)
-    if isinstance(parsed, dict):
-        return parsed
-
-    return {}
 
 
 @dataclass
@@ -162,6 +141,45 @@ def _make_required_inputs_test(workflow_path: Path):
 def _is_expression(value: str) -> bool:
     """Returns True if the value contains a GitHub Actions expression."""
     return "${{" in str(value)
+
+
+class ParseDispatchInputsJsonTest(unittest.TestCase):
+    def test_preserves_quoted_expressions(self) -> None:
+        inputs = {
+            "artifact_run_id": "${{ github.run_id }}",
+            "test_runs_on_cpu": "${{ toJSON(inputs.test_runs_on_cpu) }}",
+            "test_scope": "generic",
+        }
+        self.assertEqual(parse_dispatch_inputs_json(json.dumps(inputs)), inputs)
+
+    def test_preserves_unquoted_json_expression_and_input_names(self) -> None:
+        expression = "${{ toJSON(fromJSON(inputs.build_config).generic_test_runner) }}"
+        inputs = parse_dispatch_inputs_json(
+            '{ "artifact_run_id": "${{ github.run_id }}", '
+            f'"test_runs_on_cpu": {expression}, "test_scope": "generic" }}'
+        )
+        self.assertEqual(
+            inputs,
+            {
+                "artifact_run_id": "${{ github.run_id }}",
+                "test_runs_on_cpu": expression,
+                "test_scope": "generic",
+            },
+        )
+        self.assertTrue(_is_expression(inputs["test_runs_on_cpu"]))
+        self.assertFalse(_is_expression(inputs["test_scope"]))
+
+    def test_rejects_invalid_json(self) -> None:
+        for inputs in (
+            '{ "test_scope": "generic", }',
+            '{ "test_scope": generic }',
+            '{ "test_runs_on_cpu": ${{ inputs.runner }} }',
+            '{ "test_runs_on_cpu": ${{ toJSON(inputs.runner) }} '
+            '"test_scope": "generic" }',
+        ):
+            with self.subTest(inputs=inputs):
+                with self.assertRaises(json.JSONDecodeError):
+                    parse_dispatch_inputs_json(inputs)
 
 
 def _make_literal_choice_values_test(workflow_path: Path):

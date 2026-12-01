@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from workflow_utils import WORKFLOWS_DIR, load_workflow
+from workflow_utils import WORKFLOWS_DIR, load_workflow, parse_dispatch_inputs_json
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -25,21 +25,87 @@ FAMILIES = [
 ]
 
 
-def _dispatch_inputs(job: dict) -> dict[str, str]:
+def _dispatch_inputs_template(job: dict) -> str:
     step = next(
         step["with"]
         for step in job["steps"]
         if step.get("with", {}).get("workflow") == "test_artifacts.yml"
     )
-    return json.loads(step["inputs"])
+    return step["inputs"]
 
 
-def _family_scope(value: str | None, *, has_generic_policy: bool = True) -> str | None:
-    if value and value.startswith("${{"):
-        assert value.endswith(
-            ".generic_test_label_overrides != null && 'family' || 'all' }}"
+def _dispatch_inputs(job: dict) -> dict[str, str]:
+    return parse_dispatch_inputs_json(_dispatch_inputs_template(job))
+
+
+def _render_dispatch_inputs(
+    job: dict, *, config_source: str, generic_test_runner: str
+) -> dict[str, str]:
+    """Render the expected runner reference, preserving other wiring expressions."""
+    runner_reference = f"fromJSON({config_source}).generic_test_runner"
+
+    def render_runner(match: re.Match[str]) -> str:
+        expression = match.group(1).strip()
+        encode_as_json = expression.startswith("toJSON(") and expression.endswith(")")
+        if encode_as_json:
+            expression = expression[len("toJSON(") : -1].strip()
+        if expression != runner_reference:
+            return match.group(0)
+        # Only encode when the template does, so missing toJSON remains observable.
+        return (
+            json.dumps(generic_test_runner) if encode_as_json else generic_test_runner
         )
-        return "family" if has_generic_policy else "all"
+
+    rendered = re.sub(r"\$\{\{(.*?)\}\}", render_runner, _dispatch_inputs_template(job))
+    return json.loads(rendered)
+
+
+def _evaluate_expression(condition: str, values: dict[str, object]) -> object:
+    """Evaluate only the expression subset used by these scope and job conditions."""
+    assert condition.startswith("${{") and condition.endswith("}}")
+    expression = " ".join(condition[3:-2].split())
+    for reference, value in values.items():
+        expression = expression.replace(reference, repr(value))
+    expression = expression.replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"!(?!=)", "not ", expression)
+    expression = re.sub(r"\btrue\b", "True", expression)
+    expression = re.sub(r"\bnull\b", "None", expression)
+    tree = ast.parse(expression, mode="eval")
+    allowed = (
+        ast.Expression,
+        ast.BoolOp,
+        ast.UnaryOp,
+        ast.Compare,
+        ast.Constant,
+        ast.List,
+        ast.Load,
+        ast.And,
+        ast.Or,
+        ast.Not,
+        ast.Eq,
+        ast.NotEq,
+    )
+    assert all(isinstance(node, allowed) for node in ast.walk(tree))
+    return eval(compile(tree, "<workflow expression>", "eval"), {"__builtins__": {}})
+
+
+def _family_scope(
+    value: str | None,
+    build_config: dict,
+    *,
+    config_source: str = "inputs.build_config",
+) -> str | None:
+    if value and value.startswith("${{"):
+        scope = _evaluate_expression(
+            value,
+            {
+                f"fromJSON({config_source}).generic_test_label_overrides": (
+                    build_config.get("generic_test_label_overrides")
+                )
+            },
+        )
+        assert isinstance(scope, str)
+        return scope
     return value
 
 
@@ -79,6 +145,56 @@ def _configure(
         patch.setattr(configurations, "gha_set_output", output.update)
         configurations.run()
     return json.loads(output["components"]), json.loads(output["sanity_component"])
+
+
+@pytest.mark.parametrize(
+    "workflow, job_name, config_source",
+    [
+        (
+            "multi_arch_ci_linux.yml",
+            "test_artifacts_per_family",
+            "inputs.build_config",
+        ),
+        (
+            "multi_arch_release_linux.yml",
+            "trigger_test_artifacts_per_family",
+            "inputs.build_config",
+        ),
+        (
+            "compiler_bump.yml",
+            "trigger-linux-tests",
+            "needs.setup-linux.outputs.linux_build_config",
+        ),
+        (
+            "compiler_bump.yml",
+            "trigger-linux-tests-extra",
+            "needs.setup-linux.outputs.linux_build_config",
+        ),
+    ],
+    ids=["ci", "release", "compiler", "compiler-extra"],
+)
+@pytest.mark.parametrize(
+    "build_config, expected_scope",
+    [
+        ({}, "all"),
+        ({"generic_test_label_overrides": []}, "family"),
+        ({"generic_test_label_overrides": [None]}, "family"),
+    ],
+    ids=["missing-policy", "empty-policy", "inherited-labels"],
+)
+def test_family_scope_preserves_old_build_config_fallback(
+    workflow: str,
+    job_name: str,
+    config_source: str,
+    build_config: dict,
+    expected_scope: str,
+) -> None:
+    job = load_workflow(WORKFLOWS_DIR / workflow)["jobs"][job_name]
+    inputs = job.get("with") or _dispatch_inputs(job)
+    assert (
+        _family_scope(inputs["test_scope"], build_config, config_source=config_source)
+        == expected_scope
+    )
 
 
 @pytest.mark.parametrize(
@@ -123,6 +239,11 @@ def test_linux_test_plan_runs_generic_cpu_tests_once(
 ) -> None:
     """Drive the generator with the scope and labels from the parent jobs."""
     jobs = load_workflow(WORKFLOWS_DIR / workflow)["jobs"]
+    config_source = (
+        "needs.setup-linux.outputs.linux_build_config"
+        if workflow == "compiler_bump.yml"
+        else "inputs.build_config"
+    )
     components = []
     projects = "rocgdb-cpu,miopen-dbsync,hipfile"
     for job_name, families in family_jobs.items():
@@ -134,7 +255,11 @@ def test_linux_test_plan_runs_generic_cpu_tests_once(
         for family, target in families:
             emitted, _ = _configure(
                 monkeypatch,
-                scope=_family_scope(family_inputs.get("test_scope")),
+                scope=_family_scope(
+                    family_inputs.get("test_scope"),
+                    {"generic_test_label_overrides": []},
+                    config_source=config_source,
+                ),
                 family=family,
                 target=target,
                 PROJECTS_TO_TEST=projects,
@@ -261,7 +386,8 @@ def test_linux_ci_generic_uses_effective_family_labels(
         family, _ = _configure(
             monkeypatch,
             scope=_family_scope(
-                jobs["test_artifacts_per_family"]["with"]["test_scope"]
+                jobs["test_artifacts_per_family"]["with"]["test_scope"],
+                plan.to_dict(),
             ),
             family=entry["amdgpu_family"],
             target=entry["amdgpu_targets"],
@@ -318,8 +444,6 @@ def _runs_after_artifact_jobs(
     condition = job["if"]
     if isinstance(condition, bool):
         return condition
-    assert condition.startswith("${{") and condition.endswith("}}")
-    expression = " ".join(condition[3:-2].split())
     results = (copy_result, build_result)
     values = {
         "failure()": "failure" in results,
@@ -332,26 +456,7 @@ def _runs_after_artifact_jobs(
             "generic_test_runner"
         ],
     }
-    for reference, value in values.items():
-        expression = expression.replace(reference, repr(value))
-    expression = expression.replace("&&", " and ").replace("||", " or ")
-    expression = re.sub(r"!(?!=)", "not ", expression)
-    expression = re.sub(r"\btrue\b", "True", expression)
-    tree = ast.parse(expression, mode="eval")
-    allowed = (
-        ast.Expression,
-        ast.BoolOp,
-        ast.UnaryOp,
-        ast.Compare,
-        ast.Constant,
-        ast.And,
-        ast.Or,
-        ast.Not,
-        ast.Eq,
-        ast.NotEq,
-    )
-    assert all(isinstance(node, allowed) for node in ast.walk(tree))
-    return bool(eval(compile(tree, "<workflow if>", "eval"), {"__builtins__": {}}))
+    return bool(_evaluate_expression(condition, values))
 
 
 def test_linux_ci_generic_job_uses_build_status_and_test_policy() -> None:
@@ -445,7 +550,7 @@ def test_linux_ci_plan_tests_successfully_reused_artifacts(
         (entry,) = plan.per_family_info
         components, _ = _configure(
             monkeypatch,
-            scope=_family_scope(family["with"]["test_scope"]),
+            scope=_family_scope(family["with"]["test_scope"], config),
             family=entry["amdgpu_family"],
             target=entry["amdgpu_targets"],
             TEST_RUNS_ON=entry["test-runs-on"],
@@ -465,7 +570,39 @@ def test_compiler_bump_linux_tests_use_the_built_source_ref() -> None:
         "trigger-linux-tests",
         "trigger-linux-tests-extra",
     ):
-        assert _dispatch_inputs(jobs[name])["ref"] == built_ref, name
+        payload = _dispatch_inputs(jobs[name])
+        assert payload["ref"] == built_ref, name
+
+
+@pytest.mark.parametrize(
+    "workflow, job_name, config_source",
+    [
+        (
+            "multi_arch_release_linux.yml",
+            "trigger_test_artifacts_generic",
+            "inputs.build_config",
+        ),
+        (
+            "compiler_bump.yml",
+            "trigger-linux-generic-tests",
+            "needs.setup-linux.outputs.linux_build_config",
+        ),
+    ],
+    ids=["release", "compiler"],
+)
+@pytest.mark.parametrize(
+    "runner",
+    ["linux-cpu", "-linux-cpu", 'linux"cpu', r"linux\cpu"],
+    ids=["plain", "leading-dash", "quote", "backslash"],
+)
+def test_generic_dispatch_preserves_runner_labels(
+    workflow: str, job_name: str, config_source: str, runner: str
+) -> None:
+    job = load_workflow(WORKFLOWS_DIR / workflow)["jobs"][job_name]
+    payload = _render_dispatch_inputs(
+        job, config_source=config_source, generic_test_runner=runner
+    )
+    assert payload["test_runs_on_cpu"] == runner
 
 
 @pytest.mark.parametrize(

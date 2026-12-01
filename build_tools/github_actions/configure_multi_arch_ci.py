@@ -889,7 +889,9 @@ class BuildConfig:
     build_runs_on_medium: str = ""
     # CPU runner for the platform-wide generic tests, empty when disabled.
     generic_test_runner: str = ""
-    # One entry per test-eligible family. None means use the global test labels.
+    # Older build configs omit this field, so per-family calls use scope "all".
+    # When present, even as [], per-family calls use scope "family".
+    # Each entry holds one test-eligible family's labels. None inherits global labels.
     generic_test_label_overrides: list[list[str] | None] = field(default_factory=list)
     # Release tarballs use a Linux container, including for Windows artifacts.
     build_runs_on_tarballs: str = ""

@@ -663,7 +663,7 @@ jobs:
             {
               "artifact_group": "${{ fromJSON(needs.setup-linux.outputs.linux_build_config).artifact_group }}",
               "artifact_run_id": "${{ github.run_id }}",
-              "test_runs_on_cpu": "${{ fromJSON(needs.setup-linux.outputs.linux_build_config).generic_test_runner }}",
+              "test_runs_on_cpu": ${{ toJSON(fromJSON(needs.setup-linux.outputs.linux_build_config).generic_test_runner) }},
               "test_scope": "generic",
               "test_type": "${{ inputs.test_type || 'standard' }}",
               "skip_stages": "${{ fromJSON(needs.setup-linux.outputs.linux_build_config).skip_stages }}",
