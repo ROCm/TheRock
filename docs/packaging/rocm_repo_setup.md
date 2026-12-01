@@ -26,9 +26,10 @@ refreshing (`sudo tdnf install ca-certificates`). Those images ship only
 `ca-certificates-base`, which does not trust the repository's TLS certificate.
 Full Azure Linux installs already have it.
 
-On Azure Linux, installing the first ROCm package from a signed stream fails with `RPM is signed but failed to match with known keys`: `tdnf` checks the package before it
-imports the key that `gpgkey=` names. Import the key once beforehand, or run
-the install again:
+On Azure Linux, installing the first ROCm package from a signed stream fails
+with `RPM is signed but failed to match with known keys`: `tdnf` checks the
+package before it imports the key that `gpgkey=` names. Import the key once
+beforehand, or run the install again:
 
 ```bash
 sudo rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm

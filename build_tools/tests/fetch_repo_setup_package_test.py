@@ -16,6 +16,7 @@ import sys
 import threading
 import urllib.error
 import urllib.parse
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -33,9 +34,9 @@ DEB = "amd-repo-setup_10.3.0~dev20261116-12345~ubuntu2404_all.deb"
 
 
 class _FakeBucket:
-    """Serves ``objects`` (key -> bytes) and S3-style listings of them."""
+    """Serves `objects` (key -> bytes) and S3-style listings of them."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.listing_status = 200
         self.requests: list[str] = []
@@ -78,7 +79,7 @@ class _FakeBucket:
 
 
 @pytest.fixture
-def bucket(monkeypatch):
+def bucket(monkeypatch: pytest.MonkeyPatch) -> Iterator[_FakeBucket]:
     fake = _FakeBucket()
     thread = threading.Thread(target=fake.server.serve_forever, daemon=True)
     thread.start()
@@ -100,7 +101,7 @@ def bucket(monkeypatch):
     fake.server.server_close()
 
 
-def _argv(tmp_path, **overrides):
+def _argv(tmp_path: Path, **overrides: str) -> list[str]:
     return [
         "--run-id",
         overrides.get("run_id", RUN_ID),
@@ -115,7 +116,7 @@ def _argv(tmp_path, **overrides):
     ]
 
 
-def _fetch(tmp_path, **overrides):
+def _fetch(tmp_path: Path, **overrides: str) -> Path:
     return frsp.fetch(frsp.parse_args(_argv(tmp_path, **overrides)))
 
 
