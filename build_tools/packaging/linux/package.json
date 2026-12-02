@@ -2188,7 +2188,8 @@
             "Name": "userspace-rcu",
             "Components": [
               "lib",
-              "dev"
+              "dev",
+              "doc"
             ]
           }
         ]
@@ -2200,7 +2201,8 @@
             "Name": "lttng-ust",
             "Components": [
               "lib",
-              "dev"
+              "dev",
+              "doc"
             ]
           }
         ]
@@ -2212,7 +2214,8 @@
             "Name": "popt",
             "Components": [
               "lib",
-              "dev"
+              "dev",
+              "doc"
             ]
           }
         ]
@@ -2224,7 +2227,8 @@
             "Name": "libxml2",
             "Components": [
               "lib",
-              "dev"
+              "dev",
+              "doc"
             ]
           }
         ]
@@ -2236,7 +2240,8 @@
             "Name": "lttng-tools",
             "Components": [
               "lib",
-              "dev"
+              "dev",
+              "doc"
             ]
           }
         ]
@@ -2247,7 +2252,8 @@
           {
             "Name": "tracelogging",
             "Components": [
-              "dev"
+              "dev",
+              "doc"
             ]
           }
         ]
