@@ -218,10 +218,10 @@ jobs:
         with:
           python-version: 3.12
 
-      # Lets the next step attribute components to their external monorepo by
-      # parsing the super-project CMake. Pin matches requirements-test.txt.
-      - name: Installing the CMake parser
-        run: pip install cmake-parser==0.9.2
+      # Brings in cmake-parser, which the next step uses to attribute components
+      # to their external monorepo by parsing the super-project CMake.
+      - name: Installing test dependencies
+        run: pip install -r requirements-test.txt
 
       - name: "Determine test dependencies"
         id: test_deps
