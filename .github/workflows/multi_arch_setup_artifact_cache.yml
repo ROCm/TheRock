@@ -56,6 +56,14 @@ on:
       runs_on:
         type: string
         default: az-linux-scale-rocm-default-prod
+  # A new workflow can only be dispatched once it exists on the default branch.
+  # Until then, run it by pushing to this branch, with the default inputs.
+  push:
+    branches:
+      - users/ammallya/artifact-reuse-integration
+    paths:
+      - .github/workflows/multi_arch_setup_artifact_cache.yml
+      - build_tools/artifact_cache/**
 
 permissions:
   contents: read
