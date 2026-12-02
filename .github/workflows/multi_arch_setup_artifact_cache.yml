@@ -5,7 +5,9 @@
 # (https://github.com/ROCm/TheRock/issues/8651).
 #
 # Configures one build stage so CMake writes artifact fingerprints
-# (build/artifacts/*.fprint) and looks them up in the artifact cache index.
+# (build/artifacts/*.fprint), looks them up in the artifact cache index, checks
+# every hit in the CI run that produced it, and optionally copies the hits into
+# this run. Hits may come from different runs; each is copied from its own run.
 #
 # This workflow is standalone on purpose: it is not called by the multi-arch CI
 # workflows yet. Once it is useful, those workflows can call it with `uses:`.
@@ -29,6 +31,10 @@ on:
         type: string
         description: "Space-separated artifact patterns to look up ('.' for all)"
         default: amd-llvm
+      copy_hits:
+        type: boolean
+        description: "Copy checked hits into this run (otherwise only report)"
+        default: false
       runs_on:
         type: string
         description: "Runner label"
@@ -44,6 +50,9 @@ on:
       include:
         type: string
         default: amd-llvm
+      copy_hits:
+        type: boolean
+        default: false
       runs_on:
         type: string
         default: az-linux-scale-rocm-default-prod
@@ -52,8 +61,6 @@ on:
         value: ${{ jobs.setup_artifact_cache.outputs.reusable_artifacts }}
       rebuild_artifacts:
         value: ${{ jobs.setup_artifact_cache.outputs.rebuild_artifacts }}
-      baseline_run_id:
-        value: ${{ jobs.setup_artifact_cache.outputs.baseline_run_id }}
 
 permissions:
   contents: read
@@ -65,7 +72,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      id-token: write
+      id-token: write # Write copied artifacts to this run's bucket.
     container:
       image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
     env:
@@ -73,10 +80,11 @@ jobs:
       STAGE_NAME: ${{ inputs.stage_name || 'compiler-runtime' }}
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families || 'gfx94X-dcgpu' }}
       INCLUDE: ${{ inputs.include || 'amd-llvm' }}
+      # Empty means report only.
+      COPY_TO_RUN_ID: ${{ inputs.copy_hits && github.run_id || '' }}
     outputs:
       reusable_artifacts: ${{ steps.reuse.outputs.reusable_artifacts }}
       rebuild_artifacts: ${{ steps.reuse.outputs.rebuild_artifacts }}
-      baseline_run_id: ${{ steps.reuse.outputs.baseline_run_id }}
     steps:
       - name: Checkout TheRock
         timeout-minutes: 10
@@ -130,13 +138,20 @@ jobs:
             -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
             ${{ steps.stage_config.outputs.cmake_args }}
 
-      - name: Look up cached artifacts
+      - name: Configure AWS credentials for artifact uploads
+        if: ${{ env.COPY_TO_RUN_ID != '' }}
+        uses: ./.github/actions/configure_aws_artifacts_credentials
+        with:
+          release_type: ci
+
+      - name: Look up and copy cached artifacts
         # INCLUDE is a space-separated list of patterns, so it is not quoted.
         run: |
           python build_tools/artifact_cache/setup_artifact_cache.py \
             --fingerprints-dir "${BUILD_DIR}/artifacts" \
             --platform linux \
             --plan "${BUILD_DIR}/artifact-cache-plan.json" \
+            --copy-to-run-id "${COPY_TO_RUN_ID}" \
             ${INCLUDE}
 
       - name: Map plan to reusable / rebuild artifacts
