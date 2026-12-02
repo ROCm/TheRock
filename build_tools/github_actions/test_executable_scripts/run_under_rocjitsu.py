@@ -16,13 +16,19 @@ sub-shards k, k+T, ..., k+(N-1)T of N*T, passed to the script through
 SHARD_INDEX and TOTAL_SHARDS. Every batch runs; the exit status is nonzero if
 any batch failed.
 
+One emulator keeps only a few host cores busy most of the time, so --parallel N
+runs up to N batches at once, each with its own emulator. Their output is
+captured and printed whole as each batch ends. At the end, the container's CPU
+use (from its cgroup) is reported, to show how busy the runner was.
+
 Tests take many times longer on the emulator than on a GPU. --timeout-multiplier
 is exported as ROCM_TEST_TIMEOUT_MULTIPLIER, which test runners and tests use to
 stretch their timeouts by that factor.
 
 --time-budget-minutes bounds the whole shard, so one slow batch cannot use up the
 job's step timeout and leave later batches unrun and unreported. Each batch may
-use the budget that remains, less a reserve for every batch after it: up to
+use the budget that remains, less a reserve for every wave of --parallel batches
+still waiting after it: up to
 BATCH_RESERVE_SECONDS each, and never more than half the budget in total. A batch
 that runs out of time is killed with its emulator and reported as timed out; a
 batch with no time left is reported as not run. SIGINT or SIGTERM (a cancelled
@@ -39,12 +45,16 @@ Example:
 """
 
 import argparse
+import dataclasses
+import math
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
+from typing import IO
 
 THEROCK_DIR = Path(__file__).resolve().parents[3]
 
@@ -97,23 +107,33 @@ def kill_session(process: subprocess.Popen) -> None:
         pass  # The session already exited.
 
 
-def run_batch(
-    command: list[str],
-    env: dict[str, str],
-    limit: float | None,
-    running: list[subprocess.Popen],
-) -> int | None:
-    """Run one batch in its own session; return its exit code, or None on timeout."""
-    process = subprocess.Popen(command, env=env, start_new_session=True)
-    running.append(process)
+def cgroup_cpu_seconds() -> float | None:
+    """CPU time used so far by this container's cgroup, if the host exposes it."""
     try:
-        return process.wait(timeout=limit)
-    except subprocess.TimeoutExpired:
-        kill_session(process)
-        process.wait()
-        return None
-    finally:
-        running.remove(process)
+        for line in Path("/sys/fs/cgroup/cpu.stat").read_text().splitlines():
+            key, value = line.split()
+            if key == "usage_usec":
+                return int(value) / 1e6
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def host_cpu_count() -> int:
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
+@dataclasses.dataclass
+class Batch:
+    number: int
+    label: str
+    process: subprocess.Popen
+    started: float
+    kill_at: float | None
+    log: IO[bytes] | None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -130,6 +150,13 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=1,
         help="Run the shard as this many consecutive sub-shards (default: 1)",
+    )
+    parser.add_argument(
+        "--parallel",
+        type=int,
+        default=1,
+        help="Run up to this many batches at once, each with its own emulator "
+        "(default: 1)",
     )
     parser.add_argument(
         "--timeout-multiplier",
@@ -152,6 +179,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.batches < 1:
         parser.error("--batches must be at least 1")
+    if args.parallel < 1:
+        parser.error("--parallel must be at least 1")
     if args.timeout_multiplier < 1:
         parser.error("--timeout-multiplier must be at least 1")
     if args.time_budget_minutes is not None and args.time_budget_minutes <= 0:
@@ -182,18 +211,72 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     batches = sub_shards(shard_index, total_shards, args.batches)
+    waves = math.ceil(len(batches) / args.parallel)
+    start = time.monotonic()
+    start_cpu = cgroup_cpu_seconds()
     deadline = reserve = None
     if args.time_budget_minutes is not None:
         budget = args.time_budget_minutes * 60
-        deadline = time.monotonic() + budget
-        reserve = batch_reserve_seconds(budget, len(batches))
+        deadline = start + budget
+        reserve = batch_reserve_seconds(budget, waves)
 
-    running: list[subprocess.Popen] = []
+    pending = list(enumerate(batches, start=1))
+    running: list[Batch] = []
+    # Concurrent batches write to their own files, printed whole when each ends.
+    capture = args.parallel > 1
 
     def on_terminate(signum, _frame):
-        for process in running:
-            kill_session(process)
+        for batch in running:
+            kill_session(batch.process)
         sys.exit(128 + signum)
+
+    def start_batch(number: int, index: int, total: int) -> None:
+        label = f"rj batch {number} (shard {index} of {total})"
+        kill_at = None
+        if deadline is not None:
+            # Leave a reserve for each wave of batches still waiting after this one.
+            waves_after = math.ceil(len(pending) / args.parallel)
+            limit = batch_time_limit(deadline - time.monotonic(), waves_after, reserve)
+            if limit <= 0:
+                print(f"error: {label} not run: time budget used up", flush=True)
+                not_run.append(number)
+                return
+            kill_at = time.monotonic() + limit
+        env = emulator_env(dict(os.environ), args.timeout_multiplier)
+        env["SHARD_INDEX"] = str(index)
+        env["TOTAL_SHARDS"] = str(total)
+        header = f"::group::rj batch {number}/{len(batches)}: shard {index} of {total}"
+        log = None
+        if capture:
+            log = tempfile.TemporaryFile()
+            log.write(f"{header}\n".encode())
+        else:
+            print(header, flush=True)
+        process = subprocess.Popen(
+            command,
+            env=env,
+            start_new_session=True,
+            stdout=log,
+            stderr=subprocess.STDOUT if log else None,
+        )
+        running.append(Batch(number, label, process, time.monotonic(), kill_at, log))
+
+    def finish_batch(batch: Batch, returncode: int | None) -> None:
+        running.remove(batch)
+        elapsed = time.monotonic() - batch.started
+        if batch.log:
+            batch.log.seek(0)
+            sys.stdout.write(batch.log.read().decode(errors="replace"))
+            batch.log.close()
+        print("::endgroup::", flush=True)
+        if returncode is None:
+            print(f"error: {batch.label} timed out after {elapsed:.0f} s", flush=True)
+            timed_out.append(batch.number)
+        elif returncode != 0:
+            print(f"error: {batch.label} exited with {returncode}", flush=True)
+            failed.append(batch.number)
+        else:
+            print(f"{batch.label} passed in {elapsed:.0f} s", flush=True)
 
     # The runner sends SIGINT, then SIGTERM, to a cancelled or timed-out step.
     previous_handlers = {
@@ -202,36 +285,36 @@ def main(argv: list[str] | None = None) -> int:
     }
     failed, timed_out, not_run = [], [], []
     try:
-        for number, (index, total) in enumerate(batches, start=1):
-            label = f"rj batch {number} (shard {index} of {total})"
-            limit = None
-            if deadline is not None:
-                limit = batch_time_limit(
-                    deadline - time.monotonic(), len(batches) - number, reserve
-                )
-                if limit <= 0:
-                    print(f"error: {label} not run: time budget used up", flush=True)
-                    not_run.append(number)
-                    continue
-
-            env = emulator_env(dict(os.environ), args.timeout_multiplier)
-            env["SHARD_INDEX"] = str(index)
-            env["TOTAL_SHARDS"] = str(total)
-            print(
-                f"::group::rj batch {number}/{len(batches)}: shard {index} of {total}",
-                flush=True,
-            )
-            returncode = run_batch(command, env, limit, running)
-            print("::endgroup::", flush=True)
-            if returncode is None:
-                print(f"error: {label} timed out after {limit:.0f} s", flush=True)
-                timed_out.append(number)
-            elif returncode != 0:
-                print(f"error: {label} exited with {returncode}", flush=True)
-                failed.append(number)
+        while pending or running:
+            while pending and len(running) < args.parallel:
+                number, (index, total) = pending.pop(0)
+                start_batch(number, index, total)
+            for batch in list(running):
+                returncode = batch.process.poll()
+                if returncode is None and batch.kill_at is not None:
+                    if time.monotonic() >= batch.kill_at:
+                        kill_session(batch.process)
+                        batch.process.wait()
+                        finish_batch(batch, None)
+                        continue
+                if returncode is not None:
+                    finish_batch(batch, returncode)
+            if running:
+                time.sleep(0.2)
     finally:
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
+
+    wall = time.monotonic() - start
+    end_cpu = cgroup_cpu_seconds()
+    if start_cpu is not None and end_cpu is not None and wall > 0:
+        cpu = end_cpu - start_cpu
+        print(
+            f"rj CPU use: {cpu:.0f} CPU-seconds in {wall:.0f} s, "
+            f"{cpu / wall:.1f} of {host_cpu_count()} cores busy on average "
+            f"({len(batches)} batches, {args.parallel} at a time)",
+            flush=True,
+        )
 
     problems = [
         (failed, "failed"),

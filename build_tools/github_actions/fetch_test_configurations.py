@@ -189,10 +189,11 @@ def _rocjitsu_test_script(
     batches: int = 1,
     timeout_multiplier: int = 1,
     time_budget_minutes: int | None = None,
+    parallel: int = 1,
 ) -> str:
     """Run test_script, and every process it starts, on the emulated GPU.
 
-    See run_under_rocjitsu.py, which also explains `batches`,
+    See run_under_rocjitsu.py, which also explains `batches`, `parallel`,
     `timeout_multiplier`, and `time_budget_minutes`.
     """
     budget = (
@@ -200,10 +201,11 @@ def _rocjitsu_test_script(
         if time_budget_minutes is not None
         else ""
     )
+    parallel_arg = f"--parallel {parallel} " if parallel > 1 else ""
     return (
         f"python {_get_script_path('run_under_rocjitsu.py')} "
         f"--config {shlex.quote(rocjitsu_config)} --batches {batches} "
-        f"--timeout-multiplier {timeout_multiplier} {budget}"
+        f"{parallel_arg}--timeout-multiplier {timeout_multiplier} {budget}"
         f"--script {shlex.quote(test_script)}"
     )
 
@@ -220,6 +222,7 @@ def _apply_rocjitsu(
         job_config["test_script"],
         rocjitsu_config,
         batches=job_config.get("rocjitsu_batches", 1),
+        parallel=job_config.get("rocjitsu_parallel", 1),
         timeout_multiplier=timeout_multiplier,
         time_budget_minutes=max(
             job_config["timeout_minutes"] - _RJ_BUDGET_MARGIN_MINUTES, 1
@@ -727,6 +730,9 @@ test_matrix = {
         # fp8 cases) until its process exits, so each rj shard runs as 40
         # processes of ~10 cases. Batches of ~20 cases peaked above 30 GB.
         "rocjitsu_batches": 40,
+        # One emulator keeps only a few cores busy, so run 8 batches at once
+        # (~17 GB peak each).
+        "rocjitsu_parallel": 8,
         "exclude_family": {
             "linux": [
                 # hipBLASLt does not support gfx103X (see TheRock#1062)

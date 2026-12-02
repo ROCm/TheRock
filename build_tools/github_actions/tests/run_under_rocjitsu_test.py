@@ -97,6 +97,7 @@ class MainTest(unittest.TestCase):
         total_shards="1",
         timeout_multiplier=1,
         time_budget_minutes=None,
+        parallel=1,
         **env,
     ):
         environ = {
@@ -113,6 +114,8 @@ class MainTest(unittest.TestCase):
             str(batches),
             "--timeout-multiplier",
             str(timeout_multiplier),
+            "--parallel",
+            str(parallel),
             "--script",
             script,
         ]
@@ -184,6 +187,44 @@ class MainTest(unittest.TestCase):
         messages = self.messages.getvalue()
         self.assertIn("rj batch 1 (shard 1 of 2) timed out", messages)
         self.assertIn("rj batch 2 (shard 2 of 2) not run", messages)
+
+    def test_parallel_batches_run_at_once(self):
+        begun = time.monotonic()
+        rc, lines = self.run_main(
+            f'sleep 1; echo "$SHARD_INDEX/$TOTAL_SHARDS" >> {self.out}',
+            batches=4,
+            parallel=4,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(lines), ["1/4", "2/4", "3/4", "4/4"])
+        self.assertLess(time.monotonic() - begun, 3)
+
+    def test_parallel_batch_output_is_printed_whole(self):
+        rc, _ = self.run_main(
+            'echo "begin $SHARD_INDEX"; sleep 0.5; echo "end $SHARD_INDEX"',
+            batches=3,
+            parallel=3,
+        )
+        self.assertEqual(rc, 0)
+        lines = self.messages.getvalue().splitlines()
+        for shard in ("1", "2", "3"):
+            begin = lines.index(f"begin {shard}")
+            self.assertEqual(lines[begin + 1], f"end {shard}")
+
+    def test_parallel_failure_and_timeout_are_reported(self):
+        script = (
+            f'echo "$SHARD_INDEX" >> {self.out}; '
+            "[[ $SHARD_INDEX != 2 ]] || exit 3; [[ $SHARD_INDEX != 3 ]] || sleep 300"
+        )
+        with mock.patch.object(run_under_rocjitsu, "BATCH_RESERVE_SECONDS", 0):
+            rc, lines = self.run_main(
+                script, batches=4, parallel=2, time_budget_minutes=3 / 60
+            )
+        self.assertEqual(rc, 1)
+        self.assertEqual(sorted(lines), ["1", "2", "3", "4"])
+        messages = self.messages.getvalue()
+        self.assertIn("rj batch 2 (shard 2 of 4) exited with 3", messages)
+        self.assertIn("rj batch 3 (shard 3 of 4) timed out", messages)
 
     def test_missing_config_fails_without_running(self):
         environ = {

@@ -1731,6 +1731,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         hipblaslt = self._run_rj()["hipblaslt"]
         argv = shlex.split(hipblaslt["test_script"])
         self.assertEqual(argv[argv.index("--batches") + 1], "40")
+        self.assertEqual(argv[argv.index("--parallel") + 1], "8")
 
     def test_rj_keeps_component_step_timeout(self):
         probe = self._run_rj(timeout_minutes=120)["rj-probe"]
