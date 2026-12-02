@@ -449,7 +449,7 @@ class WindowsPackageInstallTest:
             )
             return 2
         try:
-            msis = collect_local_msis(self.packages, self.msi_dir)
+            msis = collect_local_msis(self.packages, self.msi_dir, self.rocm_version)
             properties = (
                 {LEGACY_SYSTEM32_PROPERTY: "1"} if self.legacy_system32 else None
             )
