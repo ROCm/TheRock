@@ -158,23 +158,26 @@ _APPTAINER_UNSUPPORTED_OPTIONS = [
 _APPTAINER_WHOLE_NODE_LABELS = {
     "linux-gfx950-1gpu-crusoe-rocm": "linux-gfx950-8gpu-crusoe-rocm",
 }
-# The profiler tests read every GPU's KFD topology in /sys.
-_APPTAINER_WHOLE_NODE_JOBS = ["rocprofiler-sdk"]
 # Extra options per job on _APPTAINER_RUNNER_LABELS. Crusoe nodes are VMs: the
 # kernel-replay pageable copy runs ~3 GB/s there (hipMemcpy itself 42-57 GB/s).
 _APPTAINER_JOB_OPTIONS = {
     "rocprofiler-sdk": ["-e ROCPROFILER_KR_MIN_SNAP_GBPS=2"],
 }
 # Labels that pool draws skip for these jobs (single-GPU draws only; a manual run
-# can still pick them). Their managed-memory / KFD SVM tests fail only on Crusoe
-# (amdgpu 6.16.13; OSSCI 6.19.14 passes).
-# TODO(#10157): remove these entries once the tests pass on Crusoe.
+# can still pick them). Every entry is temporary: its TODO names the issue that
+# decides when it can be removed.
 # Same strings as _APPTAINER_RUNNER_LABELS, but a separate list used only here.
 _CRUSOE_LABELS = ["linux-gfx950-1gpu-crusoe-rocm", "linux-gfx950-8gpu-crusoe-rocm"]
 _POOL_EXCLUDED_LABELS = {
+    # Managed-memory / KFD SVM tests: SVM is off on Crusoe (amdgpu 6.16.13;
+    # OSSCI 6.19.14 passes).
+    # TODO(#10157, ITAISE-3492): remove once the tests pass on Crusoe.
     "hip-tests": _CRUSOE_LABELS,
     "libhipcxx_amdclang": _CRUSOE_LABELS,
     "rocprofiler-systems": _CRUSOE_LABELS,
+    # GetGpuCpuLinks* cannot read other GPUs' KFD topology under the per-GPU
+    # device cgroup. TODO(ROCm/rocm-systems#16410): remove once amdsmi is fixed.
+    "amdsmi": _CRUSOE_LABELS,
 }
 
 
@@ -334,8 +337,8 @@ _rocgdb_common = {
 # expression. "multi_gpu_runner" routes to multi-GPU machines.
 #
 # "whole_node" is set by the loop below, not in test_matrix: on a 1-GPU
-# Apptainer label (see _APPTAINER_WHOLE_NODE_LABELS), multi-GPU components and
-# _APPTAINER_WHOLE_NODE_JOBS move to the same cluster's whole-node label, and
+# Apptainer label (see _APPTAINER_WHOLE_NODE_LABELS), multi-GPU components move
+# to the same cluster's whole-node label, and
 # test_artifacts.yml keeps them there even when a manual test_runs_on is set.
 #
 # A multi-GPU component ("multi_gpu" in its entry) draws from the family's 8-GPU
@@ -474,6 +477,7 @@ test_matrix = {
         "exclude_family": {
             # rocroller does not support gfx110X architectures (see TheRock#6693)
             # rocroller does not plan to support Linux and Windows gfx115X architectures
+            # rocroller has no gfx117X arch definition (only target names, rocm-libraries#13322)
             "linux": [
                 "gfx1100",
                 "gfx1101",
@@ -483,6 +487,7 @@ test_matrix = {
                 "gfx1151",
                 "gfx1152",
                 "gfx1153",
+                "gfx117X-all",
             ],
             "windows": [
                 "gfx1100",
@@ -493,6 +498,7 @@ test_matrix = {
                 "gfx1151",
                 "gfx1152",
                 "gfx1153",
+                "gfx117X-all",
             ],
         },
     },
@@ -944,8 +950,7 @@ test_matrix = {
     # list from AMDGPU_FAMILIES, sparse-builds the pinned rocjitsu KMD, and runs StaticFDBSync once
     # per CU with a CU-corrected config. include_family restricts it to the arches rocjitsu has a
     # KMD config for: gfx942, whose FAMILY_MAP entry covers both CU variants -- MI300X (304 CU) and
-    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU, and
-    # MI250X GCD, 110 CU -- also in a single job; advisory, see expect_failure below).
+    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU).
     # linux_cpu_runner: no scarce GPU test runner needed; uses the default no_rocm Ubuntu container
     # (the runner sudo-apt-installs cmake/build-essential/libdrm-dev to build rocjitsu).
     "miopen-dbsync": {
@@ -966,10 +971,6 @@ test_matrix = {
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
         "include_family": {
             "linux": ["gfx942", "gfx950", "gfx90a"],
-        },
-        # gfx90a is advisory while dbsync under rocjitsu's cdna2 emulation is qualified.
-        "expect_failure": {
-            "linux": ["gfx90a"],
         },
         "total_shards_dict": {
             "linux": 1,
@@ -1256,15 +1257,13 @@ test_matrix = {
         "total_shards_dict": {"linux": 1},
         "exclude_family": {
             # rocprofiler-compute supports gfx908, gfx90a, gfx942, gfx950,
-            # gfx115X and gfx1250 (see TheRock#2892)
+            # gfx115X, gfx120X and gfx1250 (see TheRock#2892)
             "linux": [
                 "gfx1030",
                 "gfx1100",
                 "gfx1101",
                 "gfx1102",
                 "gfx1103",
-                "gfx1200",
-                "gfx1201",
                 # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
                 "gfx125X-dcgpu",
             ],
@@ -1934,9 +1933,7 @@ def run():
         whole_node_runner = _APPTAINER_WHOLE_NODE_LABELS.get(
             manual_runner or component.get("test_runner") or test_runs_on_default
         )
-        if whole_node_runner and (
-            "multi_gpu_runner" in component or job_name in _APPTAINER_WHOLE_NODE_JOBS
-        ):
+        if whole_node_runner and "multi_gpu_runner" in component:
             component["multi_gpu_runner"] = whole_node_runner
             # Tells test_artifacts.yml not to replace it with the test_runs_on input.
             component["whole_node"] = True
