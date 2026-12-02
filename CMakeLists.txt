@@ -272,6 +272,15 @@ cmake_dependent_option(THEROCK_ROCWMMA_ENABLE_BENCHMARKS
 
 # Additional manual features that don't map to artifacts
 
+set(THEROCK_ENABLE_EXPERIMENTAL_RUNTIMES OFF)
+# TODO: Move ROCDDI_RUNTIMES to BUILD_TOPOLOGY.toml once it produces artifacts.
+therock_add_feature(ROCDDI_RUNTIMES
+  GROUP EXPERIMENTAL_RUNTIMES
+  DESCRIPTION "Enables the rocddi runtimes build target"
+  REQUIRES BASE COMPILER
+  DISABLE_PLATFORMS windows
+)
+
 # Finalize all feature flags.
 therock_finalize_features()
 therock_report_features()

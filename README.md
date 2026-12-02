@@ -283,6 +283,31 @@ cmake -B build -GNinja . -DTHEROCK_AMDGPU_FAMILIES=gfx110X-all
 cmake --build build
 ```
 
+#### Building rocddi runtimes on Linux
+
+`THEROCK_ENABLE_ROCDDI_RUNTIMES` defaults to `OFF`. Enabling it exposes the
+`rocm-runtimes+build` target and selects the BASE and COMPILER features.
+Use Python 3.11 or newer and provision the Rust toolchain pinned in
+`rocm-systems/runtimes/rust-toolchain.toml`. Prepare the Cargo cache before
+configuring so the runtime build can run offline.
+
+```bash
+(cd rocm-systems/runtimes && cargo fetch --locked)
+cmake -S . -B build-runtimes -G Ninja \
+  -DTHEROCK_ENABLE_ALL=OFF \
+  -DTHEROCK_ENABLE_ROCDDI_RUNTIMES=ON \
+  -DTHEROCK_AMDGPU_FAMILIES=gfx942 \
+  -Drocm-runtimes_CMAKE_ARGS="-DROCM_RUNTIMES_CARGO_HOME:PATH=${CARGO_HOME:-$HOME/.cargo}"
+cmake --build build-runtimes --target rocm-runtimes+build
+```
+
+The runtime build tree is `build-runtimes/core/rocm-runtimes/build`.
+`THEROCK_BUILD_TESTING` controls whether the runtime builds its tests.
+
+To clear a cached runtime override, pass `-U<name>` in `rocm-runtimes_CMAKE_ARGS`.
+If you change external tools or Cargo configuration, run `rocm-runtimes+expunge`
+followed by `rocm-runtimes+build` to refresh the runtime build tree.
+
 #### CCache usage on Linux
 
 To build with the [ccache](https://ccache.dev/) compiler cache:
