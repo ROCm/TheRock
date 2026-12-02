@@ -12,9 +12,9 @@ whole stack: HIP init, the dlopen, `vaInitialize` with the bundled driver, and
 VA config and context creation.
 
 Each library is checked in its own child process, because both keep VA state
-per process. The child's environment drops `ROCM_PATH`, `LD_LIBRARY_PATH` and
-every `LIBVA_*` variable, so a ROCm install or VA driver named in the
-environment can't make the check pass.
+per process. The child's environment drops `ROCM_PATH`, every `LIBVA_*`
+variable and the `LD_LIBRARY_PATH` entries outside the Python installation, so
+a ROCm install or VA driver named in the environment can't make the check pass.
 
 Linux only. Meant for CI on GPU runners, so no GPU is a failure, not a skip.
 See https://github.com/ROCm/TheRock/issues/10187.
@@ -232,11 +232,12 @@ def check_rocdecode() -> str:
 CHECKS = {"rocjpeg": check_rocjpeg, "rocdecode": check_rocdecode}
 
 
-def run_child(library: str) -> bool:
-    """Checks one library in a fresh child process and prints PASS or FAIL.
+def child_environment() -> dict[str, str]:
+    """Returns this process's environment without what could point the
+    libraries at another ROCm install or VA driver.
 
-    The child writes straight to this process's stdout and stderr, so its
-    library logs and result appear in order above the verdict.
+    LD_LIBRARY_PATH entries inside the Python installation stay, because
+    actions/setup-python's interpreters load their shared libpython from there.
     """
     env = {
         name: value
@@ -244,8 +245,26 @@ def run_child(library: str) -> bool:
         if name not in ("ROCM_PATH", "LD_LIBRARY_PATH")
         and not name.startswith("LIBVA_")
     }
+    python_root = Path(sys.base_prefix).resolve()
+    kept = [
+        entry
+        for entry in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+        if entry and Path(entry).resolve().is_relative_to(python_root)
+    ]
+    if kept:
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(kept)
     # rocJPEG logs why VA-API init failed at its error level, hidden by default.
     env.setdefault("ROCJPEG_LOG_LEVEL", "1")
+    return env
+
+
+def run_child(library: str) -> bool:
+    """Checks one library in a fresh child process and prints PASS or FAIL.
+
+    The child writes straight to this process's stdout and stderr, so its
+    library logs and result appear in order above the verdict.
+    """
+    env = child_environment()
     script = str(Path(__file__).resolve())
     print(f"--- {library}", flush=True)
     try:
