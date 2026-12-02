@@ -11,7 +11,9 @@ Installs each requested package's already-downloaded MSI with
     product's ProductCode, so each package is checked against *its* payload, not
     another package's) all exist on disk under the versioned install directory;
   - a default install has removed the package's legacy DLL names from
-    ``System32`` (those are opt-in via ``LEGACY_SYSTEM32_INSTALL=1``);
+    ``System32``; with ``--legacy-system32`` (CI: ``LEGACY_SYSTEM32_INSTALL=1``)
+    the MSI is instead installed with ``LEGACY_SYSTEM32_INSTALL=1`` and those
+    DLLs must be present;
   - the shared ``HKLM\\Software\\AMD\\ROCm\\{X.Y}`` discovery key records an
     ``InstallDir`` that matches the install directory and a matching ``Version``.
 
@@ -68,11 +70,21 @@ MSIEXEC_SUCCESS_CODES = frozenset({0, 3010})
 # from its DisplayName.
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
 
+# Public MSI property that opts into the System32 copies of the legacy DLLs
+# (see add_legacy_system32_feature in the generator). Also the name of the CI
+# environment variable that switches the tests into legacy mode.
+LEGACY_SYSTEM32_PROPERTY = "LEGACY_SYSTEM32_INSTALL"
+
 
 def _env(key: str, default: str = "") -> str:
     """Return a stripped environment variable or the default when unset/empty."""
     value = os.environ.get(key, default)
     return value.strip() if value else default
+
+
+def _env_flag(key: str) -> bool:
+    """Return True when the environment variable holds a truthy value."""
+    return _env(key).lower() in {"1", "true", "yes"}
 
 
 def _split_packages(value: str) -> list[str]:
@@ -117,11 +129,14 @@ def _print_log_tail(log_path: Path, lines: int = 40) -> None:
     print(f"---- msiexec log tail ({log_path}) ----\n{tail}", file=sys.stderr)
 
 
-def install_msi(msi_path: Path, log_path: Path) -> None:
+def install_msi(
+    msi_path: Path, log_path: Path, properties: dict[str, str] | None = None
+) -> None:
     """Install a single MSI silently, raising RuntimeError on real failure.
 
-    Exit code 3010 (reboot required) is treated as success per Windows Installer
-    semantics.
+    ``properties`` are passed as public ``NAME=value`` properties on the msiexec
+    command line (e.g. ``{"LEGACY_SYSTEM32_INSTALL": "1"}``). Exit code 3010
+    (reboot required) is treated as success per Windows Installer semantics.
     """
     cmd = [
         "msiexec",
@@ -132,6 +147,7 @@ def install_msi(msi_path: Path, log_path: Path) -> None:
         "/l*v",
         str(log_path),
     ]
+    cmd += [f"{name}={value}" for name, value in (properties or {}).items()]
     print(f"Installing: {' '.join(cmd)}")
     result = subprocess.run(cmd, check=False, timeout=MSIEXEC_TIMEOUT_SEC)
     if result.returncode not in MSIEXEC_SUCCESS_CODES:
@@ -262,13 +278,17 @@ def installed_product_files(product_code: str) -> list[Path]:
     return files
 
 
-def verify_payload(package: str, install_dir: Path) -> None:
+def verify_payload(
+    package: str, install_dir: Path, extra_roots: tuple[Path, ...] = ()
+) -> None:
     """Assert the product's own installed files exist under the install dir.
 
     Resolves the package's ProductCode (by DisplayName) and asks Windows
     Installer which files it installed, then requires every such file to exist on
-    disk and live under ``install_dir``. Because the file list comes from the
-    product itself, this establishes that *this* package delivered its payload.
+    disk and live under ``install_dir`` (or one of ``extra_roots``, e.g. System32
+    for a ``LEGACY_SYSTEM32_INSTALL=1`` install, whose legacy DLL copies are part
+    of the product's payload). Because the file list comes from the product
+    itself, this establishes that *this* package delivered its payload.
     """
     product_code = find_product_code(PACKAGES[package].product_name)
     # installed_product_files returns only real payload files that exist on disk,
@@ -279,16 +299,19 @@ def verify_payload(package: str, install_dir: Path) -> None:
             f"product {package!r} ({product_code}) reports no installed payload "
             "files on disk"
         )
-    install_dir = install_dir.resolve()
-    outside = [f for f in files if install_dir not in f.resolve().parents]
+    roots = [install_dir.resolve()] + [r.resolve() for r in extra_roots]
+    outside = [
+        f for f in files if not any(root in f.resolve().parents for root in roots)
+    ]
     if outside:
         raise RuntimeError(
-            f"payload files for {package!r} installed outside {install_dir}: "
+            f"payload files for {package!r} installed outside "
+            f"{', '.join(str(r) for r in roots)}: "
             f"{', '.join(str(f) for f in outside)}"
         )
     print(
         f"[PASS] payload present for {package!r}: {len(files)} files under "
-        f"{install_dir}"
+        f"{', '.join(str(r) for r in roots)}"
     )
 
 
@@ -306,10 +329,29 @@ def verify_system32_absent(package: str, system32: Path = DEFAULT_SYSTEM32) -> N
     if present:
         raise RuntimeError(
             f"System32 DLLs still present in {system32} for package {package!r} "
-            f"after a default install (should have been removed): "
-            f"{', '.join(present)}"
+            f"(should have been removed): {', '.join(present)}"
         )
-    print(f"[PASS] System32 DLLs absent from {system32} (default install)")
+    print(f"[PASS] System32 DLLs absent from {system32}")
+
+
+def verify_system32_present(package: str, system32: Path = DEFAULT_SYSTEM32) -> None:
+    """Assert the package's legacy DLLs were all copied into System32.
+
+    The counterpart of verify_system32_absent for an install made with
+    ``LEGACY_SYSTEM32_INSTALL=1``, which populates System32 instead of
+    scrubbing it.
+    """
+    expected = PACKAGES[package].legacy_system32_dlls
+    if not expected:
+        print(f"[PASS] package {package!r} declares no System32 DLLs")
+        return
+    missing = [name for name in expected if not (system32 / name).is_file()]
+    if missing:
+        raise RuntimeError(
+            f"System32 DLLs missing from {system32} for package {package!r} "
+            f"after a {LEGACY_SYSTEM32_PROPERTY}=1 install: {', '.join(missing)}"
+        )
+    print(f"[PASS] System32 DLLs present in {system32} (legacy install)")
 
 
 def verify_discovery_key(rocm_version: str, expected_install_dir: Path) -> None:
@@ -373,6 +415,7 @@ class WindowsPackageInstallTest:
         msi_dir: Path,
         program_files: Path = DEFAULT_PROGRAM_FILES,
         system32: Path = DEFAULT_SYSTEM32,
+        legacy_system32: bool = False,
     ) -> None:
         unknown = [p for p in packages if p not in PACKAGES]
         if unknown:
@@ -387,6 +430,9 @@ class WindowsPackageInstallTest:
         self.msi_dir = msi_dir
         self.program_files = program_files
         self.system32 = system32
+        # Install with LEGACY_SYSTEM32_INSTALL=1 and expect System32 populated
+        # rather than scrubbed.
+        self.legacy_system32 = legacy_system32
 
     def run(self) -> int:
         """Install and verify; return 0 on success, 1 on failure, 2 if not Windows."""
@@ -398,15 +444,25 @@ class WindowsPackageInstallTest:
             )
             return 2
         try:
-            msis = collect_local_msis(self.packages, self.msi_dir, self.rocm_version)
+            msis = collect_local_msis(self.packages, self.msi_dir)
+            properties = (
+                {LEGACY_SYSTEM32_PROPERTY: "1"} if self.legacy_system32 else None
+            )
             for package, msi_path in zip(self.packages, msis):
-                install_msi(msi_path, self.msi_dir / f"{package}-install.log")
+                install_msi(
+                    msi_path, self.msi_dir / f"{package}-install.log", properties
+                )
             for package in self.packages:
                 install_dir = install_dir_for(
                     package, self.rocm_version, self.program_files
                 )
-                verify_payload(package, install_dir)
-                verify_system32_absent(package, self.system32)
+                if self.legacy_system32:
+                    # The System32 copies are part of this product's payload.
+                    verify_payload(package, install_dir, (self.system32,))
+                    verify_system32_present(package, self.system32)
+                else:
+                    verify_payload(package, install_dir)
+                    verify_system32_absent(package, self.system32)
             # The discovery key is shared/version-scoped (not per-package); verify
             # it once against the (shared) install directory.
             shared_install_dir = install_dir_for(
@@ -447,6 +503,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=DEFAULT_PROGRAM_FILES,
         help=f"Program Files root to verify under. Default: {DEFAULT_PROGRAM_FILES}.",
     )
+    parser.add_argument(
+        "--legacy-system32",
+        action="store_true",
+        help=f"Install with {LEGACY_SYSTEM32_PROPERTY}=1 and verify the legacy "
+        "DLLs were copied into System32 (default: verify they were removed).",
+    )
     return parser
 
 
@@ -465,7 +527,7 @@ def _argv_from_ci_env() -> list[str] | None:
     rocm_version = _env("ROCM_VERSION")
     if not msi_dir or not rocm_version:
         return None
-    return [
+    argv = [
         "--rocm-version",
         rocm_version,
         "--msi-dir",
@@ -473,6 +535,9 @@ def _argv_from_ci_env() -> list[str] | None:
         "--packages",
         _env("PACKAGES", "runtime"),
     ]
+    if _env_flag(LEGACY_SYSTEM32_PROPERTY):
+        argv.append("--legacy-system32")
+    return argv
 
 
 def _runner_from_args(args: argparse.Namespace) -> WindowsPackageInstallTest:
@@ -481,6 +546,7 @@ def _runner_from_args(args: argparse.Namespace) -> WindowsPackageInstallTest:
         rocm_version=args.rocm_version,
         msi_dir=args.msi_dir,
         program_files=args.program_files,
+        legacy_system32=args.legacy_system32,
     )
 
 

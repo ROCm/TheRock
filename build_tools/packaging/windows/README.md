@@ -29,7 +29,7 @@ msiexec /i amdrocm-runtime.msi /qn /l*v "%TEMP%\rocm-install.log"
 **Silent install to a custom directory:**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn TARGETDIR="D:\ROCm\"
+msiexec /i amdrocm-runtime.msi /qn INSTALLFOLDER="D:\ROCm\"
 ```
 
 **Silent install with long-path support disabled:**
@@ -56,7 +56,7 @@ msiexec /i amdrocm-runtime.msi /qn LEGACY_SYSTEM32_INSTALL=1
 The machine PATH entry is added **only when installing to the default location**
 (`C:\Program Files\AMD\ROCm\...`), which is admin-write-only. Installing to a
 custom location (via `--install-root` at generation time, or a different
-`INSTALLFOLDER` / `TARGETDIR` at install time) **skips** the PATH entry, because
+`INSTALLFOLDER` at install time) **skips** the PATH entry, because
 putting a potentially user-writable directory on the machine-wide PATH is a
 binary-planting risk. In that case, locate ROCm via the SDK-discovery registry
 key below instead of relying on PATH.
@@ -111,8 +111,9 @@ msiexec /i amdrocm-runtime.msi /qn LEGACY_SYSTEM32_INSTALL=1
 This copies the same five DLLs into `System32` and skips the cleanup. The two
 behaviors are mutually exclusive — a given install either scrubs the System32
 names (default) or populates them (`LEGACY_SYSTEM32_INSTALL=1`), never both. The System32
-copies written by `LEGACY_SYSTEM32_INSTALL=1` are shared, reference-counted components and
-are **not** removed when that install is later uninstalled.
+copies written by `LEGACY_SYSTEM32_INSTALL=1` are removed again when that install is
+uninstalled (unless another installed ROCm package still references them) or
+when it is replaced by a default install, which scrubs them.
 
 ## Upgrade
 
@@ -197,9 +198,9 @@ clears a stale copy:
 msiexec /fvomus amdrocm-runtime.msi /qn
 ```
 
-A System32 copy only persists intentionally when it was placed by
-`LEGACY_SYSTEM32_INSTALL=1` (those are left in place on uninstall). To confirm what is
-present:
+A System32 copy persists only while an install made with
+`LEGACY_SYSTEM32_INSTALL=1` is present; uninstalling it removes the copies. To
+confirm what is present:
 
 ```bat
 dir C:\Windows\System32\amdhip64_*.dll

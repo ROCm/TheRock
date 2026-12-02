@@ -1187,9 +1187,14 @@ def add_long_paths_feature(doc: WixDocument, package: PackageDef) -> None:
         Level="1",
     )
     # Turn the feature off when ENABLE_LONG_PATHS=0. Default property value
-    # is "1", so the feature is enabled unless explicitly disabled.
+    # is "1", so the feature is enabled unless explicitly disabled. Guarded by
+    # NOT Installed so the override only applies on first install; see the
+    # Level-condition rule in add_legacy_system32_feature.
     ET.SubElement(
-        feature, _tag("Level"), Value="0", Condition='ENABLE_LONG_PATHS = "0"'
+        feature,
+        _tag("Level"),
+        Value="0",
+        Condition='NOT Installed AND ENABLE_LONG_PATHS = "0"',
     )
     ET.SubElement(feature, _tag("ComponentRef"), Id="LongPathsEnable")
 
@@ -1230,6 +1235,15 @@ def add_legacy_system32_feature(
     No file is both installed and removed by a single install because exactly one
     of the two features is active for any given LEGACY_SYSTEM32_INSTALL value.
 
+    Level-condition rule: Windows Installer re-evaluates feature <Level>
+    conditions on every transaction (uninstall, repair, major upgrade), where
+    the command-line property is absent and so holds its default. A condition
+    that RAISES a level must therefore stay true once the product is Installed,
+    and one that LOWERS a level must become false once Installed. Otherwise the
+    feature falls back to Level 0 during uninstall, REMOVE=ALL skips level-0
+    features, its components are orphaned, and the product stays registered in
+    Add/Remove Programs with the install directory already gone.
+
     No-op when the package declares no legacy DLLs.
     """
     if not legacy_dlls:
@@ -1245,9 +1259,15 @@ def add_legacy_system32_feature(
     )
     # Turn the feature on when LEGACY_SYSTEM32_INSTALL=1. Default feature Level is 0
     # (not installed) and the default property value is "0", so System32 copies
-    # are opt-in and installed only when explicitly requested.
+    # are opt-in and installed only when explicitly requested. "Installed OR"
+    # keeps the feature at Level 1 on uninstall/repair/upgrade, when the property
+    # is not on the command line, so REMOVE=ALL removes it and the product is
+    # fully unregistered (see the Level-condition rule in the docstring).
     ET.SubElement(
-        feature, _tag("Level"), Value="1", Condition='LEGACY_SYSTEM32_INSTALL = "1"'
+        feature,
+        _tag("Level"),
+        Value="1",
+        Condition='Installed OR LEGACY_SYSTEM32_INSTALL = "1"',
     )
     for dll_name, source in legacy_dlls:
         install_rel = Path("System32") / dll_name
@@ -1293,9 +1313,14 @@ def add_legacy_system32_cleanup_feature(
     )
     # Mirror image of LegacyInstall: drop this feature to Level 0 when the user
     # opted into the System32 install, so the same install never both places and
-    # removes a DLL.
+    # removes a DLL. "NOT Installed AND" limits the override to first install,
+    # so passing LEGACY_SYSTEM32_INSTALL=1 on a later uninstall cannot orphan an
+    # installed cleanup feature (see the Level-condition rule above).
     ET.SubElement(
-        feature, _tag("Level"), Value="0", Condition='LEGACY_SYSTEM32_INSTALL = "1"'
+        feature,
+        _tag("Level"),
+        Value="0",
+        Condition='NOT Installed AND LEGACY_SYSTEM32_INSTALL = "1"',
     )
 
     component = ET.SubElement(
