@@ -16,6 +16,22 @@ skip_tests = {
     #     pytorch versions and all GPUs. Perfect is the enemy of the good and
     #     we would rather run a subset of tests with high confidence than run
     #     all tests with low confidence.
+    "common": {
+        "cuda": [
+            # TestMemPool - these tests JIT-compile a dummy_allocator extension,
+            # but the wheel test environment is runtime-only and does not
+            # install the ROCm development headers:
+            #   fatal error: 'hipblas/hipblas.h' file not found
+            #   RuntimeError: Error building extension 'dummy_allocator'
+            #   OSError: Could not load this library: .../dummy_allocator.so
+            # Fails consistently on gfx94X, gfx90a and gfx950 across torch
+            # 2.13, 2.14 and 2.15. See #8217.
+            "test_mempool_empty_cache_inactive",
+            "test_mempool_limited_memory_with_allocator",
+            "test_mempool_with_allocator",
+            "test_tensor_delete_after_allocator_delete",
+        ],
+    },
     "windows": {
         "autograd": [
             # JIT compilation without MSVC installed then device mismatch:
