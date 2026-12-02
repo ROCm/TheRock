@@ -56,11 +56,6 @@ on:
       runs_on:
         type: string
         default: az-linux-scale-rocm-default-prod
-    outputs:
-      reusable_artifacts:
-        value: ${{ jobs.setup_artifact_cache.outputs.reusable_artifacts }}
-      rebuild_artifacts:
-        value: ${{ jobs.setup_artifact_cache.outputs.rebuild_artifacts }}
 
 permissions:
   contents: read
@@ -82,9 +77,6 @@ jobs:
       INCLUDE: ${{ inputs.include || 'amd-llvm' }}
       # Empty means report only.
       COPY_TO_RUN_ID: ${{ inputs.copy_hits && github.run_id || '' }}
-    outputs:
-      reusable_artifacts: ${{ steps.reuse.outputs.reusable_artifacts }}
-      rebuild_artifacts: ${{ steps.reuse.outputs.rebuild_artifacts }}
     steps:
       - name: Checkout TheRock
         timeout-minutes: 10
@@ -153,12 +145,3 @@ jobs:
             --plan "${BUILD_DIR}/artifact-cache-plan.json" \
             --copy-to-run-id "${COPY_TO_RUN_ID}" \
             ${INCLUDE}
-
-      - name: Map plan to reusable / rebuild artifacts
-        id: reuse
-        # reuse_artifacts.py writes reusable_artifacts / rebuild_artifacts /
-        # baseline_run_id to $GITHUB_OUTPUT. A missing plan (no lookup) yields
-        # empty outputs -> normal full build.
-        run: |
-          python build_tools/artifact_cache/reuse_artifacts.py \
-            --plan "${BUILD_DIR}/artifact-cache-plan.json"
