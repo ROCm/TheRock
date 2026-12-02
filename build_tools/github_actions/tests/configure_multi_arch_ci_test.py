@@ -4703,10 +4703,12 @@ class TestRjLabels(unittest.TestCase):
         self.assertEqual(result.linux_rj_families, ["gfx94x"])
 
     def test_family_without_rocjitsu_config_raises(self):
-        for label in ("ci:rj:gfx1151", "ci:rj:gfx1250-strict"):
-            with self.subTest(label=label):
-                with self.assertRaisesRegex(ValueError, "no rocjitsu emulation config"):
-                    cm.select_targets(self._inputs([label]))
+        with self.assertRaisesRegex(ValueError, "no rocjitsu emulation config"):
+            cm.select_targets(self._inputs(["ci:rj:gfx1151"]))
+
+    def test_unknown_family_raises(self):
+        with self.assertRaisesRegex(ValueError, "unknown family 'gfx9999'"):
+            cm.select_targets(self._inputs(["ci:rj:gfx9999"]))
 
     def test_rj_label_ignored_on_push(self):
         result = cm.select_targets(self._inputs(["ci:rj:gfx125x"], event_name="push"))

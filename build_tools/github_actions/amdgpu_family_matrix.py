@@ -302,11 +302,11 @@ amdgpu_family_info_matrix dictionary fields:
     label also tests the Linux build under the emulator on a CPU runner, for components listing
     "rocjitsu" in their platform, independently of the family's real-hardware tests.
 - test-runs-on-rocjitsu: (optional, linux only) CPU runner label for rj tests. Defaults to the
-    large CPU build pool.
+    Linux "sanitizer" runner (the large-memory pool ASAN tests use), else the default runner.
 - rocjitsu-timeout-multiplier: (optional, linux only) how many times longer tests take under
     emulation than on the family's GPU (default RJ_DEFAULT_TIMEOUT_MULTIPLIER). rj jobs export it
-    to tests as ROCM_TEST_TIMEOUT_MULTIPLIER and, unless a component sets its own "rocjitsu" shard
-    count, run that many times more shards; each job keeps the component's step timeout.
+    to tests as ROCM_TEST_TIMEOUT_MULTIPLIER. It does not change shard counts or the component's
+    step timeout; components set their rj shard count in total_shards_dict["rocjitsu"].
 - family: (required) AMD GPU family name, used for test selection and artifact fetching
 - fetch-gfx-targets: (required) list of gfx targets to fetch split test artifacts for (e.g. ["gfx942", "gfx942:xnack+"])
 - build_variants: (optional) list of build variants to build for this architecture (e.g. ["release", "asan"])

@@ -19,9 +19,10 @@ On Windows:
 
 With --rocjitsu-config (rj jobs, Linux build under the rocjitsu GPU emulator on
 a CPU runner, so there is no amdgpu driver or amd-smi):
-  - run "rocminfo" under the emulator
+  - run "rocminfo" under the emulator, for the log only
   - check that the emulator presents a GPU agent for one of AMDGPU_TARGETS, and
-    that targets in _SHIPPING_REVISION_TARGETS report a nonzero ASIC revision
+    that targets in _SHIPPING_REVISION_TARGETS report a nonzero ASIC revision;
+    this HSA query, not rocminfo, decides the result
   - fail if HSA_HOTSWAP_ENABLE is set
 
 Driver commands (amd-smi, rocminfo, hipInfo) are run with check=True and will

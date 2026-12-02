@@ -4,8 +4,12 @@
 import contextlib
 import io
 import os
+import platform
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -66,6 +70,7 @@ class EmulatorEnvTest(unittest.TestCase):
         self.assertEqual(env["ROCM_TEST_TIMEOUT_MULTIPLIER"], "20")
 
 
+@unittest.skipIf(platform.system() == "Windows", "the stub launcher needs bash")
 class MainTest(unittest.TestCase):
     """Runs main() against a stub launcher, so the batches really execute."""
 
@@ -97,7 +102,6 @@ class MainTest(unittest.TestCase):
         environ = {
             "PATH": os.environ["PATH"],
             "THEROCK_BIN_DIR": str(self.tmp / "bin"),
-            "OUTPUT_ARTIFACTS_DIR": str(self.tmp),
             "SHARD_INDEX": shard_index,
             "TOTAL_SHARDS": total_shards,
             **env,
@@ -184,13 +188,57 @@ class MainTest(unittest.TestCase):
     def test_missing_config_fails_without_running(self):
         environ = {
             "THEROCK_BIN_DIR": str(self.tmp / "bin"),
-            "OUTPUT_ARTIFACTS_DIR": str(self.tmp),
         }
         argv = ["--config", "nope.json", "--script", f"touch {self.out}"]
         with mock.patch.dict(os.environ, environ):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(run_under_rocjitsu.main(argv), 1)
         self.assertFalse(self.out.exists())
+
+    def test_kill_session_tolerates_exited_batch(self):
+        process = subprocess.Popen(["true"], start_new_session=True)
+        process.wait()
+        run_under_rocjitsu.kill_session(process)
+
+    def test_cancel_signal_kills_the_running_batch(self):
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=signum.name):
+                pid_file = self.tmp / f"{signum.name}.pid"
+                wrapper = subprocess.Popen(
+                    [
+                        sys.executable,
+                        run_under_rocjitsu.__file__,
+                        "--config",
+                        "cfg.json",
+                        "--script",
+                        f"echo $$ > {pid_file}; exec sleep 60",
+                    ],
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "THEROCK_BIN_DIR": str(self.tmp / "bin"),
+                    },
+                    stdout=subprocess.DEVNULL,
+                )
+                deadline = time.monotonic() + 10
+                while not pid_file.exists() or not pid_file.read_text().strip():
+                    self.assertLess(time.monotonic(), deadline, "batch never started")
+                    time.sleep(0.05)
+                batch_pid = int(pid_file.read_text())
+
+                wrapper.send_signal(signum)
+                self.assertEqual(wrapper.wait(timeout=10), 128 + signum)
+                while _process_exists(batch_pid):
+                    self.assertLess(time.monotonic(), deadline, "batch outlived it")
+                    time.sleep(0.05)
+
+
+def _process_exists(pid: int) -> bool:
+    """True if pid is a live (not zombie) process."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        return False
+    return state != "Z"
 
 
 if __name__ == "__main__":

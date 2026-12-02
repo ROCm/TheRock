@@ -151,17 +151,20 @@ _GPU_CONTAINER_OPTIONS = {
 _RJ_BUDGET_MARGIN_MINUTES = 5
 
 
-def _rocjitsu_total_shards(
-    job_config: dict, test_type: str, timeout_multiplier: int
-) -> int:
-    """Shards for an rj job: the component's "rocjitsu" entry in
-    total_shards_dict, else its Linux shard count for this tier times the
-    timeout multiplier, so each shard takes about as long as on a GPU."""
+def _rocjitsu_total_shards(job_config: dict) -> int:
+    """Shards for an rj job: the component's "rocjitsu" entry in total_shards_dict.
+
+    There is no derived default: a test script that ignores SHARD_INDEX and
+    TOTAL_SHARDS would run its whole suite in every shard. See "Opting in a
+    component" in docs/development/rocjitsu_test_lanes.md for choosing the count.
+    """
     shards = job_config.get("total_shards_dict", {})
-    if "rocjitsu" in shards:
-        return shards["rocjitsu"]
-    linux_shards = 1 if test_type == "quick" else shards.get("linux", 1)
-    return linux_shards * timeout_multiplier
+    if "rocjitsu" not in shards:
+        raise ValueError(
+            f"{job_config['job_name']} lists the rocjitsu platform but has no "
+            f'"rocjitsu" entry in total_shards_dict'
+        )
+    return shards["rocjitsu"]
 
 
 def _get_rocjitsu_settings(amdgpu_families: str) -> tuple[str, int]:
@@ -224,8 +227,11 @@ def _apply_rocjitsu(
     )
     job_config["rocjitsu_config"] = rocjitsu_config
     # Advisory unless the component trusts its rj results, so adding an rj family
-    # never turns a component's emulated tests into a blocking check.
-    job_config["expect_failure"] = not job_config.get("rocjitsu_trusted", False)
+    # never turns a component's emulated tests into a blocking check. A trusted
+    # component can still list families under expect_failure["rocjitsu"].
+    job_config["expect_failure"] = bool(job_config.get("expect_failure")) or (
+        not job_config.get("rocjitsu_trusted", False)
+    )
     return job_config
 
 
@@ -487,10 +493,13 @@ _rocgdb_common = {
 # test that cannot work under ASAN. Omit the field to run on every build variant.
 #
 # A component opts in to rj (rocjitsu-emulated) jobs by listing "rocjitsu" in its
-# "platform". rj jobs are advisory on every family, whatever "expect_failure" says,
-# until the component sets "rocjitsu_trusted": True. "rocjitsu_batches" runs each rj
-# shard as that many fresh processes (emulated device memory is host RAM), and a
-# "rocjitsu" entry in "total_shards_dict" overrides the default rj shard count. See
+# "platform" and setting a "rocjitsu" entry in "total_shards_dict" (required). rj jobs
+# are platform "rocjitsu", so only "rocjitsu" keys apply to them: the component's
+# "linux" include_family, exclude_family, and expect_failure lists do not. For
+# example, hipBLASLt excludes gfx1250 on Linux hardware but runs in the rj gfx1250
+# lane, which emulates the shipping revision. rj jobs are advisory until the
+# component sets "rocjitsu_trusted": True. "rocjitsu_batches" runs each rj shard as
+# that many fresh processes (emulated device memory is host RAM). See
 # docs/development/rocjitsu_test_lanes.md.
 
 test_matrix = {
@@ -710,9 +719,8 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 6,
             "windows": 1,
-            # Instead of the default (1 quick shard times the timeout
-            # multiplier, 20): 10 shards of the ~3900-case quick set took 8 to
-            # 10 minutes each on CI CPU runners under gfx1250 emulation.
+            # 10 shards of the ~3900-case quick set took 8 to 10 minutes each
+            # on CI CPU runners under gfx1250 emulation.
             "rocjitsu": 10,
         },
         # Under emulation each test holds ~1-1.5 GB of host RAM (more for large
@@ -1602,10 +1610,12 @@ def run():
     parser.add_argument(
         "--platform",
         type=str,
+        choices=["linux", "windows", "wsl", "rocjitsu"],
         default=platform_module.system().lower(),
         help=(
-            "Platform to configure tests for: linux, windows, or wsl (the Linux"
-            " build on a WSL-hosted runner, passed as TEST_RUNS_ON)"
+            "Platform to configure tests for: linux, windows, wsl (the Linux"
+            " build on a WSL-hosted runner, passed as TEST_RUNS_ON), or rocjitsu"
+            " (the Linux build under the rocjitsu GPU emulator on a CPU runner)"
         ),
     )
     args, _ = parser.parse_known_args()
@@ -1917,9 +1927,7 @@ def run():
             # This way, the test jobs will be split up into X shards. (ex: [1, 2, 3, 4] = 4 test shards)
             # For display purposes, we add "i + 1" for the job name (ex: 1 of 4). During the actual test sharding in the test executable, this array will become 0th index
             if platform == "rocjitsu":
-                total_shards = _rocjitsu_total_shards(
-                    job_config_data, test_type, rj_timeout_multiplier
-                )
+                total_shards = _rocjitsu_total_shards(job_config_data)
             else:
                 total_shards = job_config_data.get("total_shards_dict", {}).get(
                     platform, 1

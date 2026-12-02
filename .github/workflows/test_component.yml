@@ -238,7 +238,9 @@ jobs:
           # Default unset components to the platform backend, mirroring the runtime fix
           # in ROCm/rocm-systems#8050 (Windows -> PAL, Linux -> ROCr).
           GPU_ENABLE_PAL: ${{ fromJSON(inputs.component).gpu_enable_pal || (inputs.platform == 'windows' && '1' || '0') }}
-          RETRY_THIS_STEP: "true"
+          # rj (emulated) jobs are not retried: their failures are not hardware
+          # flakes, and run_under_rocjitsu.py already spends the step's time budget.
+          RETRY_THIS_STEP: ${{ inputs.platform == 'rocjitsu' && 'false' || 'true' }}
           RETRY_COUNT: "1"
           RETRY_DELAY: "7"
           STEP_TIMEOUT_MINUTES: ${{ fromJSON(inputs.component).timeout_minutes }}

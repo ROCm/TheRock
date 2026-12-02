@@ -223,7 +223,8 @@ jobs:
 
   # The same Linux build tested under the rocjitsu GPU emulator on CPU runners,
   # for the families selected by ci:rj:gfx* labels. Independent of the real
-  # hardware tests above; components keep it advisory via expect_failure.
+  # hardware tests above; rj jobs are advisory unless a component sets
+  # rocjitsu_trusted (see docs/development/rocjitsu_test_lanes.md).
   test_artifacts_rj_per_family:
     needs: [copy_prebuilt_stages, build_multi_arch_stages]
     name: Test ${{ matrix.family_info.amdgpu_family }} (rj)
