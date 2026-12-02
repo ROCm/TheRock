@@ -205,6 +205,20 @@ jobs:
         run: |
           rocm-sdk test
 
+      # `rocm-sdk test` only loads librocjpeg and librocdecode. This check
+      # creates a decoder with each, through the libva and VA driver bundled in
+      # rocm-sdk-core. It runs before the devel install below reuses this venv,
+      # so it covers the runtime-only layout. Linux only: rocJPEG isn't built
+      # on Windows, and this check doesn't handle rocDecode's Windows wheel
+      # layout (vaon12) yet (https://github.com/ROCm/TheRock/issues/10187).
+      # ASan groups are excluded because the ASan runtime aborts on the
+      # libraries' RTLD_DEEPBIND dlopen.
+      - name: Test rocJPEG and rocDecode initialization
+        if: ${{ !cancelled() && steps.install_libraries.outcome == 'success' && runner.os == 'Linux' && !contains(inputs.artifact_group, 'asan') }}
+        timeout-minutes: 5
+        run: |
+          python build_tools/github_actions/check_media_libs_wheel_init.py
+
       - name: Install rocm[libraries,devel]
         id: install_devel
         if: ${{ !cancelled() && steps.install_libraries.outcome == 'success' }}
