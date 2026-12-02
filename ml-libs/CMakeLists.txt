@@ -342,15 +342,10 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER)
 endif()
 
 if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
-  # jitkc compiles kernels through the LLVM C API in the shared libLLVM, at build
-  # time (AOT kernels) and at run time (jitkc-worker).
+  # jitkc compiles kernels through the LLVM C API, at build time (AOT kernels) and
+  # at run time (jitkc-worker).
   set(_hipkernelprovider_jitkc_deps)
   if(THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC)
-    if(WIN32)
-      message(FATAL_ERROR
-        "THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC is Linux only: Windows builds "
-        "LLVM statically, without the LLVM-C library jitkc links")
-    endif()
     set(_hipkernelprovider_jitkc_deps amd-llvm)
   endif()
 

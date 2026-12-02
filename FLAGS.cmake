@@ -95,12 +95,11 @@ therock_declare_flag(
 # jitkc, hipDNN's JIT kernel compiler, and its engines in the hip-kernel-provider
 # (rocm-libraries dnn-providers/hip-kernel-provider/jitkc/). The option is OFF in
 # rocm-libraries and this flag turns it on. Takes effect only with
-# HIPDNN_ENABLE_KERNEL_INGESTOR. Linux only: jitkc links the LLVM C API from the
-# shared libLLVM, and Windows builds LLVM statically with no LLVM-C library.
+# HIPDNN_ENABLE_KERNEL_INGESTOR.
 therock_declare_flag(
   NAME HIPKERNELPROVIDER_ENABLE_JITKC
   DEFAULT_VALUE OFF
-  DESCRIPTION "Build jitkc and its engines, with their build-time AOT kernels, in the hip-kernel-provider (Linux only)"
+  DESCRIPTION "Build jitkc and its engines, with their build-time AOT kernels, in the hip-kernel-provider"
   CMAKE_VARS
     HIPKERNELPROVIDER_ENABLE_JITKC=ON
   SUB_PROJECTS
