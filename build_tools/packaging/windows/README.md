@@ -58,7 +58,13 @@ msiexec /i amdrocm-runtime-10.3.0.msi /qn LEGACY_SYSTEM32_INSTALL=1
 | Runtime DLLs and executables | `C:\Program Files\AMD\ROCm\runtime-<version>\bin\`                             |
 | Import libraries (`.lib`)    | `C:\Program Files\AMD\ROCm\runtime-<version>\lib\`                             |
 | System PATH entry            | `...\bin` appended to the machine-wide PATH (default install only — see below) |
-| SDK-discovery registry key   | `HKLM\Software\AMD\ROCm\<X.Y>` (`InstallDir`, `Version`)                       |
+| SDK-discovery registry key   | `HKLM\Software\AMD\ROCm\<X.Y>` (`InstallDir`, `Version` = `X.Y.Z`)             |
+
+In Apps / Installed apps the entry shows the installer's dated build number
+(for example `10.3.3895.0`) as its version, because Windows always displays the
+MSI `ProductVersion` there. The ROCm release version is in the entry's Comments
+(`ROCm 10.3.0 (build 10.3.3895.0)`) and in the registry key above. See
+[versioning.md](/docs/packaging/versioning.md#native-windows-package-versions).
 
 The machine PATH entry is added **only when installing to the default location**
 (`C:\Program Files\AMD\ROCm\...`), which is admin-write-only. Installing to a

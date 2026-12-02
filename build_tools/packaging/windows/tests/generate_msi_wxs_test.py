@@ -38,6 +38,7 @@ from generate_msi_wxs import (
     expected_msi_filename,
     install_subdir_for,
     msi_file_version,
+    base_version,
     _stable_guid,
     _read_rocm_version,
 )
@@ -542,6 +543,19 @@ class TestBuildWxs(unittest.TestCase):
             self.assertEqual(vals["Version"][0], "Software\\AMD\\ROCm\\1.2")
             self.assertEqual(vals["Version"][1], "1.2.3")
 
+    def test_discovery_version_is_release_segment(self):
+        # A release candidate build writes the bare release version to the
+        # discovery key (RFC0014 consumers compare X.Y.Z), not the rc tag; the
+        # tag is carried by the filename only.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._run(
+                tmp,
+                self._minimal_specs("runtime"),
+                extra_args={"display_version": "1.2.3rc1"},
+            )
+            _, vals = self._discovery_values(root)
+            self.assertEqual(vals["Version"][1], "1.2.3")
+
     def test_discovery_component_is_64bit_keypath(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self._run(tmp, self._minimal_specs("runtime"))
@@ -1020,17 +1034,40 @@ class TestUpgradeCode(unittest.TestCase):
         # Parses as a GUID.
         uuid.UUID(inner)
 
-    def test_arpdisplayversion_is_marketing_version(self):
-        # ProductVersion carries the dated build field; ARPDISPLAYVERSION carries
-        # the human-facing marketing version shown in Add/Remove Programs.
-        doc = create_wix_document(PACKAGES["runtime"], "10.2.3850.0", "10.2.0")
-        prop = next(
-            p
-            for p in doc.package.iter(_ns("Property"))
-            if p.get("Id") == "ARPDISPLAYVERSION"
-        )
-        self.assertEqual(prop.get("Value"), "10.2.0")
+    def test_package_contents_are_flavour_free(self):
+        # Only the numeric ProductVersion and the release segment of the display
+        # version go inside the package. A release candidate and the release
+        # promoted from it must be byte-identical so promotion is a filename
+        # rename; the rc/alpha/dev tag lives in the filename only.
+        doc = create_wix_document(PACKAGES["runtime"], "10.2.3850.0", "10.2.0rc1")
         self.assertEqual(doc.package.get("Version"), "10.2.3850.0")
+        summary = doc.package.find(_ns("SummaryInformation"))
+        self.assertEqual(summary.get("Description"), "AMD ROCm Runtime 10.2.0")
+        props = {p.get("Id"): p for p in doc.package.iter(_ns("Property"))}
+        # ARPDISPLAYVERSION is not a Windows Installer property; Add/Remove
+        # Programs always shows ProductVersion. It must not come back.
+        self.assertNotIn("ARPDISPLAYVERSION", props)
+        self.assertEqual(
+            props["ARPCOMMENTS"].get("Value"), "ROCm 10.2.0 (build 10.2.3850.0)"
+        )
+        for element in doc.package.iter():
+            self.assertNotIn("rc1", element.get("Value") or "")
+            self.assertNotIn("rc1", element.get("Description") or "")
+
+    def test_arp_install_location_is_set_after_costing(self):
+        # InstallLocation in the Uninstall key comes from ARPINSTALLLOCATION,
+        # which must be set after directories are resolved (CostFinalize) and
+        # after the INSTALLFOLDER redirect, hence a SetProperty before
+        # InstallValidate rather than a static Property.
+        doc = create_wix_document(PACKAGES["runtime"], "10.2.3850.0", "10.2.0")
+        set_prop = next(
+            s
+            for s in doc.package.iter(_ns("SetProperty"))
+            if s.get("Id") == "ARPINSTALLLOCATION"
+        )
+        self.assertEqual(set_prop.get("Value"), "[InstallDir]")
+        self.assertEqual(set_prop.get("Before"), "InstallValidate")
+        self.assertEqual(set_prop.get("Sequence"), "execute")
 
     def test_allow_same_version_upgrades(self):
         # Two builds the same day share the third ProductVersion field; the
@@ -1074,6 +1111,23 @@ class TestBuildWxsHelpers(unittest.TestCase):
             parse_major_minor("10")
         with self.assertRaises(ValueError):
             parse_major_minor("")
+
+    def test_base_version_strips_flavour_tags(self):
+        # The release segment is the only version string written inside the
+        # MSI, so every flavour of one release must map to the same value.
+        for display in (
+            "10.3.0",
+            "10.3.0rc1",
+            "10.3.0a20261202",
+            "10.3.0.dev0+57fb8b55d6ed167d3241a3d5c9290d59dfd14001",
+        ):
+            with self.subTest(display=display):
+                self.assertEqual(base_version(display), "10.3.0")
+        self.assertEqual(base_version("7.14.2rc0"), "7.14.2")
+
+    def test_base_version_rejects_non_pep440(self):
+        with self.assertRaises(ValueError):
+            base_version("10.3.0.dev-57fb8b55")  # the sanitized FILENAME form
 
     def test_msi_file_version_release(self):
         self.assertEqual(msi_file_version("10.2.0"), "10.2.0")
@@ -1150,7 +1204,7 @@ class TestBuildWxsHelpers(unittest.TestCase):
         self.assertEqual(
             prop_ids,
             {
-                "ARPDISPLAYVERSION",
+                "ARPCOMMENTS",
                 "ENABLE_LONG_PATHS",
                 "INSTALLFOLDER",
                 "LEGACY_SYSTEM32_INSTALL",

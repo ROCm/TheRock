@@ -15,7 +15,8 @@ Installs each requested package's already-downloaded MSI with
     the MSI is instead installed with ``LEGACY_SYSTEM32_INSTALL=1`` and those
     DLLs must be present;
   - the shared ``HKLM\\Software\\AMD\\ROCm\\{X.Y}`` discovery key records an
-    ``InstallDir`` that matches the install directory and a matching ``Version``.
+    ``InstallDir`` that matches the install directory and a ``Version`` equal to
+    the release segment (``X.Y.Z``) of the ROCm version.
 
 The MSIs are NOT downloaded here: the caller (CI workflow or a developer) places
 them in a directory and passes ``--msi-dir`` / ``MSI_DIR`` so the files can be
@@ -51,6 +52,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_msi_wxs import (  # noqa: E402
     PACKAGES,
+    base_version,
     discovery_registry_key,
     expected_msi_filename,
     install_subdir_for,
@@ -394,10 +396,13 @@ def verify_discovery_key(rocm_version: str, expected_install_dir: Path) -> None:
             f"registry InstallDir at HKLM\\{subkey} does not exist on disk: "
             f"{recorded}"
         )
-    if version != rocm_version:
+    # The key holds the release segment only (10.3.0, never 10.3.0rc1), so the
+    # package contents do not depend on the release flavour.
+    expected_version = base_version(rocm_version)
+    if version != expected_version:
         raise RuntimeError(
             f"registry Version at HKLM\\{subkey} is {version!r}, "
-            f"expected {rocm_version!r}"
+            f"expected {expected_version!r} (release segment of {rocm_version!r})"
         )
     print(
         f"[PASS] discovery key present: HKLM\\{subkey} "

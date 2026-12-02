@@ -47,6 +47,8 @@ import xml.etree.ElementTree as ET  # nosec B405
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from packaging.version import InvalidVersion, Version
+
 # Add build_tools/ to sys.path so _therock_utils can be imported.
 BUILD_TOOLS_DIR = Path(__file__).resolve().parent.parent.parent
 if str(BUILD_TOOLS_DIR) not in sys.path:
@@ -557,10 +559,11 @@ def parse_args() -> argparse.Namespace:
         default=default_version,
         metavar="X.Y.Z",
         help=(
-            "Marketing version shown in Add/Remove Programs (ARPDISPLAYVERSION). "
-            f"Default: {default_version} (from version.json). Unlike "
-            "--package-version, this is not required to be a numeric MSI version; "
-            "it is the human-facing ROCm version."
+            "Human-facing ROCm version (e.g. 10.3.0rc1 or 10.3.0.dev0+<sha>). "
+            "Names the output file; only its release segment X.Y.Z is written "
+            "inside the MSI (summary, Add/Remove Programs comments, discovery "
+            f"registry key). Default: {default_version} (from version.json). "
+            "Unlike --package-version it need not be a numeric MSI version."
         ),
     )
 
@@ -690,6 +693,24 @@ def msi_file_version(display_version: str) -> str:
     # Strip trailing numeric suffix from the pre-release tag (e.g. .dev0 -> .dev)
     base = re.sub(r"\.dev\d+$", ".dev", base)
     return f"{base}-{local[:8]}"
+
+
+def base_version(display_version: str) -> str:
+    """Return the release segment (``X.Y.Z``) of a ROCm display version.
+
+    Strips pre-release, dev, and local tags: ``10.3.0rc1``, ``10.3.0a20261202``
+    and ``10.3.0.dev0+<sha>`` all give ``10.3.0``. Besides the numeric
+    ProductVersion this is the only version string written INSIDE the MSI, so a
+    release candidate and the release promoted from it are byte-identical and
+    promotion is a filename rename. The flavour lives in the filename only (see
+    msi_file_version). Raises ValueError for a string that is not PEP 440.
+    """
+    try:
+        return Version(display_version).base_version
+    except InvalidVersion as e:
+        raise ValueError(
+            f"display version is not a PEP 440 version: {display_version!r}"
+        ) from e
 
 
 def expected_msi_filename(package: str, version: str) -> str:
@@ -861,9 +882,10 @@ def create_wix_document(
     INSTALLFOLDER redirect.
 
     ``version`` is the numeric MSI ProductVersion (major.minor.<build-date>.0);
-    ``display_version`` is the human-facing marketing version (e.g. 10.2.0)
-    surfaced in Add/Remove Programs via ARPDISPLAYVERSION, since ProductVersion
-    carries a date in its third field rather than the marketing patch.
+    ``display_version`` is the human-facing ROCm version (e.g. 10.2.0rc1). Only
+    its release segment (base_version, e.g. 10.2.0) is written into the package,
+    so the contents do not depend on the release flavour; the flavour is carried
+    by the filename alone.
     """
     root = ET.Element(_tag("Wix"))
     pkg = ET.SubElement(
@@ -885,20 +907,33 @@ def create_wix_document(
     # x64`, not here (WiX v4 has no Package/@Platform attribute). x64 is
     # required so SystemFolder resolves to C:\Windows\System32 rather than the
     # WOW64-redirected SysWOW64, and so the 64-bit DLLs install correctly.
+    release_version = base_version(display_version)
     ET.SubElement(
         pkg,
         _tag("SummaryInformation"),
         Keywords="ROCm AMD GPU",
-        Description=f"{package.product_name} {display_version}",
+        Description=f"{package.product_name} {release_version}",
     )
-    # Show the marketing version (e.g. 10.2.0) in Add/Remove Programs; the
-    # numeric ProductVersion above carries the build date, not the patch.
+    # Add/Remove Programs always shows ProductVersion (the dated build number)
+    # as the version; Windows Installer has no property that overrides that
+    # field. ARPCOMMENTS is the one free-text field it does display, so record
+    # the release version there alongside the build number.
     ET.SubElement(
         pkg,
         _tag("Property"),
-        Id="ARPDISPLAYVERSION",
-        Value=display_version,
-        Secure="yes",
+        Id="ARPCOMMENTS",
+        Value=f"ROCm {release_version} (build {version})",
+    )
+    # Record the resolved install directory as InstallLocation in the Uninstall
+    # key. Scheduled before InstallValidate so it runs after CostFinalize and
+    # after the INSTALLFOLDER redirect below has been applied.
+    ET.SubElement(
+        pkg,
+        _tag("SetProperty"),
+        Id="ARPINSTALLLOCATION",
+        Value="[InstallDir]",
+        Before="InstallValidate",
+        Sequence="execute",
     )
     # AllowSameVersionUpgrades: two builds on the same day share the third
     # ProductVersion field (the date). Without this, Windows Installer would let
@@ -1131,7 +1166,9 @@ def add_discovery_registry(
         # The marketing version (e.g. 10.2.0), not the dated MSI ProductVersion:
         # tools discovering ROCm via this key want the human-facing version.
         Name="Version",
-        Value=layout.display_version,
+        # Release segment only (10.3.0, never 10.3.0rc1): the key must not
+        # depend on the release flavour. See base_version.
+        Value=base_version(layout.display_version),
         Type="string",
     )
     ET.SubElement(feature, _tag("ComponentRef"), Id="RocmDiscovery")
