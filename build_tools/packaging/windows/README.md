@@ -14,34 +14,41 @@
 The MSI has no graphical UI and is intended for scripted and enterprise
 deployment. All `msiexec` commands must be run from an elevated prompt.
 
+The filename carries the ROCm version: `amdrocm-runtime-10.3.0.msi` for a
+release, `amdrocm-runtime-10.3.0rc1.msi` for a release candidate,
+`amdrocm-runtime-10.3.0a20261202.msi` for a nightly, and
+`amdrocm-runtime-10.3.0.dev-57fb8b55.msi` for a developer build, where the
+`+<git-sha>` tag of the developer version is replaced by `-<short-sha>` because
+`+` is unsafe in `msiexec` paths. The examples below use the release form.
+
 **Silent install (default location):**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn
+msiexec /i amdrocm-runtime-10.3.0.msi /qn
 ```
 
 **Silent install with a log file:**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn /l*v "%TEMP%\rocm-install.log"
+msiexec /i amdrocm-runtime-10.3.0.msi /qn /l*v "%TEMP%\rocm-install.log"
 ```
 
 **Silent install to a custom directory:**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn INSTALLFOLDER="D:\ROCm\"
+msiexec /i amdrocm-runtime-10.3.0.msi /qn INSTALLFOLDER="D:\ROCm\"
 ```
 
 **Silent install with long-path support disabled:**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn ENABLE_LONG_PATHS=0
+msiexec /i amdrocm-runtime-10.3.0.msi /qn ENABLE_LONG_PATHS=0
 ```
 
 **Silent install with legacy System32 DLLs enabled:**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn LEGACY_SYSTEM32_INSTALL=1
+msiexec /i amdrocm-runtime-10.3.0.msi /qn LEGACY_SYSTEM32_INSTALL=1
 ```
 
 ## What Gets Installed
@@ -105,7 +112,7 @@ To instead install those DLLs **into** `System32` (for applications that load
 ROCm DLLs from `System32` rather than from `PATH`), pass `LEGACY_SYSTEM32_INSTALL=1`:
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn LEGACY_SYSTEM32_INSTALL=1
+msiexec /i amdrocm-runtime-10.3.0.msi /qn LEGACY_SYSTEM32_INSTALL=1
 ```
 
 This copies the same five DLLs into `System32` and skips the cleanup. The two
@@ -131,7 +138,7 @@ version first if a downgrade is needed.
 **Using the MSI file:**
 
 ```bat
-msiexec /x amdrocm-runtime.msi /qn
+msiexec /x amdrocm-runtime-10.3.0.msi /qn
 ```
 
 **Using the product code (when the MSI file is unavailable):**
@@ -168,7 +175,7 @@ echo %PATH%
 Capture a verbose log and check the last error:
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn /l*v "%TEMP%\rocm-install.log"
+msiexec /i amdrocm-runtime-10.3.0.msi /qn /l*v "%TEMP%\rocm-install.log"
 findstr /i "error" "%TEMP%\rocm-install.log"
 ```
 
@@ -177,7 +184,7 @@ findstr /i "error" "%TEMP%\rocm-install.log"
 Long-path support is enabled by default. If it was explicitly disabled, re-enable it:
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn ENABLE_LONG_PATHS=1
+msiexec /i amdrocm-runtime-10.3.0.msi /qn ENABLE_LONG_PATHS=1
 ```
 
 Or set the registry key manually and reboot:
@@ -195,7 +202,7 @@ removes these names from `System32` automatically (see
 clears a stale copy:
 
 ```bat
-msiexec /fvomus amdrocm-runtime.msi /qn
+msiexec /fvomus amdrocm-runtime-10.3.0.msi /qn
 ```
 
 A System32 copy persists only while an install made with

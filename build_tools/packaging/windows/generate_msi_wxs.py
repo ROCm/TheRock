@@ -506,7 +506,7 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Destination path for the generated .wxs file. Names a single file, "
             "so it cannot be combined with --output-dir or multiple packages. "
-            "Default: <script-dir>/<output-stem>.wxs"
+            "Default: <script-dir>/<output-stem>-<version>.wxs"
         ),
     )
     parser.add_argument(
@@ -516,8 +516,9 @@ def parse_args() -> argparse.Namespace:
         metavar="DIR",
         help=(
             "Directory to write generated .wxs files into, each named "
-            "<output-stem>.wxs from the package definition (so callers need not "
-            "compute the filename). Mutually exclusive with --output; required "
+            "<output-stem>-<version>.wxs from the package definition and "
+            "--display-version (so callers need not compute the filename). "
+            "Mutually exclusive with --output; required "
             "when generating more than one package."
         ),
     )
