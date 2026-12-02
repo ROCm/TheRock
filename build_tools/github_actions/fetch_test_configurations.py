@@ -593,6 +593,7 @@ test_matrix = {
         ],
         "test_script": (
             "TEST_CATEGORY=rocjitsu-quick ROCJITSU_SUITE_TIMEOUT=11700 "
+            # 16 workers x 8 cores = the 128-core runner; 8 engine threads each.
             "PYTEST_NUM_WORKERS=16 ROCJITSU_ENGINE_THREADS=8 python "
             + _get_artifact_path(
                 "share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py"
@@ -601,7 +602,8 @@ test_matrix = {
         ),
         "platform": ["linux"],
         "linux_cpu_runner": True,
-        # 128-core runners (the large pool), like ROCm/TheRock#10417's rj lanes.
+        # The "sanitizer" build pool is the 128-core, ~1 TB runners (ROCm/TheRock#10417
+        # runs its rocjitsu lanes there too); these jobs are not sanitizer builds.
         "cpu_runner_pool": "sanitizer",
         # Too slow for the quick tier; quick would also force a single shard.
         "test_types": ["standard", "comprehensive", "full"],
@@ -633,6 +635,15 @@ test_matrix = {
     # them in no CI tier); and the fast_check / sdc_hunt large-problem checks
     # and RowUniformity Control (71 of them took over 300 s each under
     # rocjitsu; the hardware nightly runs all in 62 s).
+    # Batches: each shard (~12,700 tests at 7 shards) runs as 1280 emulator processes
+    # of ~10 tests, 8 at a time, each on 16 of the runner's 128 cores (one emulator
+    # keeps about 16 busy) with 8 engine threads (8 vs 1 engine cut the slowest shard
+    # 22-32% with no result change, runs 46727155163 / 46732788402).
+    # A fresh process every ~10 tests keeps rocjitsu's 64 GiB device-memory count
+    # from running out (24,133 "Not enough memory" skips with one process per shard,
+    # run 46732788402). 1800 s per batch: ~10 tests take ~1-2 min, the slowest single
+    # tests up to ~5 min, so only a hung batch reaches it, and it stops that batch,
+    # not the shard. Run 9 measures whether 160 rounds fit timeout_minutes.
     "hipblaslt-rocjitsu": {
         "job_name": "hipblaslt-rocjitsu",
         "skip_stages": ["emulation"],
@@ -665,6 +676,7 @@ test_matrix = {
     },
     # EXPERIMENT (not for merge): the whole hipSPARSELt binary (no filter, like the
     # gfx1250 hardware nightly) under rocjitsu, 9 shards (~21 test-hours), blocking.
+    # Batches as for hipblaslt-rocjitsu: 920 per shard of ~18,400 tests (~20 each).
     "hipsparselt-rocjitsu": {
         "job_name": "hipsparselt-rocjitsu",
         "skip_stages": ["emulation"],
@@ -2013,6 +2025,7 @@ def run():
             # Regular components use standard runner labels.
             # Skip if test_runner is already pre-pinned (e.g. rocgdb-corefile).
             is_cpu_only = component.get("linux_cpu_runner", False)
+            # A component's own pool wins over the workflow's test_runs_on_cpu.
             cpu_pool = component.get("cpu_runner_pool")
             if is_cpu_only and cpu_pool:
                 # A CPU job that needs a bigger machine than the default CPU pool
