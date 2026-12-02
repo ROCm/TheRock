@@ -16,11 +16,16 @@ sub-shards k, k+T, ..., k+(N-1)T of N*T, passed to the script through
 SHARD_INDEX and TOTAL_SHARDS. Every batch runs; the exit status is nonzero if
 any batch failed.
 
+Tests take many times longer on the emulator than on a GPU. --timeout-multiplier
+is exported as ROCM_TEST_TIMEOUT_MULTIPLIER, which test runners and tests use to
+stretch their timeouts by that factor.
+
 Environment: THEROCK_BIN_DIR (default build/bin), OUTPUT_ARTIFACTS_DIR (default
 build), SHARD_INDEX and TOTAL_SHARDS (1-based, default 1).
 
 Example:
     python run_under_rocjitsu.py --config gfx1250_mi455x.json --batches 40 \\
+        --timeout-multiplier 20 \\
         --script "python build_tools/github_actions/test_executable_scripts/test_runner.py"
 """
 
@@ -41,7 +46,7 @@ def sub_shards(
     ]
 
 
-def emulator_env(base: dict[str, str]) -> dict[str, str]:
+def emulator_env(base: dict[str, str], timeout_multiplier: int = 1) -> dict[str, str]:
     """The environment for a process that runs on the emulated GPU.
 
     HSA_ENABLE_DXG_DETECTION=0 keeps the runtime off the WSL /dev/dxg path,
@@ -52,6 +57,7 @@ def emulator_env(base: dict[str, str]) -> dict[str, str]:
     env = dict(base)
     env.pop("HSA_HOTSWAP_ENABLE", None)
     env["HSA_ENABLE_DXG_DETECTION"] = "0"
+    env["ROCM_TEST_TIMEOUT_MULTIPLIER"] = str(timeout_multiplier)
     return env
 
 
@@ -71,6 +77,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Run the shard as this many consecutive sub-shards (default: 1)",
     )
     parser.add_argument(
+        "--timeout-multiplier",
+        type=int,
+        default=1,
+        help="Export as ROCM_TEST_TIMEOUT_MULTIPLIER, the factor tests stretch "
+        "their timeouts by (default: 1)",
+    )
+    parser.add_argument(
         "--script",
         required=True,
         help="Shell program to run (with bash -c) on the emulated GPU",
@@ -78,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.batches < 1:
         parser.error("--batches must be at least 1")
+    if args.timeout_multiplier < 1:
+        parser.error("--timeout-multiplier must be at least 1")
 
     bin_dir = Path(os.environ.get("THEROCK_BIN_DIR", "build/bin"))
     artifacts_dir = Path(os.environ.get("OUTPUT_ARTIFACTS_DIR", "build"))
@@ -106,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     failed = []
     batches = sub_shards(shard_index, total_shards, args.batches)
     for number, (index, total) in enumerate(batches, start=1):
-        env = emulator_env(dict(os.environ))
+        env = emulator_env(dict(os.environ), args.timeout_multiplier)
         env["SHARD_INDEX"] = str(index)
         env["TOTAL_SHARDS"] = str(total)
         print(

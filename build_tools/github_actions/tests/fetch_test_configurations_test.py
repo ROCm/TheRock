@@ -1588,7 +1588,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     _RJ_RUNNER = "aws-linux-scale-rocm-large"
     _RJ_PROBE_SCRIPT = "python probe.py --flag 'a b' && echo \"done\""
 
-    def _run_rj(self, family_linux=None, timeout_minutes=30):
+    def _run_rj(self, family_linux=None, timeout_minutes=5):
         sys.argv = ["fetch_test_configurations.py", "--platform=rocjitsu"]
         os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
         os.environ["TEST_RUNS_ON"] = self._RJ_RUNNER
@@ -1630,7 +1630,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(probe["shard_arr"], [1])
         self.assertEqual(probe["fetch_artifact_args"], "--blas --tests --rocjitsu")
         self.assertEqual(probe["rocjitsu_config"], "gfx1250_mi455x.json")
-        self.assertEqual(probe["timeout_minutes"], 120)
+        # 5 min scaled by the default rj timeout multiplier (20).
+        self.assertEqual(probe["timeout_minutes"], 100)
         self.assertNotIn("/dev/kfd", probe["container_options"])
         self.assertNotIn("/dev/dri", probe["container_options"])
         self.assertIn("--user 0:0", probe["container_options"])
@@ -1645,10 +1646,24 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 "gfx1250_mi455x.json",
                 "--batches",
                 "1",
+                "--timeout-multiplier",
+                "20",
                 "--script",
                 self._RJ_PROBE_SCRIPT,
             ],
         )
+
+    def test_rj_family_timeout_multiplier_overrides_default(self):
+        probe = self._run_rj(
+            family_linux={
+                "test-runs-on": "linux-mi455-gpu-rocm",
+                "rocjitsu-config": "gfx1250_mi455x.json",
+                "rocjitsu-timeout-multiplier": 3,
+            }
+        )["rj-probe"]
+        self.assertEqual(probe["timeout_minutes"], 15)
+        argv = shlex.split(probe["test_script"])
+        self.assertEqual(argv[argv.index("--timeout-multiplier") + 1], "3")
 
     def test_rj_quick_keeps_component_shards(self):
         """rj runs are always quick, but emulation still needs the shards."""
@@ -1672,7 +1687,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--batches") + 1], "40")
 
     def test_rj_timeout_is_capped(self):
-        probe = self._run_rj(timeout_minutes=120)["rj-probe"]
+        probe = self._run_rj(timeout_minutes=30)["rj-probe"]
         self.assertEqual(probe["timeout_minutes"], 180)
 
     def test_rj_requires_rocjitsu_config(self):

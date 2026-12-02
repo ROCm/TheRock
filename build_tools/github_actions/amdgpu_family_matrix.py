@@ -303,6 +303,9 @@ amdgpu_family_info_matrix dictionary fields:
     "rocjitsu" in their platform, independently of the family's real-hardware tests.
 - test-runs-on-rocjitsu: (optional, linux only) CPU runner label for rj tests. Defaults to the
     large CPU build pool.
+- rocjitsu-timeout-multiplier: (optional, linux only) how many times longer tests take under
+    emulation than on the family's GPU (default RJ_DEFAULT_TIMEOUT_MULTIPLIER). rj jobs scale their
+    step timeout by it and export it to tests as ROCM_TEST_TIMEOUT_MULTIPLIER.
 - family: (required) AMD GPU family name, used for test selection and artifact fetching
 - fetch-gfx-targets: (required) list of gfx targets to fetch split test artifacts for (e.g. ["gfx942", "gfx942:xnack+"])
 - build_variants: (optional) list of build variants to build for this architecture (e.g. ["release", "asan"])
@@ -1080,6 +1083,12 @@ RJ_REQUIRED_ARTIFACTS = ["rocjitsu"]
 # Test tier for rj jobs. Emulation is far slower than hardware, so they stay on
 # the quick tier whatever the run's own tier is.
 RJ_TEST_TYPE = "quick"
+
+# How many times longer a test takes under rocjitsu emulation than on a GPU, for
+# families without their own rocjitsu-timeout-multiplier. hipBLASLt's quick
+# suite took ~85 min of test time under gfx1250 emulation on CI CPU runners and
+# 291 s on gfx942 hardware (~18x).
+RJ_DEFAULT_TIMEOUT_MULTIPLIER = 20
 
 
 def parse_rj_label(label: str) -> str | None:

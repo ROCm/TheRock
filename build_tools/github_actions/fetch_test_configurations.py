@@ -31,6 +31,7 @@ from amdgpu_family_matrix import (
     APPTAINER_POOL_KEYS,
     MULTI_GPU_POOL_NAMES,
     MULTI_GPU_RUNNER_KEYS,
+    RJ_DEFAULT_TIMEOUT_MULTIPLIER,
     get_all_families_for_trigger_types,
     get_cpu_test_runner,
     pool_with_apptainer,
@@ -141,39 +142,49 @@ _GPU_CONTAINER_OPTIONS = {
 
 # rj jobs (platform "rocjitsu") run the Linux build under the rocjitsu GPU
 # emulator on a CPU runner. The emulator is far slower than hardware, so each
-# component's step timeout is scaled up, capped below test_component.yml's
-# 210-minute job timeout to leave room for setup.
-_RJ_TIMEOUT_MULTIPLIER = 4
+# component's step timeout is scaled by the family's timeout multiplier, capped
+# below test_component.yml's 210-minute job timeout to leave room for setup.
 _RJ_MAX_TIMEOUT_MINUTES = 180
 
 
-def _get_rocjitsu_config(amdgpu_families: str) -> str:
-    """The rocjitsu config that emulates this family's GPU."""
+def _get_rocjitsu_settings(amdgpu_families: str) -> tuple[str, int]:
+    """The rocjitsu config that emulates this family's GPU, and its timeout multiplier."""
     family_key = amdgpu_families.split("-")[0].lower()
     all_families = get_all_families_for_trigger_types(
         ["presubmit", "postsubmit", "nightly"]
     )
-    config = all_families.get(family_key, {}).get("linux", {}).get("rocjitsu-config")
+    linux_info = all_families.get(family_key, {}).get("linux", {})
+    config = linux_info.get("rocjitsu-config")
     if not config:
         raise ValueError(f"{amdgpu_families} has no rocjitsu-config for rj tests")
-    return config
+    multiplier = linux_info.get(
+        "rocjitsu-timeout-multiplier", RJ_DEFAULT_TIMEOUT_MULTIPLIER
+    )
+    return config, multiplier
 
 
 def _rocjitsu_test_script(
-    test_script: str, rocjitsu_config: str, batches: int = 1
+    test_script: str,
+    rocjitsu_config: str,
+    batches: int = 1,
+    timeout_multiplier: int = 1,
 ) -> str:
     """Run test_script, and every process it starts, on the emulated GPU.
 
-    See run_under_rocjitsu.py, which also explains `batches`.
+    See run_under_rocjitsu.py, which also explains `batches` and
+    `timeout_multiplier`.
     """
     return (
         f"python {_get_script_path('run_under_rocjitsu.py')} "
         f"--config {shlex.quote(rocjitsu_config)} --batches {batches} "
+        f"--timeout-multiplier {timeout_multiplier} "
         f"--script {shlex.quote(test_script)}"
     )
 
 
-def _apply_rocjitsu(job_config: dict, rocjitsu_config: str) -> dict:
+def _apply_rocjitsu(
+    job_config: dict, rocjitsu_config: str, timeout_multiplier: int
+) -> dict:
     """Adapt a component's job config to run under the rocjitsu emulator."""
     job_config = dict(job_config)
     job_config["fetch_artifact_args"] = (
@@ -183,9 +194,10 @@ def _apply_rocjitsu(job_config: dict, rocjitsu_config: str) -> dict:
         job_config["test_script"],
         rocjitsu_config,
         batches=job_config.get("rocjitsu_batches", 1),
+        timeout_multiplier=timeout_multiplier,
     )
     job_config["timeout_minutes"] = min(
-        job_config["timeout_minutes"] * _RJ_TIMEOUT_MULTIPLIER,
+        job_config["timeout_minutes"] * timeout_multiplier,
         _RJ_MAX_TIMEOUT_MINUTES,
     )
     job_config["rocjitsu_config"] = rocjitsu_config
@@ -2011,9 +2023,10 @@ def run():
         components_with_runners.append(component)
 
     if platform == "rocjitsu" and components_with_runners:
-        rocjitsu_config = _get_rocjitsu_config(amdgpu_families)
+        rocjitsu_config, timeout_multiplier = _get_rocjitsu_settings(amdgpu_families)
         components_with_runners = [
-            _apply_rocjitsu(c, rocjitsu_config) for c in components_with_runners
+            _apply_rocjitsu(c, rocjitsu_config, timeout_multiplier)
+            for c in components_with_runners
         ]
 
     # Build container options for all components (concatenates base, GPU, and job-specific options)

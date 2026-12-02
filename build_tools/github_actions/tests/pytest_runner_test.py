@@ -256,6 +256,38 @@ class GetEnvIntOverrideTest(unittest.TestCase):
             self.assertEqual(pytest_runner.get_env_int_override("PYTEST_X"), 0)
 
 
+class ResolveTimeoutTest(unittest.TestCase):
+    SETTINGS = {"category_timeouts": {"quick": 300}}
+
+    def resolve(self, test_type="quick", **env):
+        with mock.patch.dict(os.environ, env, clear=False):
+            for name in ("PYTEST_TEST_TIMEOUT", "ROCM_TEST_TIMEOUT_MULTIPLIER"):
+                if name not in env:
+                    os.environ.pop(name, None)
+            return pytest_runner.resolve_timeout(self.SETTINGS, test_type)
+
+    def test_category_timeout(self):
+        self.assertEqual(self.resolve(), 300)
+
+    def test_no_category_timeout_means_no_limit(self):
+        self.assertIsNone(self.resolve(test_type="standard"))
+        self.assertIsNone(
+            self.resolve(test_type="standard", ROCM_TEST_TIMEOUT_MULTIPLIER="20")
+        )
+
+    def test_multiplier_scales_the_category_timeout(self):
+        self.assertEqual(self.resolve(ROCM_TEST_TIMEOUT_MULTIPLIER="20"), 6000)
+
+    def test_multiplier_scales_the_env_override(self):
+        self.assertEqual(
+            self.resolve(PYTEST_TEST_TIMEOUT="60", ROCM_TEST_TIMEOUT_MULTIPLIER="3"),
+            180,
+        )
+
+    def test_invalid_multiplier_is_ignored(self):
+        self.assertEqual(self.resolve(ROCM_TEST_TIMEOUT_MULTIPLIER="fast"), 300)
+
+
 class LoadTestCategoriesYamlTest(unittest.TestCase):
     def setUp(self):
         temporary_dir = tempfile.TemporaryDirectory(

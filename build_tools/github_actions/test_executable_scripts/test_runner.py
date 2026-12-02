@@ -164,6 +164,18 @@ ctest_parallel_count = 1
 # There should be a timeout set from component level, but this can be used as an override
 ctest_timeout_seconds = 7200
 
+
+def timeout_multiplier() -> int:
+    """ROCM_TEST_TIMEOUT_MULTIPLIER, the factor slow runners (such as the rocjitsu
+    emulator) stretch test timeouts by: a positive integer, 1 if unset or invalid."""
+    raw = os.getenv("ROCM_TEST_TIMEOUT_MULTIPLIER", "")
+    if raw.isdigit() and int(raw) >= 1:
+        return int(raw)
+    if raw:
+        logging.warning(f"Ignoring invalid ROCM_TEST_TIMEOUT_MULTIPLIER={raw!r}")
+    return 1
+
+
 environ_vars = os.environ.copy()
 
 # When THEROCK_CI_DEBUG is on, force enable individual debug options
@@ -649,7 +661,7 @@ def build_ctest_command(
     cmd.extend(
         [
             "--timeout",
-            str(ctest_timeout_seconds),
+            str(ctest_timeout_seconds * timeout_multiplier()),
             "--test-dir",
             TEST_DIR,
         ]

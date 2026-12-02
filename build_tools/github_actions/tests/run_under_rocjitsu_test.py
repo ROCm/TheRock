@@ -44,6 +44,11 @@ class EmulatorEnvTest(unittest.TestCase):
         self.assertNotIn("HSA_HOTSWAP_ENABLE", env)
         self.assertEqual(env["HSA_ENABLE_DXG_DETECTION"], "0")
         self.assertEqual(env["KEEP"], "x")
+        self.assertEqual(env["ROCM_TEST_TIMEOUT_MULTIPLIER"], "1")
+
+    def test_timeout_multiplier_exported(self):
+        env = run_under_rocjitsu.emulator_env({}, timeout_multiplier=20)
+        self.assertEqual(env["ROCM_TEST_TIMEOUT_MULTIPLIER"], "20")
 
 
 class MainTest(unittest.TestCase):
@@ -64,7 +69,15 @@ class MainTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_main(self, script, batches, shard_index="1", total_shards="1", **env):
+    def run_main(
+        self,
+        script,
+        batches,
+        shard_index="1",
+        total_shards="1",
+        timeout_multiplier=1,
+        **env,
+    ):
         environ = {
             "PATH": os.environ["PATH"],
             "THEROCK_BIN_DIR": str(self.tmp / "bin"),
@@ -73,7 +86,16 @@ class MainTest(unittest.TestCase):
             "TOTAL_SHARDS": total_shards,
             **env,
         }
-        argv = ["--config", "cfg.json", "--batches", str(batches), "--script", script]
+        argv = [
+            "--config",
+            "cfg.json",
+            "--batches",
+            str(batches),
+            "--timeout-multiplier",
+            str(timeout_multiplier),
+            "--script",
+            script,
+        ]
         with mock.patch.dict(os.environ, environ, clear=True):
             with contextlib.redirect_stderr(io.StringIO()):
                 rc = run_under_rocjitsu.main(argv)
@@ -101,12 +123,14 @@ class MainTest(unittest.TestCase):
 
     def test_script_sees_emulator_environment(self):
         rc, lines = self.run_main(
-            f'echo "${{HSA_HOTSWAP_ENABLE:-unset}}:$HSA_ENABLE_DXG_DETECTION" >> {self.out}',
+            f'echo "${{HSA_HOTSWAP_ENABLE:-unset}}:$HSA_ENABLE_DXG_DETECTION:'
+            f'$ROCM_TEST_TIMEOUT_MULTIPLIER" >> {self.out}',
             batches=1,
+            timeout_multiplier=20,
             HSA_HOTSWAP_ENABLE="1",
         )
         self.assertEqual(rc, 0)
-        self.assertEqual(lines, ["unset:0"])
+        self.assertEqual(lines, ["unset:0:20"])
 
     def test_missing_config_fails_without_running(self):
         environ = {
