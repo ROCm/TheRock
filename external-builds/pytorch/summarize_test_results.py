@@ -172,8 +172,13 @@ RUNNER_OUTPUT = "therock-runner-output-{}.log"
 # run_test.py renames each launched module's log to <module>_<shard>_<hex>_.log
 # once its process exits, including when it dies by signal.
 _MODULE_LOG_RE = re.compile(r"(?P<module>.+)_\d+\.\d+_[0-9a-f]{16}_\.log")
+# A module log still under its temporary name: run_test.py itself died while
+# that module ran, so it and every module after it left no report.
+_UNFINISHED_LOG_RE = re.compile(r"(?P<module>.+)_\d+\.\d+_\w+_toprint\.log")
 # run_test.py's failure message for a module killed by a signal.
 _SIGNAL_RE = re.compile(r"Received signal: SIG\w+")
+# ROCm runtime abort, e.g. "HW Exception by GPU node-6 (...) reason :GPU Hang".
+_GPU_EXCEPTION_RE = re.compile(r"HW Exception by GPU")
 # run_test.py's per-module outcome lines, e.g. "inductor/test_smoke 1/1 failed!".
 _MODULE_RESULT_RE = re.compile(
     r"^(?P<test>\S+) \d+/\d+ (?P<result>failed!|was successful)", re.MULTILINE
@@ -184,8 +189,9 @@ def check_report_set(reports_dir: Path) -> list[str]:
     """Returns why a test-reports directory is incomplete; empty if complete.
 
     Complete means every runner invocation that started also exited and left
-    its output, no output reports a module killed by a signal, every JUnit
-    file parses, and every module the runners launched
+    its output, no output reports a module killed by a signal or a GPU
+    hardware exception, no module was still running when its runner exited,
+    every JUnit file parses, and every module the runners launched
     either wrote a report or was reported successful without one (modules
     that skip on this platform exit 0 with no tests). Pytest writes a module's
     JUnit file at session end, so a crashed or unimportable module otherwise
@@ -212,6 +218,18 @@ def check_report_set(reports_dir: Path) -> list[str]:
             problems.append(f"the {name} test runner output is missing")
     if _SIGNAL_RE.search(output_text):
         problems.append("a test module was killed by a signal")
+    if _GPU_EXCEPTION_RE.search(output_text):
+        problems.append("a GPU hardware exception aborted the test runner")
+    unfinished = sorted(
+        m.group("module")
+        for log in reports_dir.glob("*_toprint.log")
+        if (m := _UNFINISHED_LOG_RE.fullmatch(log.name))
+    )
+    if unfinished:
+        problems.append(
+            "module(s) still running when the test runner exited: "
+            + ", ".join(unfinished)
+        )
     succeeded, failed = set(), set()
     for m in _MODULE_RESULT_RE.finditer(output_text):
         module = m.group("test").replace("/", ".").replace("\\", ".")

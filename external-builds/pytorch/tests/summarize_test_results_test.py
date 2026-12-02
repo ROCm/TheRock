@@ -185,6 +185,28 @@ class CheckReportSetTest(TestCaseBase):
             summarize.check_report_set(self.reports.root),
         )
 
+    def test_gpu_hang_aborts_runner_mid_module(self):
+        # A GPU hang aborts run_test.py itself: the running module keeps its
+        # temporary log name and the rest of the shard never runs.
+        self.complete_report_set()
+        (
+            self.reports.root / "inductor.test_max_autotune_1.1_vx38cq7l_toprint.log"
+        ).write_text("")
+        self.reports.record_run(
+            "core",
+            SUCCESS_OUTPUT
+            + "HW Exception by GPU node-6 (Agent handle: 0x1) reason :GPU Hang\n",
+        )
+
+        problems = summarize.check_report_set(self.reports.root)
+
+        self.assertIn("a GPU hardware exception aborted the test runner", problems)
+        self.assertIn(
+            "module(s) still running when the test runner exited: "
+            "inductor.test_max_autotune",
+            problems,
+        )
+
     def test_unparseable_report(self):
         self.complete_report_set()
         self.reports.add_report("test_cuda", "<testsuites><testsuite>")
