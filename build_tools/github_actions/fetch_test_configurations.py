@@ -141,10 +141,27 @@ _GPU_CONTAINER_OPTIONS = {
 }
 
 # rj jobs (platform "rocjitsu") run the Linux build under the rocjitsu GPU
-# emulator on a CPU runner. The emulator is far slower than hardware, so each
-# component's step timeout is scaled by the family's timeout multiplier, capped
-# below test_component.yml's 210-minute job timeout to leave room for setup.
-_RJ_MAX_TIMEOUT_MINUTES = 180
+# emulator on a CPU runner, many times slower than a GPU. Per-test timeouts
+# stretch by the family's timeout multiplier, but each job keeps the component's
+# step timeout so nothing runs forever: the work is split over more shards
+# instead (see _rocjitsu_total_shards).
+#
+# run_under_rocjitsu.py gets the step timeout less this margin, so it can stop a
+# slow batch and report the rest before the step itself times out.
+_RJ_BUDGET_MARGIN_MINUTES = 5
+
+
+def _rocjitsu_total_shards(
+    job_config: dict, test_type: str, timeout_multiplier: int
+) -> int:
+    """Shards for an rj job: the component's "rocjitsu" entry in
+    total_shards_dict, else its Linux shard count for this tier times the
+    timeout multiplier, so each shard takes about as long as on a GPU."""
+    shards = job_config.get("total_shards_dict", {})
+    if "rocjitsu" in shards:
+        return shards["rocjitsu"]
+    linux_shards = 1 if test_type == "quick" else shards.get("linux", 1)
+    return linux_shards * timeout_multiplier
 
 
 def _get_rocjitsu_settings(amdgpu_families: str) -> tuple[str, int]:
@@ -168,16 +185,22 @@ def _rocjitsu_test_script(
     rocjitsu_config: str,
     batches: int = 1,
     timeout_multiplier: int = 1,
+    time_budget_minutes: int | None = None,
 ) -> str:
     """Run test_script, and every process it starts, on the emulated GPU.
 
-    See run_under_rocjitsu.py, which also explains `batches` and
-    `timeout_multiplier`.
+    See run_under_rocjitsu.py, which also explains `batches`,
+    `timeout_multiplier`, and `time_budget_minutes`.
     """
+    budget = (
+        f"--time-budget-minutes {time_budget_minutes} "
+        if time_budget_minutes is not None
+        else ""
+    )
     return (
         f"python {_get_script_path('run_under_rocjitsu.py')} "
         f"--config {shlex.quote(rocjitsu_config)} --batches {batches} "
-        f"--timeout-multiplier {timeout_multiplier} "
+        f"--timeout-multiplier {timeout_multiplier} {budget}"
         f"--script {shlex.quote(test_script)}"
     )
 
@@ -195,10 +218,9 @@ def _apply_rocjitsu(
         rocjitsu_config,
         batches=job_config.get("rocjitsu_batches", 1),
         timeout_multiplier=timeout_multiplier,
-    )
-    job_config["timeout_minutes"] = min(
-        job_config["timeout_minutes"] * timeout_multiplier,
-        _RJ_MAX_TIMEOUT_MINUTES,
+        time_budget_minutes=max(
+            job_config["timeout_minutes"] - _RJ_BUDGET_MARGIN_MINUTES, 1
+        ),
     )
     job_config["rocjitsu_config"] = rocjitsu_config
     return job_config
@@ -678,8 +700,9 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 6,
             "windows": 1,
-            # The quick set is ~3900 cases, ~3 hours serially on a 32-core
-            # host under gfx1250 emulation.
+            # Instead of the default (1 quick shard times the timeout
+            # multiplier, 20): 10 shards of the ~3900-case quick set took 8 to
+            # 10 minutes each on CI CPU runners under gfx1250 emulation.
             "rocjitsu": 10,
         },
         # Under emulation each test holds ~1-1.5 GB of host RAM (more for large
@@ -1691,6 +1714,10 @@ def run():
                 )
                 test_type = test_type_for_family
 
+    rj_config, rj_timeout_multiplier = (
+        _get_rocjitsu_settings(amdgpu_families) if platform == "rocjitsu" else (None, 1)
+    )
+
     logging.info(f"Selecting projects: {projects_to_test}")
 
     logging.info(f"Using test_matrix ({len(test_matrix)} test(s))")
@@ -1883,15 +1910,19 @@ def run():
             # For CI testing, we construct a shard array based on "total_shards" from "fetch_test_configurations.py"
             # This way, the test jobs will be split up into X shards. (ex: [1, 2, 3, 4] = 4 test shards)
             # For display purposes, we add "i + 1" for the job name (ex: 1 of 4). During the actual test sharding in the test executable, this array will become 0th index
-            total_shards = job_config_data.get("total_shards_dict", {}).get(platform, 1)
+            if platform == "rocjitsu":
+                total_shards = _rocjitsu_total_shards(
+                    job_config_data, test_type, rj_timeout_multiplier
+                )
+            else:
+                total_shards = job_config_data.get("total_shards_dict", {}).get(
+                    platform, 1
+                )
+                # If the test type is quick tests, we only need one shard for the test job
+                if test_type == "quick":
+                    total_shards = 1
             job_config_data["shard_arr"] = [i + 1 for i in range(total_shards)]
             job_config_data["total_shards"] = total_shards
-
-            # If the test type is quick tests, we only need one shard for the test job.
-            # rj jobs always run quick, and emulation needs their shards even then.
-            if test_type == "quick" and platform != "rocjitsu":
-                job_config_data["total_shards"] = 1
-                job_config_data["shard_arr"] = [1]
 
             # If the test requires multi GPU testing, we use a multi-GPU test runner for this specific test
             # Inside the "multi_gpu" field, we have a mapping of amdgpu_family -> bool (if multi GPU testing is enabled for that family)
@@ -2022,10 +2053,9 @@ def run():
             logging.info(f"  {job_name}: whole node, using runner: {whole_node_runner}")
         components_with_runners.append(component)
 
-    if platform == "rocjitsu" and components_with_runners:
-        rocjitsu_config, timeout_multiplier = _get_rocjitsu_settings(amdgpu_families)
+    if platform == "rocjitsu":
         components_with_runners = [
-            _apply_rocjitsu(c, rocjitsu_config, timeout_multiplier)
+            _apply_rocjitsu(c, rj_config, rj_timeout_multiplier)
             for c in components_with_runners
         ]
 
