@@ -1104,9 +1104,9 @@ def get_rocjitsu_test_runner(platform_info: dict, *, build_variant: str) -> str:
     """CPU runner for a family's rj (rocjitsu-emulated) tests, or "" for none.
 
     platform_info is the family's "linux" entry. Unlike WSL, rj tests do not
-    follow the family's real-hardware test decision: the point is testing
-    families whose hardware is scarce or absent. A family needs a
-    rocjitsu-config to be rj-capable. ASAN builds are not tested under rj.
+    follow the family's real-hardware test decision: they supplement it, and
+    run on CPU-only runners whether or not the family's GPU tests run. A family
+    needs a rocjitsu-config to be rj-capable. ASAN builds are not tested under rj.
     """
     if not platform_info.get("rocjitsu-config") or "asan" in build_variant:
         return ""

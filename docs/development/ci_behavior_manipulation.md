@@ -177,8 +177,8 @@ A `ci:rj:gfx...` label tests a family's Linux build a second way: under the
 [rocjitsu](https://github.com/ROCm/rocm-systems/tree/develop/emulation/rocjitsu) GPU emulator, on a
 CPU runner, as `Test <family> (rj)` jobs. The test binaries and scripts are the
 same ones the GPU runners use. rocjitsu stands in for the kernel driver, so the
-binaries see an emulated GPU of that family. This gives test signal for
-architectures whose hardware is scarce or not yet available.
+binaries see an emulated GPU of that family. rj tests supplement the tests on
+real GPUs, and run on CPU-only runners, which are more flexible to schedule.
 
 Each family has two independent test switches over one build:
 
