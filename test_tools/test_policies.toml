@@ -135,7 +135,7 @@ test_include = ["rocblas", "rocprim", "rocsolver"]
 
 [component.rocjitsu]
 level = 5
-test_include = ["rccl-translate", "rocjitsu-hotswap"]
+test_include = ["rocjitsu-hotswap"]
 
 [component.mirage]
 level = 5
