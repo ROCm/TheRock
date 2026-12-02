@@ -201,30 +201,17 @@ Notes:
 
 - Only families with a `rocjitsu-config` in
   [`amdgpu_family_matrix.py`](../../build_tools/github_actions/amdgpu_family_matrix.py)
-  accept the label: gfx94x, gfx950, gfx125x and gfx90a.
+  accept the label.
 - rj jobs are Linux only, skip ASAN variants, and always run the `quick` test
   tier: emulation is far slower than hardware.
-- Components opt in by listing `"rocjitsu"` in their `platform` in
-  [`fetch_test_configurations.py`](../../build_tools/github_actions/fetch_test_configurations.py).
-  They stay advisory (`expect_failure`) until their results are trusted, so a
-  failing rj test does not fail the run.
-- Emulated device memory lives in host RAM and a test process keeps it until it
-  exits, so a component can run each rj shard as several fresh processes
-  (`rocjitsu_batches`).
-- Tests run about 20 times slower under emulation. rj jobs export the family's
-  `rocjitsu-timeout-multiplier` (default 20) as `ROCM_TEST_TIMEOUT_MULTIPLIER`, so
-  per-test timeouts stretch (see
-  [test_filtering.md](./test_filtering.md#slow-runners-rocm_test_timeout_multiplier)),
-  but each job keeps the component's step timeout. To fit, the work runs on more
-  shards: by default the component's Linux shard count for the tier (1 for
-  `quick`) times the multiplier. A component can set its own count with a
-  `"rocjitsu"` entry in `total_shards_dict`.
-- Within a job, each batch gets the time left in the job, less a reserve for the
-  batches after it. A batch that runs out of time is stopped and reported, and
-  the remaining batches still run.
-- rj jobs run on the family's `test-runs-on-rocjitsu` runner from the CI config,
-  or the large CPU build pool when none is configured.
+- Only components that list `"rocjitsu"` in their `platform` in
+  [`fetch_test_configurations.py`](../../build_tools/github_actions/fetch_test_configurations.py)
+  run in rj jobs. rj jobs are advisory by default, so a failing rj test does not
+  fail the run.
 - The label also works on `workflow_dispatch` through the `pr_labels` input.
+
+How rj lanes work, and how to add an architecture or a component, is in
+[Emulated (rj) Test Lanes](rocjitsu_test_lanes.md).
 
 #### Disabling ROCm tests (`run_rocm_tests`)
 

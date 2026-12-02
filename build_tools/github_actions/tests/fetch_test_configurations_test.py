@@ -1588,7 +1588,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     _RJ_RUNNER = "aws-linux-scale-rocm-large"
     _RJ_PROBE_SCRIPT = "python probe.py --flag 'a b' && echo \"done\""
 
-    def _run_rj(self, family_linux=None, timeout_minutes=30, total_shards_dict=None):
+    def _run_rj(
+        self,
+        family_linux=None,
+        timeout_minutes=30,
+        total_shards_dict=None,
+        **probe_settings,
+    ):
         sys.argv = ["fetch_test_configurations.py", "--platform=rocjitsu"]
         os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
         os.environ["TEST_RUNS_ON"] = self._RJ_RUNNER
@@ -1599,7 +1605,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             "timeout_minutes": timeout_minutes,
             "test_script": self._RJ_PROBE_SCRIPT,
             "platform": ["linux", "rocjitsu"],
-            "expect_failure": {"rocjitsu": ["gfx125X-dcgpu"]},
+            **probe_settings,
         }
         if total_shards_dict is not None:
             fetch_test_configurations.test_matrix["rj-probe"][
@@ -1674,6 +1680,15 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         argv = shlex.split(probe["test_script"])
         self.assertEqual(argv[argv.index("--timeout-multiplier") + 1], "3")
 
+    def test_rj_jobs_are_advisory_by_default(self):
+        """Even when expect_failure does not list the family being emulated."""
+        probe = self._run_rj(expect_failure={"linux": ["gfx950"]})["rj-probe"]
+        self.assertTrue(probe["expect_failure"])
+
+    def test_rj_trusted_component_is_blocking(self):
+        probe = self._run_rj(rocjitsu_trusted=True)["rj-probe"]
+        self.assertFalse(probe["expect_failure"])
+
     def test_rj_explicit_shard_count_wins(self):
         probe = self._run_rj(total_shards_dict={"linux": 4, "rocjitsu": 7})["rj-probe"]
         self.assertEqual(probe["total_shards"], 7)
@@ -1706,7 +1721,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         fetch_test_configurations.run()
         jobs = {job["job_name"]: job for job in self._get_components()}
         self.assertEqual(jobs["hipblaslt"]["shard_arr"], [1])
-        self.assertFalse(jobs["hipblaslt"]["expect_failure"])
+        self.assertFalse(jobs["hipblaslt"].get("expect_failure"))
 
     def test_rj_hipblaslt_runs_in_batches(self):
         hipblaslt = self._run_rj()["hipblaslt"]

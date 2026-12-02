@@ -223,6 +223,9 @@ def _apply_rocjitsu(
         ),
     )
     job_config["rocjitsu_config"] = rocjitsu_config
+    # Advisory unless the component trusts its rj results, so adding an rj family
+    # never turns a component's emulated tests into a blocking check.
+    job_config["expect_failure"] = not job_config.get("rocjitsu_trusted", False)
     return job_config
 
 
@@ -482,6 +485,13 @@ _rocgdb_common = {
 # A component's "skip_build_variant" lists BUILD_VARIANT values (exact match) on which
 # it is not scheduled, e.g. ["asan", "host-asan", "asan-debug", "host-asan-debug"] for a
 # test that cannot work under ASAN. Omit the field to run on every build variant.
+#
+# A component opts in to rj (rocjitsu-emulated) jobs by listing "rocjitsu" in its
+# "platform". rj jobs are advisory on every family, whatever "expect_failure" says,
+# until the component sets "rocjitsu_trusted": True. "rocjitsu_batches" runs each rj
+# shard as that many fresh processes (emulated device memory is host RAM), and a
+# "rocjitsu" entry in "total_shards_dict" overrides the default rj shard count. See
+# docs/development/rocjitsu_test_lanes.md.
 
 test_matrix = {
     # Sanity runs first when compiler-runtime artifacts are available.
@@ -709,10 +719,6 @@ test_matrix = {
         # fp8 cases) until its process exits, so each rj shard runs as 40
         # processes of ~10 cases. Batches of ~20 cases peaked above 30 GB.
         "rocjitsu_batches": 40,
-        # Advisory under emulation until its results are trusted.
-        "expect_failure": {
-            "rocjitsu": ["gfx94X-dcgpu", "gfx950-dcgpu", "gfx125X-dcgpu", "gfx90a"],
-        },
         "exclude_family": {
             "linux": [
                 # hipBLASLt does not support gfx103X (see TheRock#1062)
