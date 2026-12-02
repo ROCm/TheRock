@@ -8,7 +8,6 @@ from configure_multi_arch_ci import (
     CIOutputs,
     RUN_ON_DRAFT_LABEL,
 )
-import json
 from pathlib import Path
 import sys
 
@@ -53,14 +52,17 @@ def format_summary(
             f"Source: [ROCm/TheRock@{commit[:7]}]"
             f"(https://github.com/ROCm/TheRock/commit/{commit})"
         )
-    if ci_inputs.external_repo:
-        external_repo = json.loads(ci_inputs.external_repo)
-        repository = external_repo["repository"]
-        commit = external_repo["ref"]
-        source += (
-            f" with submodule override [{repository}@{commit[:7]}]"
-            f"(https://github.com/{repository}/commit/{commit})"
-        )
+    if ci_inputs.external_repo_input:
+        overrides = []
+        for entry in ci_inputs.external_repo_input.repositories:
+            repository = entry["repository"]
+            commit = entry["ref"]
+            overrides.append(
+                f"[{repository}@{commit[:7]}]"
+                f"(https://github.com/{repository}/commit/{commit})"
+            )
+        if overrides:
+            source += " with submodule override " + ", ".join(overrides)
     lines.append(f"{source}.")
     lines.append("")
 

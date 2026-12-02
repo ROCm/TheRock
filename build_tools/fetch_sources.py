@@ -48,14 +48,27 @@ Component-repository CI overrides:
 
         {
           "repository": "ROCm/rocm-systems",
-          "ref": "0123456789abcdef0123456789abcdef01234567",
-          "submodule_path": "rocm-systems"
+          "submodule_path": "rocm-systems",
+          "ref": "0123456789abcdef0123456789abcdef01234567"
         }
 
-    ref is the full commit SHA selected for the CI run, and submodule_path must
-    match an entry in .gitmodules. repository is identifying metadata and does
-    not select a remote. Other caller build/test options in the
-    JSON are not interpreted here. For example, after saving the JSON above as
+    To override multiple submodules, use "repositories":
+
+        {
+          "repositories": [{
+            "repository": "ROCm/rocm-systems",
+            "ref": "0123456789abcdef0123456789abcdef01234567"
+          }]
+        }
+
+    "ref" is the full commit SHA selected for the CI run. "submodule_path" is
+    optional when "repository" is supplied; TheRock obtains the path from
+    .gitmodules. A supplied repository identifies the submodule and does not
+    change its remote. Both source forms can appear in the same input.
+    Empty list refs leave the corresponding submodule pin unchanged; conflicting
+    pins for one submodule are rejected. Caller build/test options such as
+    "extra_cmake_options" can accompany either form and are left for the build
+    workflows to interpret. After saving the JSON above as
     external-repo-config.json, set the environment variable in Bash:
 
         export EXTERNAL_REPO_CONFIG="$(cat external-repo-config.json)"
@@ -616,16 +629,20 @@ def apply_external_repo_override(config: dict) -> str:
 
 def run(args):
     projects, external_sources = get_enabled_sources(args)
-    external_config = args.external_repo_config
-    external_name = None
-    if external_config:
+    external_configs = (
+        args.external_repo_config["repositories"] if args.external_repo_config else []
+    )
+    external_names = {}
+    if external_configs:
         if args.remote or not args.update_submodules:
             raise ValueError(
                 "External source overrides require pinned submodule updates"
             )
-        external_name = apply_external_repo_override(external_config)
-        if external_name not in projects:
-            log(f"Not fetching {external_name}: not selected for this invocation")
+        for config in external_configs:
+            name = apply_external_repo_override(config)
+            external_names[name] = config
+            if name not in projects:
+                log(f"Not fetching {name}: not selected for this invocation")
     submodule_paths = ALWAYS_SUBMODULE_PATHS + [
         get_submodule_path(project) for project in projects
     ]
@@ -659,12 +676,14 @@ def run(args):
                     cwd=THEROCK_DIR,
                 )
         fetch_external_git_sources(args, external_sources)
-        if external_name in projects:
-            source_dir = THEROCK_DIR / external_config["submodule_path"]
+        for name, config in external_names.items():
+            if name not in projects:
+                continue
+            source_dir = THEROCK_DIR / config["submodule_path"]
             actual = subprocess.check_output(
                 ["git", "rev-parse", "HEAD"], cwd=source_dir, text=True
             ).strip()
-            if actual.lower() != external_config["ref"].lower():
+            if actual.lower() != config["ref"].lower():
                 raise RuntimeError(f"External source checkout mismatch: {actual}")
             log(f"Verified external source checkout: {source_dir} at {actual}")
     dvc_projects = get_dvc_projects(
@@ -688,10 +707,10 @@ def run(args):
     remove_smrev_files(args, projects)
 
     if args.apply_patches:
-        # Leave the overridden source at the requested commit without TheRock
+        # Leave overridden sources at their requested commits without TheRock
         # patches. Other selected sources retain normal patch processing.
         # See patches/README.md#using-patches-from-rocm-libraries-rocm-systems-and-other-repositories
-        apply_patches(args, [name for name in projects if name != external_name])
+        apply_patches(args, [name for name in projects if name not in external_names])
 
 
 def get_dvc_projects(

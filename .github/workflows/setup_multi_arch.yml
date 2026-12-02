@@ -126,7 +126,7 @@ on:
         type: string
         default: ""
       external_repo:
-        description: "JSON object with 'repository' (e.g., 'ROCm/rocm-libraries') and 'ref' fields for external repo builds."
+        description: "JSON source overrides: repository/ref or a repositories list, with optional caller build options."
         type: string
         default: ""
       changed_projects:
@@ -251,7 +251,7 @@ jobs:
       # Checkout external repo config (skip-ci-config.toml) for path-based CI skip.
       # This sparse checkout fetches only the .github directory to minimize checkout time.
       - name: Checkout external repo config
-        if: inputs.external_repo != ''
+        if: ${{ inputs.external_repo != '' && fromJSON(inputs.external_repo).repository != '' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:

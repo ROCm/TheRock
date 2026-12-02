@@ -282,6 +282,67 @@ When both `test_labels` and `changed_projects` are set, the effective test set
 is the **intersection** of both filters — only components that match both a
 `test_labels` entry and a `changed_projects` dependency are run.
 
+## External source overrides
+
+The `external_repo` JSON input to `multi_arch_ci.yml` and `setup_multi_arch.yml`
+can select commits for any of TheRock's submodules:
+
+```yaml
+external_repo: >-
+  {
+    "repositories": [
+      {
+        "repository": "ROCm/llvm-project",
+        "ref": "${{ inputs.llvm_sha }}"
+      },
+      {
+        "repository": "ROCm/HIPIFY",
+        "ref": "${{ inputs.hipify_sha }}"
+      },
+      {
+        "repository": "ROCm/SPIRV-LLVM-Translator",
+        "ref": "${{ inputs.spirv_sha }}"
+      }
+    ]
+  }
+```
+
+This example assumes the calling workflow declares the three SHA inputs.
+Entries with `"ref": ""` are ignored, so a pull-request entry point can use the
+same JSON with no supplied inputs. Active refs must be full 40-character commit
+SHAs available from the submodule's configured remote. Repository names resolve
+to paths through `.gitmodules`; they do not change checkout remotes.
+
+Existing callers can continue using top-level `repository` and `ref` fields.
+For example:
+
+```json
+{
+  "repository": "ROCm/rocm-libraries",
+  "ref": "0123456789abcdef0123456789abcdef01234567"
+}
+```
+
+When both forms are present, parsing merges them into one list. Identical pins
+are deduplicated; conflicting pins for the same submodule fail. Build options
+such as `extra_cmake_options`, `projects`, and `family_overrides` remain at the
+top level.
+
+Requested source commits participate in CI path filtering and stage-impact
+analysis. When a caller's diff or project list does not cover every selected
+repository, CI treats the other sources as changed rather than skipping them
+or reusing their artifacts based on that incomplete information. Explicit test
+selections still apply.
+
+Setup emits the normalized `external_repo_config` with a `repositories` list.
+Build jobs pass it through `EXTERNAL_REPO_CONFIG` to source fetching and manifest
+generation, whose shared parser derives each `submodule_path` from `.gitmodules`.
+Previously emitted configs containing `submodule_path` are also accepted.
+Overrides leave TheRock's HEAD unchanged and
+stage the selected gitlinks in disposable CI checkouts. Stage selection still
+controls which sources are fetched. As with existing external-repository CI,
+overridden sources skip TheRock patches; other sources retain normal patching.
+
 ## Prebuilt stages
 
 > [!NOTE]

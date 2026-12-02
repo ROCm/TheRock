@@ -17,14 +17,6 @@ on:
       - release/therock-*
   workflow_dispatch:
     inputs:
-      # --- Source ---
-      # Decouples the workflow code from the source code being built: dispatch
-      # from the branch holding the workflow changes you want, then point this
-      # at the source ref to build. Empty = build the dispatched ref itself.
-      ref:
-        type: string
-        description: "Branch, tag, or SHA of the source to build (empty = the ref this workflow was dispatched from)"
-        default: ""
       # --- Build targets ---
       linux_amdgpu_families:
         type: string
@@ -103,6 +95,18 @@ on:
           Comma-separated list of changed project paths (e.g., 'projects/rocprim').
           Mapped to artifacts via BUILD_TOPOLOGY.toml source_paths for granular
           reuse and test filtering (empty = run all tests).
+      # --- Source ---
+      external_repo:
+        type: string
+        description: "JSON source overrides: repository/ref or a repositories list."
+        default: ""
+      # Decouples the workflow code from the source code being built: dispatch
+      # from the branch holding the workflow changes you want, then point this
+      # at the source ref to build. Empty = build the dispatched ref itself.
+      ref:
+        type: string
+        description: "Branch, tag, or SHA of the source to build (empty = the ref this workflow was dispatched from)"
+        default: ""
   workflow_call:
     inputs:
       linux_amdgpu_families:
@@ -153,6 +157,10 @@ on:
       changed_projects:
         type: string
         default: ""
+      external_repo:
+        type: string
+        description: "JSON source overrides: repository/ref or a repositories list."
+        default: ""
       # Callers that build a ref other than their own (e.g. compiler_bump.yml,
       # which creates a branch and then builds it) must pass this. Reusable
       # workflows otherwise run against the calling workflow's commit.
@@ -194,6 +202,7 @@ jobs:
     with:
       build_variant: "release"
       ref: ${{ inputs.ref || '' }}
+      external_repo: ${{ inputs.external_repo || '' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
@@ -224,6 +233,7 @@ jobs:
     uses: ./.github/workflows/multi_arch_ci_linux.yml
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
+      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
       test_labels: ${{ needs.setup.outputs.linux_test_labels }}
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
@@ -248,6 +258,7 @@ jobs:
     uses: ./.github/workflows/multi_arch_ci_windows.yml
     with:
       build_config: ${{ needs.setup.outputs.windows_build_config }}
+      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
       test_labels: ${{ needs.setup.outputs.windows_test_labels }}
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
