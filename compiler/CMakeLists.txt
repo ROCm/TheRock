@@ -348,9 +348,29 @@ if(THEROCK_ENABLE_HIPIFY)
   # HIPIFY
   ##############################################################################
 
+  # HIPIFY is moving out of its standalone repo (compiler/hipify) and into the
+  # amd-llvm monorepo (compiler/amd-llvm/amd/hipify). During the transition both
+  # source trees may be checked out, so prefer the in-monorepo copy when it is
+  # present and fall back to the standalone checkout otherwise. Test for the
+  # top-level CMakeLists.txt rather than the directory: an un-populated
+  # submodule or a stale empty directory would satisfy a directory-only check
+  # and then fail confusingly during subproject configure.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/amd-llvm/amd/hipify/CMakeLists.txt")
+    set(_hipify_source_dir "amd-llvm/amd/hipify")
+  else()
+    set(_hipify_source_dir "hipify")
+  endif()
+  message(STATUS "Using HIPIFY sources from compiler/${_hipify_source_dir}")
+
   therock_cmake_subproject_declare(hipify
     USE_DIST_AMDGPU_TARGETS
-    EXTERNAL_SOURCE_DIR "hipify"
+    EXTERNAL_SOURCE_DIR "${_hipify_source_dir}"
+    # BINARY_DIR defaults to EXTERNAL_SOURCE_DIR, so pin it explicitly: the
+    # build/stage/dist layout must stay at compiler/hipify/ regardless of which
+    # source tree is selected (artifact-hipify.toml references those paths, and
+    # nesting the build under compiler/amd-llvm/ would collide with the LLVM
+    # build tree).
+    BINARY_DIR "hipify"
     BACKGROUND_BUILD
     INTERFACE_PROGRAM_DIRS
       bin
