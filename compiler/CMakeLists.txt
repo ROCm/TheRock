@@ -132,12 +132,19 @@ if(THEROCK_ENABLE_COMPILER)
     set(_llvm_include_tests ON)
   endif()
 
-  # FileCheck-class utils only when tests/tools/comgr-tests.
-  # COMGR_TESTS enables utils install only, not the full tool allow-list.
+  # Same switch as the utils distribution. ROCm.cmake only declares that
+  # distribution when LLVM_INSTALL_UTILS is ON, so the two must agree.
   set(_llvm_install_utils OFF)
-  if(THEROCK_BUILD_LLVM_TESTS OR THEROCK_BUILD_LLVM_TOOLS
-     OR THEROCK_BUILD_COMGR_TESTS)
+  if(THEROCK_ENABLE_COMPILER_UTILS_DISTRIBUTION)
     set(_llvm_install_utils ON)
+  endif()
+
+  # Comgr's lit tests run FileCheck from the staged amd-llvm install, which only
+  # contains it when the utils are installed.
+  if(THEROCK_BUILD_COMGR_TESTS AND NOT _llvm_install_utils)
+    message(FATAL_ERROR
+      "THEROCK_BUILD_COMGR_TESTS requires the LLVM utils distribution (FileCheck). "
+      "Set -DTHEROCK_ENABLE_COMPILER_UTILS_DISTRIBUTION=ON or disable comgr tests.")
   endif()
 
   set(_therock_llvm_cache
