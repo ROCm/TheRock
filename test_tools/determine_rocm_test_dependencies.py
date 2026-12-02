@@ -55,6 +55,7 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "build_tools" / "github_actions")
 )
 from github_actions_api import gha_get_pr_labels, gha_set_output
+from _therock_utils.external_repo_config import EXTERNAL_MONOREPO_ROOTS
 
 # Level -> BFS walk depth over `consumers` edges:
 #   depth 0    = self only
@@ -140,19 +141,16 @@ _EXTERNAL_SUBTREE_ALIASES = {
 
 _EXTERNAL_ONLY_NAMESPACES = ("shared/", "dnn-providers/", "emulation/")
 
-# --changed-projects tokens meaning "this whole monorepo was bumped". Spelled
-# out so classifying a token needs no CMake parser import; a test pins these to
-# the parser's EXTERNAL_MONOREPO_ROOTS.
-SUPERREPO_TOKENS = ("rocm-libraries", "rocm-systems")
-
 _CI_TEST_SELECTOR_ALIASES = {
     # The cuDNN sample corpus is the only CI for hipDNN's cuDNN compatibility
     # layer, so every hipDNN change selects it alongside hipDNN's own tests.
+    # hipdnn_install is a differently-named job, as in the group below.
     "hipdnn": ["hipdnn", "hipdnn-cudnn-samples", "hipdnn_install"],
     "hipdnn_integration_tests": ["hipdnn-integration-tests"],
     "hipdnn_samples": ["hipdnn-samples"],
-    # Test-matrix jobs whose graph key has a different name. A superrepo-scoped
-    # run emits an explicit list, so without these it drops them silently.
+    # Test-matrix jobs whose graph key has a different name. Selection emits an
+    # explicit list, so without these the jobs are dropped silently;
+    # test_every_test_job_is_selectable guards the set.
     "hipthreads": ["hipthreads", "hipthreads_examples"],
     "libhipcxx": ["libhipcxx", "libhipcxx_amdclang", "libhipcxx_hiprtc"],
     "miopen": ["miopen", "miopen-dbsync"],
@@ -226,7 +224,7 @@ def _load_consumer_graph(therock_dir: Path | None = None) -> dict:
     return graph
 
 
-def load_superrepo_map(therock_dir: Path | None = None) -> dict[str, list[str]]:
+def load_superrepo_map(therock_dir: Path | None = None) -> dict[str, list[str]] | None:
     """Derive { graph key -> external monorepo(s) } from the super-project CMake.
 
     Parsed on demand (no configure, no submodules, ~0.5s) so attribution cannot
@@ -234,17 +232,21 @@ def load_superrepo_map(therock_dir: Path | None = None) -> dict[str, list[str]]:
     not statically resolve under a monorepo root (third-party, separately
     submoduled such as amd-llvm, synthetic nodes such as tensilelite); absent
     means *unknown*, not *unaffected*.
+
+    Returns None when the third-party CMake parser is not installed, which
+    callers must read as "cannot scope" and answer with every test.
     """
-    # Imported here, not at module scope: only this path needs the third-party
-    # cmake-parser, and failing is better than the project-level walk treating
-    # "rocm-libraries" as an unknown project and selecting nothing.
+    # Imported here, not at module scope: this is the only path that needs the
+    # parser, so every other caller stays dependency-free.
     try:
         from _therock_utils.cmake_consumer_graph import RepositoryAnalyzer
-    except ImportError as exc:
-        raise ImportError(
-            "Superrepo attribution needs the CMake parser: "
-            "pip install cmake-parser==0.9.2"
-        ) from exc
+    except ImportError:
+        print(
+            "No superrepo attribution (pip install cmake-parser==0.9.2); "
+            "selecting every test",
+            file=sys.stderr,
+        )
+        return None
 
     root = Path(therock_dir) if therock_dir is not None else _TEST_TOOLS_DIR.parent
     return RepositoryAnalyzer(root).analyze().build_superrepo_map()
@@ -441,35 +443,46 @@ def get_superrepo_subprojects_to_test(
     superrepos: list[str],
     therock_dir: Path | None = None,
     superrepo_map: dict[str, list[str]] | None = None,
-) -> set[str]:
+) -> set[str] | None:
     """Return the graph keys to test for a bump of whole monorepo(s).
 
     Such a bump carries no project-level detail, so start from everything and
-    drop only what the graph proves it cannot reach: a key goes only if the map
-    attributes it to a *different* monorepo AND no consumer edge reaches it.
-    Unattributed keys always stay (absent means unknown, not safe).
+    drop only what the graph proves it cannot reach: a key goes only if it is
+    attributed solely to monorepos that were *not* bumped, and no consumer edge
+    reaches it. Unattributed keys always stay (absent means unknown, not safe).
 
     The asymmetry CI wants therefore comes from the graph, not a hardcoded rule:
     nothing in rocm-systems consumes rocm-libraries (an invariant asserted by
     build_tools/tests/cmake_consumer_graph_test.py), so a rocm-libraries bump
     drops all of rocm-systems while a rocm-systems bump drops nothing.
 
-    `superrepo_map` defaults to a live parse of `therock_dir`.
+    `superrepo_map` defaults to a live parse of `therock_dir`; None (no parser
+    installed) means the scope is unknown, and so does the return value.
     """
     graph = _load_consumer_graph(therock_dir)
     if superrepo_map is None:
         superrepo_map = load_superrepo_map(therock_dir)
+        if superrepo_map is None:
+            return None
     bumped = set(superrepos)
 
+    # Intersection, not containment: a key straddling both monorepos is owned by
+    # a bump of either, so it is walked from and never dropped.
     own = [
         k for k, repos in superrepo_map.items() if bumped & set(repos) and k in graph
     ]
-    reachable = set().union(*(_walk_consumers(graph, k, None) for k in own))
-    return {
-        key
-        for key in graph
-        if key in reachable or not (set(superrepo_map.get(key, ())) - bumped)
-    }
+    # Unbounded, so this covers every per-component walk level a policy could set.
+    reachable = set().union(*(_walk_consumers(graph, k, None) for k in own), set())
+    selected = {key for key in graph if key in reachable or not superrepo_map.get(key)}
+
+    # Policies encode couplings the graph cannot prove, so a whole-repo bump owes
+    # at least the union of what its own components would have included. Excludes
+    # are keyed on a single changed project and would narrow unsoundly here, so
+    # only includes apply.
+    policies = _load_policies(therock_dir)
+    for key in own:
+        selected.update(policies.get(key, {}).get("test_include", []))
+    return selected
 
 
 def explain_component(component: str, therock_dir: Path | None = None) -> str:
@@ -745,11 +758,21 @@ def main():
 
     changed = [p.lower() for p in changed or []]
 
+    # A bare monorepo name means "this whole monorepo was bumped".
+    superrepos = [p for p in changed if p in EXTERNAL_MONOREPO_ROOTS]
+    if superrepos and len(superrepos) != len(changed):
+        # The two kinds of token select by different mechanisms and cannot be
+        # combined; silently walking the monorepo name would contribute nothing.
+        raise SystemExit(
+            f"--changed-projects mixes monorepo names {sorted(superrepos)} with "
+            f"project paths {sorted(set(changed) - set(superrepos))}; pass one kind"
+        )
+
     result: set[str] | None = None
-    if changed and set(changed) <= set(SUPERREPO_TOKENS):
+    if superrepos:
         # A submodule bump, or an external-repo run that reported no projects.
-        result = get_superrepo_subprojects_to_test(changed, therock_dir)
-        if result >= set(_load_consumer_graph(therock_dir)):
+        result = get_superrepo_subprojects_to_test(superrepos, therock_dir)
+        if result is not None and result >= set(_load_consumer_graph(therock_dir)):
             # Nothing was dropped, so keep "*" rather than an explicit list an
             # alias gap could silently shorten.
             result = None

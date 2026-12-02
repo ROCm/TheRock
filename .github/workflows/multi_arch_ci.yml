@@ -212,6 +212,7 @@ jobs:
       build_native_linux: ${{ github.event_name != 'workflow_dispatch' || inputs.build_native_linux }}
       build_native_windows: ${{ github.event_name != 'workflow_dispatch' || inputs.build_native_windows }}
       build_stages: ${{ inputs.build_stages || '' }}
+      changed_projects: ${{ inputs.changed_projects || '' }}
 
   linux_build_and_test:
     name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
@@ -229,8 +230,7 @@ jobs:
       rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
-      # A caller's list wins; else the lone bumped submodule's name.
-      changed_projects: ${{ inputs.changed_projects || needs.setup.outputs.changed_projects }}
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
       # Pin to the commit setup resolved, but only when a caller asked for a
       # specific ref. Otherwise stay on the default triggering-ref behavior.
       ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
@@ -253,8 +253,7 @@ jobs:
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
-      # A caller's list wins; else the lone bumped submodule's name.
-      changed_projects: ${{ inputs.changed_projects || needs.setup.outputs.changed_projects }}
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
       ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
     permissions:
       contents: read

@@ -677,7 +677,36 @@ class TestBuildWxs(unittest.TestCase):
             self.assertEqual(cleanup.get("Level"), "1")
             override = cleanup.find(_ns("Level"))
             self.assertEqual(override.get("Value"), "0")
-            self.assertEqual(override.get("Condition"), 'LEGACY_SYSTEM32_INSTALL = "1"')
+            self.assertEqual(
+                override.get("Condition"),
+                'NOT Installed AND LEGACY_SYSTEM32_INSTALL = "1"',
+            )
+
+    def test_feature_level_conditions_are_guarded_by_installed(self):
+        # Feature <Level> conditions are re-evaluated on every transaction,
+        # including uninstall/repair/major upgrade, where command-line
+        # properties are absent. A condition that RAISES a level must stay true
+        # once Installed and one that LOWERS a level must become false once
+        # Installed; otherwise the feature falls back to Level 0, REMOVE=ALL
+        # skips it, its components are orphaned, and the product stays listed
+        # in Add/Remove Programs after uninstall (ROCM-35150).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._run(tmp, self._minimal_specs("runtime"))
+            overrides = [
+                (feature.get("Id"), int(feature.get("Level")), level)
+                for feature in root.iter(_ns("Feature"))
+                for level in feature.findall(_ns("Level"))
+            ]
+            # The runtime package exercises both directions (LegacyInstall
+            # raises; LongPaths and LegacyCleanup lower).
+            self.assertGreaterEqual(len(overrides), 3)
+            for feature_id, default_level, level in overrides:
+                condition = level.get("Condition") or ""
+                with self.subTest(feature=feature_id, condition=condition):
+                    if int(level.get("Value")) > default_level:
+                        self.assertTrue(condition.startswith("Installed OR "))
+                    else:
+                        self.assertTrue(condition.startswith("NOT Installed AND "))
 
     def test_single_system64_directory_shared(self):
         # Both the install and cleanup features target System64Folder; WiX
@@ -1156,7 +1185,8 @@ class TestBuildWxsHelpers(unittest.TestCase):
         level_override = feature.find(_ns("Level"))
         self.assertEqual(level_override.get("Value"), "1")
         self.assertEqual(
-            level_override.get("Condition"), 'LEGACY_SYSTEM32_INSTALL = "1"'
+            level_override.get("Condition"),
+            'Installed OR LEGACY_SYSTEM32_INSTALL = "1"',
         )
 
 

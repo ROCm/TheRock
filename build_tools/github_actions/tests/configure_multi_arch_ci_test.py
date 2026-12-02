@@ -106,6 +106,26 @@ def _jobs(
     )
 
 
+def _no_stage_reuse() -> cm.AutoStageReuse:
+    """A reuse analysis that found nothing to reuse.
+
+    Stands in for compute_auto_stage_reuse() in tests about other decisions,
+    which must not reach GitHub or artifact storage to look for a baseline.
+    """
+    return cm.AutoStageReuse(
+        mode=cm.StageReuseMode.DRY_RUN,
+        candidate_stages=(),
+        rebuild_stages=(),
+        full_rebuild_required=False,
+        baseline_run_id="",
+        baseline_html_url=None,
+        available_stages=(),
+        unavailable_stages=(),
+        applied_reuse_stages=(),
+        reasons=(),
+    )
+
+
 # ---------------------------------------------------------------------------
 # CIInputs — construction and properties
 # ---------------------------------------------------------------------------
@@ -576,61 +596,75 @@ class TestResolveChangedProjects(unittest.TestCase):
             cm.GitContext(
                 changed_files=changed_files, submodule_paths=self._SUBMODULES
             ),
+            external_skip_patterns=None,
+            repo_projects=[],
         )
 
-    def test_lone_superrepo_bump_hands_down_its_name(self):
-        self.assertEqual(self._resolve(["rocm-libraries"]), "rocm-libraries")
-        self.assertEqual(self._resolve(["rocm-systems"]), "rocm-systems")
+    def test_lone_monorepo_bump_hands_down_its_name(self):
+        self.assertEqual(self._resolve(["rocm-libraries"]), ["rocm-libraries"])
+        self.assertEqual(self._resolve(["rocm-systems"]), ["rocm-systems"])
 
-    def test_external_repo_run_hands_down_its_name(self):
-        self.assertEqual(
-            cm.resolve_changed_projects(
-                self._inputs(), cm.GitContext.from_external_repo("rocm-libraries")
-            ),
-            "rocm-libraries",
-        )
-
-    def test_non_superrepo_bump_runs_everything(self):
-        # amd-llvm has no superrepo attribution to scope by.
-        self.assertEqual(self._resolve(["amd-llvm"]), "")
+    def test_non_monorepo_bump_runs_everything(self):
+        # amd-llvm is submoduled separately and carries no attribution to scope by.
+        self.assertEqual(self._resolve(["amd-llvm"]), [])
 
     def test_bump_alongside_other_changes_runs_everything(self):
-        self.assertEqual(self._resolve(["rocm-libraries", "CMakeLists.txt"]), "")
+        self.assertEqual(self._resolve(["rocm-libraries", "CMakeLists.txt"]), [])
 
     def test_no_git_context_runs_everything(self):
         self.assertEqual(
-            cm.resolve_changed_projects(self._inputs(), cm.GitContext()), ""
+            cm.resolve_changed_projects(self._inputs(), cm.GitContext(), None, []),
+            [],
         )
 
     def test_caller_project_list_wins(self):
+        # multi_arch_ci.yml passes its changed_projects input into setup, so
+        # this branch is the one a caller-pinned scope actually takes.
         self.assertEqual(
             self._resolve(
                 ["rocm-libraries"],
                 changed_projects=["projects/rocblas", "projects/rocprim"],
             ),
-            "projects/rocblas,projects/rocprim",
+            ["projects/rocblas", "projects/rocprim"],
         )
 
-    def _build_rocm(self, changed_files):
-        git = cm.GitContext(
-            changed_files=changed_files, submodule_paths=self._SUBMODULES
+
+class TestMonorepoScopeDoesNotNarrowTheBuild(unittest.TestCase):
+    """A monorepo name scopes tests; it must not buy extra build reuse.
+
+    changed_projects also feeds prebuilt-stage filtering, where a name that
+    resolves to no subproject would otherwise read as "no stage invalidated"
+    and copy stages the bump may well have invalidated.
+    """
+
+    _PREBUILT = ["cv-libs", "math-libs", "comm-libs"]
+
+    def _prebuilt_stages(self, changed_projects, repo_projects):
+        return cm._drop_stages_affected_by_changed_projects(
+            self._PREBUILT, changed_projects, repo_projects
         )
-        return cm.decide_jobs(
-            self._inputs(), git_context=git, targets=cm.TargetSelection()
-        ).build_rocm
 
-    def test_scoping_never_narrows_the_build(self):
-        """Scoping picks tests only; the build must come out identical.
+    def test_monorepo_name_falls_back_to_the_repo_upper_bound(self):
+        # Identical to naming nothing at all: the scope could not be narrowed.
+        repo = ["projects/rpp"]
+        self.assertEqual(
+            self._prebuilt_stages(["rocm-libraries"], repo),
+            self._prebuilt_stages([], repo),
+        )
 
-        Compared against an amd-llvm bump, which gets no scoping at all, so any
-        divergence here means the superrepo name leaked into a build decision.
-        """
-        scoped = self._build_rocm(["rocm-libraries"])
-        unscoped = self._build_rocm(["amd-llvm"])
-        for field in ("action", "stage_decisions", "rebuild_artifacts"):
-            self.assertEqual(getattr(scoped, field), getattr(unscoped, field), field)
-        self.assertEqual(scoped.action, cm.JobAction.RUN)
-        self.assertEqual(scoped.prebuilt_stages, [])
+    def test_monorepo_name_does_not_pass_off_as_a_narrowed_scope(self):
+        # projects/rpp compiles into cv-libs, so cv-libs must not be copied.
+        self.assertNotIn(
+            "cv-libs", self._prebuilt_stages(["rocm-libraries"], ["projects/rpp"])
+        )
+
+    def test_project_paths_still_narrow(self):
+        self.assertEqual(
+            self._prebuilt_stages(
+                ["projects/rpp"], ["projects/rpp", "projects/rocblas"]
+            ),
+            ["math-libs", "comm-libs"],
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1235,6 +1269,86 @@ class TestDecideJobs(unittest.TestCase):
         )
         self.assertEqual(result.build_rocm.rebuild_stages, [])
 
+    def test_prebuilt_stages_drop_what_the_changed_projects_build_into(self):
+        """A caller's static prebuilt list, narrowed by this run's scope.
+
+        rocm-libraries lists cv-libs as prebuilt because it usually does not
+        affect that stage, but it holds RPP, so a run scoped to RPP has to
+        rebuild cv-libs while the rest of the list still copies from a baseline.
+        """
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="cv-libs,comm-libs,debug-tools",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=["projects/rpp"],
+            repo_projects=["projects/rocblas", "projects/rpp"],
+        )
+        self.assertEqual(
+            sorted(result.build_rocm.prebuilt_stages), ["comm-libs", "debug-tools"]
+        )
+
+    def test_prebuilt_stages_fall_back_to_the_repo_when_scope_is_empty(self):
+        """An empty scope means "could not narrow", not "nothing changed".
+
+        A diff touching RPP plus one unattributable path resolves to an empty
+        scope, so the caller's full subproject registry stands in for it and
+        cv-libs is still rebuilt rather than copied.
+        """
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="cv-libs,comm-libs,debug-tools",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=[],
+            repo_projects=["projects/rocblas", "projects/rpp"],
+        )
+        self.assertEqual(
+            sorted(result.build_rocm.prebuilt_stages), ["comm-libs", "debug-tools"]
+        )
+
+    def test_prebuilt_stages_survive_a_repo_that_builds_into_none_of_them(self):
+        """That fallback is the repo's reach, not a blanket rebuild, so it costs
+        nothing where nothing is at risk."""
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="cv-libs,comm-libs,debug-tools",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=[],
+            repo_projects=["projects/rocblas", "projects/rocprim"],
+        )
+        self.assertEqual(
+            sorted(result.build_rocm.prebuilt_stages),
+            ["comm-libs", "cv-libs", "debug-tools"],
+        )
+
+    def test_changed_projects_do_not_narrow_the_artifact_rebuild_set(self):
+        """Artifact reuse comes from the changed-file analysis alone.
+
+        changed_projects answers which projects a run tests, so it carries no
+        information about which artifacts consume them and is not an input to
+        the build-side reuse decision.
+        """
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="comm-libs",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=["projects/rocprim"],
+            repo_projects=["projects/rocblas", "projects/rocprim"],
+        )
+        self.assertEqual(result.build_rocm.rebuild_artifacts, [])
+        self.assertEqual(result.build_rocm.reusable_artifacts, [])
+
     def test_off_ignores_manual_reuse_and_skips_auto_analysis(self):
         with (
             patch.dict(
@@ -1307,11 +1421,6 @@ class TestDecideJobs(unittest.TestCase):
                         },
                     ),
                     patch.object(cm, "compute_auto_stage_reuse") as auto_reuse,
-                    patch.object(
-                        cm,
-                        "analyze_artifact_impact_from_projects",
-                        return_value=(["blas"], ["fft"]),
-                    ) as artifact_impact,
                 ):
                     inputs = _run_from_environ(event_name, **event_args)
                     result = cm.decide_jobs(
@@ -1321,7 +1430,6 @@ class TestDecideJobs(unittest.TestCase):
                     )
 
                 auto_reuse.assert_not_called()
-                artifact_impact.assert_not_called()
                 self.assertEqual(result.build_rocm.stage_decisions, {})
                 self.assertEqual(result.build_rocm.baseline_run_id, "")
                 self.assertEqual(result.build_rocm.baseline_repository, "")
@@ -3760,6 +3868,90 @@ class TestConfigurePipeline(unittest.TestCase):
         outputs = cm.configure(inputs, cm.GitContext.empty())
         self.assertEqual(outputs.linux_test_labels, [])
         self.assertEqual(outputs.windows_test_labels, [])
+        # No caller diff to narrow against, so downstream test selection covers
+        # every project.
+        self.assertEqual(outputs.changed_projects, [])
+
+    def _configure_external_repo(self, *, external_changed_files, **input_overrides):
+        """Run the pipeline for a caller repo.
+
+        Stages the caller's repos-config.json where setup_multi_arch.yml
+        sparse-checks it out, since the pipeline reads it from there.
+        compute_auto_stage_reuse() is stubbed to a no-reuse result so the run
+        stays off GitHub and artifact storage.
+        """
+        inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="HEAD^",
+            build_variant="release",
+            built_rocm_version="10.2.0.dev0+abcdef",
+            external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc123"}',
+            **input_overrides,
+        )
+        git_context = cm.GitContext.from_external_repo(
+            "rocm-libraries", external_changed_files=external_changed_files
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            config = (
+                Path(directory) / cm.EXTERNAL_REPO_CONFIG_DIR / cm.REPOS_CONFIG_PATH
+            )
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                json.dumps(
+                    {
+                        "repositories": [
+                            {
+                                "category": "projects",
+                                "name": name,
+                                "url": f"ROCm/{name}",
+                                "branch": "develop",
+                            }
+                            for name in ("rocblas", "hipblas")
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cwd = os.getcwd()
+            os.chdir(directory)
+            try:
+                with patch(
+                    "configure_multi_arch_ci.compute_auto_stage_reuse",
+                    return_value=_no_stage_reuse(),
+                ):
+                    return cm.configure(inputs, git_context)
+            finally:
+                os.chdir(cwd)
+
+    def test_external_repo_diff_scopes_the_run_to_changed_projects(self):
+        """The pipeline derives the scope itself, from the caller's diff and the
+        subtree registry checked out beside it."""
+        outputs = self._configure_external_repo(
+            external_changed_files=["projects/rocblas/src/rocblas.cpp"],
+        )
+        self.assertEqual(outputs.changed_projects, ["projects/rocblas"])
+
+    def test_explicit_changed_projects_pin_the_scope(self):
+        """A caller that already knows its scope can still pass it in, and it
+        wins over whatever the diff would have resolved to."""
+        outputs = self._configure_external_repo(
+            external_changed_files=["projects/rocblas/src/rocblas.cpp"],
+            changed_projects=["projects/hipblas"],
+        )
+        self.assertEqual(outputs.changed_projects, ["projects/hipblas"])
+
+    def test_unattributable_caller_changes_cover_every_project(self):
+        """A path belonging to no subtree cannot be narrowed, so the scope stays
+        empty and downstream test selection covers every project."""
+        outputs = self._configure_external_repo(
+            external_changed_files=[
+                "projects/rocblas/src/rocblas.cpp",
+                "CMakeLists.txt",
+            ],
+        )
+        self.assertEqual(outputs.changed_projects, [])
 
     @patch("configure_multi_arch_ci.decide_jobs")
     def test_configure_propagates_auto_reuse_baseline_run_id(self, mock_decide_jobs):

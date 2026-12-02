@@ -38,7 +38,6 @@ SCRIPT = Path(__file__).parent.parent / "determine_rocm_test_dependencies.py"
 sys.path.insert(0, str(THEROCK_DIR / "test_tools"))
 
 from determine_rocm_test_dependencies import (  # noqa: E402
-    SUPERREPO_TOKENS,
     _normalize_changed_project,
     explain_component,
     get_subprojects_to_test,
@@ -992,12 +991,6 @@ class TestValidatePolicies(_FixtureTestCase):
 # asymmetry comes from the graph rather than a hardcoded rule.
 # ---------------------------------------------------------------------------
 class TestSuperrepoSelection(_FixtureTestCase):
-    def test_tokens_match_the_parser(self) -> None:
-        # Spelled out to avoid a parser import, so it must stay in step.
-        from _therock_utils.cmake_consumer_graph import EXTERNAL_MONOREPO_ROOTS
-
-        self.assertEqual(SUPERREPO_TOKENS, EXTERNAL_MONOREPO_ROOTS)
-
     def _select(self, superrepo: str) -> set:
         return get_superrepo_subprojects_to_test(
             [superrepo], self.root, superrepo_map=_SUPERREPO_MAP
@@ -1012,12 +1005,31 @@ class TestSuperrepoSelection(_FixtureTestCase):
         )
 
     def test_upstream_superrepo_reaches_everything(self) -> None:
-        self.assertEqual(self._select("rocm-systems"), set(_GRAPH))
+        # Every graph node, plus amdsmi's policy test_include (see below).
+        self.assertEqual(self._select("rocm-systems"), set(_GRAPH) | {"hip-tests"})
 
     def test_unattributed_keys_are_never_dropped(self) -> None:
         # rocgdb has no entry in the map: absent is unknown, not unaffected.
         self.assertNotIn("rocgdb", _SUPERREPO_MAP)
         self.assertIn("rocgdb", self._select("rocm-libraries"))
+
+    def test_policy_includes_survive_a_whole_repo_bump(self) -> None:
+        # test_policies.toml encodes couplings the graph cannot prove, so a
+        # whole-repo bump owes at least the union of what its own components
+        # would have included. amdsmi is a rocm-systems component and pulls in
+        # hip-tests, which is not a graph node and so arrives only this way.
+        self.assertEqual(_SUPERREPO_MAP["amdsmi"], ["rocm-systems"])
+        self.assertNotIn("hip-tests", _GRAPH)
+        self.assertIn("hip-tests", self._select("rocm-systems"))
+        # ...but not for a bump of the repo that component does not live in.
+        self.assertNotIn("hip-tests", self._select("rocm-libraries"))
+
+    def test_policy_excludes_do_not_narrow_a_whole_repo_bump(self) -> None:
+        # amdsmi excludes rocblas, but that is keyed on an amdsmi-only change.
+        # Applying it to a bump of all of rocm-systems would drop a test some
+        # other component in that bump may well need.
+        self.assertEqual(_POLICIES.count('test_exclude = ["rocblas"]'), 1)
+        self.assertIn("rocblas", self._select("rocm-systems"))
 
     def test_project_token_still_takes_the_graph_walk(self) -> None:
         # A project path is not a superrepo bump: the graph walk runs instead
@@ -1109,6 +1121,54 @@ class TestRealCommittedPolicies(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "*")
+
+    def test_mixing_a_monorepo_with_project_paths_is_rejected(self) -> None:
+        # The two token kinds select by different mechanisms. Walking the
+        # monorepo name as if it were a project would contribute nothing and
+        # silently narrow the run, so refuse rather than guess.
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--therock-dir",
+                str(THEROCK_DIR),
+                "--changed-projects",
+                "rocm-libraries,projects/rocblas",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("mixes monorepo names", proc.stderr)
+
+
+# ---------------------------------------------------------------------------
+# Selection emits an explicit component list, so a test job the selection
+# vocabulary cannot name is a job that silently never runs.
+# ---------------------------------------------------------------------------
+class TestTestMatrixIsSelectable(unittest.TestCase):
+    def test_every_test_job_is_selectable(self) -> None:
+        sys.path.insert(0, str(THEROCK_DIR / "build_tools" / "github_actions"))
+        import determine_rocm_test_dependencies as drtd
+        from fetch_test_configurations import test_matrix
+
+        # What fetch_test_configurations.py matches PROJECTS_TO_TEST against.
+        selection_keys = {
+            test_matrix[key].get("base_project", key) for key in test_matrix
+        }
+        # What selection can emit: a graph key, or an alias it maps one to.
+        emittable = set(drtd._load_consumer_graph(THEROCK_DIR)) | {
+            name for names in drtd._CI_TEST_SELECTOR_ALIASES.values() for name in names
+        }
+        # sanity is special-cased in the matrix filter and never selected by name.
+        unreachable = selection_keys - emittable - {"sanity"}
+        self.assertEqual(
+            unreachable,
+            set(),
+            f"test jobs no selection can name, so they never run: "
+            f"{sorted(unreachable)}. Add a _CI_TEST_SELECTOR_ALIASES entry "
+            f"mapping each to its consumer-graph key.",
+        )
 
 
 # ---------------------------------------------------------------------------
