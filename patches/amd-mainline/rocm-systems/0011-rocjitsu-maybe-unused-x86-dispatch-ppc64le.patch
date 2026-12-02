@@ -1,23 +1,54 @@
-From 7cc44c5ed6e4886c29426188634c9207301f9446 Mon Sep 17 00:00:00 2001
+From 150c2646056d7116af60a9c26989b23f29f3b2e8 Mon Sep 17 00:00:00 2001
 From: benrichard-amd <ben.richard@amd.com>
 Date: Wed, 2 Dec 2026 01:35:20 +0000
-Subject: [PATCH] rocjitsu: mark wmma integer_validated flags param
- [[maybe_unused]] on ppc64le
+Subject: [PATCH] rocjitsu: mark x86-only dispatch flags [[maybe_unused]] on
+ ppc64le
 
-integer_validated()'s `flags` parameter (wmma_fp8_integer.cpp) is consumed only
-by the x86 SIMD dispatch (#if defined(RJ_ARITH_HAVE_AVX512VNNI / X86_64_V4 /
-X86_64_V3)), so on ppc64le's scalar fallback it is unused and fails the -Werror
-build with -Werror=unused-parameter. x86_64 is unaffected. Mark it
-[[maybe_unused]].
+Several rocjitsu arith entry points take a host-CPU-capability flags parameter
+consumed only by the x86 SIMD dispatch (#if defined(RJ_ARITH_HAVE_AVX512VNNI /
+X86_64_V4 / X86_64_V3)). On ppc64le none of those macros are defined, so the
+scalar fallback leaves the parameter unused and the -Werror build fails with
+-Werror=unused-parameter. x86_64 is unaffected.
 
-The sibling div_fixup.cpp numeric_flags fix from the original patch is now
-upstream, so this is narrowed to the wmma site.
+Mark the affected parameters [[maybe_unused]] (upstream already does this for
+sibling locals in these files):
+- wmma/wmma_fp8_integer.cpp: integer_validated()      flags
+- mfma/mfma_f64.cpp:         evaluate_gfx950_loose_abs()  flags
+- mfma/mfma_f32.cpp:         evaluate_gfx950_loose_slow() loose_flags
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
+ emulation/rocjitsu/lib/arith/src/mfma/mfma_f32.cpp         | 2 +-
+ emulation/rocjitsu/lib/arith/src/mfma/mfma_f64.cpp         | 2 +-
  emulation/rocjitsu/lib/arith/src/wmma/wmma_fp8_integer.cpp | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
+ 3 files changed, 3 insertions(+), 3 deletions(-)
 
+diff --git a/emulation/rocjitsu/lib/arith/src/mfma/mfma_f32.cpp b/emulation/rocjitsu/lib/arith/src/mfma/mfma_f32.cpp
+index af2d974163b..d397e2190c7 100644
+--- a/emulation/rocjitsu/lib/arith/src/mfma/mfma_f32.cpp
++++ b/emulation/rocjitsu/lib/arith/src/mfma/mfma_f32.cpp
+@@ -362,7 +362,7 @@ template <int M, int K, int Batch>
+ 
+ template <int M, int K, int Batch>
+ [[gnu::noinline]] void
+-evaluate_gfx950_loose_slow(uint64_t loose_controls, uint64_t loose_flags, int cbsz, int abid,
++evaluate_gfx950_loose_slow(uint64_t loose_controls, [[maybe_unused]] uint64_t loose_flags, int cbsz, int abid,
+                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                            const uint32_t *const *c) {
+   using namespace rocjitsu::arith;
+diff --git a/emulation/rocjitsu/lib/arith/src/mfma/mfma_f64.cpp b/emulation/rocjitsu/lib/arith/src/mfma/mfma_f64.cpp
+index 1af66da5d24..65b8370e840 100644
+--- a/emulation/rocjitsu/lib/arith/src/mfma/mfma_f64.cpp
++++ b/emulation/rocjitsu/lib/arith/src/mfma/mfma_f64.cpp
+@@ -96,7 +96,7 @@ uint64_t step_fma64_gfx950(uint64_t a, uint64_t b, uint64_t c) {
+ 
+ // Keep exact and source-abs stack buffers out of the SIMD dispatch prologue.
+ template <int M, int Batch>
+-[[gnu::noinline]] void evaluate_gfx950_loose_abs(uint64_t flags, uint64_t neg, uint64_t abs_mask,
++[[gnu::noinline]] void evaluate_gfx950_loose_abs([[maybe_unused]] uint64_t flags, uint64_t neg, uint64_t abs_mask,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *const *b,
+                                                  const uint32_t *const *c) {
 diff --git a/emulation/rocjitsu/lib/arith/src/wmma/wmma_fp8_integer.cpp b/emulation/rocjitsu/lib/arith/src/wmma/wmma_fp8_integer.cpp
 index d8f85db058d..843bc72af7f 100644
 --- a/emulation/rocjitsu/lib/arith/src/wmma/wmma_fp8_integer.cpp
