@@ -94,7 +94,15 @@ def _get_profiler_module_path() -> Path:
     return Path(profiler_module.__file__).parent
 
 
-def _exec(relpath: str) -> None:
+def _exec(relpath: str, *, python_script: bool = False) -> None:
+    """Replace this process with the tool at relpath.
+
+    Set python_script for a tool that is a Python script. Its shebang is
+    "#!/usr/bin/env python3", which would start it on the first python3 on PATH
+    instead of the interpreter that started this console script. That is the
+    virtual environment's interpreter even when the environment is not
+    activated (https://docs.python.org/3/library/venv.html), so pass it on.
+    """
     if platform.system() == "Windows":
         raise RuntimeError("rocm-profiler is not supported on Windows.")
 
@@ -106,11 +114,14 @@ def _exec(relpath: str) -> None:
     full_path = _get_profiler_module_path() / relpath
     if not full_path.exists():
         raise FileNotFoundError(f"Profiler tool not found: {full_path}")
-    os.execve(str(full_path), [str(full_path)] + sys.argv[1:], env)
+    argv = [str(full_path)] + sys.argv[1:]
+    if python_script and sys.executable:
+        argv = [sys.executable, *argv]
+    os.execve(argv[0], argv, env)
 
 
 def rocprof_compute() -> None:
-    _exec("bin/rocprof-compute")
+    _exec("bin/rocprof-compute", python_script=True)
 
 
 def rocprof_sys_avail() -> None:
