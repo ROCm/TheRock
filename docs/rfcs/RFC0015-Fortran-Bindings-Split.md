@@ -853,11 +853,14 @@ Until it is, each such test suite is skipped at configure time, so the tests onl
 The pull requests therefore merge in this order:
 
 1. TheRock's build support, with the bindings off by default
-1. TheRock's CI stage and its GPU test jobs
-1. the bump of the TheRock commit pinned by `rocm-systems`' and `rocm-libraries`' CI, so that their CI builds the `fortran-bindings` stage and the binding pull requests test their own binding
 1. the HIP and ROCTx bindings in `rocm-systems`, in either order
 1. TheRock's bump of its `rocm-systems` pin, which TheRock's bot opens daily
 1. the ten `rocm-libraries` bindings, and then TheRock's bump of its `rocm-libraries` pin
+1. TheRock's CI stage and its GPU test jobs
+1. the bump of the TheRock commit pinned by `rocm-systems`' and `rocm-libraries`' CI, so that their CI builds the `fortran-bindings` stage and tests every later binding pull request
+
+The binding pull requests merge before TheRock's CI stage, so the monorepos' CI does not build them yet.
+Until it does, a test pull request in each monorepo, which pins TheRock to the CI stage's branch, builds the bindings and runs their tests on GPUs.
 
 All the binding pull requests share one shape:
 
@@ -1448,3 +1451,4 @@ Users build them from their monorepo, and both come with the flag flip at produc
 - 2026-11-23: Alexis Montoison: After the review with TheRock: the bindings stay checked in, never generated at build time, and the header check becomes blocking behind a TheRock feature flag, targeted for 10.5 (D10), with the regenerated diff attached as a patch; the release gate (D2), the review target (D4) and the optional regeneration (D7) apply until then; users of other compilers compile the installed `.F90` and never need Julia; a feature flag in `FLAGS.cmake` replaces skipping the stage in the release workflow; consistency pass: the 10.4 tech preview ships in neither the tarballs nor the packages, 10.3 gets hipfort only, the `rocm-systems` bindings are two projects (`bindings/fortran/hip/`, `bindings/fortran/roctx/`) with their own CODEOWNERS lines, and twelve bindings give fourteen modules; the generator's Julia dependency named in the Summary; how the checked-in diff enforces the compatibility promise; a CPU check that every bound symbol exists, so the GPU jobs can be fewer; the bindings' own artifacts rather than a `fortran` component type; and TheRock#7782 and #8651 for job selection and caching.
 - 2026-12-02: Alexis Montoison: The CMake result variables follow CMake's `<Package>_Fortran_` spelling, as in FindMPI and FindHDF5: `<lib>_Fortran_FOUND`, `<lib>_Fortran_LIBRARIES` and `<lib>_Fortran_INCLUDE_DIRS`.
 - 2026-12-02: Alexis Montoison: After Scott Todd's review, ROCm's CI uses only `amdflang`, which the header check installs from a recent TheRock release, and the gfortran standard-conformance check moves to the generator's CI. The tech preview is in a release N, currently targeted for 10.4, and production in N+1 or N+2, with no other release number. The labeler rules of both monorepos are merged.
+- 2026-12-02: Alexis Montoison: The binding pull requests merge after TheRock's build support and before its CI stage, and test pull requests in both monorepos build and test them on GPUs until then.
