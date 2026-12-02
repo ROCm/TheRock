@@ -195,12 +195,19 @@ class ConfigureJaxReleaseMatrixTest(unittest.TestCase):
                     self.assertIs(row["run_tests"], True)
 
     def test_tip_publishes_only_on_its_release_types(self):
-        # Outside dev and nightly, a row that lists publish_release_types builds only.
-        tip = m.generate_jax_matrix(
-            release_type="ci", jax_refs=["fake-tip"], python_versions=["3.13"]
-        )
-        self.assertEqual(len(tip), 1)
-        self.assertIs(tip[0]["publish"], False)
+        # Outside dev and nightly, a row that lists publish_release_types builds
+        # only. bkc release runs build no JAX today, but publishing there fails,
+        # so the tip must stay off bkc if that changes.
+        for release_type in set(m.RELEASE_TYPES) - {"dev", "nightly"}:
+            with self.subTest(release_type=release_type):
+                tip = m.generate_jax_matrix(
+                    release_type=release_type,
+                    jax_refs=["fake-tip"],
+                    python_versions=["3.13"],
+                )
+                self.assertEqual(len(tip), 1)
+                self.assertIs(tip[0]["publish"], False)
+                self.assertIs(tip[0]["run_tests"], False)
 
     def test_release_types_select_default_refs(self):
         cases = {

@@ -192,8 +192,8 @@ def generate_jax_matrix(
                     # "release" builds the plugin for a ref on PyPI; "nightly"
                     # also builds jax and jaxlib, for refs with no release.
                     "wheel_type": ref_cfg.get("wheel_type", "release"),
-                    # Whether the release build uploads and then tests the
-                    # wheels; CI uploads to run-scoped artifacts either way.
+                    # Whether the release build uploads the wheels; testing is
+                    # run_tests. CI uploads to run-scoped artifacts either way.
                     "publish": release_type
                     in ref_cfg.get("publish_release_types", RELEASE_TYPES),
                     # Whether the release build tests what it published.
