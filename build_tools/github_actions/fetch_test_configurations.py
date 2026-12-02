@@ -2015,13 +2015,9 @@ def run():
         test_runs_on=os.getenv("TEST_RUNS_ON"),
         test_runs_on_cpu=os.getenv("TEST_RUNS_ON_CPU"),
     )
-    gha_set_output(
-        {
-            "sanity_component": json.dumps(result["sanity_component"]),
-            "components": json.dumps(result["components"]),
-            "platform": result["platform"],
-        }
-    )
+    # One bundled output instead of three parallel ones, so consumers read the
+    # whole matrix through a single expression.
+    gha_set_output({"test_config": json.dumps(result)})
 
 
 if __name__ == "__main__":
