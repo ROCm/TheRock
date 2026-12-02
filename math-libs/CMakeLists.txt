@@ -15,6 +15,12 @@ if(NOT WIN32)
     set(_primlibs_benchmark_deps amdsmi)
   endif()
 endif()
+# Benchmarks include the shared primbench sources from the monorepo.
+set(_primlibs_benchmark_source_inputs)
+if(_primlibs_benchmark_enable)
+  list(APPEND _primlibs_benchmark_source_inputs
+    "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/primbench")
+endif()
 
 if(THEROCK_ENABLE_RAND)
   ##############################################################################
@@ -24,6 +30,10 @@ if(THEROCK_ENABLE_RAND)
 
   therock_cmake_subproject_declare(rocRAND
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/rocrand"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
+      ${_primlibs_benchmark_source_inputs}
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocRAND"
     BACKGROUND_BUILD
     CMAKE_ARGS
@@ -58,6 +68,9 @@ if(THEROCK_ENABLE_RAND)
 
   therock_cmake_subproject_declare(hipRAND
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hiprand"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipRAND"
     BACKGROUND_BUILD
     CMAKE_ARGS
@@ -230,6 +243,10 @@ if(THEROCK_ENABLE_PRIM)
       # the critical path of libraries that only need the prim headers.
       therock_cmake_subproject_declare(hipCCL_tests
         EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hipccl/hipccl3"
+        ADDITIONAL_SOURCE_INPUTS
+          # Test category helpers (TestCategories.cmake).
+          "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
+          ${_primlibs_benchmark_source_inputs}
         BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipCCL_tests"
         BACKGROUND_BUILD
         CMAKE_ARGS
@@ -317,6 +334,10 @@ if(THEROCK_ENABLE_PRIM)
       # Passing BACKGROUND_BUILD ensures that the tests aren't built (too) concurrently with other projects that are demanding.
       therock_cmake_subproject_declare(rocPRIM_tests
         EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/rocprim"
+        ADDITIONAL_SOURCE_INPUTS
+          # Test category helpers (TestCategories.cmake).
+          "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
+          ${_primlibs_benchmark_source_inputs}
         BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocPRIM_tests"
         BACKGROUND_BUILD
         CMAKE_ARGS
@@ -352,6 +373,10 @@ if(THEROCK_ENABLE_PRIM)
 
     therock_cmake_subproject_declare(hipCUB
       EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hipcub"
+      ADDITIONAL_SOURCE_INPUTS
+        # Test category helpers (TestCategories.cmake).
+        "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
+        ${_primlibs_benchmark_source_inputs}
       BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipCUB"
       BACKGROUND_BUILD
       CMAKE_ARGS
@@ -386,6 +411,10 @@ if(THEROCK_ENABLE_PRIM)
 
     therock_cmake_subproject_declare(rocThrust
       EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/rocthrust"
+      ADDITIONAL_SOURCE_INPUTS
+        # Test category helpers (TestCategories.cmake).
+        "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
+        ${_primlibs_benchmark_source_inputs}
       BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocThrust"
       BACKGROUND_BUILD
       CMAKE_ARGS
@@ -533,6 +562,9 @@ if(THEROCK_ENABLE_FFT AND _fft_enabled)
 
   therock_cmake_subproject_declare(rocFFT
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/rocfft"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocFFT"
     BACKGROUND_BUILD
     CMAKE_ARGS
@@ -570,6 +602,9 @@ if(THEROCK_ENABLE_FFT AND _fft_enabled)
 
   therock_cmake_subproject_declare(hipFFT
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hipfft"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipFFT"
     BACKGROUND_BUILD
     CMAKE_ARGS
@@ -658,17 +693,20 @@ if(THEROCK_ENABLE_ROCWMMA)
 
   therock_cmake_subproject_declare(rocWMMA
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/rocwmma"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocWMMA"
     BACKGROUND_BUILD
     CMAKE_ARGS
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DROCWMMA_BUILD_SAMPLES=$<BOOL:${_rocwmma_build_samples}>"
-      "-DROCWMMA_BUILD_TESTS=$<BOOL:${_rocwmma_build_tests}>"
+      "-DROCWMMA_BUILD_SAMPLES=${_rocwmma_build_samples}"
+      "-DROCWMMA_BUILD_TESTS=${_rocwmma_build_tests}"
       "-DROCWMMA_VALIDATE_WITH_ROCBLAS=ON"
-      "-DROCWMMA_BENCHMARK_WITH_ROCBLAS=$<BOOL:${_rocwmma_enable_benchmarks}>"
-      "-DROCWMMA_BUILD_BENCHMARK_TESTS=$<BOOL:${_rocwmma_enable_benchmarks}>"
+      "-DROCWMMA_BENCHMARK_WITH_ROCBLAS=${_rocwmma_enable_benchmarks}"
+      "-DROCWMMA_BUILD_BENCHMARK_TESTS=${_rocwmma_enable_benchmarks}"
       -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON # Needed for Ninja build
       -DROCWMMA_USE_SYSTEM_GOOGLETEST=ON # Use therock-googletest
     CMAKE_INCLUDES
@@ -713,6 +751,9 @@ if(THEROCK_ENABLE_ROCALUTION AND _rocalution_enabled)
 
   therock_cmake_subproject_declare(rocALUTION
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/rocalution"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocALUTION"
     BACKGROUND_BUILD
     CMAKE_ARGS
@@ -856,13 +897,16 @@ if(THEROCK_ENABLE_HIPTENSOR AND _ck_enabled)
 
   therock_cmake_subproject_declare(hipTensor
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hiptensor"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipTensor"
     BACKGROUND_BUILD
     CMAKE_ARGS
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIPTENSOR_BUILD_TESTS=$<BOOL:${THEROCK_BUILD_TESTING}>"
+      "-DHIPTENSOR_BUILD_TESTS=${THEROCK_BUILD_TESTING}"
       -DHIPTENSOR_USE_SYSTEM_GOOGLETEST=ON # Use therock-googletest
       -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON # Needed for Ninja build
     CMAKE_INCLUDES
