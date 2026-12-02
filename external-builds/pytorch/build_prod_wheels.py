@@ -297,7 +297,7 @@ def get_version_suffix_for_installed_rocm_package() -> str:
     # This logic is copied from build_tools/github_actions/determine_version.py.
     parsed_version = parse(rocm_version)
     base_name = "devrocm" if "dev" in rocm_version else "rocm"
-    version_suffix = f"+{base_name}{str(parsed_version).replace('+','-')}"
+    version_suffix = f"+{base_name}{str(parsed_version).replace('+','.')}"
     print(f"Version suffix is: {version_suffix}")
     return version_suffix
 
