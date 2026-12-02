@@ -22,6 +22,7 @@
 - [Test Debugging](test_debugging.md)
 - [Test Filtering](test_filtering.md)
 - [Test Environment Reproduction](test_environment_reproduction.md)
+- [Emulated (rj) Test Lanes](rocjitsu_test_lanes.md) - testing under the rocjitsu GPU emulator
 
 ### Infrastructure
 

@@ -1,0 +1,131 @@
+# Emulated (rj) Test Lanes
+
+rj test lanes run a GPU family's Linux build under the
+[rocjitsu](https://github.com/ROCm/rocm-systems/tree/develop/emulation/rocjitsu)
+GPU emulator on CPU-only runners. The test binaries and scripts are the same
+ones the GPU runners use: rocjitsu stands in for the kernel driver, so the tests
+see an emulated GPU of that family. rj lanes supplement real-GPU testing; they
+do not replace it.
+
+How to request rj tests on a pull request (`ci:rj:gfx...` labels) is in
+[CI Behavior Manipulation](ci_behavior_manipulation.md#emulated-rj-test-lanes).
+This page is for maintainers: how the lanes work, and how to add an
+architecture or a test component.
+
+## How it works
+
+1. **Selection.** `configure_multi_arch_ci.py` turns each `ci:rj:<family>` label
+   into a Linux build of that family plus an entry in
+   `rocjitsu_per_family_info`, independently of the family's real-hardware
+   tests.
+1. **Jobs.** `multi_arch_ci_linux.yml` runs a `Test <family> (rj)` job per entry,
+   calling `test_artifacts.yml` with `test_platform: rocjitsu` and the family's
+   CPU runner.
+1. **Components.** `fetch_test_configurations.py` selects the components that
+   list `"rocjitsu"` in their `platform`. Their containers get no GPU devices,
+   their artifact fetch adds `--rocjitsu`, and their test script is wrapped by
+   [`run_under_rocjitsu.py`](../../build_tools/github_actions/test_executable_scripts/run_under_rocjitsu.py).
+1. **Sanity check.** `test_component.yml` runs
+   `print_driver_gpu_info.py --rocjitsu-config` instead of the driver check. It
+   fails the job if the emulator does not present a GPU of the family's target,
+   or if a target in `_SHIPPING_REVISION_TARGETS` reports ASIC revision 0.
+1. **Tests.** `run_under_rocjitsu.py` starts the rocjitsu launcher in daemon mode,
+   so the test script and every process it starts share one emulated GPU.
+
+### Timeouts and shards
+
+Tests run many times slower under emulation. The family's
+`rocjitsu-timeout-multiplier` (default `RJ_DEFAULT_TIMEOUT_MULTIPLIER`, 20) is
+exported as `ROCM_TEST_TIMEOUT_MULTIPLIER`, which stretches per-test timeouts:
+see [Test Filtering](test_filtering.md#slow-runners-rocm_test_timeout_multiplier).
+
+Each rj job keeps the component's step timeout, so nothing runs longer than it
+would on a GPU. The work is split over more shards instead: by default the
+component's Linux shard count for the tier (1 for `quick`) times the multiplier.
+A component can set its own count with a `"rocjitsu"` entry in
+`total_shards_dict`.
+
+Within a job, `run_under_rocjitsu.py` gives each batch the time left in the job,
+less a reserve for the batches after it. A batch that runs out of time is
+stopped with its emulator and reported, and the rest still run.
+
+### Memory and batches
+
+Emulated device memory lives in host RAM, and a test process keeps it until it
+exits. hipBLASLt's tests hold about 1 to 1.5 GB each. `"rocjitsu_batches"` runs
+each rj shard as that many fresh processes (shard `k` of `T` becomes sub-shards
+`k`, `k+T`, ... of `T` times the batch count), which bounds memory per process.
+
+### Advisory by default
+
+rj jobs are advisory: a failing rj test does not fail the run, whatever the
+component's `expect_failure` says. A component opts out with
+`"rocjitsu_trusted": True` once its rj results are reliable.
+
+## Adding an architecture
+
+1. **Find a rocjitsu config.** It lives in `emulation/rocjitsu/configs/` in
+   rocm-systems and ships in the `rocjitsu` artifact under
+   `share/rocjitsu/configs/`. It must emulate one GPU through the emulated
+   kernel driver.
+1. **Check it locally** (see [Running locally](#running-locally)):
+   `print_driver_gpu_info.py --rocjitsu-config <config>` must report the family's
+   gfx target. Time one component's tests to estimate the slowdown against a
+   GPU.
+1. **Edit the family's `linux` entry** in
+   [`amdgpu_family_matrix.py`](../../build_tools/github_actions/amdgpu_family_matrix.py):
+   - `rocjitsu-config`: the config file name. This makes the family rj-capable.
+   - `rocjitsu-timeout-multiplier` (optional): the measured slowdown, if it
+     differs much from the default.
+   - `test-runs-on-rocjitsu` (optional): a CPU runner label; the default is the
+     large CPU build pool. Pool labels usually belong in therock-ci-config.
+1. **Revision constraints.** If only some revisions of the target ship, add the
+   target to `_SHIPPING_REVISION_TARGETS` in
+   [`print_driver_gpu_info.py`](../../build_tools/print_driver_gpu_info.py) and a
+   check of its config to `amdgpu_family_matrix_test.py`, like the gfx1250 one.
+1. **Add the label** `ci:rj:<family>` to
+   [`configure_ci_labels.py`](../../build_tools/github_actions/configure_ci_labels.py).
+   After the change merges, a maintainer with label permissions runs
+   `configure_ci_labels.py --repo <OWNER/REPO> --create` for TheRock and for the
+   repositories whose CI uses TheRock's workflows.
+1. **Test it** with a Multi-Arch CI `workflow_dispatch` that sets
+   `pr_labels=ci:build:<family>,ci:rj:<family>` (`ci:build:` keeps the family's
+   real-hardware tests off).
+
+## Opting in a component
+
+1. **List the platform.** Add `"rocjitsu"` to the component's `platform` in
+   [`fetch_test_configurations.py`](../../build_tools/github_actions/fetch_test_configurations.py).
+1. **Shards.** Check the default (Linux shard count for the tier times the
+   multiplier). If measured times show fewer shards fit in the step timeout, set
+   a `"rocjitsu"` entry in `total_shards_dict`.
+1. **Batches.** If the test process grows large under emulation, set
+   `"rocjitsu_batches"` so each process runs fewer tests. Measure peak memory
+   locally first.
+1. **Test it** locally and with a `workflow_dispatch` run, as above.
+1. **Trust it.** Set `"rocjitsu_trusted": True` once rj results are reliable, so
+   rj failures fail the run.
+
+## Running locally
+
+```bash
+python build_tools/install_rocm_from_artifacts.py \
+  --amdgpu-family gfx125X-dcgpu --amdgpu-targets gfx1250 \
+  --run-id <CI run ID> --output-dir build --rocjitsu --blas --tests
+
+export THEROCK_BIN_DIR=build/bin OUTPUT_ARTIFACTS_DIR=build
+python build_tools/print_driver_gpu_info.py --rocjitsu-config gfx1250_mi455x.json
+
+SHARD_INDEX=1 TOTAL_SHARDS=10 TEST_COMPONENT=hipblaslt TEST_TYPE=quick \
+AMDGPU_FAMILIES=gfx125X-dcgpu \
+python build_tools/github_actions/test_executable_scripts/run_under_rocjitsu.py \
+  --config gfx1250_mi455x.json --batches 40 --timeout-multiplier 20 \
+  --script "python build_tools/github_actions/test_executable_scripts/test_runner.py"
+```
+
+- The emulator uses most of the host's cores, and memory grows with each test.
+  Watch memory on a workstation: one unbatched hipBLASLt shard reached 38 GB in
+  under two minutes.
+- `run_under_rocjitsu.py` and the sanity check set `HSA_ENABLE_DXG_DETECTION=0`,
+  which keeps the runtime off the WSL `/dev/dxg` path. Without it, under WSL the
+  tests silently run on the host's real GPU instead of the emulator.
