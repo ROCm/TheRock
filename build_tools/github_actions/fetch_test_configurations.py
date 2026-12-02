@@ -31,6 +31,7 @@ from amdgpu_family_matrix import (
     MULTI_GPU_POOL_NAMES,
     MULTI_GPU_RUNNER_KEYS,
     get_all_families_for_trigger_types,
+    get_build_runner_labels,
     get_cpu_test_runner,
     pool_with_apptainer,
     select_weighted_label,
@@ -331,7 +332,9 @@ _rocgdb_common = {
 #
 # Similarly, "linux_cpu_runner: True" routes a component to a CPU-only machine
 # (the "medium" build runner pool unless cpu_test_runners overrides it; see
-# get_cpu_test_runner) via the test_artifacts.yml routing expression.
+# get_cpu_test_runner) via the test_artifacts.yml routing expression. A CPU
+# job that needs a bigger machine names a build runner pool instead, e.g.
+# "cpu_runner_pool": "sanitizer" for the large 128-core runners.
 # "multi_gpu_runner" routes to multi-GPU machines.
 #
 # "whole_node" is set by the loop below, not in test_matrix: on a 1-GPU
@@ -587,7 +590,10 @@ test_matrix = {
             _get_artifact_path("share/hipblaslt/tensilelite/requirements-test.txt"),
         ],
         "test_script": (
-            "TEST_CATEGORY=rocjitsu-quick python "
+            # 16 xdist workers x 8 cores = the 128-core runner, each worker's emulator
+            # with 8 engine threads (8 vs 1 engine cut the slowest shard 22-32% with
+            # no result change, ROCm/rocm-libraries runs 46727155163 and 46732788402).
+            "TEST_CATEGORY=rocjitsu-quick PYTEST_NUM_WORKERS=16 ROCJITSU_ENGINE_THREADS=8 python "
             + _get_artifact_path(
                 "share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py"
             )
@@ -595,6 +601,9 @@ test_matrix = {
         ),
         "platform": ["linux"],
         "linux_cpu_runner": True,
+        # The large 128-core runners: each xdist worker runs its own emulator,
+        # so more cores run more configs at once.
+        "cpu_runner_pool": "sanitizer",
         # Too slow for the quick tier; quick would also force a single shard.
         "test_types": ["standard", "comprehensive", "full"],
         # gfx125X forces "quick" for its scarce GPU runners; this CPU job keeps
@@ -1944,7 +1953,21 @@ def run():
             # Regular components use standard runner labels.
             # Skip if test_runner is already pre-pinned (e.g. rocgdb-corefile).
             is_cpu_only = component.get("linux_cpu_runner", False)
-            if is_cpu_only:
+            cpu_pool = component.get("cpu_runner_pool")
+            if is_cpu_only and cpu_pool:
+                pools = get_build_runner_labels().get(platform, {})
+                if cpu_pool not in pools:
+                    raise ValueError(
+                        f"{job_name}: cpu_runner_pool {cpu_pool!r} is not a {platform} "
+                        f"build runner pool (have: {sorted(pools)})"
+                    )
+                component["test_runner"] = select_weighted_label(
+                    pools[cpu_pool], job_name
+                )
+                logging.info(
+                    f"  {job_name}: CPU-only, {cpu_pool} pool runner: {component['test_runner']}"
+                )
+            elif is_cpu_only:
                 if test_runs_on_cpu:
                     component["test_runner"] = test_runs_on_cpu
                     logging.info(

@@ -384,11 +384,27 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertTrue(job["expect_failure"])
         self.assertEqual(job["shard_arr"], [1, 2, 3])
 
+    def test_tensilelite_rocjitsu_runs_on_the_large_cpu_pool(self):
+        job = self._rocjitsu_lane_job()
+        large = fetch_test_configurations.get_build_runner_labels()["linux"][
+            "sanitizer"
+        ]
+        self.assertIn(job["test_runner"], [entry["label"] for entry in large])
+
+    def test_tensilelite_rocjitsu_fills_the_runner_with_8_engine_workers(self):
+        script = self._rocjitsu_lane_job()["test_script"]
+        self.assertIn("PYTEST_NUM_WORKERS=16", script)
+        self.assertIn("ROCJITSU_ENGINE_THREADS=8", script)
+
+    def test_unknown_cpu_runner_pool_fails(self):
+        lane = fetch_test_configurations.test_matrix["tensilelite-rocjitsu"]
+        with patch.dict(lane, {"cpu_runner_pool": "no-such-pool"}):
+            with self.assertRaisesRegex(ValueError, "no-such-pool"):
+                self._rocjitsu_lane_job()
+
     def test_tensilelite_rocjitsu_wraps_pytest_runner_in_launcher(self):
         job = self._rocjitsu_lane_job()
-        self.assertTrue(
-            job["test_script"].startswith("TEST_CATEGORY=rocjitsu-quick python ")
-        )
+        self.assertTrue(job["test_script"].startswith("TEST_CATEGORY=rocjitsu-quick "))
         self.assertIn("Tests/emulation/run_rocjitsu.py -- python", job["test_script"])
         self.assertTrue(job["test_script"].endswith("pytest_runner.py"))
         # bin/rocjitsu launches the simulation; mirage is not needed.
