@@ -1487,27 +1487,34 @@ test_matrix = {
 }
 
 
-def run():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--platform",
-        type=str,
-        default=platform_module.system().lower(),
-        help=(
-            "Platform to configure tests for: linux, windows, or wsl (the Linux"
-            " build on a WSL-hosted runner, passed as TEST_RUNS_ON)"
-        ),
-    )
-    args, _ = parser.parse_known_args()
-    platform = args.platform
-    projects_to_test = os.getenv("PROJECTS_TO_TEST", "*")
-    amdgpu_families = os.getenv("AMDGPU_FAMILIES")
-    # configure_multi_arch_ci.py passes ",".join(fetch-gfx-targets): no spaces to strip.
-    amdgpu_targets = [t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t]
-    test_type = os.getenv("TEST_TYPE", "standard")
-    test_labels = _parse_test_labels(os.getenv("TEST_LABELS") or "[]")
-    build_variant = os.getenv("BUILD_VARIANT", "release")
-    skip_stages = os.getenv("SKIP_STAGES", "").split(",")
+def compute_test_configurations(
+    *,
+    platform: str,
+    amdgpu_families: str | None = None,
+    amdgpu_targets: list[str] | None = None,
+    test_type: str = "standard",
+    test_labels: list[str] | None = None,
+    projects_to_test: str = "*",
+    skip_stages: list[str] | None = None,
+    build_variant: str = "release",
+    test_runs_on: str | None = None,
+    test_runs_on_cpu: str | None = None,
+) -> dict:
+    """Compute the test configurations for one GPU family on one platform.
+
+    This is the library entry point, taking everything it needs as arguments so
+    callers other than the CI step can reach it. run() wraps it for the
+    standalone script path used by test_artifacts.yml.
+
+    ``test_runs_on`` distinguishes None (not supplied, so fall back to the
+    static family matrix) from "" (supplied but gated, so GPU tests are
+    suppressed and only CPU-only components run).
+
+    Returns a dict with "sanity_component", "components" and "platform".
+    """
+    amdgpu_targets = amdgpu_targets or []
+    test_labels = test_labels or []
+    skip_stages = skip_stages or []
 
     # Check for ci:run-multi-gpu label to force multi-GPU tests
     enable_multi_gpu_by_label = "ci:run-multi-gpu" in test_labels
@@ -1527,12 +1534,12 @@ def run():
     # every label in the family's Apptainer pools.
     apptainer_labels = set(_APPTAINER_RUNNER_LABELS)
 
-    # Check if GPU runner was passed from configure_multi_arch_ci.py via workflow.
-    # This carries the policy decision (e.g., trigger gating). When set to empty,
-    # GPU tests are gated but CPU-only tests (linux_cpu_runner: True) can still run.
-    test_runs_on_from_workflow = os.getenv("TEST_RUNS_ON")
-    # CPU runner: prefer workflow input, fall back to get_cpu_test_runner()
-    test_runs_on_cpu = os.getenv("TEST_RUNS_ON_CPU") or get_cpu_test_runner(platform)
+    # The caller's GPU runner carries the policy decision (e.g., trigger gating).
+    # When set to empty, GPU tests are gated but CPU-only tests
+    # (linux_cpu_runner: True) can still run.
+    test_runs_on_from_workflow = test_runs_on
+    # CPU runner: prefer the caller's value, fall back to get_cpu_test_runner()
+    test_runs_on_cpu = test_runs_on_cpu or get_cpu_test_runner(platform)
     gpu_tests_gated = test_runs_on_from_workflow == ""
     if gpu_tests_gated:
         logging.info(
@@ -1952,11 +1959,43 @@ def run():
     )
     output_matrix = [c for c in all_components if c.get("job_name") != "sanity"]
 
+    return {
+        "sanity_component": sanity_component,
+        "components": output_matrix,
+        "platform": platform,
+    }
+
+
+def run():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--platform",
+        type=str,
+        default=platform_module.system().lower(),
+        help=(
+            "Platform to configure tests for: linux, windows, or wsl (the Linux"
+            " build on a WSL-hosted runner, passed as TEST_RUNS_ON)"
+        ),
+    )
+    args, _ = parser.parse_known_args()
+    result = compute_test_configurations(
+        platform=args.platform,
+        amdgpu_families=os.getenv("AMDGPU_FAMILIES"),
+        # configure_multi_arch_ci.py passes ",".join(fetch-gfx-targets): no spaces to strip.
+        amdgpu_targets=[t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t],
+        test_type=os.getenv("TEST_TYPE", "standard"),
+        test_labels=_parse_test_labels(os.getenv("TEST_LABELS") or "[]"),
+        projects_to_test=os.getenv("PROJECTS_TO_TEST", "*"),
+        skip_stages=os.getenv("SKIP_STAGES", "").split(","),
+        build_variant=os.getenv("BUILD_VARIANT", "release"),
+        test_runs_on=os.getenv("TEST_RUNS_ON"),
+        test_runs_on_cpu=os.getenv("TEST_RUNS_ON_CPU"),
+    )
     gha_set_output(
         {
-            "sanity_component": json.dumps(sanity_component),
-            "components": json.dumps(output_matrix),
-            "platform": platform,
+            "sanity_component": json.dumps(result["sanity_component"]),
+            "components": json.dumps(result["components"]),
+            "platform": result["platform"],
         }
     )
 
