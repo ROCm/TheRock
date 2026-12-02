@@ -16,7 +16,8 @@ build stage and then runs this script.
 3. With --copy-to-run-id, copy the checked archives (and their .sha256sum
    files) into that run. Hits may come from different source runs; each one
    is copied from its own run.
-4. Report every artifact (copied, hit, miss, or unverified) on stdout.
+4. Report every artifact (copied, hit, miss, or unverified) on stdout and in
+   the GitHub step summary.
 
 Missing fingerprints and cache misses are normal results. Errors reading the
 index or the fingerprints, and failed copies, exit with an error.
@@ -151,17 +152,33 @@ def format_report(
     counts: dict[str, int] = {}
     for result in results:
         counts[result.status] = counts.get(result.status, 0) + 1
+    lines = ["## Artifact cache (experimental)", ""]
     if not results:
-        return f"No artifacts to look up ({plan.reason}).\n"
+        lines.append(f"No artifacts to look up ({plan.reason}).")
+        return "\n".join(lines) + "\n"
     totals = ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
-    lines = [f"{len(results)} artifacts: {totals}."]
+    lines.append(f"{len(results)} artifacts: {totals}.")
     if not dest_run_id:
         lines.append("Report only: hits were checked but not copied.")
     else:
         lines.append(f"Hits are copied into run {dest_run_id}.")
-    lines += ["", "| Artifact | Result | Reason |", "| --- | --- | --- |"]
+    lines += [
+        "",
+        "| Artifact | Result | Reason | Source run |",
+        "| --- | --- | --- | --- |",
+    ]
     for result in sorted(results, key=lambda r: r.stem):
-        lines.append(f"| `{result.stem}` | {result.status} | {result.reason} |")
+        provenance = result.match.provenance
+        source = ""
+        if provenance is not None:
+            url = (
+                f"https://github.com/{provenance.repository}"
+                f"/actions/runs/{provenance.run_id}"
+            )
+            source = f"[{provenance.run_id}]({url})"
+        lines.append(
+            f"| `{result.stem}` | {result.status} | {result.reason} | {source} |"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -200,6 +217,12 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--copy-to-run-id",
         help="Copy the checked hits into this CI run; if empty or omitted, only report",
     )
+    parser.add_argument(
+        "--summary-file",
+        type=Path,
+        default=os.getenv("GITHUB_STEP_SUMMARY") or None,
+        help="Markdown file to append the report to (default: GITHUB_STEP_SUMMARY)",
+    )
     return parser.parse_args(argv)
 
 
@@ -229,7 +252,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.copy_to_run_id:
         failed = copy_hits(results, args.platform, args.copy_to_run_id)
 
-    print(format_report(plan, results, args.copy_to_run_id))
+    summary = format_report(plan, results, args.copy_to_run_id)
+    print(summary)
+    if args.summary_file:
+        with open(args.summary_file, "a", encoding="utf-8") as summary_file:
+            summary_file.write(summary)
     if failed:
         print(f"ERROR: failed to copy {', '.join(failed)}", file=sys.stderr)
         return 1

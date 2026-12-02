@@ -41,6 +41,7 @@ class SetupArtifactCacheTest(CacheTestCase):
         self.fingerprints = self.local_fingerprints(
             {stem: sha("fingerprint-" + stem[:3]) for stem in LLVM + BASE}
         )
+        self.summary_path = self.root / "summary.md"
 
     def setup_cache(self, *extra: str, fingerprints: Path | None = None):
         """Run the script; return (exit code, plan, report, stderr)."""
@@ -48,7 +49,7 @@ class SetupArtifactCacheTest(CacheTestCase):
         argv = [
             "--fingerprints-dir", fingerprints or self.fingerprints,
             "--platform", "linux", "--index", self.index_path,
-            "--plan", plan_path, *extra,
+            "--plan", plan_path, "--summary-file", self.summary_path, *extra,
         ]  # fmt: skip
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -124,6 +125,18 @@ class SetupArtifactCacheTest(CacheTestCase):
         self.assertEqual(code, 2)
         self.assertIsNone(plan)
         self.assertIn("configure the build first", err)
+
+    def test_report_is_appended_to_the_step_summary(self):
+        """The step summary gets the report, with a link to each source run."""
+        self.setup_cache(".", "--copy-to-run-id", DEST_RUN_ID)
+        self.setup_cache(".")
+        summary = self.summary_path.read_text()
+        self.assertEqual(summary.count("## Artifact cache (experimental)"), 2)
+        url = f"https://github.com/ROCm/TheRock/actions/runs/{OTHER_RUN_ID}"
+        self.assertIn(
+            "| `base_lib_generic` | copied | matching_index_entry | [", summary
+        )
+        self.assertIn(f"[{OTHER_RUN_ID}]({url})", summary)
 
 
 if __name__ == "__main__":

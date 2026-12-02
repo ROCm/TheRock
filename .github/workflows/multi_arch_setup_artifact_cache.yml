@@ -8,6 +8,7 @@
 # (build/artifacts/*.fprint), looks them up in the artifact cache index, checks
 # every hit in the CI run that produced it, and optionally copies the hits into
 # this run. Hits may come from different runs; each is copied from its own run.
+# Results go to the job summary.
 #
 # This workflow is standalone on purpose: it is not called by the multi-arch CI
 # workflows yet. Once it is useful, those workflows can call it with `uses:`.
@@ -153,3 +154,11 @@ jobs:
             --plan "${BUILD_DIR}/artifact-cache-plan.json" \
             --copy-to-run-id "${COPY_TO_RUN_ID}" \
             ${INCLUDE}
+
+      - name: Upload the plan
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifact-cache-plan
+          path: ${{ env.BUILD_DIR }}/artifact-cache-plan.json
+          if-no-files-found: ignore

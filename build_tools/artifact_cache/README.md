@@ -562,3 +562,26 @@ Expected: six `PASS` lines.
 
 Test files remain under `$cache_test_dir`. No compilation or artifact archive
 downloads are performed.
+
+## Experimental CI workflow
+
+[`multi_arch_setup_artifact_cache.yml`](/.github/workflows/multi_arch_setup_artifact_cache.yml)
+tries the cache in CI without changing the multi-arch CI workflows. It fetches
+the sources of one build stage (default `compiler-runtime`), configures it so
+CMake writes the `.fprint` files, and runs `setup_artifact_cache.py`:
+
+1. Look up the fingerprints in the index, as `artifact_cache.py lookup` does.
+1. Check every hit in the CI run that produced it: the archive must exist and its
+   `.sha256sum` must match the index. A group with a failed check is not reused.
+1. With `--copy-to-run-id`, copy the checked hits into that run. Hits may come
+   from different runs; each is copied from its own run.
+1. Write every artifact's result to the job summary.
+
+Run it locally after configuring `build/`:
+
+```bash
+python build_tools/artifact_cache/setup_artifact_cache.py \
+  --fingerprints-dir build/artifacts \
+  --platform linux \
+  --plan build/artifact-cache-plan.json
+```
