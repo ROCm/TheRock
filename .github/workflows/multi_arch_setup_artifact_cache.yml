@@ -4,7 +4,7 @@
 # Experimental: fingerprint-based artifact cache
 # (https://github.com/ROCm/TheRock/issues/8651).
 #
-# Configures the build so CMake writes artifact fingerprints
+# Configures one build stage so CMake writes artifact fingerprints
 # (build/artifacts/*.fprint) and looks them up in the artifact cache index.
 #
 # This workflow is standalone on purpose: it is not called by the multi-arch CI
@@ -15,12 +15,28 @@ name: Setup Artifact Cache (experimental)
 on:
   workflow_dispatch:
     inputs:
+      stage_name:
+        type: string
+        description: "Build stage to configure and look up"
+        default: compiler-runtime
+      dist_amdgpu_families:
+        type: string
+        description: >-
+          Semicolon-separated GPU families for dist targets. Use what the cached
+          CI runs used, or fingerprints may not match.
+        default: gfx94X-dcgpu
       runs_on:
         type: string
         description: "Runner label"
         default: az-linux-scale-rocm-default-prod
   workflow_call:
     inputs:
+      stage_name:
+        type: string
+        default: compiler-runtime
+      dist_amdgpu_families:
+        type: string
+        default: gfx94X-dcgpu
       runs_on:
         type: string
         default: az-linux-scale-rocm-default-prod
@@ -37,7 +53,7 @@ permissions:
 
 jobs:
   setup_artifact_cache:
-    name: Setup Artifact Cache
+    name: Setup Artifact Cache (${{ inputs.stage_name || 'compiler-runtime' }})
     runs-on: ${{ inputs.runs_on || 'az-linux-scale-rocm-default-prod' }}
     timeout-minutes: 60
     permissions:
@@ -47,6 +63,8 @@ jobs:
       image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
     env:
       BUILD_DIR: build
+      STAGE_NAME: ${{ inputs.stage_name || 'compiler-runtime' }}
+      DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families || 'gfx94X-dcgpu' }}
     outputs:
       reusable_artifacts: ${{ steps.reuse.outputs.reusable_artifacts }}
       rebuild_artifacts: ${{ steps.reuse.outputs.rebuild_artifacts }}
@@ -66,13 +84,32 @@ jobs:
           git config --global --add safe.directory $PWD
           git config fetch.parallel 10
 
+      # TODO(#8651): Fetching sources dominates this job. It needs to get much
+      # faster (runner git mirrors, fetch_sources.py changes, smaller
+      # repositories) before cache lookups are worth running on every build.
       - name: Fetch submodules with fetch_sources.py
         timeout-minutes: 30
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh auth setup-git --hostname github.com
-          ./build_tools/fetch_sources.py --jobs 12 --depth 1
+          ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 12 --depth 1
+
+      - name: Get stage configuration
+        id: stage_config
+        run: |
+          python build_tools/configure_stage.py \
+            --stage="${STAGE_NAME}" \
+            --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
+            --manylinux \
+            --gha-output
+
+      - name: Install stage python deps
+        if: ${{ steps.stage_config.outputs.pip_install_cmd }}
+        # configure_stage.py emits argument fragments from repository build
+        # configuration; multiple arguments are intentional.
+        run: | # zizmor: ignore[template-injection]
+          pip install ${{ steps.stage_config.outputs.pip_install_cmd }}
 
       - name: Configure (emit THEROCK_FPRINT sidecars)
         # Configure-only pass: produces build/artifacts/*.fprint for artifacts
@@ -80,8 +117,15 @@ jobs:
         # if configure cannot complete, the lookup below finds no sidecars and the
         # job is a safe no-op.
         continue-on-error: true
-        run: |
-          cmake -B "${BUILD_DIR}" -S . -GNinja
+        # Keep these arguments in sync with the Configure step of
+        # multi_arch_build_portable_linux_artifacts.yml: the compiler launchers
+        # are part of the generated toolchain files, so they affect fingerprints.
+        run: | # zizmor: ignore[template-injection]
+          cmake -B "${BUILD_DIR}" -S . -GNinja \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
+            ${{ steps.stage_config.outputs.cmake_args }}
 
       - name: Look up fingerprints in the static cache index
         continue-on-error: true
