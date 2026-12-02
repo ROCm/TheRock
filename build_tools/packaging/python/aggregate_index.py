@@ -66,7 +66,9 @@ use ``generate --strict-completeness`` and must not use ``--allow-unpublished``.
 Both set-comparison directions are deployment-visible failures: a manifest-owned
 package that is not published would route to a missing product-local package
 page, while a published package absent from the manifest is unreachable through
-the aggregate index.
+the aggregate index. The second direction is not enforced for shared owner
+paths (``third-party/whl-next``), whose roots may hold projects owned by another
+index's manifest; those projects receive no route from this index.
 
 ``--allow-unpublished`` is only for explicit pre-publication inventory workflows
 that also provide ``--content-root``. In that mode, manifest-owned packages
@@ -529,7 +531,9 @@ def validate_product_indexes(
         for package_name, matching_links in sorted(root_links_by_package.items()):
             ownership = index.resolve_package(package_name, stream)
             if ownership is None:
-                if strict_completeness:
+                # Shared roots (e.g. "third-party/whl-next") may hold projects
+                # that this manifest does not own; they get no route.
+                if strict_completeness and owner_path not in SHARED_OWNER_PATHS:
                     raise IndexValidationError(
                         f"{product_root_index}: product root contains package "
                         f"{package_name!r} absent from the ownership manifest "
@@ -1325,7 +1329,8 @@ def _add_content_validation_flags(parser: argparse.ArgumentParser) -> None:
         "--strict-completeness",
         action="store_true",
         help="fail if a product root publishes a package absent from the "
-        "ownership manifest; requires --content-root",
+        "ownership manifest; shared roots (third-party/whl-next) are exempt; "
+        "requires --content-root",
     )
 
 
