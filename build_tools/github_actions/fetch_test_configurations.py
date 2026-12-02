@@ -31,6 +31,7 @@ from amdgpu_family_matrix import (
     MULTI_GPU_POOL_NAMES,
     MULTI_GPU_RUNNER_KEYS,
     get_all_families_for_trigger_types,
+    get_build_runner_labels,
     get_cpu_test_runner,
     pool_with_apptainer,
     select_weighted_label,
@@ -592,7 +593,7 @@ test_matrix = {
         ],
         "test_script": (
             "TEST_CATEGORY=rocjitsu-quick ROCJITSU_SUITE_TIMEOUT=11700 "
-            "PYTEST_NUM_WORKERS=4 ROCJITSU_ENGINE_THREADS=8 python "
+            "PYTEST_NUM_WORKERS=16 ROCJITSU_ENGINE_THREADS=8 python "
             + _get_artifact_path(
                 "share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py"
             )
@@ -600,6 +601,8 @@ test_matrix = {
         ),
         "platform": ["linux"],
         "linux_cpu_runner": True,
+        # 128-core runners (the large pool), like ROCm/TheRock#10417's rj lanes.
+        "cpu_runner_pool": "sanitizer",
         # Too slow for the quick tier; quick would also force a single shard.
         "test_types": ["standard", "comprehensive", "full"],
         # gfx125X forces "quick" for its scarce GPU runners; this CPU job keeps
@@ -637,7 +640,8 @@ test_matrix = {
         "timeout_minutes": 210,
         "test_script": (
             "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
-            "ROCJITSU_SUITE_TIMEOUT=11700 ROCJITSU_REPORT_DIR=rocjitsu-report "
+            "ROCJITSU_GTEST_BATCHES=1280 ROCJITSU_GTEST_PARALLEL=8 "
+            "ROCJITSU_SUITE_TIMEOUT=1800 ROCJITSU_REPORT_DIR=rocjitsu-report "
             "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- "
             "./hipblaslt-test "
             "--gtest_filter=-AlgoWorkspace.smoke_GemmInitializeRejectsUndersizedWorkspace:"
@@ -648,6 +652,7 @@ test_matrix = {
         ),
         "platform": ["linux"],
         "linux_cpu_runner": True,
+        "cpu_runner_pool": "sanitizer",
         "test_types": ["standard", "comprehensive", "full"],
         "ignore_test_type_for_family": True,
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
@@ -667,11 +672,13 @@ test_matrix = {
         "timeout_minutes": 210,
         "test_script": (
             "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
-            "ROCJITSU_SUITE_TIMEOUT=11700 ROCJITSU_REPORT_DIR=rocjitsu-report "
+            "ROCJITSU_GTEST_BATCHES=920 ROCJITSU_GTEST_PARALLEL=8 "
+            "ROCJITSU_SUITE_TIMEOUT=1800 ROCJITSU_REPORT_DIR=rocjitsu-report "
             "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- ./hipsparselt-test"
         ),
         "platform": ["linux"],
         "linux_cpu_runner": True,
+        "cpu_runner_pool": "sanitizer",
         "test_types": ["standard", "comprehensive", "full"],
         "ignore_test_type_for_family": True,
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
@@ -2006,7 +2013,18 @@ def run():
             # Regular components use standard runner labels.
             # Skip if test_runner is already pre-pinned (e.g. rocgdb-corefile).
             is_cpu_only = component.get("linux_cpu_runner", False)
-            if is_cpu_only:
+            cpu_pool = component.get("cpu_runner_pool")
+            if is_cpu_only and cpu_pool:
+                # A CPU job that needs a bigger machine than the default CPU pool
+                # (e.g. "sanitizer": the large, 128-core runners) draws from that
+                # build runner pool.
+                component["test_runner"] = select_weighted_label(
+                    get_build_runner_labels()[platform][cpu_pool], job_name
+                )
+                logging.info(
+                    f"  {job_name}: CPU-only, {cpu_pool} pool runner: {component['test_runner']}"
+                )
+            elif is_cpu_only:
                 if test_runs_on_cpu:
                     component["test_runner"] = test_runs_on_cpu
                     logging.info(
