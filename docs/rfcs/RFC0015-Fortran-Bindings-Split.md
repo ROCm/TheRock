@@ -13,7 +13,8 @@ discussion: https://github.com/ROCm/TheRock/pull/8122
 A Fortran *binding* is the set of Fortran declarations that lets a Fortran program call a C library, through `bind(C)`, Fortran's standard way to call a C function.
 ROCm's bindings live today in `ROCm/hipfort`, a separate repository downstream of the C headers they describe.
 Until ROCm 7.14, part of hipfort was written by hand, so it drifted from the headers and stalled whenever no one maintained it.
-This RFC moves the bindings into the repositories of those headers: HIP and ROCTx to `rocm-systems`' `bindings/fortran/hip/` and `bindings/fortran/roctx/`, and each math library to `rocm-libraries`' `bindings/fortran/<lib>/`.
+This RFC moves the bindings into the repositories of those headers.
+HIP and ROCTx go to `rocm-systems`' `bindings/fortran/hip/` and `bindings/fortran/roctx/`, and each math library goes to `rocm-libraries`' `bindings/fortran/<lib>/`.
 A binding is a consumer of its library's public API, so it is a standalone project, built against the installed library and never wired into the library's build.
 
 A standalone tool, `rocm-fortran-generator`, written in Julia, generates the bindings from the C headers, and the generated files are committed.
@@ -23,7 +24,7 @@ What a header cannot say, such as whether `double* alpha` is one scalar or an ar
 
 Each library ships:
 
-- one module, named after the library (`use rocblas`, `use hip`); hipFFT adds `hipfftxt` for its Xt and Mp API, and hipFFTW, a separate C library built from the same project, has its own `hipfftw` module
+- one module, named after the library (`use rocblas`, `use hip`), plus `hipfftxt` for hipFFT's Xt and Mp API and `hipfftw` for hipFFTW, a separate C library built from the same project
 - a static archive, `lib<lib>_fortran.a`
 - its `.mod` files under `include/fortran/<compiler>/`
 - the generated source under `share/<lib>/fortran/`
@@ -55,22 +56,22 @@ The ROCm documentation gets one Fortran entry point, under *ROCm HPC SDK*, and t
 
 Each row below is a proposal of this RFC until its owners agree, and the linked sections give the details.
 
-| Decision                                                  | Proposal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Who decides                                                                  |
-| :-------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------- |
-| D1. Deprecating the hand-written modules                  | Deprecated at the tech preview, removed no earlier than ROCm 11.0. ROCm's packages ship only these modules' sources (rocBLAS, hipBLAS, rocSPARSE) and rocRAND's and hipRAND's legacy CMake configs, so removal is a source-level change. hipSOLVER's `EXPORT_FORTRAN_BINDINGS` default turns off at deprecation. See [What changes for a library repository](#what-changes-for-a-library-repository).                                                                                                                                                                                                                                                                                                        | Each library's CODEOWNERS                                                    |
-| D2. Release gate                                          | Until the header check is blocking (D10), the bindings team merges a fresh bot pull request before each release branch is cut, and, once the bot runs on release branches (D8), a release-branch regeneration reports any diff to the release owners, who decide whether it blocks the release. Once the check is blocking, the tree is always in sync and this gate goes away. See [Keeping the bindings in sync](#keeping-the-bindings-in-sync).                                                                                                                                                                                                                                                           | Release owners                                                               |
-| D3. Packaging                                             | One `amdrocm-<family>-fortran-devel` package per library family, pulled in by RFC0009's `amdrocm-fortran` metapackage; nothing is packaged before approval. See the [Packaging in TheRock](#appendix-packaging-in-therock) appendix.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Product and release owners                                                   |
-| D4. Review of bot pull requests                           | Until the header check is blocking (D10), the Fortran-bindings team aims to review and merge each bot pull request within five business days; as a fallback, the library's CODEOWNERS can merge a bot pull request that has waited ten business days. Once the check is blocking, the daily bot stays as a safety net (HIP headers from `rocm-systems`, generator pin bumps, two pull requests that each pass alone) and should normally find nothing to do, and this target and its fallback go away. See [Keeping the bindings in sync](#keeping-the-bindings-in-sync).                                                                                                                                    | Bindings team, library leads                                                 |
-| D5. Write access and approvals                            | The bindings team gets write access to both monorepos, without which its CODEOWNERS entries have no effect. With both teams on one CODEOWNERS line for the whole binding, `metadata/` included, one approval from either team suffices. See [Open questions and risks](#open-questions-and-risks).                                                                                                                                                                                                                                                                                                                                                                                                           | Monorepo administrators, library leads                                       |
-| D6. Compatibility promise                                 | From production, code that compiles and links against a production binding keeps compiling and linking against any later 10.x binding, unless the C library itself changes the bound function. The promise relies on one section per procedure and `-Wl,--gc-sections`, which an OpenMP offload program linked with `amdflang` pairs with `-Wl,-z,nostart-stop-gc` for now. See [Version targeting and roadmap](#version-targeting-and-roadmap).                                                                                                                                                                                                                                                             | Product and release owners, library leads                                    |
-| D7. Required binding test jobs in TheRock                 | Required, like every component's tests; they pass as long as the C API only grows, and regenerating a binding is not a condition for merging until the header check is blocking (D10). See [What this means for a library maintainer](#what-this-means-for-a-library-maintainer).                                                                                                                                                                                                                                                                                                                                                                                                                            | Proposed by the author, for TheRock's and the library maintainers' agreement |
-| D8. Regeneration workflow before the tech preview         | Pin the HIP header source used by `rocm-libraries`, open an issue when a header fails, list the changes that need a decision (removed names, changed signatures, renamed or unclassified arguments) in the bot's pull request, attach the regenerated diff as a patch to a header check whose binding changes, with the command to apply it in the job summary, and run on release branches until the check is blocking (D10). See [Rollout and success criteria](#rollout-and-success-criteria).                                                                                                                                                                                                            | Bindings team, monorepo maintainers                                          |
-| D9. A generic TheRock stage on per-architecture artifacts | The bindings' stage declares the math libraries as pre-built subprojects with no AMDGPU target, the first generic stage to depend on artifacts built per architecture. See [Open questions and risks](#open-questions-and-risks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | TheRock maintainers                                                          |
-| D10. Blocking header check                                | The bindings stay checked in and are never generated at build time, so Julia never enters ROCm's build. The header check stays informative while a TheRock feature flag is off (the tech preview). When the flag flips, at production, the monorepo maintainers make the check a required status check: a pull request that changes a public header carries the regenerated bindings, including the ones that depend on it, applied from the patch the check attaches, and the bindings team helps when a new argument needs metadata. How often bindings change while the check is informative tells whether this stays the right model. See [Keeping the bindings in sync](#keeping-the-bindings-in-sync). | Library leads, TheRock and monorepo maintainers                              |
+| Decision                                                  | Proposal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Who decides                                                                  |
+| :-------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------- |
+| D1. Deprecating the hand-written modules                  | Deprecated at the tech preview, removed no earlier than ROCm 11.0. ROCm's packages ship only these modules' sources (rocBLAS, hipBLAS, rocSPARSE) and rocRAND's and hipRAND's legacy CMake configs, so removal is a source-level change. hipSOLVER's `EXPORT_FORTRAN_BINDINGS` default turns off at deprecation. See [What changes for a library repository](#what-changes-for-a-library-repository).                                                                                                                                                                                                                                                                                                             | Each library's CODEOWNERS                                                    |
+| D2. Release gate                                          | Until the header check is blocking (D10), the bindings team merges a fresh bot pull request before each release branch is cut, and, once the bot runs on release branches (D8), a release-branch regeneration reports any diff to the release owners, who decide whether it blocks the release. Once the check is blocking, the tree is always in sync and this gate goes away. See [Keeping the bindings in sync](#keeping-the-bindings-in-sync).                                                                                                                                                                                                                                                                | Release owners                                                               |
+| D3. Packaging                                             | One `amdrocm-<family>-fortran-devel` package per library family, pulled in by RFC0009's `amdrocm-fortran` metapackage. Nothing is packaged before approval. See the [Packaging in TheRock](#appendix-packaging-in-therock) appendix.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Product and release owners                                                   |
+| D4. Review of bot pull requests                           | Until the header check is blocking (D10), the Fortran-bindings team aims to review and merge each bot pull request within five business days. As a fallback, the library's CODEOWNERS can merge a bot pull request that has waited ten business days. Once the check is blocking, the daily bot stays as a safety net (HIP headers from `rocm-systems`, generator pin bumps, two pull requests that each pass alone) and should normally find nothing to do, and this target and its fallback go away. See [Keeping the bindings in sync](#keeping-the-bindings-in-sync).                                                                                                                                         | Bindings team, library leads                                                 |
+| D5. Write access and approvals                            | The bindings team gets write access to both monorepos, without which its CODEOWNERS entries have no effect. With both teams on one CODEOWNERS line for the whole binding, `metadata/` included, one approval from either team suffices. See [Open questions and risks](#open-questions-and-risks).                                                                                                                                                                                                                                                                                                                                                                                                                | Monorepo administrators, library leads                                       |
+| D6. Compatibility promise                                 | From production, code that compiles and links against a production binding keeps compiling and linking against any later 10.x binding, unless the C library itself changes the bound function. The promise relies on one section per procedure and `-Wl,--gc-sections`, which an OpenMP offload program linked with `amdflang` pairs with `-Wl,-z,nostart-stop-gc` for now. See [Version targeting and roadmap](#version-targeting-and-roadmap).                                                                                                                                                                                                                                                                  | Product and release owners, library leads                                    |
+| D7. Required binding test jobs in TheRock                 | Required, like every component's tests. They pass as long as the C API only grows, and regenerating a binding is not a condition for merging until the header check is blocking (D10). See [What this means for a library maintainer](#what-this-means-for-a-library-maintainer).                                                                                                                                                                                                                                                                                                                                                                                                                                 | Proposed by the author, for TheRock's and the library maintainers' agreement |
+| D8. Regeneration workflow before the tech preview         | Pin the HIP header source used by `rocm-libraries`, open an issue when a header fails, list the changes that need a decision (removed names, changed signatures, renamed or unclassified arguments) in the bot's pull request, attach the regenerated diff as a patch to a header check whose binding changes, with the command to apply it in the job summary, and run on release branches until the check is blocking (D10). See [Rollout and success criteria](#rollout-and-success-criteria).                                                                                                                                                                                                                 | Bindings team, monorepo maintainers                                          |
+| D9. A generic TheRock stage on per-architecture artifacts | The bindings' stage declares the math libraries as pre-built subprojects with no AMDGPU target, the first generic stage to depend on artifacts built per architecture. See [Open questions and risks](#open-questions-and-risks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | TheRock maintainers                                                          |
+| D10. Blocking header check                                | The bindings stay checked in and are never generated at build time, so Julia never enters ROCm's build. The header check stays informative while a TheRock feature flag is off (the tech preview). When the flag flips, at production, the monorepo maintainers make the check a required status check. A pull request that changes a public header then carries the regenerated bindings, including the ones that depend on it, applied from the patch the check attaches, and the bindings team helps when a new argument needs metadata. How often bindings change while the check is informative tells whether this stays the right model. See [Keeping the bindings in sync](#keeping-the-bindings-in-sync). | Library leads, TheRock and monorepo maintainers                              |
 
 ## What this means for a library maintainer
 
-This section is for the maintainers of HIP, ROCTx and the ten `rocm-libraries` projects with a binding: rocBLAS, hipBLAS, rocSPARSE, hipSPARSE, rocSOLVER, hipSOLVER, rocFFT, hipFFT (which also carries hipFFTW, its FFTW-compatible interface), rocRAND and hipRAND.
+This section is for the maintainers of HIP, ROCTx and the ten `rocm-libraries` projects with a binding, which are rocBLAS, hipBLAS, rocSPARSE, hipSPARSE, rocSOLVER, hipSOLVER, rocFFT, hipFFT (which also carries hipFFTW, its FFTW-compatible interface), rocRAND and hipRAND.
 
 Your library gains a binding in its monorepo's `bindings/fortran/` tree (`bindings/fortran/<lib>/` in `rocm-libraries`), with the generated source, its metadata, its CMake build and its tests.
 It sits outside your project, and your project's build does not change.
@@ -85,18 +86,22 @@ Until the header check is blocking (D10), you can regenerate the binding in your
 On a PR that changes your public headers or the binding's metadata, the regeneration workflow checks that the headers still give a binding that compiles, and that check is informative, not required.
 This changes in a second step (D10), when a TheRock feature flag flips at production.
 The check then becomes required, and a PR that changes your public headers carries the regenerated bindings.
-You do not need Julia for that: the check attaches the regenerated diff as a patch, with the one command to apply it, and the bindings team helps when a new argument needs metadata.
+You do not need Julia for that.
+The check attaches the regenerated diff as a patch, with the one command to apply it, and the bindings team helps when a new argument needs metadata.
 
 Once TheRock's CI builds the bindings, their test jobs run on your PR when it changes your library.
 The proposal (D7) is that these jobs are then required, like every component's tests in TheRock.
 They test the committed binding against the library the pull request builds, so they pass as long as the C API only grows, which is the rule within a major release.
 Until the check is blocking (D10), a new function is simply not bound until the bot regenerates the binding, and that regeneration is not a condition for merging.
-A binding test fails only when a change breaks the C API or ABI: within a major release that is a bug the test catches, and at a major release, the pull request that breaks the API regenerates the binding or asks the bindings team to do so.
+A binding test fails only when a change breaks the C API or ABI.
+Within a major release, that is a bug the test catches.
+At a major release, the pull request that breaks the API regenerates the binding or asks the bindings team to do so.
 
 One thing does change for you.
 Your public headers should stay valid C, because the generator parses them as C (libclang with `-x c`).
 If a header only compiles as C++, that library's regeneration fails, and the header check on your PR reports it.
-Until the check is blocking (D10), you fix it in a normal follow-up PR: nothing is reverted, and no C pull request is blocked.
+Until the check is blocking (D10), you fix it in a normal follow-up PR.
+Nothing is reverted, and no C pull request is blocked.
 Once the check is blocking, the PR fixes the header before it merges.
 
 If your library ships a hand-written Fortran module today, it is deprecated at the tech preview and removed no earlier than ROCm 11.0.
@@ -106,11 +111,12 @@ The bindings team opens the deprecation and removal PRs and writes their CHANGEL
 ## Background
 
 hipfort is a thin Fortran-to-C translation layer, with no GPU code of its own.
-Its modules declare `interface ... bind(C)` blocks against the ROCm C functions, and add convenience wrappers on top, which this RFC calls the *ergonomic* forms: for example, a form that takes a Fortran array instead of a raw pointer.
+Its modules declare `interface ... bind(C)` blocks against the ROCm C functions, and add convenience wrappers on top, which this RFC calls the *ergonomic* forms.
+For example, one such form takes a Fortran array instead of a raw pointer.
 
-The packaged track keeps the shape of hipfort's build artifacts: a `.mod` set per compiler and a static archive, separate from the vendor library.
+The packaged track keeps the shape of hipfort's build artifacts, a `.mod` set per compiler and a static archive, separate from the vendor library.
 This is because a `.mod` file is tied to the compiler that wrote it, and a static archive adds no shared library to install or version.
-It changes the rest: the separate repository, the `hipfort_` prefix, the split modules and the CUDA backend.
+What changes is the separate repository, the `hipfort_` prefix, the split modules and the CUDA backend.
 [Roadmap and rollout](#roadmap-and-rollout) says when.
 
 ```text
@@ -149,9 +155,9 @@ The hand-written work is also duplicated, because several math libraries ship th
 - rocBLAS ships `rocblas_module.f90`, and hipBLAS ships `hipblas_module.f90`.
 - rocSPARSE ships `rocsparse.f90` plus `rocsparse_enums.f90`.
 - hipSPARSE ships `hipsparse.f90` plus `hipsparse_enums.f90`, and hipSOLVER ships `hipsolver_module.f90`.
-- rocRAND and hipRAND ship a third variant, gated by `BUILD_FORTRAN_WRAPPER`: the deprecated `rocrand_m` and `hiprand_m` wrappers, with a small `hipfor` HIP module.
+- rocRAND and hipRAND ship a third variant, gated by `BUILD_FORTRAN_WRAPPER`, made of the deprecated `rocrand_m` and `hiprand_m` wrappers and a small `hipfor` HIP module.
 
-Five of these define a module named after the library: `rocblas`, `hipblas`, `rocsparse`, `hipsparse` and `hipsolver`.
+Five of these define a module named after the library (`rocblas`, `hipblas`, `rocsparse`, `hipsparse` and `hipsolver`).
 rocBLAS, hipBLAS and rocSPARSE install theirs as a public source file, while hipSPARSE compiles its module only into its own samples.
 hipSOLVER builds its module into `libhipsolver_fortran.so`, but installs the source only under `BUILD_FORTRAN_MODULE`, an option its CMake never declares, so by default the source is not installed.
 ROCm's packages therefore ship four hand-written sources (`include/rocblas/rocblas_module.f90`, `include/hipblas/hipblas_module.f90`, `include/rocsparse/rocsparse.f90` and `include/rocsparse/rocsparse_enums.f90`) and rocRAND's and hipRAND's legacy `<lib>-fortran-config.cmake`.
@@ -163,7 +169,8 @@ Each of these modules is maintained independently of hipfort's binding for the s
 Generating the binding from the header, in the header's repository, leaves one source of truth per library.
 
 rocSPARSE goes further.
-It also ships fourteen Fortran example programs (`clients/samples/example_fortran_*.f90`) written against its own module, yet its documentation mentions neither them nor the module: its one Fortran section points users to hipfort.
+It also ships fourteen Fortran example programs (`clients/samples/example_fortran_*.f90`) written against its own module, yet its documentation mentions neither them nor the module.
+Its one Fortran section points users to hipfort.
 So the same library carries a second Fortran binding and a second example set, maintained apart from hipfort and undocumented.
 Generating the binding from the library's headers, with the examples moving beside it when the hand-written module is removed, brings that work back to one place.
 
@@ -172,11 +179,14 @@ Generating the binding from the library's headers, with the examples moving besi
 **P1. Keep each binding in the repository of its headers.**
 The binding for `rocblas_dgemm` should live in the same repository as `rocblas.h`, in that repository's `bindings/fortran/` tree.
 It is then regenerated from that repository's own headers, with no copy step, and built and tested against the same commit's C library.
-Proximity shortens the lag: when regeneration succeeds, the bot's pull request follows the header on the workflow's next run, or the header's author regenerates the binding in the same PR; once the check is blocking (D10), the header's PR carries it.
+Proximity shortens the lag.
+When regeneration succeeds, the bot's pull request follows the header on the workflow's next run, or the header's author regenerates the binding in the same PR.
+Once the check is blocking (D10), the header's PR carries it.
 
 **P2. A binding is an API consumer, built apart from its library.**
 A binding depends only on its library's public API, which a reorganization of the library's implementation does not change.
-So each binding is its own CMake project, outside the library's project, and builds against the installed library: nothing about it is wired into the library's build, and the library's implementation can be restructured without touching it.
+So each binding is its own CMake project, outside the library's project, and builds against the installed library.
+Nothing about it is wired into the library's build, and the library's implementation can be restructured without touching it.
 Each binding ships its own `.F90`, `.mod`, `lib<lib>_fortran.a` and CMake target (`roc::rocblas_fortran`, `hip::hip_fortran`, ...).
 TheRock builds the bindings, declared in its own `bindings/fortran/`, in a build stage after the libraries they wrap, and the proposed packaging groups them by library family (see the [Packaging in TheRock](#appendix-packaging-in-therock) appendix).
 
@@ -185,12 +195,14 @@ The generator is build-time tooling, not a runtime dependency, and it is not par
 It lives in its own public repository, [`ROCm/rocm-fortran-generator`](https://github.com/ROCm/rocm-fortran-generator), so that the monorepos' regeneration workflows can run it (see [Rollout and success criteria](#rollout-and-success-criteria)).
 The bindings team owns and maintains it, not the compiler developers.
 Library repositories run it as a standalone tool and do not vendor it.
-This RFC commits to one thing: the generator's *output* is checked in, as reviewable Fortran, in the library repositories.
+This RFC commits to one thing.
+The generator's *output* is checked in, as reviewable Fortran, in the library repositories.
 
 **P4. A bot, not hand-copying, keeps the bindings current.**
 A C-library developer should not have to learn Fortran, or run the generator, to keep a binding current.
 Each binding's regeneration workflow reads its headers and regenerates it, and when the binding changed, a bot opens a pull request with the regenerated `.F90`.
-Until the header check is blocking (D10), nothing requires developers to regenerate a binding in their own PR: the header check on a header PR is informative, and the bindings' test jobs, required once TheRock's CI builds them, pass as long as the C API only grows.
+Until the header check is blocking (D10), nothing requires developers to regenerate a binding in their own PR.
+The header check on a header PR is informative, and the bindings' test jobs, required once TheRock's CI builds them, pass as long as the C API only grows.
 The one manual part is the curated metadata, in each binding's `metadata/`, and most changes need none.
 When a new function needs a classification, the bindings team adds the one line, in the bot's pull request or in its own.
 
@@ -199,7 +211,8 @@ When a new function needs a classification, the bindings team adds the one line,
 The following are out of scope for this RFC.
 
 - **Windows.** The target is Linux HPC, and a Windows Fortran product is not a goal.
-  ROCm's existing Fortran clients are already disabled on Windows: rocBLAS, hipBLAS, hipSOLVER and rocSPARSE all build Fortran only under `NOT WIN32` or `UNIX`.
+  ROCm's existing Fortran clients are already disabled on Windows.
+  rocBLAS, hipBLAS, hipSOLVER and rocSPARSE all build Fortran only under `NOT WIN32` or `UNIX`.
 - **Fortran under sanitizers.** The ASan build variants ship no Fortran, because ROCm's sanitizer configuration cannot instrument Fortran yet.
   A `rocm-libraries` binding built standalone under ASan still builds, but skips its tests.
   TheRock's sanitizer builds declare no binding, so the bindings' artifacts are empty there (see the [Packaging in TheRock](#appendix-packaging-in-therock) appendix).
@@ -288,7 +301,7 @@ Each workflow works as follows:
                (e.g. a header not valid C)   at its last good state
 ```
 
-The bot is *out-of-band*: it never pushes to or comments on a developer's pull request.
+The bot is *out-of-band*, so it never pushes to or comments on a developer's pull request.
 On a pull request that changes a library's public headers or its metadata, it runs the header check above.
 The check fails when the headers no longer give a binding that compiles, and reports a changed binding as a notice.
 Until the flag flips (D10), it is informative, and no branch protection requires it.
@@ -298,7 +311,8 @@ While a TheRock feature flag is off, through the tech preview, nothing changes f
 The bot regenerates the bindings after merge, and the check only reports when a binding changes, which also measures how often that happens.
 When the flag flips at production, the check becomes required, and a pull request that changes a public header carries the regenerated bindings, including the ones that depend on it (rocSOLVER's for a rocBLAS header), so the bindings stay in sync with the headers and release branches need no extra step.
 To keep this cheap, the check attaches the regenerated diff as a patch and the job summary shows the one command to apply it, as for a code formatter.
-The bindings stay checked in rather than generated at build time, so Julia never enters ROCm's build; if keeping them in sync turns out to cause too much churn, generating them at build time can be reconsidered in a later RFC, once they are built and distributed.
+The bindings stay checked in rather than generated at build time, so Julia never enters ROCm's build.
+If keeping them in sync turns out to cause too much churn, generating them at build time can be reconsidered in a later RFC, once they are built and distributed.
 The daily bot stays as a safety net for what a pull request's check cannot see (HIP headers from `rocm-systems`, generator pin bumps, two pull requests that each pass alone but conflict once merged).
 
 Once TheRock's CI builds the bindings, their test jobs are to be required, and they pass as long as the C API only grows (see [What this means for a library maintainer](#what-this-means-for-a-library-maintainer)).
@@ -316,7 +330,7 @@ Since each library has its own pull request, a blocked library never delays the 
 Until the header check is blocking (D10), the bindings team, which co-owns each binding through CODEOWNERS, aims to review and merge these pull requests within five business days.
 As a fallback, the library's CODEOWNERS can merge a bot pull request that has waited ten business days (see [Decisions requested](#decisions-requested)).
 Once TheRock's CI builds the bindings, its binding jobs run on these pull requests as on any other, and the bindings team merges one only when they pass, and fixes one that fails.
-Each pull request is to list the changes that need a decision: a public Fortran name removed, an existing signature changed, an argument renamed, an argument not yet classified.
+Each pull request is to list the changes that need a decision, such as a public Fortran name removed, an existing signature changed, an argument renamed, or an argument not yet classified.
 Today its description only names the generator commit and links the run, so that list is one of the requirements before the tech preview (see [Rollout and success criteria](#rollout-and-success-criteria)).
 
 The generator commit (`GENERATOR_REF`) and the Julia version are pinned in each regeneration workflow, and the runner installs Julia and the generator's packages from the network.
@@ -329,12 +343,14 @@ A new function may need metadata.
 Until it has some, an argument binds as its C type says (a typed pointer binds as a data buffer), and the generator warns about the arguments that look like scalars but are not classified.
 The bindings team classifies them in the bot's pull request, or in its own before the release (once the check is blocking, in the header pull request), so a scalar bound as an array never ships.
 The workflows run the generator in strict mode (`ROCM_FORTRAN_STRICT=1`), so a metadata entry that no longer applies fails the header check and the daily run until the metadata is fixed.
-When a header is not valid C, only that library's regeneration fails: the header check of the pull request that broke it fails, but does not block it while the check is informative (D10), and so does the daily run.
+When a header is not valid C, only that library's regeneration fails.
+The header check of the pull request that broke it fails, but does not block it while the check is informative (D10), and so does the daily run.
 The binding stays at its last good state until the header is fixed.
 Opening an issue for the header's CODEOWNERS on such a failure is not automated yet, and is a requirement before the tech preview.
 
 Until the check is blocking, the bindings team merges a fresh bot pull request before each release branch is cut.
-The bot does not run on release branches yet; running it there, so that a header change cherry-picked to a release branch is regenerated too, is a requirement before the tech preview.
+The bot does not run on release branches yet.
+Running it there, so that a header change cherry-picked to a release branch is regenerated too, is a requirement before the tech preview.
 A release-branch regeneration reports any diff to the release owners, who decide whether it blocks the release (see [Decisions requested](#decisions-requested)).
 
 ### Maintaining the bindings under the split
@@ -344,7 +360,8 @@ A binding is more than its `.F90`, and the split keeps all of it in the library'
 The generated `.F90` is derived from the header.
 The regeneration workflow regenerates it, the bot proposes the result, and no one edits it by hand (P4).
 
-The curated metadata is the manual part: the intent the C API cannot express (see [Curated metadata](#curated-metadata-the-manual-surface), in the [generator appendix](#appendix-the-generator-rocm-fortran-generator)).
+The curated metadata is the manual part.
+It records the intent the C API cannot express (see [Curated metadata](#curated-metadata-the-manual-surface), in the [generator appendix](#appendix-the-generator-rocm-fortran-generator)).
 It lives in the binding's `metadata/`, in the repository of the header it describes, and the generator reads it when it runs on the checkout (P1).
 Most header changes need none.
 The regeneration reports a scalar pointer argument that is still unclassified, for the bindings team to classify.
@@ -370,7 +387,8 @@ hipfort's API reference is not carried over.
 Each binding is a standalone CMake project, `bindings/fortran/<lib>/` in `rocm-libraries` and `bindings/fortran/hip/` and `bindings/fortran/roctx/` in `rocm-systems`, built against the installed library.
 No library build adds it.
 TheRock builds the bindings, declared in its own `bindings/fortran/`, in a build stage after the libraries they wrap, with the `amdflang` it builds, in the C dependency order (rocBLAS's binding before rocSOLVER's).
-It enables them in stages: build support, off by default, then CI, then releases and packaging (see the [Packaging in TheRock](#appendix-packaging-in-therock) appendix).
+It enables them in stages.
+First comes build support, off by default, then CI, then releases and packaging (see the [Packaging in TheRock](#appendix-packaging-in-therock) appendix).
 Until the releases step, the nightly and release tarballs do not carry the bindings, and a user builds a binding from its monorepo against a nightly install.
 
 For each compiler, a binding installs:
@@ -381,8 +399,9 @@ For each compiler, a binding installs:
 - a CMake package, `<lib>-fortran`, exporting a target in the C library's namespace (`roc::rocblas_fortran`, `hip::hip_fortran`, ...), and `roc::roctx_fortran` for ROCTx, whose C target is in `rocprofiler-sdk-roctx::`
 - in that package, `<lib>_Fortran_LIBRARIES`, the target to link, so that a project does not have to spell its namespace, and `<lib>_Fortran_INCLUDE_DIRS`, the `.mod` directory it picked, for a project that passes the paths to another build system
 
-The deliverable is per library: `find_package(rocblas-fortran)` gives the Fortran binding and, through it, the C library.
-The build appendix has the details: the compiler guard, the CMake package, the install tree and the test convention.
+The deliverable is per library.
+`find_package(rocblas-fortran)` gives the Fortran binding and, through it, the C library.
+The build appendix has the details on the compiler guard, the CMake package, the install tree and the test convention.
 
 With the compilers that put each procedure in its own section, a program linked with `-Wl,--gc-sections` (which the CMake package does not add) needs only the C functions it calls (see [Building the bindings](#building-the-bindings)).
 With `amdflang` and `ld.lld`, an OpenMP offload program linked that way also needs `-Wl,-z,nostart-stop-gc` until the toolchain is fixed (see [Open questions and risks](#open-questions-and-risks)).
@@ -403,8 +422,10 @@ The packages follow the existing `amdrocm-*` stems and are named with the `-deve
 
 Each package is one TheRock artifact, so no file has to be split by path between packages, and a C-only install carries no Fortran files.
 The packages carry the `.mod` files of `amdflang`, so they can depend on the compiler's package once the Fortran compiler is packaged on its own, a dependency the C development packages never need.
-Users of another compiler compile the installed `.F90` sources (`share/<lib>/fortran/`) into their own build; this needs no Julia, and no CMake project or package is installed for this path (see [Layout after the split](#layout-after-the-split)).
-No package needs a Fortran runtime: a program links the static archive and its compiler's Fortran runtime, which comes with that compiler (`amdflang` links the static `flang-rt` into the program, and a gfortran-built program loads `libgfortran` at run time).
+Users of another compiler compile the installed `.F90` sources (`share/<lib>/fortran/`) into their own build.
+This needs no Julia, and no CMake project or package is installed for this path (see [Layout after the split](#layout-after-the-split)).
+No package needs a Fortran runtime.
+A program links the static archive and its compiler's Fortran runtime, which comes with that compiler (`amdflang` links the static `flang-rt` into the program, and a gfortran-built program loads `libgfortran` at run time).
 
 For a Fortran user who wants one command, the `amdrocm-fortran` metapackage already declared in TheRock's packaging (today disabled, and depending only on `amdrocm-llvm`) would gain a dependency on the six packages above.
 It would then install the compiler and every binding.
@@ -414,21 +435,22 @@ hipfort is not packaged.
 Built from source, it can be installed side by side with the packaged bindings, because their module names differ, until its removal, no earlier than 11.0.
 
 Every binding takes the same options.
-`<LIB>` in the table below is the project's prefix: `ROCSPARSE_`, `HIP_`, `ROCTX_`, and so on.
+`<LIB>` in the table below is the project's prefix, such as `ROCSPARSE_`, `HIP_`, `ROCTX_`, and so on.
 hipFFT's build takes `HIPFFT_`, and a project that finds `hipfftw-fortran` can set `HIPFFTW_FORTRAN_COMPILER_DIR` to pick another `.mod` directory.
 Every routine has a raw form that takes C pointers (see [Calling styles](#calling-styles)).
-The *array tier*, selected by `FORTRAN_ARRAY_INTERFACES`, adds forms that take Fortran arrays: one per array rank (`assumed-shape`, Fortran 2008, the default), a single form for any rank (`assumed-rank`, Fortran 2018), or none.
+The *array tier*, selected by `FORTRAN_ARRAY_INTERFACES`, adds forms that take Fortran arrays.
+It adds one form per array rank (`assumed-shape`, Fortran 2008, the default), a single form for any rank (`assumed-rank`, Fortran 2018), or none.
 
-| Option                       | Default              | Effect                                                                                 |
-| :--------------------------- | :------------------- | :------------------------------------------------------------------------------------- |
-| `BUILD_FORTRAN_BINDINGS`     | `${UNIX}`            | build the binding; without a Fortran compiler, it is skipped with a `STATUS` message   |
-| `FORTRAN_ARRAY_INTERFACES`   | `assumed-shape`      | array overloads: `none`, `assumed-shape` (Fortran 2008), `assumed-rank` (Fortran 2018) |
-| `BUILD_FORTRAN_CLIENTS`      | `ON`                 | build and register the binding's `test/`                                               |
-| `<LIB>_FORTRAN_COMPILER_DIR` | from the compiler ID | the `<compiler>` install subdirectory, to keep a second version of one compiler apart  |
+| Option                       | Default              | Effect                                                                                                   |
+| :--------------------------- | :------------------- | :------------------------------------------------------------------------------------------------------- |
+| `BUILD_FORTRAN_BINDINGS`     | `${UNIX}`            | build the binding. Without a Fortran compiler, it is skipped with a `STATUS` message                     |
+| `FORTRAN_ARRAY_INTERFACES`   | `assumed-shape`      | array overloads. The values are `none`, `assumed-shape` (Fortran 2008) and `assumed-rank` (Fortran 2018) |
+| `BUILD_FORTRAN_CLIENTS`      | `ON`                 | build and register the binding's `test/`                                                                 |
+| `<LIB>_FORTRAN_COMPILER_DIR` | from the compiler ID | the `<compiler>` install subdirectory, to keep a second version of one compiler apart                    |
 
 A few bindings add an option of their own:
 
-- rocSPARSE's takes `ROCSPARSE_ILP64` (default `OFF`), which declares that the installed rocSPARSE is ILP64 (64-bit `rocsparse_int`), since an installed rocSPARSE does not record it; when it is `ON`, the binding builds nothing
+- rocSPARSE's takes `ROCSPARSE_ILP64` (default `OFF`), which declares that the installed rocSPARSE is ILP64 (64-bit `rocsparse_int`), since an installed rocSPARSE does not record it, and the binding builds nothing when it is `ON`
 - HIP's and ROCTx's bindings take their install component from `HIP_FORTRAN_INSTALL_COMPONENT` and `ROCTX_FORTRAN_INSTALL_COMPONENT` (default `dev`), while the `rocm-libraries` bindings install in `devel`, and every binding installs its tests in `tests`
 
 To build a binding with its tests and run them, standalone against an installed ROCm:
@@ -439,7 +461,7 @@ cmake --build build/rocsparse-fortran
 ctest --test-dir build/rocsparse-fortran
 ```
 
-The tests of a `rocm-libraries` binding need the HIP binding installed (`find_package(hip-fortran)`): put its prefix on `CMAKE_PREFIX_PATH`.
+The tests of a `rocm-libraries` binding need the HIP binding installed (`find_package(hip-fortran)`), so put its prefix on `CMAKE_PREFIX_PATH`.
 Without it, a binding's whole test suite configures as skipped with a `STATUS` message, except rocRAND's and hipRAND's version tests.
 Likewise, without the rocBLAS binding, the rocSOLVER binding is skipped with a `STATUS` message.
 
@@ -469,11 +491,12 @@ At the tech preview, the module is deprecated in favor of the binding.
 Its library's CHANGELOG says so and points to the binding, and building or installing it reports the deprecation.
 hipSOLVER's, rocRAND's and hipRAND's CHANGELOGs already deprecate their modules in favor of hipfort, and their new entries point to the binding instead.
 The module is removed no earlier than ROCm 11.0, in a release announced in that CHANGELOG (see [Decisions requested](#decisions-requested)).
-No ABI is at stake: ROCm's packages ship only the modules' sources and rocRAND's and hipRAND's legacy CMake configs, no compiled module (see [Background](#background)), so the removal is a source-level change.
+No ABI is at stake.
+ROCm's packages ship only the modules' sources and rocRAND's and hipRAND's legacy CMake configs, no compiled module (see [Background](#background)), so the removal is a source-level change.
 The bindings team opens both pull requests and writes their CHANGELOG entries, and the library's maintainers review them.
 The removal covers:
 
-- the module under `library/` and, for rocSPARSE and hipSPARSE, its `<lib>_enums` companion, with no compatibility shim: `use rocsparse_enums` becomes `use rocsparse`
+- the module under `library/` and, for rocSPARSE and hipSPARSE, its `<lib>_enums` companion, with no compatibility shim (`use rocsparse_enums` becomes `use rocsparse`)
 - for rocRAND and hipRAND, `BUILD_FORTRAN_WRAPPER`, the wrappers it built and their legacy `<lib>-fortran-config.cmake`
 - for hipSOLVER, the `BUILD_FORTRAN_BINDINGS` and `EXPORT_FORTRAN_BINDINGS` options and the `BUILD_FORTRAN_MODULE` install guard
 
@@ -490,7 +513,8 @@ The generated module follows the C API more closely than a hand-written one, so 
 - enum arguments use the enum's integer kind
 - handle creation takes the handle variable itself
 
-The last change needs care: the old `rocblas_create_handle(c_loc(handle))` still compiles, but leaves the handle unset.
+The last change needs care.
+The old `rocblas_create_handle(c_loc(handle))` still compiles, but leaves the handle unset.
 Each binding's documentation and the migration guides (see [Migration and compatibility](#migration-and-compatibility)) list these changes.
 
 ## The generated bindings
@@ -505,22 +529,25 @@ The prefix also avoids a clash with a library's own `rocblas` module.
 
 The packaged track changes both.
 Like NVIDIA's modules (`use cublas`, not `nvfort_cublas`), it drops the prefix, and it puts each library's interfaces, types and enums into a single module.
-The unprefixed name is also the name of some libraries' own modules (`rocblas_module.f90`, `rocsparse.f90`, ...): while those are deprecated, a program uses one or the other, and once they are removed the generated module is the only `rocblas`.
+The unprefixed name is also the name of some libraries' own modules (`rocblas_module.f90`, `rocsparse.f90`, ...).
+While those are deprecated, a program uses one or the other, and once they are removed the generated module is the only `rocblas`.
 The HIP runtime module becomes `hip`, so a program writes `use hip` where it wrote `use hipfort`.
-The cross-cutting modules `hipfort_check` and `hipfort_auxiliary` disappear, and their contents come from the library module the program already uses: `hipCheck` from `hip`, `rocblasCheck` from `rocblas`.
+The cross-cutting modules `hipfort_check` and `hipfort_auxiliary` disappear, and their contents come from the library module the program already uses, such as `hipCheck` from `hip` and `rocblasCheck` from `rocblas`.
 hipFFT is the one library split into two modules, `hipfft` and `hipfftxt`, both in `libhipfft_fortran.a` and the `hipfft-fortran` package.
 hipfort already has the same split (`hipfort_hipfftxt`).
 Every `hipfftXt*` and `hipfftMp*` routine is in `hipfftxt`, including `hipfftXtSetWorkArea`, even though `hipfft.h` declares it, and every other `hipfft*` routine is in `hipfft`.
 `hipfftxt` uses and re-exports `hipfft`, so `use hipfftxt` alone gives the whole API.
 hipFFTW, a separate C library, keeps its own `hipfftw` module and archive.
 Handles are `type(c_ptr)` (see [Ambiguous or unmappable C](#ambiguous-or-unmappable-c), in the [generator appendix](#appendix-the-generator-rocm-fortran-generator)).
-A library that needs another library's types `use`s that library's module: rocSOLVER, for instance, uses rocBLAS.
+A library that needs another library's types `use`s that library's module.
+rocSOLVER, for instance, uses rocBLAS.
 
-The `hip*` module names follow NVIDIA's [CUDA Fortran interface modules](https://docs.nvidia.com/hpc-sdk/compilers/fortran-cuda-interfaces/), with `hip` for `cu`: `cublas` becomes `hipblas`, `cufft` and `cufftXt` become `hipfft` and `hipfftxt` (Fortran names are case-insensitive, so `use hipfftXt` works), `cusparse` becomes `hipsparse`, `cusolverDn` becomes `hipsolver`, `curand` becomes `hiprand`, and `cudafor` becomes `hip`.
+The `hip*` module names follow NVIDIA's [CUDA Fortran interface modules](https://docs.nvidia.com/hpc-sdk/compilers/fortran-cuda-interfaces/), with `hip` for `cu`.
+`cublas` becomes `hipblas`, `cufft` and `cufftXt` become `hipfft` and `hipfftxt` (Fortran names are case-insensitive, so `use hipfftXt` works), `cusparse` becomes `hipsparse`, `cusolverDn` becomes `hipsolver`, `curand` becomes `hiprand`, and `cudafor` becomes `hip`.
 The `hip*` APIs follow cuBLAS, cuFFT, cuSPARSE, cuSOLVER and cuRAND, and routine and constant names map the same way (`cublasSgemm` to `hipblasSgemm`, `CUBLAS_OP_N` to `HIPBLAS_OP_N`).
 A CUDA Fortran library call therefore maps to its `hip*` counterpart by renaming, apart from handle declarations and CUDA Fortran's language extensions, which have no HIP counterpart.
 
-The generator emits both: the packaged, unprefixed modules committed in the monorepos' `bindings/fortran/`, and the split, prefixed layout `ROCm/hipfort` keeps until 11.0.
+The generator emits both the packaged, unprefixed modules committed in the monorepos' `bindings/fortran/` and the split, prefixed layout `ROCm/hipfort` keeps until 11.0.
 
 ### Calling styles
 
@@ -531,7 +558,8 @@ The compiler picks the specific from the actual arguments, so a caller passing a
 One specific takes raw `type(c_ptr)` arguments.
 It is today's hipfort interface and what OpenMP target data needs, so existing code keeps working.
 As in hipfort, the raw `bind(C)` specific of a routine `X` is named `X_` and stays callable by that name, so adding an ergonomic form later never changes what `X` or `X_` means.
-The ergonomic forms sit under the same name: a plain Fortran array, a scalar passed by reference and an optional argument just work, and for ROCTx so does a `character(kind=c_char)` string.
+The ergonomic forms sit under the same name.
+A plain Fortran array, a scalar passed by reference and an optional argument just work, and for ROCTx so does a `character(kind=c_char)` string.
 
 The ergonomic array forms take a Fortran array and pass its address to C with `c_loc`, which sets a contract:
 
@@ -543,9 +571,11 @@ The ergonomic array forms take a Fortran array and pass its address to C with `c
 - The array must outlive the operation.
   It must stay allocated, and the host must not modify an array the device reads, until the operation completes on its stream (for example after `hipStreamSynchronize` or an event wait), as with the C API.
 - Stream-ordered calls need no copy, and get none.
-  Most math-library routines and the HIP `*Async` calls are *stream-ordered*: they enqueue the work and return before the device is done.
+  Most math-library routines and the HIP `*Async` calls are *stream-ordered*.
+  They enqueue the work and return before the device is done.
   An ergonomic form passes the caller's own array, never a copy, so under the two rules above it is safe for such calls.
-  The one trap is an actual argument that is an expression instead of a variable: the compiler evaluates it into a temporary, which is freed while the device may still read it.
+  The one trap is an actual argument that is an expression instead of a variable.
+  The compiler evaluates it into a temporary, which is freed while the device may still read it.
 - No wrapper hands the device its own copy.
   A wrapper's local data, such as a computed shape or stride array or a NUL-terminated copy of a string, is freed when the wrapper returns, so the generator never passes a pointer to such data for an argument the device uses after the call returns.
 
@@ -557,13 +587,14 @@ Contiguity is therefore a correctness requirement on the caller, not a performan
 
 Scalars such as `alpha` and `beta` follow the library's *pointer mode*, a per-handle runtime setting that says whether they are read from host or device memory.
 A form that takes such a scalar as a Fortran variable is only correct when the handle is in host-pointer mode.
-The wrappers never set or restore the pointer mode themselves: it is shared, mutable handle state, and touching it would race with other threads.
+The wrappers never set or restore the pointer mode themselves.
+It is shared, mutable handle state, and touching it would race with other threads.
 In device-pointer mode, the caller passes those scalars as `type(c_ptr)`.
 
 ### Language standard
 
 The bindings need Fortran 2003, and two features raise that minimum in well-defined steps.
-Fortran 2003 brings `iso_c_binding`: `bind(C)`, `type(c_ptr)`, `c_loc`, `VALUE`, interoperable derived types and `enum, bind(C)`.
+Fortran 2003 brings `iso_c_binding`, with `bind(C)`, `type(c_ptr)`, `c_loc`, `VALUE`, interoperable derived types and `enum, bind(C)`.
 The raw `type(c_ptr)` interfaces need nothing more, so a site restricted to Fortran 2003 can use them as they are, built with `FORTRAN_ARRAY_INTERFACES=none`.
 The ergonomic array forms need Fortran 2008.
 They take *assumed-shape* array arguments (Fortran 90), which receive their shape from the caller's array (`dimension(:)`, `dimension(:,:)`, ...), and pass them to `c_loc`, which Fortran 2003 allows only for explicit-shape or assumed-size arrays.
@@ -598,7 +629,7 @@ Such a file must instead be compiled in the compiler's default mode, and fixed-f
 
 This takes nothing away, since hipfort never offered a path for such a compiler either.
 A path also stays open.
-It would be a separate artifact: a C shim library with Fortran 77 linkage, plus an include file of `PARAMETER` constants, emitted by the same generator from the same declarations and metadata.
+It would be a separate artifact, made of a C shim library with Fortran 77 linkage and an include file of `PARAMETER` constants, emitted by the same generator from the same declarations and metadata.
 That would still be a project of its own, with a new emitter, tests, packaging and symbol-name conventions, for callers that cannot use the modules.
 If an application needs it, that path gets its own RFC, scoped to its entry points, and nothing decided here would change.
 
@@ -609,7 +640,8 @@ hipfort's sources also carry `#ifdef USE_CUDA_NAMES` branches, which bind to CUD
 The packaged modules carry no CUDA branches, and their preprocessing only selects the array tier.
 
 The CUDA backend lives only in the compatibility track (`ROCm/hipfort`), which keeps it unchanged in its source until ROCm 11.0, on a best-effort basis and with no NVIDIA CI.
-The packaged track does not carry it: it is not in the monorepos, not packaged and not shipped in ROCm.
+The packaged track does not carry it.
+It is not in the monorepos, not packaged and not shipped in ROCm.
 The `hip*` bindings (hipBLAS, hipSPARSE, hipSOLVER, hipFFT, hipRAND) build against the installed ROCm libraries only, and none is built or tested against a CUDA-backed library.
 
 ## Migration and compatibility
@@ -618,7 +650,8 @@ Existing hipfort users make two mechanical edits and lose only one capability, t
 Routine names, argument lists and calling styles stay the same.
 Only the `use` lines and the link targets change, so the migration is a find-and-replace.
 
-The first edit is to the module names: the `hipfort_` prefix is dropped, and each library becomes a single module.
+The first edit is to the module names.
+The `hipfort_` prefix is dropped, and each library becomes a single module.
 
 | Old                                                | New           |
 | :------------------------------------------------- | :------------ |
@@ -628,7 +661,8 @@ The first edit is to the module names: the `hipfort_` prefix is dropped, and eac
 
 ¹ `_types` exists only for rocRAND, hipFFTW and hipFFT's Xt module (`hipfort_hipfftxt_types`).
 
-hipFFT is the exception to one module per library: hipfort already has the same split, and `hipfort_hipfftxt` (+ `_enums`, `_types`) becomes `use hipfftxt`.
+hipFFT is the exception to one module per library.
+hipfort already has the same split, and `hipfort_hipfftxt` (+ `_enums`, `_types`) becomes `use hipfftxt`.
 
 Other modules fold in the same way.
 For users of a library's own module, `use rocsparse_enums`, `use hipsparse_enums`, `use rocblas_enums`, `use hipblas_enums` and `use hipsolver_enums` become `use <lib>`.
@@ -657,7 +691,8 @@ The namespace is the C library's, which does not always match the library's `hip
 - `hip::` for the HIP runtime, hipFFT, hipFFTW and hipRAND
 - `roc::` for rocBLAS, hipBLAS, rocSPARSE, hipSPARSE, rocFFT, rocSOLVER, hipSOLVER and rocRAND, matching the `roc::hipsolver_fortran` that standalone hipSOLVER already exports
 
-ROCTx is the exception: its C target is `rocprofiler-sdk-roctx::rocprofiler-sdk-roctx`, and its Fortran target is `roc::roctx_fortran`.
+ROCTx is the exception.
+Its C target is `rocprofiler-sdk-roctx::rocprofiler-sdk-roctx`, and its Fortran target is `roc::roctx_fortran`.
 
 Without CMake, a build passes the per-compiler directories itself, for example `-I/opt/rocm/include/fortran/amdflang -L/opt/rocm/lib/fortran/amdflang -L/opt/rocm/lib -lrocblas_fortran -lrocblas -lamdhip64`.
 
@@ -666,7 +701,7 @@ Their module names differ, their `.mod` files land in different directories, the
 The one rule is not to `use` both bindings of the same library in one scope, because they export the same public names and a reference would be ambiguous.
 That clash is a compile-time error confined to one scope, so a file-by-file migration works.
 
-The CUDA (`nvptx`) backend does not carry over: it is not built for the packaged track (see [CUDA backend](#cuda-backend)).
+The CUDA (`nvptx`) backend does not carry over, because it is not built for the packaged track (see [CUDA backend](#cuda-backend)).
 `hipfort_cuda_errors`, which only serves that backend, has no packaged counterpart.
 `roctx` does carry over, as `use roctx` and `roc::roctx_fortran`, from `rocm-systems`' `bindings/fortran/roctx/`.
 
@@ -682,7 +717,7 @@ There are two guides, for two populations:
 
 ### Version targeting and roadmap
 
-The bindings target the ROCm version of the headers the generator reads: the `develop` branch of the `rocm-systems` and `rocm-libraries` monorepos, or a ROCm install.
+The bindings target the ROCm version of the headers the generator reads, which come from the `develop` branch of the `rocm-systems` and `rocm-libraries` monorepos or from a ROCm install.
 
 The release numbers below are targets, and the design does not depend on them.
 What this RFC fixes is the destination and the order of the steps.
@@ -697,7 +732,7 @@ The bindings ship in two steps:
 - **Production, expected in N+1 or N+2.** The feature flag flips, the tarballs carry the bindings, they ship in the approved OS packages, with the full documentation and the compatibility promise below, and the header check becomes required (D10).
 
 During the transition, both tracks are generated from the same headers.
-The compatibility track is `ROCm/hipfort` with its current layout: the `hipfort_` prefix, the CUDA backend and separate interface, type and enum modules.
+The compatibility track is `ROCm/hipfort` with its current layout (the `hipfort_` prefix, the CUDA backend and separate interface, type and enum modules).
 It is kept as source and not packaged.
 Users who build it themselves keep its layout and module names through the 10.x series, until ROCm 11.0.
 The bindings team maintains it beside the packaged track through the whole 10.x series, regenerating it against each 10.x release's headers and keeping its HIP backend building and passing its tests.
@@ -720,7 +755,8 @@ Cray CCE and the Intel compilers do not put each procedure in its own section, s
 The CMake packages do not add `-Wl,--gc-sections` to the consumer's link, so a program adds it itself.
 With `amdflang` and `ld.lld`, an OpenMP offload program linked that way also needs `-Wl,-z,nostart-stop-gc` until the toolchain is fixed (see [Open questions and risks](#open-questions-and-risks)).
 
-Within a major series, a binding only grows: new routines, new specifics in a generic, new enumerators and types.
+Within a major series, a binding only grows.
+It gains new routines, new specifics in a generic, new enumerators and types.
 An existing Fortran signature changes only when its C function does, or at a major release, even when the change would come from the generator or a metadata entry.
 The one exception is a fix.
 An interface that does not match its C function (a wrong type or kind, a scalar bound as an array) is corrected in the release that finds it, since code compiled against it was already calling the library incorrectly.
@@ -731,13 +767,14 @@ The compatibility track covers only one of the four ways users get hipfort today
 | How you get hipfort today                                                                        | What the transition does to you                                                                                                                                                                                                                                                                                             |
 | :----------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | You build it from source                                                                         | Nothing. The compatibility track keeps its layout and module names, and its CUDA backend stays in its source, best effort.                                                                                                                                                                                                  |
-| You install a package                                                                            | Nothing: ROCm 10.0 to 10.2 ship no hipfort package, `.mod` or archive, and later releases will not either, so there is nothing to lose. Once the bindings' packaging is approved (targeted for production), the proposed `-fortran-devel` packages carry the new modules, not hipfort's: adopting them is the rename above. |
+| You install a package                                                                            | Nothing. ROCm 10.0 to 10.2 ship no hipfort package, `.mod` or archive, and later releases will not either, so there is nothing to lose. Once the bindings' packaging is approved (targeted for production), the proposed `-fortran-devel` packages carry the new modules, not hipfort's. Adopting them is the rename above. |
 | You use a library's own Fortran module (`rocblas_module.f90`, `rocsparse.f90`, ...)              | Deprecated from the tech preview, when the generated module supersedes it, and removed no earlier than ROCm 11.0. See [What changes for a library repository](#what-changes-for-a-library-repository).                                                                                                                      |
-| You build one code base on several ROCm versions, some before the tech preview (for example 6.x) | Nothing until your oldest system reaches the tech preview. Keep one API everywhere, preferably with the bindings: see the note below.                                                                                                                                                                                       |
+| You build one code base on several ROCm versions, some before the tech preview (for example 6.x) | Nothing until your oldest system reaches the tech preview. Keep one API everywhere, preferably with the bindings (see the note below).                                                                                                                                                                                      |
 
 A hipfort package from an earlier ROCm keeps working against that ROCm, and once such a system moves to the tech preview or later, it falls in the last row of the table.
 A code that builds on such systems and on newer ones keeps one API everywhere.
-The recommended way is the bindings everywhere: the bindings team can regenerate them from an older release's headers on request, and users only compile the resulting `.F90`, so that `use <lib>` works on those systems too.
+The recommended way is the bindings everywhere.
+The bindings team can regenerate them from an older release's headers on request, and users only compile the resulting `.F90`, so that `use <lib>` works on those systems too.
 Call sites then differ only where the C API itself changed, which C code handles as well.
 The bindings have to be generated from that release's headers rather than built from a newer release's, so that no call silently uses a signature the older library does not have.
 A thin wrapper module can also select `use hipfort_<lib>` or `use <lib>` per system at compile time, so that the switch is made in one place rather than in every file.
@@ -766,12 +803,13 @@ The rollout has four stages, each with a clear exit.
    TheRock enables the bindings in steps, each a separate change:
 
    - build support, behind the `FORTRAN_BINDINGS` flag in `FLAGS.cmake`, off by default, even with `THEROCK_ENABLE_ALL`, and one feature per family (`THEROCK_ENABLE_RUNTIME_FORTRAN`, `THEROCK_ENABLE_BLAS_FORTRAN`, and so on for `SOLVER`, `SPARSE`, `FFT` and `RAND`)
-   - CI: the `fortran-bindings` build stage and one GPU test job per binding subproject
+   - CI, with the `fortran-bindings` build stage and one GPU test job per binding subproject
    - releases, with the packaging, in a later change
 
    Until that flag flips, the release builds do not build, test or ship the bindings, so the nightly and release tarballs do not carry them.
    The hand-written library modules are deprecated in this release.
-   The regeneration workflows are merged in both monorepos: they already check header pull requests, and once a binding has merged, its workflow also regenerates it daily and opens the bot's pull request.
+   The regeneration workflows are merged in both monorepos.
+   They already check header pull requests, and once a binding has merged, its workflow also regenerates it daily and opens the bot's pull request.
    Before the bindings team relies on them for the tech preview, they still have to:
 
    - pin the source of the HIP headers that `rocm-libraries` reads, which today come from `rocm-systems`' default branch
@@ -805,7 +843,8 @@ The rollout is done when:
 - the hand-written library modules are removed, and the libraries' Fortran clients no longer use them (no earlier than 11.0)
 - `ROCm/hipfort` is removed (no earlier than 11.0)
 
-Adding the bindings is one pull request per library, twelve in all: one for HIP and one for ROCTx in `rocm-systems`, independent of each other, and one per `rocm-libraries` binding.
+Adding the bindings is one pull request per library, twelve in all.
+There is one for HIP and one for ROCTx in `rocm-systems`, independent of each other, and one per `rocm-libraries` binding.
 Each one only adds its binding to `bindings/fortran/<lib>/`, with its own copy of the `amdflang` probe, its CODEOWNERS line and the entry that lets the monorepo's CI detect changes to it, and leaves the library untouched.
 The labeler of each monorepo, updated in both, maps `bindings/fortran/<lib>/` to the library's `project: <lib>` label and labels every binding pull request `fortran`, so that a pull request that only changes a binding, such as the bot's regeneration, is labeled like the library's.
 A new binding adds its directory to its library's labeler rule, as it adds its CODEOWNERS line.
@@ -843,14 +882,15 @@ These points are settled, with a residual risk:
 
 - **Cross-repository header dependencies.**
   Some bindings depend on another library's headers (rocSOLVER on rocBLAS) or on the HIP runtime, so the modules have a compile order.
-  This mirrors the existing C dependency graph and is settled the same way: the order of the bindings in TheRock's build stage, and `find_package` for a standalone build (see [Building the bindings](#building-the-bindings), in the [build appendix](#appendix-building-installing-and-testing-the-bindings)).
+  This mirrors the existing C dependency graph and is settled the same way, by the order of the bindings in TheRock's build stage and by `find_package` for a standalone build (see [Building the bindings](#building-the-bindings), in the [build appendix](#appendix-building-installing-and-testing-the-bindings)).
   Each binding's regeneration workflow also watches the headers it depends on (rocBLAS's for rocSOLVER, rocRAND's for hipRAND, hipblas-common's for hipBLAS), so it catches drift across headers.
 - **Assumed-rank interfaces (Fortran 2018).**
   The default stays the `assumed-shape` tier, whose per-rank forms work on older compilers, and a build option, `-DFORTRAN_ARRAY_INTERFACES=assumed-rank`, selects assumed-rank instead.
   The tiers exclude each other, so this is one option with three values.
   Two booleans could express an illegal combination.
   Enabling assumed-rank *replaces* the per-rank forms, because the compiler cannot tell an assumed-rank argument from the per-rank ones by rank, so they cannot legally coexist in one generic.
-  The residual risk is compiler support: Fortran 2018 assumed-rank is not equally mature in gfortran, LLVM Flang and Cray CCE, and HPC sites adopt new standards late.
+  The residual risk is compiler support.
+  Fortran 2018 assumed-rank is not equally mature in gfortran, LLVM Flang and Cray CCE, and HPC sites adopt new standards late.
   It compiles with `amdflang` today, but corner cases are a risk.
   It can become the default once the compilers are proven, which would also shrink the generated sources and their build time.
 
@@ -863,7 +903,7 @@ These points are still open:
   A library's binding is one generated file, and for the large APIs it is very large, around 165k lines each for rocBLAS, hipBLAS and rocSOLVER.
   A concern raised during the review of this RFC is that this is too large for GitHub to show in a diff.
   There are two options:
-  - split the output per C header: one `.F90` per header, still assembled into one module (with Fortran `include` or submodules), which keeps diffs reviewable at the cost of more files
+  - split the output per C header, with one `.F90` per header still assembled into one module (with Fortran `include` or submodules), which keeps diffs reviewable at the cost of more files
   - keep one file and treat it like any generated artifact, as the bindings already do by marking their `.F90` `linguist-generated`, and review the generator and the metadata instead of the file line by line.
     The regeneration workflow makes this option safer, because the regenerated diff then comes from the tool and not from a person.
 - **Docstrings and the documentation site (Sphinx and Doxygen).**
@@ -873,7 +913,7 @@ These points are still open:
   It could instead be built from HIP's and rocprofiler-sdk's `docs/`, but only if their owners agree, since the bindings otherwise stay out of those projects.
   Still undecided is whether to emit the headers' Doxygen comments as `!>` docstrings and publish a Fortran reference from them.
 - **The libraries' Fortran clients at removal.**
-  rocBLAS, hipBLAS, hipSOLVER, rocSPARSE and hipSPARSE have Fortran code in their `clients/`: samples, and Fortran shims that their C++ tests call.
+  rocBLAS, hipBLAS, hipSOLVER, rocSPARSE and hipSPARSE have Fortran code in their `clients/`, both samples and Fortran shims that their C++ tests call.
   While the hand-written modules are deprecated, those clients keep compiling them.
   Once the modules are removed, the clients can no longer use the generated binding in the same build, since the binding builds after its library.
   The samples can move into their binding, beside its tests, since what they show is how to call it.
@@ -881,7 +921,8 @@ These points are still open:
   Each removal pull request settles this for its library.
 - **Staffing of the bindings team.**
   hipfort stalled when no one maintained it.
-  The split removes the hand-copying but not the work: the bot's pull requests, the metadata, the compatibility track and the generator still need people, and, until the check is blocking (D10), the release-branch regeneration adds a report to each release.
+  The split removes the hand-copying but not the work.
+  The bot's pull requests, the metadata, the compatibility track and the generator still need people, and, until the check is blocking (D10), the release-branch regeneration adds a report to each release.
   If that team is short of people, the bot's pull requests wait and the bindings lag their headers, although, until the check is blocking (D10), no C pull request waits on a regeneration.
   Two things limit that risk.
   CODEOWNERS shares each binding with the library's team, which can review and merge a bot pull request.
@@ -910,7 +951,8 @@ These are the risks to watch:
 - **Building the bindings in a generic stage.**
   TheRock builds the math libraries once per GPU architecture, but the bindings are host-only and are built once, in a generic stage.
   That stage builds against the generic part of the math libraries' artifacts, which their split into generic and architecture-specific components provides.
-  It is the first generic stage to depend on artifacts built per architecture: their subprojects are declared there as pre-built, with no AMDGPU target selected.
+  It is the first generic stage to depend on artifacts built per architecture.
+  Their subprojects are declared there as pre-built, with no AMDGPU target selected.
   TheRock's CI change for the bindings allows that, and is not merged yet, so this precedent is for TheRock's maintainers to accept.
   If the split is ever turned off, the stage needs another source for the libraries' headers and host libraries.
   The bindings keep artifacts of their own, because a `fortran` component type in each library's artifacts would mean building them with each library, once per GPU architecture, while they are host-only.
@@ -926,18 +968,20 @@ These are the risks to watch:
 - **Compile time of the large modules.**
   Compile time depends on the compiler as much as on the size of a module, and a construct that costs nothing in one compiler can be very slow in another.
   With Cray CCE, a large hipfort module took about an hour to compile while each interface carried its own `use` statements, and a few seconds once the generator `use`d each module once at module level and `import`ed the needed entities in each interface body.
-  No CI tracks the build time of the bindings, and none builds them with CCE: hipfort and the bindings are tested with CCE locally only.
+  No CI tracks the build time of the bindings, and none builds them with CCE.
+  hipfort and the bindings are tested with CCE locally only.
   Splitting the output per header with submodules (see the size point above) would also let a build compile one library's binding in parallel.
 - **CODEOWNERS and write access.**
   Each binding's CODEOWNERS line names the library's team and the bindings team, but it takes effect for the latter only once that team has write access to both monorepos, which it does not have today.
   With both teams on one line for the whole binding, `metadata/` included, an approval from either team satisfies the review requirement (see [Decisions requested](#decisions-requested)).
 - **CUDA backend.**
-  The compatibility track keeps hipfort's CUDA backend until 11.0 on a best-effort basis: no NVIDIA CI covers it, so a break there may go unnoticed until a user reports it.
+  The compatibility track keeps hipfort's CUDA backend until 11.0 on a best-effort basis.
+  No NVIDIA CI covers it, so a break there may go unnoticed until a user reports it.
 
 ## Alternatives considered
 
 **A single bindings super-repository.**
-All bindings could stay in one dedicated repository: today's hipfort, but generated.
+All bindings could stay in one dedicated repository, like today's hipfort but generated.
 That keeps a clean boundary and simple ownership, and it remains a reasonable option.
 With a single bindings super-repository:
 
@@ -950,7 +994,7 @@ Keeping each binding in its library's repository, but in a `bindings/fortran/` t
 
 **Bindings inside each library's project.**
 An earlier version of this RFC put each binding in its library's project, `projects/<lib>/fortran/`, added to the library's own build and packaged in the library's development package.
-That keeps a binding closest to its header, but it ties the binding to the library's implementation: its build options, its CMake and its packaging.
+That keeps a binding closest to its header, but it ties the binding to the library's implementation (its build options, its CMake and its packaging).
 The libraries' implementations are expected to be reorganized, while their public APIs are not, and the bindings depend only on the APIs.
 Building them inside the libraries would make that reorganization harder, so they live in their own tree and are built after the libraries (P2).
 
@@ -984,7 +1028,8 @@ Using the modules does not.
 
 For each library, the generator parses the headers as C and emits the interface blocks, the enum and `#define` constants, the derived types and the check routine.
 Each library is handled in a separate process.
-Each monorepo's regeneration workflow runs the generator with no ROCm installed: `rocm-systems` on its own checkout, and `rocm-libraries` on its checkout plus a checkout of `rocm-systems`' default branch for the HIP headers.
+Each monorepo's regeneration workflow runs the generator with no ROCm installed.
+`rocm-systems` runs it on its own checkout, and `rocm-libraries` runs it on its checkout plus a checkout of `rocm-systems`' default branch for the HIP headers.
 The headers a build would generate (the version, config and export headers, and HIP's `hip_version.h`) are synthesized from the checkout's templates and CMake files.
 The feature macros a header tests, such as rocSPARSE's `ROCSPARSE_WITH_*`, are read from the library's CMake options.
 A Clang error fails generation for that library only, and the other libraries still generate.
@@ -995,7 +1040,8 @@ It is a dozen `bind(C)` interfaces with no array overloads, so the array option 
 
 Regeneration is cheap, which is what lets the regeneration workflows regenerate every binding of a monorepo each day and check each pull request that changes a public header.
 It also means a release's final headers can be picked up at the last moment instead of weeks ahead.
-The generator is deterministic: the same headers and metadata produce byte-identical output.
+The generator is deterministic.
+The same headers and metadata produce byte-identical output.
 
 Only the emit stage is Fortran-specific.
 The front end parses headers with Clang.jl into a language-agnostic description of functions, enums and structs, so swapping the emitter would retarget it to another language.
@@ -1030,16 +1076,18 @@ ROCTx's routines also accept a `character(kind=c_char)` string.
 Where `NULL` selects a mode, as in the buffer-size query/execute idiom of rocSPARSE, rocBLAS and rocSOLVER, the metadata lets the caller omit the argument, through a plain (non-`bind(C)`) procedure in the same generic, since `OPTIONAL` is not allowed on the raw surface.
 A rocBLAS or rocSPARSE complex maps to Fortran's intrinsic `complex`, which assumes the two have the same size and alignment, an assumption no check verifies yet.
 Function-like and internal macros are skipped, and `#define` constants become parameters.
-The HIP vector types are skipped too, except where a library's API takes one by value: rocRAND's `uint4`, which a small header of the generator declares so that `rocrand_set_seed_uint4` is bound.
+The HIP vector types are skipped too, except where a library's API takes one by value.
+That is rocRAND's `uint4`, which a small header of the generator declares so that `rocrand_set_seed_uint4` is bound.
 rocSOLVER is generated from its umbrella header, `rocsolver.h`, and a deprecated alias that re-exports a rocBLAS function is bound only in rocBLAS's module.
 The [generator repository](https://github.com/ROCm/rocm-fortran-generator) documents each case.
 
-Two ambiguities the C type system cannot resolve on its own are left to the curated metadata: a scalar host value versus a data buffer (`const double* alpha` versus `double* x`, identical in C), and device-side output scalars.
-Invalid C is a separate case: the generator fails on it (see [C-header hygiene](#free-side-effect-c-header-hygiene)).
+Two ambiguities the C type system cannot resolve on its own are left to the curated metadata.
+They are a scalar host value versus a data buffer (`const double* alpha` versus `double* x`, identical in C), and device-side output scalars.
+Invalid C is a separate case, and the generator fails on it (see [C-header hygiene](#free-side-effect-c-header-hygiene)).
 
 ### Curated metadata (the manual surface)
 
-The generator emits everything the C ABI carries: signatures, enums and structs.
+The generator emits everything the C ABI carries (signatures, enums and structs).
 A few Fortran-side facts are not in the C headers and cannot be inferred, so they live in a small amount of per-library metadata that a maintainer curates.
 These files sit in a `metadata/` directory beside the library's module, `bindings/fortran/hip/metadata/` and `bindings/fortran/roctx/metadata/` in `rocm-systems` and `bindings/fortran/<lib>/metadata/` in `rocm-libraries`.
 The generator reads that directory when it runs on a checkout, so the metadata is curated in the same repository as the header it describes (P1).
@@ -1052,7 +1100,8 @@ The metadata format belongs to the generator and can change without this RFC.
 It is documented in the generator repository, `ROCm/rocm-fortran-generator`, along with how the classifications were bootstrapped from hipfort's sources.
 When a new ROCm function has a scalar pointer argument the bootstrap did not cover, the generator reports it, and that argument must be classified by hand.
 
-The generator configuration holds the project conventions: the name prefix, the headers to parse and their Clang flags, the opaque handles, the modules a library uses, the functions to skip or alias, and the check overrides.
+The generator configuration holds the project conventions.
+These are the name prefix, the headers to parse and their Clang flags, the opaque handles, the modules a library uses, the functions to skip or alias, and the check overrides.
 Those are not facts from the headers, so the configuration stays with the generator, which owns the code that reads it.
 Every binding's pull request carries its `metadata/` (ROCTx's is an empty placeholder).
 The generator keeps its own copy of each library's metadata, which it uses when it runs on an installed ROCm, and a checkout's `metadata/` replaces it.
@@ -1061,15 +1110,19 @@ The generator keeps its own copy of each library's metadata, which it uses when 
 The generator's report catches an *unclassified* argument, but not a *stale* one, which stays well-formed after a function is renamed or its signature changes.
 So on each run the generator also checks the entries against the parsed C declarations.
 An entry that matches no function or argument (a typo, a removed API, or one newer than the headers read) is reported as a warning, since it changes no binding.
-An entry that the headers make inapplicable, such as a scalar classification on an argument that is no longer a pointer to one value, is reported and, by default, ignored: the argument binds as its C declaration says.
+An entry that the headers make inapplicable, such as a scalar classification on an argument that is no longer a pointer to one value, is reported and, by default, ignored.
+The argument then binds as its C declaration says.
 `ROCM_FORTRAN_STRICT=1` turns that report into an error, and the regeneration workflows set it.
 Such an entry therefore fails both the header check of the pull request and the daily regeneration of that binding, until the metadata is fixed.
-Until the check is blocking (D10), that does not block the pull request, and the bindings team fixes the metadata before the binding is regenerated; afterwards the pull request that changed the header fixes it, with the bindings team's help.
-The generator also cross-checks the metadata against the documentation: when the Doxygen `@param` comment of a pointer argument says it is an array, or a scalar on the host or the device, and the binding disagrees, it reports a warning.
+Until the check is blocking (D10), that does not block the pull request, and the bindings team fixes the metadata before the binding is regenerated.
+Afterwards the pull request that changed the header fixes it, with the bindings team's help.
+The generator also cross-checks the metadata against the documentation.
+When the Doxygen `@param` comment of a pointer argument says it is an array, or a scalar on the host or the device, and the binding disagrees, it reports a warning.
 That check and the unmatched-entry check stay warnings in strict mode.
 A comment never changes a binding, because the metadata has the last word.
 A comment known to be wrong is listed as an erratum in the generator.
-Neither check proves an entry right: one that matches, and that no comment contradicts, can still be wrong.
+Neither check proves an entry right.
+An entry that matches, and that no comment contradicts, can still be wrong.
 That case is covered two ways:
 
 - a one-time audit of the classifications bootstrapped from hipfort
@@ -1094,10 +1147,12 @@ The generator repository's README lists the tests and how to run them.
 
 The generator needs Julia, Clang.jl and the C headers.
 It is a standalone, build-time tool that regenerates the committed `.F90`, and it is never part of a consumer build or of the compiler build.
-No Julia dependency reaches the compiler, ROCm or any consumer: using the committed `.F90` needs only a Fortran compiler.
-Consumers are unchanged: they still link `libamdhip64` and the relevant math-library `.so`.
+No Julia dependency reaches the compiler, ROCm or any consumer.
+Using the committed `.F90` needs only a Fortran compiler.
+Consumers are unchanged.
+They still link `libamdhip64` and the relevant math-library `.so`.
 
-The coupling to Clang is shallow: the generator parses public headers at the C API surface (`clang -x c`), not Clang's internal AST.
+The coupling to Clang is shallow, because the generator parses public headers at the C API surface (`clang -x c`), not Clang's internal AST.
 It supports Julia 1.11 to 1.13, each with its own pinned manifest, and Clang.jl 0.19, and it uses the libclang bundled with Clang.jl, with no system Clang involved.
 
 Across repositories, `rocm-systems` and `rocm-libraries` gain a `bindings/fortran/` tree (two projects in `rocm-systems`, `hip` and `roctx`, and one `bindings/fortran/<lib>/` per library in `rocm-libraries`) and one regeneration workflow per binding, which invokes the generator.
@@ -1124,11 +1179,12 @@ cmake --build build/hip-fortran
 
 A binding builds behind one switch, `BUILD_FORTRAN_BINDINGS`.
 Its default is `${UNIX}`, because ROCm ships no Fortran compiler on Windows, which is out of scope (see [Non-goals](#non-goals)).
-The switch is guarded: it builds the binding when a Fortran compiler is present, and otherwise skips it with a `STATUS` message and never fails the configure.
+The switch is guarded.
+It builds the binding when a Fortran compiler is present, and otherwise skips it with a `STATUS` message and never fails the configure.
 When neither `CMAKE_Fortran_COMPILER` nor `FC` is set, the binding prefers the `amdflang` found beside the C/HIP compiler or under `ROCM_PATH`.
 That probe is a `cmake/ROCmFortranCompiler.cmake` in each binding, so that each one builds on its own.
 
-`FORTRAN_ARRAY_INTERFACES` selects the array tier: which ergonomic array specifics each generic carries besides the raw form.
+`FORTRAN_ARRAY_INTERFACES` selects the array tier, which is the set of ergonomic array specifics each generic carries besides the raw form.
 Its values are `none`, `assumed-shape` and `assumed-rank`, and its default is `assumed-shape`.
 It replaces hipfort's two booleans `HIPFORT_USE_FPOINTER_INTERFACES` and `HIPFORT_ASSUMED_RANK`.
 See [Open questions](#open-questions-and-risks) for why assumed-rank replaces rather than adds.
@@ -1139,13 +1195,15 @@ Its default is `ON`.
 
 Each archive is compiled with one section per procedure (`-ffunction-sections -fdata-sections`) when the compiler is GNU, LLVM Flang (`amdflang`), Classic Flang or NVHPC.
 Cray CCE and the Intel compilers do not put each procedure in its own section.
-The binding's tests link with `-Wl,--gc-sections`, but the CMake packages do not add it for a consumer: a program that wants to link only the C functions it calls adds it itself.
+The binding's tests link with `-Wl,--gc-sections`, but the CMake packages do not add it for a consumer.
+A program that wants to link only the C functions it calls adds it itself.
 With `amdflang` and `ld.lld`, that option currently also breaks OpenMP offload programs, which therefore also link with `-Wl,-z,nostart-stop-gc` until the toolchain is fixed (see [Open questions and risks](#open-questions-and-risks)).
 
 For discovery, the Fortran target ships as its own per-library config package, `<lib>-fortran`.
 A consumer writes `find_package(rocblas-fortran)`, which calls `find_dependency()` on the C library when the binding was built against an installed one.
 Every binding installs it in its own directory, `<libdir>/cmake/<lib>-fortran/` (`<libdir>/cmake/rocblas-fortran/rocblas-fortran-config.cmake`), where `find_package` looks by default.
-Nothing goes into the C library's `<libdir>/cmake/<lib>/`: that directory belongs to the C package, and rocRAND and hipRAND already install a `<lib>-fortran-config.cmake` of their own there for their hand-written wrappers.
+Nothing goes into the C library's `<libdir>/cmake/<lib>/`.
+That directory belongs to the C package, and rocRAND and hipRAND already install a `<lib>-fortran-config.cmake` of their own there for their hand-written wrappers.
 A separate directory also keeps the C and Fortran distro packages from shipping the same file.
 
 A later step stays possible, if the rocm-cmake maintainers accept it.
@@ -1179,7 +1237,7 @@ The rocBLAS `.mod` must come from the same compiler as the rocSOLVER binding, so
 
 ### Layout after the split
 
-Each binding is `bindings/fortran/<lib>/` in its monorepo: `hip` and `roctx` in `rocm-systems`, and one per math library in `rocm-libraries`.
+Each binding is `bindings/fortran/<lib>/` in its monorepo, with `hip` and `roctx` in `rocm-systems`, and one per math library in `rocm-libraries`.
 Each holds the generated modules, their curated metadata, their build files and their tests.
 The generator code is never vendored here (P3).
 Only the metadata it reads is kept beside the binding, in `metadata/` (see [Curated metadata](#curated-metadata-the-manual-surface)).
@@ -1216,7 +1274,8 @@ Its build takes `HIPFFT_` options for both, and a project that finds `hipfftw-fo
 `hipfft-fortran` also loads `hipfftw-fortran` when it is installed.
 In `rocm-libraries`, each binding is owned in the monorepo's root `.github/CODEOWNERS` by the library's review team and the bindings team, `@ROCm/rocm-fortran-maintainers`.
 In `rocm-systems`, `bindings/fortran/hip/` is owned by the HIP reviewers and the bindings team, and `bindings/fortran/roctx/` by the ROCTx (rocprofiler) owners and the bindings team.
-Each binding is also declared in the monorepo's `.github/repos-config.json`, so that the monorepo's CI detects changes to it: one entry per library in the `bindings/fortran` category in `rocm-libraries`, and one each for `hip` and `roctx` in the same category in `rocm-systems`.
+Each binding is also declared in the monorepo's `.github/repos-config.json`, so that the monorepo's CI detects changes to it.
+There is one entry per library in the `bindings/fortran` category in `rocm-libraries`, and one each for `hip` and `roctx` in the same category in `rocm-systems`.
 A team needs write access to a repository for its CODEOWNERS entry to take effect, so the bindings team needs it in both monorepos.
 
 A `.mod` only works with the compiler that wrote it, so artifacts install under a per-compiler subdirectory, one archive and one module set per library:
@@ -1242,7 +1301,8 @@ The proposed packaging puts each library family's bindings in their own `amdrocm
 
 `<compiler>` is the name a user types, derived from the compiler ID (`amdflang` for any LLVM Flang, `gfortran`, `ftn`, `ifx`, `ifort`, `nvfortran` or else the lowercased basename), so several compilers can share one prefix.
 It ignores the compiler version, and `<LIB>_FORTRAN_COMPILER_DIR` (for example `ROCBLAS_FORTRAN_COMPILER_DIR=gfortran-13`, and `HIP_FORTRAN_COMPILER_DIR` and `ROCTX_FORTRAN_COMPILER_DIR` in `rocm-systems`) gives a second version of one compiler its own directory.
-The array tiers produce `.mod` files of the same name that are not interchangeable: the precompiled `amdflang` set is the default tier, `assumed-shape`, and a site that wants another tier builds its own set under its own prefix or `<LIB>_FORTRAN_COMPILER_DIR`.
+The array tiers produce `.mod` files of the same name that are not interchangeable.
+The precompiled `amdflang` set is the default tier, `assumed-shape`, and a site that wants another tier builds its own set under its own prefix or `<LIB>_FORTRAN_COMPILER_DIR`.
 `find_package(rocblas-fortran)` resolves the subdirectory matching the consuming project's compiler, so CMake users never write these paths, and a non-CMake build passes them as `-I` and `-L`.
 
 The generated `.F90` installs too, under `share/<lib>/fortran/` (`share/hipfft/fortran/` holds `hipfft.F90`, `hipfftxt.F90` and `hipfftw.F90`).
@@ -1258,7 +1318,8 @@ hipfort's test suite splits across the libraries it covers, and each library's F
 Each test is one Fortran program and its own CTest test, labeled `gpu` since it needs an AMD GPU.
 A `<name>.f03` test calls the raw and typed forms and is registered as `<lib>_fortran_<name>`.
 A `<name>.f08` test calls the array overloads and is registered as `<lib>_fortran_<name>_f2008`.
-Tests are built under `BUILD_FORTRAN_CLIENTS`, and installed: the executables in `bin/`, and a `CTestTestfile.cmake` with the same tests and properties in `bin/<lib>-fortran/`, so that `ctest --test-dir` runs them from an install.
+Tests are built under `BUILD_FORTRAN_CLIENTS`, and installed.
+The executables go in `bin/`, and a `CTestTestfile.cmake` with the same tests and properties goes in `bin/<lib>-fortran/`, so that `ctest --test-dir` runs them from an install.
 hipFFTW's tests are named `hipfftw_fortran_<name>` and install with hipFFT's, under `bin/hipfft-fortran/`.
 The tests `use hip`, so without `hip::hip_fortran` a binding's whole test suite is skipped at configure time with a `STATUS` message, except rocRAND's and hipRAND's version tests.
 rocRAND, hipRAND and the `rocm-systems` tests follow the same convention, with differences only where they must:
@@ -1274,8 +1335,9 @@ TheRock's `fortran-bindings` stage compiles every binding's tests, and TheRock r
 A test that spans libraries, such as a rocSOLVER test that `use`s rocBLAS, follows the same dependency order as the bindings.
 
 A Fortran routine has the same name, arguments and semantics as the C function it binds, so the library's C reference documents it.
-Each library documents its Fortran API from its existing top-level `docs/`, stating how it maps onto the C one: module name, generic forms, link target.
-Any docstrings live in the generated `.F90`, and a binding holds `test/` but no `docs/`: the content stays in the library's repository (P1), not in the documentation toolchain.
+Each library documents its Fortran API from its existing top-level `docs/`, stating how it maps onto the C one (module name, generic forms, link target).
+Any docstrings live in the generated `.F90`, and a binding holds `test/` but no `docs/`.
+The content stays in the library's repository (P1), not in the documentation toolchain.
 The headers' Doxygen comments can be emitted as `!>` docstrings, but turning that on for the packaged modules, and publishing a Fortran reference from them, is not decided yet.
 If a Fortran reference is published, cross-references between libraries resolve through Doxygen tag files or Sphinx inventories, so the site is built in the aggregating doc job that already has every project's output.
 The remaining mechanics, portal integration and the exact tag-file wiring, need the ROCm documentation team.
@@ -1305,21 +1367,23 @@ TheRock enables the bindings in steps, each a change of its own that starts once
   Once the bindings have landed, the flag becomes a standard `THEROCK_ENABLE_FORTRAN_BINDINGS` option again.
 
 1. **Subprojects and artifacts.**
-   Each binding directory is one subproject, `<lib>-fortran`, built from its monorepo's `bindings/fortran/<lib>/`: `hip-fortran` and `roctx-fortran` from `rocm-systems`, and one per `rocm-libraries` binding.
-   They are grouped into one target-neutral artifact per library family: `runtime-fortran`, `blas-fortran`, `solver-fortran`, `sparse-fortran`, `fft-fortran` and `rand-fortran`.
+   Each binding directory is one subproject, `<lib>-fortran`, built from its monorepo's `bindings/fortran/<lib>/`.
+   These are `hip-fortran` and `roctx-fortran` from `rocm-systems`, and one per `rocm-libraries` binding.
+   They are grouped into one target-neutral artifact per library family, namely `runtime-fortran`, `blas-fortran`, `solver-fortran`, `sparse-fortran`, `fft-fortran` and `rand-fortran`.
    All are in the `FORTRAN_BINDINGS` feature group, so `THEROCK_ENABLE_FORTRAN_BINDINGS`, which takes the flag's value, turns every binding on or off.
-   Each family also has its own feature: `THEROCK_ENABLE_RUNTIME_FORTRAN`, `THEROCK_ENABLE_BLAS_FORTRAN`, `THEROCK_ENABLE_SOLVER_FORTRAN`, `THEROCK_ENABLE_SPARSE_FORTRAN`, `THEROCK_ENABLE_FFT_FORTRAN` and `THEROCK_ENABLE_RAND_FORTRAN`.
+   Each family also has its own feature, namely `THEROCK_ENABLE_RUNTIME_FORTRAN`, `THEROCK_ENABLE_BLAS_FORTRAN`, `THEROCK_ENABLE_SOLVER_FORTRAN`, `THEROCK_ENABLE_SPARSE_FORTRAN`, `THEROCK_ENABLE_FFT_FORTRAN` and `THEROCK_ENABLE_RAND_FORTRAN`.
    A binding absent from its monorepo is skipped and its artifact left empty, so TheRock can carry the subprojects before the bindings land.
 
 1. **Build stage.**
    The bindings build in their own generic stage, `fortran-bindings`, after `math-libs`.
    The math libraries are built once per GPU architecture, and the stage builds the bindings once, against the generic part of the math artifacts.
-   A generic stage that depends on per-architecture artifacts needs TheRock to accept a pre-built subproject with no AMDGPU target: the CI step selects no target for a subproject that is never configured.
+   A generic stage that depends on per-architecture artifacts needs TheRock to accept a pre-built subproject with no AMDGPU target.
+   The CI step selects no target for a subproject that is never configured.
    The bindings are host code, but some HIP binding tests build a GPU code object with the HIP compiler, so the HIP and math-library subprojects take the test GPU targets, while ROCTx's, host-only, needs neither a HIP compiler nor a GPU target.
    The math-library binding tests `use hip`, so every math-library binding depends on `hip-fortran`, not on `roctx-fortran`, and rocSOLVER's also depends on rocBLAS's.
    The stage runs on Linux only, and a sanitizer build (`THEROCK_SANITIZER`) declares no binding in it (see [Non-goals](#non-goals)).
 
-1. **One Fortran compiler: the `amdflang` TheRock builds.**
+1. **One Fortran compiler, the `amdflang` TheRock builds.**
    TheRock builds flang on Linux, and `base/aux-overlay` exposes it as `bin/amdflang`, which ships in `amdrocm-llvm`.
    The bindings use the `amd-hip` toolchain, and their own probe picks the `amdflang` beside the toolchain's C compiler, so the shipped `.mod` files match the shipped compiler, version included.
    If the Fortran compiler is later built in a stage of its own, the bindings stage comes after it, and the subprojects can take `CMAKE_Fortran_COMPILER` from the toolchain instead of probing.
@@ -1348,13 +1412,16 @@ TheRock enables the bindings in steps, each a change of its own that starts once
 
 1. **Tests.**
    Each binding installs its tests, and they ship in the `test` component of its family's artifact.
-   TheRock runs them in one test job per binding subproject, twelve in all: `hip-fortran`, `roctx-fortran`, and one per `rocm-libraries` binding, hipFFT's covering hipFFTW.
+   TheRock runs them in one test job per binding subproject, twelve in all.
+   These are `hip-fortran`, `roctx-fortran`, and one per `rocm-libraries` binding, hipFFT's covering hipFFTW.
    Each job installs its family's bindings and the C libraries their tests load, and runs that binding's installed CTest suite.
    The jobs are skipped in sanitizer builds.
    Once the CI step lands, the bindings' test jobs are to be required, like every component's tests in TheRock (see [Decisions requested](#decisions-requested)).
    They test the committed binding against the library the pull request builds, so they pass as long as the C API only grows, which is the rule within a major release.
    Until the check is blocking (D10), a new function is simply not bound until the bot regenerates the binding, and that regeneration is not a condition for merging.
-   A binding test fails only when a change breaks the C API or ABI: within a major release that is a bug the test catches, and at a major release, the pull request that breaks the API regenerates the binding or asks the bindings team to do so.
+   A binding test fails only when a change breaks the C API or ABI.
+   Within a major release, that is a bug the test catches.
+   At a major release, the pull request that breaks the API regenerates the binding or asks the bindings team to do so.
    Consumer-based test selection runs a changed subproject's tests and those of its direct consumers, and a binding consumes the library it binds, so a change to HIP, ROCTx or a math library also runs its binding's tests.
    That selection reads TheRock's committed consumer graph, which its drift check regenerates with `THEROCK_ENABLE_ALL` and therefore without the bindings.
    A follow-up change, once the pins contain the bindings, turns the bindings on in that check and commits the regenerated graph.
