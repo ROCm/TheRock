@@ -10,10 +10,9 @@ change to them must change the fingerprint of the subproject and of the
 subprojects that depend on it.
 
 A generator expression (`$<...>`) in an argument is evaluated after the
-fingerprint is computed. Expressions whose value depends only on their own text
-(such as `$<IF:$<BOOL:1>,a,b>`) are hashed as text. Any other expression (such
-as `$<TARGET_PROPERTY:...>`) makes the fingerprint invalid (empty), because
-its text does not identify its value.
+fingerprint is computed, so its text may not identify its value. Generator
+expressions are not supported yet: an argument containing one makes the
+fingerprint invalid (empty).
 
 The fixture has three subprojects: `args_source` gets the arguments,
 `args_consumer` has a runtime dependency on it, and `args_control` is
@@ -200,20 +199,6 @@ class CMakeArgumentFingerprintTest(FingerprintTestCase):
         self.assert_propagation(baseline, changed)
         self.assertEqual(baseline, self.configure(("-DVALUE=baseline",), prebuilt=True))
 
-    def test_text_only_generator_expressions_are_hashed_as_text(self) -> None:
-        """Text-only generator expressions are hashed as text.
-
-        The second form, `$<$<BOOL:...>:...>`, is the conditional form TheRock
-        uses for zlib; it must not be mistaken for an unknown expression.
-        """
-        first = ("-DVALUE=$<IF:$<BOOL:1>,first,second>",)
-        second = ("-DVALUE=$<$<BOOL:1>:second>",)
-        baseline = self.configure(first)
-        self.assertEqual(self.configured_output(), "first\n")
-        changed = self.configure(second)
-        self.assertEqual(self.configured_output(), "second\n")
-        self.assert_propagation(baseline, changed)
-
     def test_generator_expression_with_unknown_value_invalidates_fingerprint(
         self,
     ) -> None:
@@ -221,12 +206,9 @@ class CMakeArgumentFingerprintTest(FingerprintTestCase):
 
         The argument text stays the same while the property it reads changes,
         and CMake evaluates it after fingerprints are computed, so the text
-        cannot identify the value. The unknown expression is nested inside
-        text-only ones, so every expression in the argument must be checked.
+        cannot identify the value.
         """
-        unknown = (
-            "-DVALUE=$<IF:$<BOOL:1>,$<TARGET_PROPERTY:args_source,TEST_ARG_VALUE>,none>",
-        )
+        unknown = ("-DVALUE=$<TARGET_PROPERTY:args_source,TEST_ARG_VALUE>",)
         invalid = ("args_source", "args_consumer")
         baseline = self.configure()
         first = self.configure(unknown, property_value="first", invalid=invalid)
