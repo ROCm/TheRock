@@ -902,7 +902,6 @@ class GitHubActionsUtilsTest(unittest.TestCase):
         self.assertEqual(workflow_run["id"], last_run["id"])
 
         # Verify fields depended on by WorkflowOutputRoot and find_artifacts_for_commit
-        self.assertIn("id", workflow_run)
         self.assertIn("head_repository", workflow_run)
         self.assertIn("full_name", workflow_run["head_repository"])
         self.assertIn("updated_at", workflow_run)
