@@ -1726,6 +1726,19 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     # TEST_LABEL_GROUPS expansion
     # -----------------------
 
+    def test_gfx950_hipblaslt_label_includes_race_check(self):
+        # rocm-libraries sets this family label on PRs that touch hipBLASLt.
+        os.environ.update(
+            AMDGPU_FAMILIES="gfx950-dcgpu",
+            AMDGPU_TARGETS="gfx950",
+            TEST_LABELS='["test:hipblaslt"]',
+        )
+        fetch_test_configurations.run()
+        self.assertEqual(
+            {job["job_name"] for job in self._get_components()},
+            {"hipblaslt", "hipblaslt-rocjitsu-race"},
+        )
+
     def test_all_rocgdb_label_selects_cpu_and_gpu_jobs(self):
         """test:rocgdb should expand to rocgdb-cpu and rocgdb-gpu."""
         with patch.dict(os.environ, {"TEST_LABELS": json.dumps(["test:rocgdb"])}):
