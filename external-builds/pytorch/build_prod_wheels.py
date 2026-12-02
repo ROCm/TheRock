@@ -166,6 +166,9 @@ script_dir = Path(__file__).resolve().parent
 
 is_windows = platform.system() == "Windows"
 
+# pip constraints for the Windows PyTorch build (e.g. the CMake version cap).
+WINDOWS_BUILD_CONSTRAINTS = script_dir / "windows-build-constraints.txt"
+
 # LLVM download URL for triton-windows
 LLVM_BASE_URL = "https://oaitriton.blob.core.windows.net/public/llvm-builds"
 
@@ -1187,6 +1190,18 @@ def should_build_ck_sdpa_gfx11(
     return parse(pytorch_version).release >= (2, 16)
 
 
+def pip_constraint_args(windows: bool) -> list[str]:
+    """Returns pip arguments that constrain the PyTorch build's requirements.
+
+    PyTorch's requirements.txt includes requirements-build.txt, and nightly
+    leaves cmake unpinned there, so every pip install of those files needs the
+    same constraints. Constraints never install a package by themselves.
+    """
+    if not windows:
+        return []
+    return ["--constraint", os.fspath(WINDOWS_BUILD_CONSTRAINTS)]
+
+
 def do_build_pytorch(
     args: argparse.Namespace,
     pytorch_dir: Path,
@@ -1332,6 +1347,7 @@ def do_build_pytorch(
     pip_install_args = []
     if args.pip_cache_dir:
         pip_install_args.extend(["--cache-dir", args.pip_cache_dir])
+    pip_install_args.extend(pip_constraint_args(is_windows))
     run_command(
         [
             sys.executable,

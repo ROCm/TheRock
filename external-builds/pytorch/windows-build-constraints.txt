@@ -1,0 +1,9 @@
+# pip constraints applied to the Windows PyTorch build (see build_prod_wheels.py).
+# Constraints only limit versions of packages that the build's requirements
+# already ask for; they never cause a package to be installed.
+
+# CMake 4.5 rejects PyTorch's Windows HIP setup, which uses clang-cl for C/C++
+# and clang++ for HIP ("mixed frontend variants"). Remove once PyTorch's
+# cmake/public/LoadHIP.cmake works with CMake 4.5+.
+# See https://github.com/ROCm/TheRock/issues/10421.
+cmake<4.5
