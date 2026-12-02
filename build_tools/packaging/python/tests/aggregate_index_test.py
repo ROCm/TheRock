@@ -588,6 +588,89 @@ def test_asan_strict_skips_standard_roots(
     }
 
 
+def test_asan_strict_allows_extra_package_in_shared_root(tmp_path: Path) -> None:
+    content_root = tmp_path / "content"
+    output_dir = tmp_path / "out"
+    _write_asan_content_root(content_root)
+    _write_product_root(content_root, "third-party/whl-next", ["numpy", "pillow"])
+    _write_package_page(content_root, "third-party/whl-next", "pillow")
+    manifest = parse_ownership_manifest(_valid_asan_manifest())
+
+    outputs = generate_outputs(
+        manifest,
+        output_dir,
+        stream="nightly",
+        content_root=content_root,
+        strict_completeness=True,
+    )
+
+    route_table = json.loads(outputs.route_table.read_text(encoding="utf-8"))
+    assert [route["package"] for route in route_table["routes"]] == [
+        "rocm-sdk-core",
+        "torch",
+        "numpy",
+    ]
+
+
+def test_asan_strict_rejects_missing_package_in_shared_root(tmp_path: Path) -> None:
+    content_root = tmp_path / "content"
+    _write_asan_content_root(content_root)
+    _write_product_root(content_root, "third-party/whl-next", ["pillow"])
+    _write_package_page(content_root, "third-party/whl-next", "pillow")
+    manifest = parse_ownership_manifest(_valid_asan_manifest())
+
+    with pytest.raises(IndexValidationError, match="missing canonical package link"):
+        validate_product_indexes(
+            manifest,
+            content_root,
+            stream="nightly",
+            strict_completeness=True,
+        )
+
+
+def test_asan_strict_rejects_wrong_owner_package_in_shared_root(
+    tmp_path: Path,
+) -> None:
+    content_root = tmp_path / "content"
+    _write_asan_content_root(content_root)
+    _write_product_root(content_root, "third-party/whl-next", ["numpy", "torch"])
+    manifest = parse_ownership_manifest(_valid_asan_manifest())
+
+    with pytest.raises(IndexValidationError, match="resolves to owner path"):
+        validate_product_indexes(
+            manifest,
+            content_root,
+            stream="nightly",
+            strict_completeness=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "owner_path, owned_package",
+    [
+        ("core/whl-next-asan", "rocm-sdk-core"),
+        ("pytorch/whl-next-asan", "torch"),
+    ],
+)
+def test_asan_strict_rejects_extra_package_in_non_shared_root(
+    tmp_path: Path, owner_path: str, owned_package: str
+) -> None:
+    content_root = tmp_path / "content"
+    _write_asan_content_root(content_root)
+    _write_product_root(content_root, owner_path, [owned_package, "unlisted"])
+    manifest = parse_ownership_manifest(_valid_asan_manifest())
+
+    with pytest.raises(
+        IndexValidationError, match="absent from the ownership manifest"
+    ):
+        validate_product_indexes(
+            manifest,
+            content_root,
+            stream="nightly",
+            strict_completeness=True,
+        )
+
+
 @pytest.mark.parametrize(
     "manifest_factory, owner_path",
     [

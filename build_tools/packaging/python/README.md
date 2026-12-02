@@ -76,16 +76,20 @@ reports, and CloudFront routing functions. The step-by-step procedure is in
 
 The procedure offers three validation levels:
 
-| Mode                | Missing owned packages | Unowned product packages         |
-| ------------------- | ---------------------- | -------------------------------- |
-| Manifest only       | Not checked            | Not checked; no routes generated |
-| Content validation  | Fail                   | Tolerated; no routes generated   |
-| Strict completeness | Fail                   | Fail                             |
+| Mode                | Missing owned packages | Unowned product packages                                                   |
+| ------------------- | ---------------------- | -------------------------------------------------------------------------- |
+| Manifest only       | Not checked            | Not checked; no routes generated                                           |
+| Content validation  | Fail                   | Tolerated; no routes generated                                             |
+| Strict completeness | Fail                   | Fail, except in shared roots (`third-party/whl-next`); no routes generated |
 
 Content validation is useful when product indexes intentionally contain unowned
 packages. Strict completeness additionally requires the checked product roots
 to contain only packages exposed through the aggregate index for that stream.
-Skipping strict completeness never adds ownership or routes.
+Shared roots such as `third-party/whl-next` are exempt from that requirement
+because they may hold projects owned by another index's manifest; those
+projects receive no route. A manifest-owned package listed in a shared root
+under the wrong owner still fails. Skipping strict completeness never adds
+ownership or routes.
 
 #### Optional content validation
 
