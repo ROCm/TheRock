@@ -427,7 +427,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 self.assertEqual(job["shard_arr"], shards)
                 self.assertEqual(job["fetch_artifact_args"], fetch)
                 self.assertIn("ROCJITSU_GTEST=1", job["test_script"])
+                self.assertIn("ROCJITSU_ENGINE_THREADS=8", job["test_script"])
+                self.assertIn("ROCJITSU_GTEST_PARALLEL=8", job["test_script"])
                 self.assertIn("--user 0:0", job["container_options"])
+                large = fetch_test_configurations.get_build_runner_labels()["linux"][
+                    "sanitizer"
+                ]
+                self.assertIn(job["test_runner"], [entry["label"] for entry in large])
 
     def test_hipblaslt_rocjitsu_skips_the_46_minute_test(self):
         job = self._gtest_lane_job("hipblaslt-rocjitsu")
