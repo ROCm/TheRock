@@ -290,19 +290,29 @@ cmake --build build
 Use Python 3.11 or newer and provision the Rust toolchain pinned in
 `rocm-systems/runtimes/rust-toolchain.toml`. Prepare the Cargo cache before
 configuring so the runtime build can run offline.
+When the checkout includes ROCr, the HSA header mirrors must match their ROCr
+originals.
+
+Replace `<gpu-family>` with a
+[supported GPU family](cmake/therock_amdgpu_targets.cmake) for your build.
 
 ```bash
 (cd rocm-systems/runtimes && cargo fetch --locked)
 cmake -S . -B build-runtimes -G Ninja \
   -DTHEROCK_ENABLE_ALL=OFF \
   -DTHEROCK_ENABLE_ROCDDI_RUNTIMES=ON \
-  -DTHEROCK_AMDGPU_FAMILIES=gfx942 \
+  -DTHEROCK_AMDGPU_FAMILIES="<gpu-family>" \
   -Drocm-runtimes_CMAKE_ARGS="-DROCM_RUNTIMES_CARGO_HOME:PATH=${CARGO_HOME:-$HOME/.cargo}"
 cmake --build build-runtimes --target rocm-runtimes+build
 ```
 
 The runtime build tree is `build-runtimes/core/rocm-runtimes/build`.
-`THEROCK_BUILD_TESTING` controls whether the runtime builds its tests.
+With `THEROCK_BUILD_TESTING=ON`, run the upstream host tests there after building.
+
+```bash
+ctest --test-dir build-runtimes/core/rocm-runtimes/build \
+  -L host --output-on-failure --no-tests=error
+```
 
 To clear a cached runtime override, pass `-U<name>` in `rocm-runtimes_CMAKE_ARGS`.
 If you change external tools or Cargo configuration, run `rocm-runtimes+expunge`
