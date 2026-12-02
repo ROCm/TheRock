@@ -109,10 +109,7 @@ if not test_component_job_name:
     )
     sys.exit(1)
 
-# A job_name like "hip-tests (PAL)" is a CI matrix variant of the underlying
-# "hip-tests" component (see fetch_test_configurations.py). Strip the trailing
-# parenthesised variant suffix before COMPONENT_DIR_MAPPING / COMPONENT_OVERRIDES
-# lookups so a single override entry covers the base job and all its variants.
+# Drop a CI variant suffix such as " (PAL)" so one override covers all variants.
 component_lookup_key = (
     re.sub(r"\s*\([^)]*\)\s*$", "", test_component_job_name).strip()
     or test_component_job_name
@@ -209,10 +206,7 @@ environ_vars["ROCM_PATH"] = str(ROCM_PATH)
 #   tree, e.g. rocroller.
 #
 # - env: Literal environment variables to set (overwriting any inherited value).
-#   Values are formatted with str.format() and support the placeholders
-#   "{rocm_path}", which expands to the absolute ROCM_PATH, and "{test_type}",
-#   which expands to the normalized TEST_TYPE category (quick/standard/
-#   comprehensive/full), e.g. hip-tests sets HIP_TEST_LEVEL="{test_type}".
+#   Values may use the placeholders "{rocm_path}" and "{test_type}".
 #
 # - env_linux: Same shape as env, applied only when RUNNER_OS is Linux.
 #   Windows jobs and a local run with RUNNER_OS unset leave these unset.
@@ -278,31 +272,10 @@ COMPONENT_OVERRIDES = {
         # --output-on-failure still surfaces output for any failing test.
         "ctest_verbose": False,
     },
-    # hip-tests installs Catch2 binaries + CTestTestfile.cmake under
-    # ROCM_PATH/share/hip/catch_tests (not ROCM_PATH/bin/<component>/).
-    # Category (quick/standard/comprehensive/full) tags are baked into the test
-    # binaries via catch_discover_tests(ADD_TAGS_AS_LABELS), wired by
-    # rocm-systems#12266, so `ctest -L <category>` selects the tier's tests.
-    # Per-arch/OS/platform exclusions are resolved at build time from each
-    # test's YAML `disabled:` list (matching cases are registered DISABLED TRUE
-    # in ctest), so no runner-side arch-exclude labels are needed.
-    #
-    # Two independent knobs must agree (rocm-systems#12266):
-    #   - `ctest -L <category>` selects *which* tests run (label filter).
-    #   - HIP_TEST_LEVEL selects the workload *parameters* (sizes, iteration
-    #     counts). A ctest label filter never reaches the test binary, so
-    #     without HIP_TEST_LEVEL every tier would run at the binary default
-    #     (level_2). HIP_TEST_LEVEL accepts a category name, which resolves to
-    #     the highest level it covers (quick -> level_0 ... full -> level_4);
-    #     an invalid value aborts the run, so it is set to the normalized
-    #     TEST_TYPE category below to pair with `ctest -L <category>`.
-    #
-    # The tests dlopen HIP (libamdhip64 / amdhip64.dll) at discovery and run
-    # time. catch_discover_tests uses DISCOVERY_MODE PRE_TEST without DL_PATHS,
-    # so `ctest -N` executes each binary to enumerate cases; the HIP runtime
-    # must therefore be resolvable. Put it on both LD_LIBRARY_PATH (Linux .so
-    # in lib) and PATH (Windows .dll in bin) so discovery does not fail with a
-    # missing-library error (e.g. Windows 0xc0000135 STATUS_DLL_NOT_FOUND).
+    # Catch2 binaries live in share/hip/catch_tests. ctest -L <tier> selects
+    # tests; HIP_TEST_LEVEL=<tier> sets their workload size to match.
+    # Discovery runs the binaries, so HIP must be on PATH (Windows) and
+    # LD_LIBRARY_PATH (Linux).
     "hip-tests": {
         "test_dir": ["share", "hip", "catch_tests"],
         "additional_env_paths": {
@@ -402,9 +375,7 @@ def _prepend_env_paths(env, base_path, additional_paths_dict):
     for env_key, path_parts_list in additional_paths_dict.items():
         new_paths = [str(base_path.joinpath(*parts)) for parts in path_parts_list]
         existing_path = env.get(env_key, "")
-        # Use os.pathsep (";" on Windows, ":" elsewhere); a hardcoded ":"
-        # corrupts PATH on Windows, where entries also contain drive-letter
-        # colons (e.g. C:\...), so prepended DLL dirs would never resolve.
+        # os.pathsep: ":" splits Windows PATH entries at "C:".
         env[env_key] = os.pathsep.join(filter(None, new_paths + [existing_path]))
 
 
@@ -459,10 +430,7 @@ def apply_component_overrides(
 
 
 def _apply_literal_env(env, mapping, rocm_path, test_type):
-    """Set literal environment variables.
-
-    Values may contain "{rocm_path}" and "{test_type}".
-    """
+    """Set literal env vars; values may use {rocm_path} and {test_type}."""
     for env_key, value_template in mapping.items():
         env[env_key] = value_template.format(
             rocm_path=str(rocm_path), test_type=test_type
@@ -528,11 +496,7 @@ def check_available_labels():
         sys.exit(1)
 
     try:
-        # Pass environ_vars so component env overrides (e.g. hip-tests'
-        # PATH/LD_LIBRARY_PATH to the HIP runtime) reach the discovery process.
-        # With deferred (PRE_TEST) Catch2 discovery, `ctest -N` executes each
-        # test binary to enumerate cases; on Windows the HIP DLLs must be on
-        # PATH or the binary fails to load (0xc0000135) and discovery aborts.
+        # Discovery runs the test binaries, so pass the HIP runtime paths.
         list_result = subprocess.run(
             ["ctest", "-N", "--test-dir", str(test_dir)],
             capture_output=True,
@@ -575,11 +539,7 @@ def check_available_labels():
 
         return gpu_archs, exclude_labels
     except subprocess.CalledProcessError as e:
-        # Surface ctest's own output so failures during test discovery are
-        # diagnosable from CI logs. For components using deferred (PRE_TEST)
-        # Catch2 discovery, `ctest -N` executes each test binary to enumerate
-        # cases; when that enumeration fails, the real reason is in ctest's
-        # captured stdout/stderr (otherwise swallowed).
+        # Show ctest's captured output; discovery failures are logged there.
         print(f"Error running ctest discovery: {e}", file=sys.stderr)
         if e.stdout:
             print(f"--- ctest stdout ---\n{e.stdout}", file=sys.stderr)
