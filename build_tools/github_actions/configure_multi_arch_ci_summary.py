@@ -6,6 +6,7 @@ Produces human-readable markdown explaining what CI will do and why.
 from configure_multi_arch_ci import (
     CIInputs,
     CIOutputs,
+    noop_event_reason,
     RUN_ON_DRAFT_LABEL,
 )
 import json
@@ -101,6 +102,8 @@ def _format_skipped_ci(lines: list[str], ci_inputs: CIInputs) -> str:
     # Determine skip reason (same priority order as should_skip_ci).
     if "ci:skip" in ci_inputs.pr_labels:
         reason = "`ci:skip` PR label"
+    elif noop_reason := noop_event_reason(ci_inputs):
+        reason = noop_reason
     elif ci_inputs.is_draft_pr and RUN_ON_DRAFT_LABEL not in ci_inputs.pr_labels:
         reason = (
             "this pull request is a draft. Add the "

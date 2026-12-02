@@ -49,6 +49,7 @@ Outputs (written to GITHUB_OUTPUT):
     linux_build_config    : JSON object with build config, or "" if skipped
     windows_build_config  : JSON object with build config, or "" if skipped
     enable_build_jobs     : "true" or "false"
+    is_noop_event         : "true" or "false" (see noop_event_reason)
     test_type             : "quick", "standard", "comprehensive", or "full"
 """
 
@@ -253,6 +254,34 @@ EXACTLY_LABEL = "ci:exactly"
 # ready for review. This label opts a draft back in to the normal CI behavior.
 RUN_ON_DRAFT_LABEL = "ci:run-on-draft"
 
+# Label prefixes that can change which CI jobs run. GitHub cannot filter the
+# `labeled` pull_request event by label name, so every label triggers a run.
+# Labels outside these prefixes (e.g. 'documentation', 'project: amdsmi') do
+# not influence any CI decision, so a run triggered solely by adding one skips
+# all build and test jobs.
+#
+# Keep in sync with the `concurrency.group` expression in
+# .github/workflows/multi_arch_ci.yml and multi_arch_ci_asan.yml, which gives
+# those runs their own group so they cannot cancel the PR's in-flight run.
+CI_AFFECTING_LABEL_PREFIXES = (
+    "ci:",
+    "test:",
+    "test_filter:",
+    "test_runner:",
+    "build_variant:",
+)
+
+
+def is_ci_affecting_label(label: str) -> bool:
+    """Whether adding this label can change which CI jobs run."""
+    return label.startswith(CI_AFFECTING_LABEL_PREFIXES)
+
+
+# pull_request actions that flip a pull request's draft state. They change a
+# job decision only when the pull request lacks RUN_ON_DRAFT_LABEL; with that
+# label, draft state is ignored, so toggling it decides nothing new.
+DRAFT_TRANSITION_ACTIONS = ("ready_for_review", "converted_to_draft")
+
 
 def _apply_stage_test_labels(
     platform: str,
@@ -320,6 +349,11 @@ class CIInputs:
     checkout_ref: str = ""  # Source ref used for TheRock (CI code and scripts)
     checkout_commit: str = ""  # Resolved TheRock commit from actions/checkout
     is_draft_pr: bool = False  # pull_request.draft from the event payload
+    # The pull_request event's "action" (e.g. "opened", "synchronize",
+    # "labeled") and, for a "labeled" action, the name of the label that was
+    # just added. Empty for non-pull_request events.
+    event_action: str = ""
+    event_label: str = ""
 
     # Per-platform GPU family selections parsed from reusable workflow inputs.
     linux_amdgpu_families: list[str] = field(default_factory=list)
@@ -471,6 +505,8 @@ class CIInputs:
         pr_labels: list[str] = []
         pr_base_ref = ""
         is_draft_pr = False
+        event_action = ""
+        event_label = ""
         base_ref: str | None = "HEAD^1"
         if event_name == "pull_request":
             # Extract label name strings from the event payload's label objects:
@@ -480,6 +516,9 @@ class CIInputs:
             pr_labels = [label["name"] for label in pr_obj.get("labels", [])]
             pr_base_ref = pr_obj.get("base", {}).get("ref", "")
             is_draft_pr = bool(pr_obj.get("draft", False))
+            event_action = event.get("action", "")
+            # Only a "labeled" action carries the label that triggered the run.
+            event_label = event.get("label", {}).get("name", "")
 
             # The merge commit's first parent is the PR base.
             base_ref = "HEAD^"
@@ -539,6 +578,8 @@ class CIInputs:
             checkout_ref=os.environ.get("THEROCK_CHECKOUT_REF", ""),
             checkout_commit=os.environ.get("THEROCK_CHECKOUT_COMMIT", ""),
             is_draft_pr=is_draft_pr,
+            event_action=event_action,
+            event_label=event_label,
             linux_amdgpu_families=_parse_comma_list(
                 os.environ.get("LINUX_AMDGPU_FAMILIES", "")
             ),
@@ -975,6 +1016,52 @@ def load_external_repo_skip_patterns(ci_inputs: CIInputs) -> list[str] | None:
     return load_skip_ci_patterns_for_external_repo(skip_ci_config)
 
 
+def noop_event_reason(ci_inputs: CIInputs) -> str | None:
+    """Why the triggering event cannot change a CI job decision, or None.
+
+    GitHub cannot filter pull_request event types by payload content, so
+    events that decide nothing new still start a run. Those runs skip the
+    build and test jobs, and the workflows put them in their own concurrency
+    group so they cannot cancel the pull request's in-flight run.
+
+    The reason is a sentence fragment that reads after "CI was skipped: ". It
+    reaches the job summary as markdown, hence the backticks.
+
+    Keep in sync with the `concurrency.group` expression in
+    .github/workflows/multi_arch_ci.yml and multi_arch_ci_asan.yml.
+    """
+    action = ci_inputs.event_action
+
+    # Applying any label starts a run because the `labeled` event cannot be
+    # filtered by label name. A label CI never reads changes no job selection.
+    if action == "labeled" and not is_ci_affecting_label(ci_inputs.event_label):
+        return f"the `{ci_inputs.event_label}` label does not affect CI job decisions"
+
+    # RUN_ON_DRAFT_LABEL only decides anything on a draft. Adding it first is
+    # how a pull request keeps its in-flight run across a switch to draft, so
+    # that event must not cancel the very run it is meant to preserve.
+    if (
+        action == "labeled"
+        and ci_inputs.event_label == RUN_ON_DRAFT_LABEL
+        and not ci_inputs.is_draft_pr
+    ):
+        return (
+            f"the `{RUN_ON_DRAFT_LABEL}` label only applies to draft pull requests "
+            "and this one is open for review"
+        )
+
+    # Draft state is only a job decision without RUN_ON_DRAFT_LABEL. With that
+    # label CI already ran the pull request as a draft, so marking it ready for
+    # review (or back to draft) would only restart identical work.
+    if action in DRAFT_TRANSITION_ACTIONS and RUN_ON_DRAFT_LABEL in ci_inputs.pr_labels:
+        return (
+            f"`{action}` on a pull request labeled `{RUN_ON_DRAFT_LABEL}` leaves "
+            "every job decision unchanged"
+        )
+
+    return None
+
+
 def should_skip_ci(
     ci_inputs: CIInputs,
     git_context: GitContext,
@@ -984,6 +1071,7 @@ def should_skip_ci(
 
     Returns True for:
     - 'ci:skip' PR label
+    - Events that cannot change a job decision (see noop_event_reason)
     - Draft PRs without the 'ci:run-on-draft' label
     - Pull requests missing the workflow's opt-in label, or carrying its
       opt-out label (pull_request_opt_in_label / pull_request_opt_out_label)
@@ -1000,7 +1088,15 @@ def should_skip_ci(
         print("  Skipping: 'ci:skip' PR label")
         return True
 
-    # 1b. Draft PRs are usually not ready for review, so builds and tests are
+    # 1b. Events that decide nothing new still start a run, because GitHub
+    #     cannot filter pull_request event types by payload content. Nothing
+    #     changed since the last run, so there is nothing to re-run.
+    noop_reason = noop_event_reason(ci_inputs)
+    if noop_reason:
+        print(f"  Skipping: {noop_reason}")
+        return True
+
+    # 1c. Draft PRs are usually not ready for review, so builds and tests are
     #     skipped by default. Marking the PR ready for review re-triggers CI,
     #     and the opt-in label runs CI on the draft as-is. 'ci:skip' is checked
     #     first so it wins when both labels are present.
@@ -1011,7 +1107,7 @@ def should_skip_ci(
         )
         return True
 
-    # 1c. Per-workflow label policy (pull_request events only). Checked before
+    # 1d. Per-workflow label policy (pull_request events only). Checked before
     #     the path filters so a label skip never needs the changed-file lookup.
     #     The opt-out label wins when the PR has both labels.
     if ci_inputs.is_pull_request:
@@ -2468,6 +2564,10 @@ def write_outputs(
     output_vars = {
         # Workflow YAML references this as 'enable_build_jobs'
         "enable_build_jobs": json.dumps(outputs.is_ci_enabled),
+        # Jobs worth running even when CI is skipped, such as the manifest diff
+        # report, gate on this instead of enable_build_jobs so a draft or a
+        # path-filtered run still gets them.
+        "is_noop_event": json.dumps(noop_event_reason(ci_inputs) is not None),
         "linux_build_config": json.dumps(linux.to_dict()) if linux else "",
         "windows_build_config": json.dumps(windows.to_dict()) if windows else "",
         "test_type": test_type,

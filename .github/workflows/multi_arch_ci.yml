@@ -170,6 +170,8 @@ on:
       - ready_for_review
       # Converting back to draft starts a run that skips the build and test
       # jobs, which cancels any in-flight run through the concurrency group.
+      # Both draft transitions are no-ops under `ci:run-on-draft`; see the
+      # concurrency group below.
       - converted_to_draft
 
 permissions:
@@ -185,7 +187,39 @@ concurrency:
   # `github.workflow`: each workflow gets its own concurrency group
   # `github.head_ref`: the branch name (only defined for pull_request events)
   # `github.run_id`  : fallback, unique for each run
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  #
+  # pull_request event types cannot be filtered by payload content, so events
+  # that decide nothing new still start a run, and that run would cancel the
+  # PR's in-flight CI through this group. Such events get their own group
+  # instead, so the in-flight run survives; should_skip_ci() then drops the
+  # build, test, and manifest-diff jobs, leaving only setup and the summary.
+  #
+  #   - `labeled` with a label outside the prefixes CI reads (`documentation`).
+  #   - `labeled` with `ci:run-on-draft` while open for review; adding it
+  #     first is how a PR keeps its run across a switch to draft.
+  #   - `ready_for_review` / `converted_to_draft` on a PR labeled
+  #     `ci:run-on-draft`, which already ignores draft state.
+  #
+  # Keep in sync with noop_event_reason() in
+  # build_tools/github_actions/configure_multi_arch_ci.py.
+  group: >-
+    ${{ github.workflow }}-${{ github.head_ref || github.run_id }}${{
+      (
+        (github.event.action == 'labeled' && !(
+          startsWith(github.event.label.name, 'ci:') ||
+          startsWith(github.event.label.name, 'test:') ||
+          startsWith(github.event.label.name, 'test_filter:') ||
+          startsWith(github.event.label.name, 'test_runner:') ||
+          startsWith(github.event.label.name, 'build_variant:')))
+        ||
+        (github.event.action == 'labeled'
+          && github.event.label.name == 'ci:run-on-draft'
+          && !github.event.pull_request.draft)
+        ||
+        (contains(fromJSON('["ready_for_review", "converted_to_draft"]'), github.event.action)
+          && contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft'))
+      ) && format('-noop-event-{0}', github.run_id) || ''
+    }}
   cancel-in-progress: true
 
 jobs:
@@ -262,7 +296,17 @@ jobs:
     name: Manifest Diff
     # Refs are auto-derived from push / pull_request events only.
     # For manual runs, dispatch manifest-diff.yml directly with explicit refs.
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+    #
+    # The full-depth checkout and container pull are wasted on an event that
+    # decides nothing new, so this gates on is_noop_event. Gating on
+    # enable_build_jobs would also drop the report for drafts and path-filtered
+    # runs, where reviewers still want to see submodule pointer moves.
+    needs: setup
+    if: >-
+      ${{
+        needs.setup.outputs.is_noop_event != 'true' &&
+        (github.event_name == 'pull_request' || github.event_name == 'push')
+      }}
     uses: ./.github/workflows/manifest-diff.yml
     permissions:
       contents: read
