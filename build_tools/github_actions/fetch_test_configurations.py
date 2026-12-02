@@ -621,6 +621,77 @@ test_matrix = {
             "linux": 3,
         },
     },
+    # hipBLASLt and hipSPARSELt quick tiers for non-strict gfx1250 under the
+    # rocjitsu emulator on a CPU runner: the launcher's gtest mode runs each
+    # job's gtest shard (~10 min each) as batches of ~10-20 tests, each a fresh
+    # emulator process with 8 engine threads, 8 batches at a time on 16 of the
+    # 128 cores (one emulator keeps about 16 busy). A fresh process keeps
+    # rocjitsu's 64 GiB device-memory count from running out: one process per
+    # shard skipped 24,133 hipBLASLt tests "Not enough memory" on the full suite
+    # (ROCm/rocm-libraries run 46732788402). 8 vs 1 engine cut the slowest shard
+    # 22-32% with no result change (runs 46727155163 / 46732788402). Each batch
+    # stops at 600 s (ROCJITSU_SUITE_TIMEOUT), so one hung test ends only its batch. The filters copy each project's quick tier in
+    # test_categories.yaml; keep them in sync. Excluded from hipBLASLt:
+    # AlgoWorkspace.smoke_GemmInitializeRejectsUndersizedWorkspace, 46 min
+    # under emulation.
+    "hipblaslt-rocjitsu": {
+        "job_name": "hipblaslt-rocjitsu",
+        "skip_stages": ["emulation"],
+        "fetch_artifact_args": "--blas --tests --rocjitsu",
+        "timeout_minutes": 30,
+        "test_script": (
+            # 128 batches: ~1,280 tests per shard / 10.
+            "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
+            "ROCJITSU_GTEST_BATCHES=128 ROCJITSU_GTEST_PARALLEL=8 "
+            "ROCJITSU_SUITE_TIMEOUT=600 ROCJITSU_REPORT_DIR=rocjitsu-report "
+            "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- ./hipblaslt-test --gtest_filter='*smoke*:*HostUnit*:*TuningStore.*:*OnlineTuner.*-*known_bug*:AlgoWorkspace.smoke_GemmInitializeRejectsUndersizedWorkspace'"
+        ),
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        # The large 128-core runners, like tensilelite-rocjitsu.
+        "cpu_runner_pool": "sanitizer",
+        "test_types": ["standard", "comprehensive", "full"],
+        "ignore_test_type_for_family": True,
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "include_family": {
+            "linux": ["gfx1250"],
+        },
+        "expect_failure": {
+            "linux": ["gfx1250"],
+        },
+        "total_shards_dict": {
+            "linux": 3,
+        },
+    },
+    "hipsparselt-rocjitsu": {
+        "job_name": "hipsparselt-rocjitsu",
+        "skip_stages": ["emulation"],
+        "fetch_artifact_args": "--sparse --blas --tests --rocjitsu",
+        "timeout_minutes": 30,
+        "test_script": (
+            # 228 batches: ~4,540 tests per shard / 20.
+            "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
+            "ROCJITSU_GTEST_BATCHES=228 ROCJITSU_GTEST_PARALLEL=8 "
+            "ROCJITSU_SUITE_TIMEOUT=600 ROCJITSU_REPORT_DIR=rocjitsu-report "
+            "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- ./hipsparselt-test --gtest_filter='*smoke*-*known_bug*'"
+        ),
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        # The large 128-core runners, like tensilelite-rocjitsu.
+        "cpu_runner_pool": "sanitizer",
+        "test_types": ["standard", "comprehensive", "full"],
+        "ignore_test_type_for_family": True,
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "include_family": {
+            "linux": ["gfx1250"],
+        },
+        "expect_failure": {
+            "linux": ["gfx1250"],
+        },
+        "total_shards_dict": {
+            "linux": 6,
+        },
+    },
     "origami": {
         "job_name": "origami",
         "fetch_artifact_args": "--blas --tests",
