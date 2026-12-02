@@ -1588,7 +1588,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     _RJ_RUNNER = "aws-linux-scale-rocm-large"
     _RJ_PROBE_SCRIPT = "python probe.py --flag 'a b' && echo \"done\""
 
-    def _run_rj(self, family_linux=None, timeout_minutes=5):
+    def _run_rj(self, family_linux=None, timeout_minutes=30, total_shards_dict=None):
         sys.argv = ["fetch_test_configurations.py", "--platform=rocjitsu"]
         os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
         os.environ["TEST_RUNS_ON"] = self._RJ_RUNNER
@@ -1601,6 +1601,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             "platform": ["linux", "rocjitsu"],
             "expect_failure": {"rocjitsu": ["gfx125X-dcgpu"]},
         }
+        if total_shards_dict is not None:
+            fetch_test_configurations.test_matrix["rj-probe"][
+                "total_shards_dict"
+            ] = total_shards_dict
         if family_linux is None:
             family_linux = {
                 "test-runs-on": "linux-mi455-gpu-rocm",
@@ -1627,11 +1631,12 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         probe = self._run_rj()["rj-probe"]
         self.assertEqual(probe["test_runner"], self._RJ_RUNNER)
         self.assertTrue(probe["expect_failure"])
-        self.assertEqual(probe["shard_arr"], [1])
+        # One quick shard on a GPU, times the default timeout multiplier (20).
+        self.assertEqual(probe["shard_arr"], list(range(1, 21)))
         self.assertEqual(probe["fetch_artifact_args"], "--blas --tests --rocjitsu")
         self.assertEqual(probe["rocjitsu_config"], "gfx1250_mi455x.json")
-        # 5 min scaled by the default rj timeout multiplier (20).
-        self.assertEqual(probe["timeout_minutes"], 100)
+        # The step timeout stays the component's own.
+        self.assertEqual(probe["timeout_minutes"], 30)
         self.assertNotIn("/dev/kfd", probe["container_options"])
         self.assertNotIn("/dev/dri", probe["container_options"])
         self.assertIn("--user 0:0", probe["container_options"])
@@ -1648,6 +1653,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 "1",
                 "--timeout-multiplier",
                 "20",
+                # The 30-minute step timeout, less a margin to report in.
+                "--time-budget-minutes",
+                "25",
                 "--script",
                 self._RJ_PROBE_SCRIPT,
             ],
@@ -1661,9 +1669,28 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 "rocjitsu-timeout-multiplier": 3,
             }
         )["rj-probe"]
-        self.assertEqual(probe["timeout_minutes"], 15)
+        self.assertEqual(probe["total_shards"], 3)
+        self.assertEqual(probe["timeout_minutes"], 30)
         argv = shlex.split(probe["test_script"])
         self.assertEqual(argv[argv.index("--timeout-multiplier") + 1], "3")
+
+    def test_rj_explicit_shard_count_wins(self):
+        probe = self._run_rj(total_shards_dict={"linux": 4, "rocjitsu": 7})["rj-probe"]
+        self.assertEqual(probe["total_shards"], 7)
+
+    def test_rj_default_shards_follow_linux_shards_above_quick(self):
+        self.assertEqual(
+            fetch_test_configurations._rocjitsu_total_shards(
+                {"total_shards_dict": {"linux": 4}}, "standard", 20
+            ),
+            80,
+        )
+        self.assertEqual(
+            fetch_test_configurations._rocjitsu_total_shards(
+                {"total_shards_dict": {"linux": 4}}, "quick", 20
+            ),
+            20,
+        )
 
     def test_rj_quick_keeps_component_shards(self):
         """rj runs are always quick, but emulation still needs the shards."""
@@ -1686,9 +1713,11 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         argv = shlex.split(hipblaslt["test_script"])
         self.assertEqual(argv[argv.index("--batches") + 1], "40")
 
-    def test_rj_timeout_is_capped(self):
-        probe = self._run_rj(timeout_minutes=30)["rj-probe"]
-        self.assertEqual(probe["timeout_minutes"], 180)
+    def test_rj_keeps_component_step_timeout(self):
+        probe = self._run_rj(timeout_minutes=120)["rj-probe"]
+        self.assertEqual(probe["timeout_minutes"], 120)
+        argv = shlex.split(probe["test_script"])
+        self.assertEqual(argv[argv.index("--time-budget-minutes") + 1], "115")
 
     def test_rj_requires_rocjitsu_config(self):
         with self.assertRaisesRegex(ValueError, "no rocjitsu-config"):

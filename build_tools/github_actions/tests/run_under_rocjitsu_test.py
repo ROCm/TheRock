@@ -36,6 +36,21 @@ class SubShardsTest(unittest.TestCase):
         self.assertEqual(covered, list(range(1, total * batches + 1)))
 
 
+class BatchTimeLimitTest(unittest.TestCase):
+    def test_reserves_time_for_each_later_batch(self):
+        self.assertEqual(run_under_rocjitsu.batch_time_limit(600, 0, 60), 600)
+        self.assertEqual(run_under_rocjitsu.batch_time_limit(600, 3, 60), 420)
+
+    def test_reserve_capped_at_half_the_budget(self):
+        reserve = run_under_rocjitsu.batch_reserve_seconds
+        # CI: 175-minute budget, 40 batches -> the full 60 s each.
+        self.assertEqual(reserve(175 * 60, 40), 60)
+        # A small budget: the 39 later batches together hold back half of it.
+        self.assertEqual(reserve(600, 40), 7.5)
+        first_batch = run_under_rocjitsu.batch_time_limit(600, 39, reserve(600, 40))
+        self.assertGreaterEqual(first_batch, 300)
+
+
 class EmulatorEnvTest(unittest.TestCase):
     def test_hotswap_removed_and_dxg_detection_off(self):
         env = run_under_rocjitsu.emulator_env(
@@ -76,6 +91,7 @@ class MainTest(unittest.TestCase):
         shard_index="1",
         total_shards="1",
         timeout_multiplier=1,
+        time_budget_minutes=None,
         **env,
     ):
         environ = {
@@ -96,9 +112,13 @@ class MainTest(unittest.TestCase):
             "--script",
             script,
         ]
+        if time_budget_minutes is not None:
+            argv += ["--time-budget-minutes", str(time_budget_minutes)]
+        self.messages = io.StringIO()
         with mock.patch.dict(os.environ, environ, clear=True):
-            with contextlib.redirect_stderr(io.StringIO()):
-                rc = run_under_rocjitsu.main(argv)
+            with contextlib.redirect_stdout(self.messages):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    rc = run_under_rocjitsu.main(argv)
         lines = self.out.read_text().split() if self.out.exists() else []
         return rc, lines
 
@@ -131,6 +151,35 @@ class MainTest(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         self.assertEqual(lines, ["unset:0:20"])
+
+    def test_slow_batch_is_killed_and_later_batches_still_run(self):
+        """A batch over its limit is killed with its children; the rest run."""
+        pid_file = self.tmp / "sleeper.pid"
+        script = (
+            f'echo "$SHARD_INDEX" >> {self.out}; '
+            f"if [[ $SHARD_INDEX == 2 ]]; then sleep 300 & echo $! > {pid_file}; wait; fi"
+        )
+        # 4 s budget, 1 s reserve per later batch: batch 2 gets about 3 s.
+        with mock.patch.object(run_under_rocjitsu, "BATCH_RESERVE_SECONDS", 1):
+            rc, lines = self.run_main(script, batches=3, time_budget_minutes=4 / 60)
+        self.assertEqual(rc, 1)
+        self.assertEqual(lines, ["1", "2", "3"])
+        self.assertIn("rj batch 2 (shard 2 of 3) timed out", self.messages.getvalue())
+        sleeper = int(pid_file.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(sleeper, 0)
+
+    def test_batch_with_no_time_left_is_reported_not_run(self):
+        script = (
+            f'echo "$SHARD_INDEX" >> {self.out}; [[ $SHARD_INDEX != 1 ]] || sleep 300'
+        )
+        with mock.patch.object(run_under_rocjitsu, "BATCH_RESERVE_SECONDS", 0):
+            rc, lines = self.run_main(script, batches=2, time_budget_minutes=1.5 / 60)
+        self.assertEqual(rc, 1)
+        self.assertEqual(lines, ["1"])
+        messages = self.messages.getvalue()
+        self.assertIn("rj batch 1 (shard 1 of 2) timed out", messages)
+        self.assertIn("rj batch 2 (shard 2 of 2) not run", messages)
 
     def test_missing_config_fails_without_running(self):
         environ = {
