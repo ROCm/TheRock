@@ -611,6 +611,27 @@ class TestResolveChangedProjects(unittest.TestCase):
             "projects/rocblas,projects/rocprim",
         )
 
+    def _build_rocm(self, changed_files):
+        git = cm.GitContext(
+            changed_files=changed_files, submodule_paths=self._SUBMODULES
+        )
+        return cm.decide_jobs(
+            self._inputs(), git_context=git, targets=cm.TargetSelection()
+        ).build_rocm
+
+    def test_scoping_never_narrows_the_build(self):
+        """Scoping picks tests only; the build must come out identical.
+
+        Compared against an amd-llvm bump, which gets no scoping at all, so any
+        divergence here means the superrepo name leaked into a build decision.
+        """
+        scoped = self._build_rocm(["rocm-libraries"])
+        unscoped = self._build_rocm(["amd-llvm"])
+        for field in ("action", "stage_decisions", "rebuild_artifacts"):
+            self.assertEqual(getattr(scoped, field), getattr(unscoped, field), field)
+        self.assertEqual(scoped.action, cm.JobAction.RUN)
+        self.assertEqual(scoped.prebuilt_stages, [])
+
 
 # ---------------------------------------------------------------------------
 # Step 2: Check Skip CI
