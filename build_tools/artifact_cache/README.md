@@ -13,6 +13,7 @@ matching artifacts and writes a reuse plan.
 | File                                  | Purpose                                        |
 | ------------------------------------- | ---------------------------------------------- |
 | `artifact_cache.py`                   | The `record` and `lookup` subcommands          |
+| `setup_artifact_cache.py`             | Lookup, check, and copy cache hits into a run  |
 | `prototype_artifact_cache_index.json` | Prototype index of known CI artifacts          |
 | `artifact_cache_test.py`              | Unit tests (no network or AWS access required) |
 

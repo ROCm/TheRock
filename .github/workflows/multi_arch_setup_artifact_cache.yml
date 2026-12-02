@@ -25,6 +25,10 @@ on:
           Semicolon-separated GPU families for dist targets. Use what the cached
           CI runs used, or fingerprints may not match.
         default: gfx94X-dcgpu
+      include:
+        type: string
+        description: "Space-separated artifact patterns to look up ('.' for all)"
+        default: amd-llvm
       runs_on:
         type: string
         description: "Runner label"
@@ -37,6 +41,9 @@ on:
       dist_amdgpu_families:
         type: string
         default: gfx94X-dcgpu
+      include:
+        type: string
+        default: amd-llvm
       runs_on:
         type: string
         default: az-linux-scale-rocm-default-prod
@@ -65,6 +72,7 @@ jobs:
       BUILD_DIR: build
       STAGE_NAME: ${{ inputs.stage_name || 'compiler-runtime' }}
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families || 'gfx94X-dcgpu' }}
+      INCLUDE: ${{ inputs.include || 'amd-llvm' }}
     outputs:
       reusable_artifacts: ${{ steps.reuse.outputs.reusable_artifacts }}
       rebuild_artifacts: ${{ steps.reuse.outputs.rebuild_artifacts }}
@@ -111,12 +119,7 @@ jobs:
         run: | # zizmor: ignore[template-injection]
           pip install ${{ steps.stage_config.outputs.pip_install_cmd }}
 
-      - name: Configure (emit THEROCK_FPRINT sidecars)
-        # Configure-only pass: produces build/artifacts/*.fprint for artifacts
-        # whose dependencies expose THEROCK_FPRINT at configure time. Best-effort:
-        # if configure cannot complete, the lookup below finds no sidecars and the
-        # job is a safe no-op.
-        continue-on-error: true
+      - name: Configure (writes the .fprint files)
         # Keep these arguments in sync with the Configure step of
         # multi_arch_build_portable_linux_artifacts.yml: the compiler launchers
         # are part of the generated toolchain files, so they affect fingerprints.
@@ -127,18 +130,14 @@ jobs:
             -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
             ${{ steps.stage_config.outputs.cmake_args }}
 
-      - name: Look up fingerprints in the static cache index
-        continue-on-error: true
+      - name: Look up cached artifacts
+        # INCLUDE is a space-separated list of patterns, so it is not quoted.
         run: |
-          if ls "${BUILD_DIR}"/artifacts/*.fprint >/dev/null 2>&1; then
-            python build_tools/artifact_cache/artifact_cache.py lookup \
-              --fingerprints-dir "${BUILD_DIR}/artifacts" \
-              --platform linux \
-              --index build_tools/artifact_cache/prototype_artifact_cache_index.json \
-              --output "${BUILD_DIR}/reuse_plan.json"
-          else
-            echo "No .fprint sidecars produced; skipping lookup (safe no-op)."
-          fi
+          python build_tools/artifact_cache/setup_artifact_cache.py \
+            --fingerprints-dir "${BUILD_DIR}/artifacts" \
+            --platform linux \
+            --plan "${BUILD_DIR}/artifact-cache-plan.json" \
+            ${INCLUDE}
 
       - name: Map plan to reusable / rebuild artifacts
         id: reuse
@@ -147,4 +146,4 @@ jobs:
         # empty outputs -> normal full build.
         run: |
           python build_tools/artifact_cache/reuse_artifacts.py \
-            --plan "${BUILD_DIR}/reuse_plan.json"
+            --plan "${BUILD_DIR}/artifact-cache-plan.json"
