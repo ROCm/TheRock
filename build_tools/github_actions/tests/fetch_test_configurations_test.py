@@ -1714,8 +1714,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     def test_rj_quick_keeps_component_shards(self):
         """rj runs are always quick, but emulation still needs the shards."""
         hipblaslt = self._run_rj()["hipblaslt"]
-        self.assertEqual(hipblaslt["shard_arr"], list(range(1, 11)))
-        self.assertEqual(hipblaslt["total_shards"], 10)
+        self.assertEqual(hipblaslt["shard_arr"], [1, 2, 3])
+        self.assertEqual(hipblaslt["total_shards"], 3)
         self.assertTrue(hipblaslt["expect_failure"])
 
     def test_linux_quick_still_runs_one_shard(self):
@@ -1730,7 +1730,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     def test_rj_hipblaslt_runs_in_batches(self):
         hipblaslt = self._run_rj()["hipblaslt"]
         argv = shlex.split(hipblaslt["test_script"])
-        self.assertEqual(argv[argv.index("--batches") + 1], "40")
+        self.assertEqual(argv[argv.index("--batches") + 1], "130")
         self.assertEqual(argv[argv.index("--parallel") + 1], "8")
 
     def test_rj_keeps_component_step_timeout(self):

@@ -48,8 +48,8 @@ shard. A starting point is the Linux shard count for the tier times the
 multiplier, then measure.
 
 Within a job, `run_under_rocjitsu.py` gives each batch the time left in the job,
-less a reserve for the batches after it. A batch that runs out of time is
-stopped with its emulator and reported, and the rest still run.
+less a reserve for each wave of batches still waiting after it. A batch that runs
+out of time is stopped with its emulator and reported, and the rest still run.
 
 ### Memory and batches
 
@@ -57,6 +57,17 @@ Emulated device memory lives in host RAM, and a test process keeps it until it
 exits. hipBLASLt's tests hold about 1 to 1.5 GB each. `"rocjitsu_batches"` runs
 each rj shard as that many fresh processes (shard `k` of `T` becomes sub-shards
 `k`, `k+T`, ... of `T` times the batch count), which bounds memory per process.
+
+### Parallel batches
+
+One emulator keeps only a few host cores busy most of the time: a hipBLASLt
+batch averaged about 2 busy cores on a 32-core host, with short bursts during
+large kernels. `"rocjitsu_parallel"` runs that many batches at once, each with
+its own emulator, and prints each batch's output whole when it ends. Each rj job
+ends with an `rj CPU use:` line giving the average busy cores, read from the
+container's cgroup. For hipBLASLt on 128-core CI runners, 8 at a time kept about
+95 cores busy and cut a shard's time to about a quarter. Peak memory is about the
+parallel count times one batch's peak.
 
 ### Advisory by default
 
@@ -124,6 +135,9 @@ retry would only run into the step timeout.
 1. **Batches.** If the test process grows large under emulation, set
    `"rocjitsu_batches"` so each process runs fewer tests. Measure peak memory
    locally first.
+1. **Parallel batches.** Set `"rocjitsu_parallel"` so the runner's cores stay
+   busy, then check the `rj CPU use:` line in a CI run. Keep the parallel count
+   times one batch's peak memory well under the runner's RAM.
 1. **Test it** locally and with a `workflow_dispatch` run, as above.
 1. **Trust it.** Set `"rocjitsu_trusted": True` once rj results are reliable, so
    rj failures fail the run.
@@ -145,9 +159,9 @@ python build_tools/github_actions/test_executable_scripts/run_under_rocjitsu.py 
   --script "python build_tools/github_actions/test_executable_scripts/test_runner.py"
 ```
 
-- The emulator uses most of the host's cores, and memory grows with each test.
-  Watch memory on a workstation: one unbatched hipBLASLt shard reached 38 GB in
-  under two minutes.
+- Memory grows with each test. Watch it on a workstation: one unbatched
+  hipBLASLt shard reached 38 GB in under two minutes, and a batch of about 10
+  tests peaks near 17 GB. Add `--parallel N` only if N such batches fit in RAM.
 - `run_under_rocjitsu.py` and the sanity check set `HSA_ENABLE_DXG_DETECTION=0`,
   which keeps the runtime off the WSL `/dev/dxg` path. Without it, under WSL the
   tests silently run on the host's real GPU instead of the emulator.

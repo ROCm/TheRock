@@ -502,8 +502,9 @@ _rocgdb_common = {
 # example, hipBLASLt excludes gfx1250 on Linux hardware but runs in the rj gfx1250
 # lane, which emulates the shipping revision. rj jobs are advisory until the
 # component sets "rocjitsu_trusted": True. "rocjitsu_batches" runs each rj shard as
-# that many fresh processes (emulated device memory is host RAM). See
-# docs/development/rocjitsu_test_lanes.md.
+# that many fresh processes (emulated device memory is host RAM), and
+# "rocjitsu_parallel" runs that many of them at once, each with its own emulator.
+# See docs/development/rocjitsu_test_lanes.md.
 
 test_matrix = {
     # Sanity runs first when compiler-runtime artifacts are available.
@@ -722,16 +723,17 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 6,
             "windows": 1,
-            # 10 shards of the ~3900-case quick set took 8 to 10 minutes each
-            # on CI CPU runners under gfx1250 emulation.
-            "rocjitsu": 10,
+            # With 8 batches at once, a tenth of the ~3900-case quick set took
+            # about 2 minutes on a 128-core CI runner under gfx1250 emulation,
+            # so 3 shards should take about 6 minutes each.
+            "rocjitsu": 3,
         },
         # Under emulation each test holds ~1-1.5 GB of host RAM (more for large
-        # fp8 cases) until its process exits, so each rj shard runs as 40
+        # fp8 cases) until its process exits, so each rj shard runs as 130
         # processes of ~10 cases. Batches of ~20 cases peaked above 30 GB.
-        "rocjitsu_batches": 40,
+        "rocjitsu_batches": 130,
         # One emulator keeps only a few cores busy, so run 8 batches at once
-        # (~17 GB peak each).
+        # (~17 GB peak each); that kept ~95 of 128 cores busy in CI.
         "rocjitsu_parallel": 8,
         "exclude_family": {
             "linux": [
