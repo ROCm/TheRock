@@ -611,26 +611,62 @@ class TestResolveChangedProjects(unittest.TestCase):
             "projects/rocblas,projects/rocprim",
         )
 
-    def _build_rocm(self, changed_files):
-        git = cm.GitContext(
-            changed_files=changed_files, submodule_paths=self._SUBMODULES
-        )
+    # Stages rocm-libraries copies from a TheRock baseline instead of building.
+    _PREBUILT = "runtime-tests,comm-libs,cv-libs,storage-libs,debug-tools"
+
+    def _build_rocm(self, git, **input_kwargs):
         return cm.decide_jobs(
-            self._inputs(), git_context=git, targets=cm.TargetSelection()
+            self._inputs(**input_kwargs),
+            git_context=git,
+            targets=cm.TargetSelection(),
         ).build_rocm
 
-    def test_scoping_never_narrows_the_build(self):
-        """Scoping picks tests only; the build must come out identical.
+    def _bump(self, submodule):
+        return cm.GitContext(
+            changed_files=[submodule], submodule_paths=self._SUBMODULES
+        )
+
+    def test_scoping_never_changes_the_build(self):
+        """Scoping picks tests only; build decisions must come out identical.
 
         Compared against an amd-llvm bump, which gets no scoping at all, so any
-        divergence here means the superrepo name leaked into a build decision.
+        divergence means the superrepo name leaked into a build decision.
         """
-        scoped = self._build_rocm(["rocm-libraries"])
-        unscoped = self._build_rocm(["amd-llvm"])
+        scoped = self._build_rocm(self._bump("rocm-libraries"))
+        unscoped = self._build_rocm(self._bump("amd-llvm"))
         for field in ("action", "stage_decisions", "rebuild_artifacts"):
             self.assertEqual(getattr(scoped, field), getattr(unscoped, field), field)
-        self.assertEqual(scoped.action, cm.JobAction.RUN)
-        self.assertEqual(scoped.prebuilt_stages, [])
+
+    @patch(
+        "configure_multi_arch_ci.compute_auto_stage_reuse",
+        return_value=cm.AutoStageReuse(
+            mode=cm.StageReuseMode.REUSE_STAGE,
+            candidate_stages=(),
+            rebuild_stages=(),
+            full_rebuild_required=False,
+            baseline_run_id="99999",
+            baseline_html_url=None,
+            available_stages=(),
+            unavailable_stages=(),
+            applied_reuse_stages=(),
+            reasons=(),
+        ),
+    )
+    def test_scoping_preserves_stage_reuse(self, _reuse):
+        """Stages the caller asked to reuse stay reused, not rebuilt.
+
+        rocm-libraries copies most stages from a TheRock baseline and builds
+        only the math/ML ones, so scoping must leave prebuilt_stages alone.
+        """
+        kwargs = dict(prebuilt_stages=self._PREBUILT, baseline_run_id="99999")
+        scoped = self._build_rocm(
+            cm.GitContext.from_external_repo("rocm-libraries"), **kwargs
+        )
+        unscoped = self._build_rocm(self._bump("amd-llvm"), **kwargs)
+
+        self.assertEqual(scoped.prebuilt_stages, self._PREBUILT.split(","))
+        self.assertEqual(scoped.prebuilt_stages, unscoped.prebuilt_stages)
+        self.assertEqual(scoped.stage_decisions, unscoped.stage_decisions)
 
 
 # ---------------------------------------------------------------------------
