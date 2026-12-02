@@ -342,6 +342,13 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER)
 endif()
 
 if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
+  # jitkc compiles kernels through the LLVM C API, at build time (AOT kernels) and
+  # at run time (jitkc-worker).
+  set(_hipkernelprovider_jitkc_deps)
+  if(THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC)
+    set(_hipkernelprovider_jitkc_deps amd-llvm)
+  endif()
+
   ##############################################################################
   # hipDNN hip kernel provider
   ##############################################################################
@@ -371,10 +378,12 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
       therock-flatbuffers
       therock-nlohmann-json
       amd-comgr
+      ${_hipkernelprovider_jitkc_deps}
     RUNTIME_DEPS
       hip-clr
       hipdnn_integration_tests
       rocm-kpack
+      ${_hipkernelprovider_jitkc_deps}
   )
   therock_cmake_subproject_glob_c_sources(hipkernelprovider
   SUBDIRS
