@@ -40,12 +40,10 @@ CI_PYTHON_VERSIONS = {
 # this set with additional refs (see RELEASE_PYTORCH_REFS).
 RELEASE_STABLE_PYTORCH_REFS = {
     "linux": [
-        "release/2.13",
         "release/2.14",
         "release/2.15",
     ],
     "windows": [
-        "release/2.13",
         "release/2.14",
         "release/2.15",
     ],
@@ -58,21 +56,19 @@ RELEASE_PYTORCH_REFS = {
 }
 
 CI_PYTORCH_REFS = {
-    "linux": ["release/2.13"],
-    "windows": ["release/2.13"],
+    "linux": ["release/2.15"],
+    "windows": ["release/2.15"],
 }
 
 # Unknown explicit refs are left unfiltered so bring-up branches can opt into
 # new GPU families before the default PyTorch refs support them.
 UNSUPPORTED_AMDGPU_FAMILIES = {
     "linux": {
-        "release/2.13": {"gfx90c"},
         "release/2.14": {"gfx90c"},
         "release/2.15": {"gfx90c"},
         "nightly": set(),
     },
     "windows": {
-        "release/2.13": {"gfx90c"},
         "release/2.14": {"gfx90c"},
         "release/2.15": {"gfx90c"},
         "nightly": set(),
@@ -103,7 +99,6 @@ PYTORCH_TEST_LEVELS = ["none", "standard"]
 # https://github.com/pytorch/pytorch/blob/main/.github/workflows/trunk.yml
 # https://github.com/pytorch/pytorch/blob/main/RELEASE.md#python
 PYTORCH_PRIMARY_TEST_PYTHON_VERSIONS = {
-    "release/2.13": "3.11",
     "release/2.14": "3.11",
     "release/2.15": "3.11",
     "nightly": "3.11",
@@ -238,7 +233,7 @@ def generate_pytorch_matrix_for_release_type(
     # [
     #   {
     #     "python_version": "3.11",
-    #     "pytorch_git_ref": "release/2.13",
+    #     "pytorch_git_ref": "release/2.14",
     #     "amdgpu_families": "gfx94X-dcgpu",
     #     "exclude_implicit_targets": "",
     #     "test_level": "standard"
@@ -410,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
             "Comma, semicolon, or whitespace separated list of PyTorch refs. "
             "Use 'all' (or leave empty) for the full default set, or pass a "
             "subset of the refs available for the --release-type/--platform "
-            "(e.g. 'release/2.13, release/2.14'). For --release-type=dev any "
+            "(e.g. 'release/2.14, release/2.15'). For --release-type=dev any "
             "ref (custom branch/tag/SHA) passes through; other release types "
             "reject refs outside the available set."
         ),

@@ -60,7 +60,7 @@ on:
         description: >-
           PyTorch refs to build (comma/semicolon separated). Use 'all' for the
           full default set for the release type, a subset of the available
-          release refs (e.g. 'release/2.12, release/2.13'), or a custom
+          release refs (e.g. 'release/2.14, release/2.15'), or a custom
           branch/tag/SHA for bring-up.
         type: string
         default: "all"
@@ -126,7 +126,7 @@ on:
         description: >-
           PyTorch refs to build (comma/semicolon separated). Use 'all' for the
           full default set for the release type, a subset of the available
-          release refs (e.g. 'release/2.12, release/2.13'), or a custom
+          release refs (e.g. 'release/2.14, release/2.15'), or a custom
           branch/tag/SHA for bring-up.
         type: string
         default: "all"

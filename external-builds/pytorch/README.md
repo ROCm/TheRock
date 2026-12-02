@@ -576,7 +576,7 @@ a manifest for the release branch and check out from that manifest:
 python build_tools/github_actions/generate_pytorch_source_manifest.py \
   --rocm-version 7.13.0a20260501 \
   --output external-builds/pytorch/pytorch_manifest.json \
-  --pytorch-git-refs release/2.13
+  --pytorch-git-refs release/2.15
 
 python external-builds/pytorch/checkout_from_manifest.py \
   --manifest external-builds/pytorch/pytorch_manifest.json \
@@ -595,7 +595,7 @@ which can then be read by the checkout script.
 > ```bash
 > python pytorch_torch_repo.py checkout \
 >   --gitrepo-origin https://github.com/ROCm/pytorch.git \
->   --repo-hashtag release/2.13
+>   --repo-hashtag release/2.15
 > python pytorch_audio_repo.py checkout --require-related-commit
 > python pytorch_vision_repo.py checkout --require-related-commit
 > python pytorch_triton_repo.py checkout
@@ -609,13 +609,13 @@ which can then be read by the checkout script.
 python build_tools/github_actions/generate_pytorch_source_manifest.py \
     --rocm-version 7.13.0a20260501 \
     --output external-builds/pytorch/pytorch_manifest.json \
-    --pytorch-git-refs "release/2.13"
+    --pytorch-git-refs "release/2.15"
 
 # Multiple versions (computed filenames in a directory):
 python build_tools/github_actions/generate_pytorch_source_manifest.py \
     --rocm-version 7.13.0a20260501 \
     --manifest-dir external-builds/pytorch/manifests/ \
-    --pytorch-git-refs "release/2.13 release/2.14 nightly"
+    --pytorch-git-refs "release/2.14 release/2.15 nightly"
 
 # The target platform defaults to the current host. Pass it explicitly when
 # generating a manifest for another platform:
@@ -623,13 +623,13 @@ python build_tools/github_actions/generate_pytorch_source_manifest.py \
     --rocm-version 7.13.0a20260501 \
     --platform windows \
     --output manifest.json \
-    --pytorch-git-refs "release/2.13"
+    --pytorch-git-refs "release/2.15"
 
 # Only pytorch (skip audio/vision/triton/apex):
 python build_tools/github_actions/generate_pytorch_source_manifest.py \
     --rocm-version 7.13.0a20260501 \
     --output external-builds/pytorch/manifest.json \
-    --pytorch-git-refs "release/2.13" \
+    --pytorch-git-refs "release/2.15" \
     --projects pytorch
 ```
 
