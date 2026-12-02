@@ -189,10 +189,11 @@ def _rocjitsu_test_script(
     batches: int = 1,
     timeout_multiplier: int = 1,
     time_budget_minutes: int | None = None,
+    parallel: int = 1,
 ) -> str:
     """Run test_script, and every process it starts, on the emulated GPU.
 
-    See run_under_rocjitsu.py, which also explains `batches`,
+    See run_under_rocjitsu.py, which also explains `batches`, `parallel`,
     `timeout_multiplier`, and `time_budget_minutes`.
     """
     budget = (
@@ -200,10 +201,11 @@ def _rocjitsu_test_script(
         if time_budget_minutes is not None
         else ""
     )
+    parallel_arg = f"--parallel {parallel} " if parallel > 1 else ""
     return (
         f"python {_get_script_path('run_under_rocjitsu.py')} "
         f"--config {shlex.quote(rocjitsu_config)} --batches {batches} "
-        f"--timeout-multiplier {timeout_multiplier} {budget}"
+        f"{parallel_arg}--timeout-multiplier {timeout_multiplier} {budget}"
         f"--script {shlex.quote(test_script)}"
     )
 
@@ -220,6 +222,7 @@ def _apply_rocjitsu(
         job_config["test_script"],
         rocjitsu_config,
         batches=job_config.get("rocjitsu_batches", 1),
+        parallel=job_config.get("rocjitsu_parallel", 1),
         timeout_multiplier=timeout_multiplier,
         time_budget_minutes=max(
             job_config["timeout_minutes"] - _RJ_BUDGET_MARGIN_MINUTES, 1
@@ -499,8 +502,9 @@ _rocgdb_common = {
 # example, hipBLASLt excludes gfx1250 on Linux hardware but runs in the rj gfx1250
 # lane, which emulates the shipping revision. rj jobs are advisory until the
 # component sets "rocjitsu_trusted": True. "rocjitsu_batches" runs each rj shard as
-# that many fresh processes (emulated device memory is host RAM). See
-# docs/development/rocjitsu_test_lanes.md.
+# that many fresh processes (emulated device memory is host RAM), and
+# "rocjitsu_parallel" runs that many of them at once, each with its own emulator.
+# See docs/development/rocjitsu_test_lanes.md.
 
 test_matrix = {
     # Sanity runs first when compiler-runtime artifacts are available.
@@ -719,14 +723,18 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 6,
             "windows": 1,
-            # 10 shards of the ~3900-case quick set took 8 to 10 minutes each
-            # on CI CPU runners under gfx1250 emulation.
-            "rocjitsu": 10,
+            # With 8 batches at once, a tenth of the ~3900-case quick set took
+            # about 2 minutes on a 128-core CI runner under gfx1250 emulation,
+            # so 3 shards should take about 6 minutes each.
+            "rocjitsu": 3,
         },
         # Under emulation each test holds ~1-1.5 GB of host RAM (more for large
-        # fp8 cases) until its process exits, so each rj shard runs as 40
+        # fp8 cases) until its process exits, so each rj shard runs as 130
         # processes of ~10 cases. Batches of ~20 cases peaked above 30 GB.
-        "rocjitsu_batches": 40,
+        "rocjitsu_batches": 130,
+        # One emulator keeps only a few cores busy, so run 8 batches at once
+        # (~17 GB peak each); that kept ~95 of 128 cores busy in CI.
+        "rocjitsu_parallel": 8,
         "exclude_family": {
             "linux": [
                 # hipBLASLt does not support gfx103X (see TheRock#1062)
