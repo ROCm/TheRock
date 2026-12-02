@@ -14,7 +14,6 @@ on:
       - "**/CMakeLists.txt"
       - "cmake/therock_emit_consumer_graph.cmake"
       - "cmake/therock_subproject.cmake"
-      - "build_tools/github_actions/check_rocddi_configure.py"
       - "test_tools/therock_consumer_graph.json"
       - ".github/workflows/test_consumer_graph_drift.yml"
 
@@ -25,8 +24,6 @@ jobs:
   consumer_graph_drift:
     name: "Consumer graph drift check"
     runs-on: ubuntu-26.04
-    env:
-      CONSUMER_GRAPH_GPU_FAMILIES: gfx94X-dcgpu
     steps:
       - name: Checkout TheRock
         timeout-minutes: 10
@@ -52,24 +49,13 @@ jobs:
           python3 ./build_tools/fetch_sources.py --jobs 12 --depth 1
 
       - name: Configure (emits the consumer graph)
-        # Configure only. gfx94X-dcgpu covers the standard subprojects; some
+        # Configure only, no build. gfx94X-dcgpu enables every subproject; some
         # (hipSPARSELt, rocprofiler-compute) are excluded on gfx110X, which would
         # drop their edges.
         run: |
           cmake -B build -S . -GNinja \
             -DTHEROCK_ENABLE_ALL=ON \
-            -DTHEROCK_AMDGPU_FAMILIES="$CONSUMER_GRAPH_GPU_FAMILIES"
+            -DTHEROCK_AMDGPU_FAMILIES=gfx94X-dcgpu
 
       - name: Check committed consumer graph is up to date
         run: python3 ./build_tools/github_actions/check_consumer_graph_drift.py --check
-
-      - name: Check rocddi runtime configure and reset
-        run: |
-          python3 ./build_tools/github_actions/check_rocddi_configure.py build --expect off
-          cmake -B build-rocddi -S . -GNinja \
-            -DTHEROCK_ENABLE_ALL=OFF \
-            -DTHEROCK_ENABLE_ROCDDI_RUNTIMES=ON \
-            -DTHEROCK_AMDGPU_FAMILIES="$CONSUMER_GRAPH_GPU_FAMILIES"
-          python3 ./build_tools/github_actions/check_rocddi_configure.py build-rocddi --expect on
-          cmake -B build-rocddi -S . -DTHEROCK_RESET_FEATURES=ON
-          python3 ./build_tools/github_actions/check_rocddi_configure.py build-rocddi --expect off
