@@ -1,0 +1,52 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Nightly host-ASAN CI.
+#
+# Host-ASAN instruments host code only (`-Xarch_host -fsanitize=address`). It
+# leaves GPU_TARGETS untouched and needs no xnack+ device instrumentation
+# (see cmake/therock_sanitizers.cmake), so it runs on each family's regular
+# test runner rather than the dedicated ASAN sandbox pools.
+#
+# Full ASAN and asan-debug nightly testing is blocked on sandbox runner
+# capacity and is tracked in https://github.com/ROCm/TheRock/issues/9366.
+#
+# The variant is passed explicitly: `multi_arch_ci_asan.yml` defaults to the
+# full "asan" variant, and the rewrite to "host-asan" in
+# configure_multi_arch_ci.py only applies to push and pull_request events.
+
+name: Multi-Arch CI host-ASAN
+
+on:
+  schedule:
+    # Clear of the other scheduled jobs in this repository.
+    - cron: "30 9 * * *" # UTC: 9:30AM; Eastern: 5:30AM; Pacific: 2:30AM.
+  workflow_dispatch:
+    inputs:
+      linux_amdgpu_families:
+        type: string
+        description: "Insert comma-separated list of Linux GPU families to build and test. ex: gfx94X, gfx120X"
+        default: ""
+
+permissions:
+  contents: read
+  actions: read # Required for stage reuse feature to query workflow runs
+
+concurrency:
+  # One nightly host-ASAN run at a time; a newer run supersedes an in-flight one.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host_asan:
+    uses: ./.github/workflows/multi_arch_ci_asan.yml
+    with:
+      build_variant: "host-asan"
+      # gfx90a is the host-ASAN target in the sanitizer enablement plan
+      # (https://github.com/ROCm/TheRock/issues/9366). Other families opt in
+      # through `build_variants` and `tests_on_trigger` once capacity allows.
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
