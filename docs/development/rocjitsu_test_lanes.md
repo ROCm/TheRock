@@ -39,11 +39,13 @@ Tests run many times slower under emulation. The family's
 exported as `ROCM_TEST_TIMEOUT_MULTIPLIER`, which stretches per-test timeouts:
 see [Test Filtering](test_filtering.md#slow-runners-rocm_test_timeout_multiplier).
 
-Each rj job keeps the component's step timeout, so nothing runs longer than it
-would on a GPU. The work is split over more shards instead: by default the
-component's Linux shard count for the tier (1 for `quick`) times the multiplier.
-A component can set its own count with a `"rocjitsu"` entry in
-`total_shards_dict`.
+Each rj job keeps the component's step timeout, so an rj job is bounded by the
+same per-job limit as on a GPU. The work is split over more shards instead. A
+component must set its rj shard count with a `"rocjitsu"` entry in
+`total_shards_dict`; there is no derived default, because a test script that
+ignores `SHARD_INDEX` and `TOTAL_SHARDS` would run its whole suite in every
+shard. A starting point is the Linux shard count for the tier times the
+multiplier, then measure.
 
 Within a job, `run_under_rocjitsu.py` gives each batch the time left in the job,
 less a reserve for the batches after it. A batch that runs out of time is
@@ -60,7 +62,21 @@ each rj shard as that many fresh processes (shard `k` of `T` becomes sub-shards
 
 rj jobs are advisory: a failing rj test does not fail the run, whatever the
 component's `expect_failure` says. A component opts out with
-`"rocjitsu_trusted": True` once its rj results are reliable.
+`"rocjitsu_trusted": True` once its rj results are reliable, and can then still
+keep some families advisory with `expect_failure["rocjitsu"]`.
+
+### Family filters
+
+rj jobs are platform `rocjitsu`, so only `"rocjitsu"` keys in a component's
+`include_family`, `exclude_family`, and `expect_failure` apply to them. The
+`"linux"` lists do not. For example, hipBLASLt excludes `gfx1250` on Linux GPU
+runners but runs in the rj gfx1250 lane.
+
+### Retries
+
+The Test step is not retried for rj jobs. An emulated failure is not a hardware
+flake, and `run_under_rocjitsu.py` already uses the step's time budget, so a
+retry would only run into the step timeout.
 
 ## Adding an architecture
 
@@ -78,7 +94,8 @@ component's `expect_failure` says. A component opts out with
    - `rocjitsu-timeout-multiplier` (optional): the measured slowdown, if it
      differs much from the default.
    - `test-runs-on-rocjitsu` (optional): a CPU runner label; the default is the
-     large CPU build pool. Pool labels usually belong in therock-ci-config.
+     Linux `sanitizer` runner (the large-memory pool ASAN tests use). Pool
+     labels usually belong in therock-ci-config.
 1. **Revision constraints.** If only some revisions of the target ship, add the
    target to `_SHIPPING_REVISION_TARGETS` in
    [`print_driver_gpu_info.py`](../../build_tools/print_driver_gpu_info.py) and a
@@ -87,7 +104,9 @@ component's `expect_failure` says. A component opts out with
    [`configure_ci_labels.py`](../../build_tools/github_actions/configure_ci_labels.py).
    After the change merges, a maintainer with label permissions runs
    `configure_ci_labels.py --repo <OWNER/REPO> --create` for TheRock and for the
-   repositories whose CI uses TheRock's workflows.
+   repositories whose CI uses TheRock's workflows. In those repositories the
+   label does nothing until their TheRock pin includes the family's
+   `rocjitsu-config`.
 1. **Test it** with a Multi-Arch CI `workflow_dispatch` that sets
    `pr_labels=ci:build:<family>,ci:rj:<family>` (`ci:build:` keeps the family's
    real-hardware tests off).
@@ -96,9 +115,12 @@ component's `expect_failure` says. A component opts out with
 
 1. **List the platform.** Add `"rocjitsu"` to the component's `platform` in
    [`fetch_test_configurations.py`](../../build_tools/github_actions/fetch_test_configurations.py).
-1. **Shards.** Check the default (Linux shard count for the tier times the
-   multiplier). If measured times show fewer shards fit in the step timeout, set
-   a `"rocjitsu"` entry in `total_shards_dict`.
+   Its test script must honor `SHARD_INDEX` and `TOTAL_SHARDS`.
+1. **Shards (required).** Set a `"rocjitsu"` entry in `total_shards_dict`. Start
+   from the Linux shard count for the tier times the multiplier, then adjust to
+   measured times so each shard fits in the step timeout.
+1. **Family filters.** Add `"rocjitsu"` entries to `include_family` or
+   `exclude_family` if needed; the `"linux"` ones do not apply.
 1. **Batches.** If the test process grows large under emulation, set
    `"rocjitsu_batches"` so each process runs fewer tests. Measure peak memory
    locally first.
@@ -113,7 +135,7 @@ python build_tools/install_rocm_from_artifacts.py \
   --amdgpu-family gfx125X-dcgpu --amdgpu-targets gfx1250 \
   --run-id <CI run ID> --output-dir build --rocjitsu --blas --tests
 
-export THEROCK_BIN_DIR=build/bin OUTPUT_ARTIFACTS_DIR=build
+export THEROCK_BIN_DIR=build/bin
 python build_tools/print_driver_gpu_info.py --rocjitsu-config gfx1250_mi455x.json
 
 SHARD_INDEX=1 TOTAL_SHARDS=10 TEST_COMPONENT=hipblaslt TEST_TYPE=quick \

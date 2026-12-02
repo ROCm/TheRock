@@ -4,9 +4,14 @@
 
 """Tests for build_tools/print_driver_gpu_info.py."""
 
+import contextlib
+import io
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -56,6 +61,34 @@ class CheckEmulatedGpuTest(unittest.TestCase):
     def test_no_expected_targets_accepts_any_agent(self):
         ok, message = self.check("noise\ngfx950 0\n", [])
         self.assertTrue(ok, message)
+
+
+class RunRocjitsuSanityTest(unittest.TestCase):
+    """Failures run_rocjitsu_sanity reports before starting the emulator."""
+
+    def run_sanity(self, bin_dir, **env):
+        import print_driver_gpu_info
+
+        environ = {"THEROCK_BIN_DIR": str(bin_dir), **env}
+        with mock.patch.dict(os.environ, environ, clear=True):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = print_driver_gpu_info.run_rocjitsu_sanity("cfg.json")
+        return rc, out.getvalue()
+
+    def test_hotswap_enabled_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out = self.run_sanity(Path(tmp) / "bin", HSA_HOTSWAP_ENABLE="1")
+        self.assertEqual(rc, 1)
+        self.assertIn("HSA_HOTSWAP_ENABLE", out)
+
+    def test_missing_launcher_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            configs = Path(tmp) / "share" / "rocjitsu" / "configs"
+            configs.mkdir(parents=True)
+            (configs / "cfg.json").write_text("{}")
+            rc, out = self.run_sanity(Path(tmp) / "bin")
+        self.assertEqual(rc, 1)
+        self.assertIn("rocjitsu not found", out)
 
 
 if __name__ == "__main__":

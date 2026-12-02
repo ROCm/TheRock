@@ -25,10 +25,12 @@ job's step timeout and leave later batches unrun and unreported. Each batch may
 use the budget that remains, less a reserve for every batch after it: up to
 BATCH_RESERVE_SECONDS each, and never more than half the budget in total. A batch
 that runs out of time is killed with its emulator and reported as timed out; a
-batch with no time left is reported as not run.
+batch with no time left is reported as not run. SIGINT or SIGTERM (a cancelled
+or timed-out step) kills the running batch's emulator and tests too.
 
-Environment: THEROCK_BIN_DIR (default build/bin), OUTPUT_ARTIFACTS_DIR (default
-build), SHARD_INDEX and TOTAL_SHARDS (1-based, default 1).
+Environment: THEROCK_BIN_DIR (default build/bin in the TheRock checkout this
+script is in; the configs are under its parent's share/rocjitsu/configs),
+SHARD_INDEX and TOTAL_SHARDS (1-based, default 1).
 
 Example:
     python run_under_rocjitsu.py --config gfx1250_mi455x.json --batches 40 \\
@@ -43,6 +45,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+THEROCK_DIR = Path(__file__).resolve().parents[3]
 
 # Most time held back for each batch still waiting when a batch starts.
 BATCH_RESERVE_SECONDS = 60
@@ -83,6 +87,33 @@ def emulator_env(base: dict[str, str], timeout_multiplier: int = 1) -> dict[str,
     env["HSA_ENABLE_DXG_DETECTION"] = "0"
     env["ROCM_TEST_TIMEOUT_MULTIPLIER"] = str(timeout_multiplier)
     return env
+
+
+def kill_session(process: subprocess.Popen) -> None:
+    """Kill a batch's whole session: launcher, emulator daemon, and tests."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # The session already exited.
+
+
+def run_batch(
+    command: list[str],
+    env: dict[str, str],
+    limit: float | None,
+    running: list[subprocess.Popen],
+) -> int | None:
+    """Run one batch in its own session; return its exit code, or None on timeout."""
+    process = subprocess.Popen(command, env=env, start_new_session=True)
+    running.append(process)
+    try:
+        return process.wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        kill_session(process)
+        process.wait()
+        return None
+    finally:
+        running.remove(process)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -126,11 +157,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.time_budget_minutes is not None and args.time_budget_minutes <= 0:
         parser.error("--time-budget-minutes must be positive")
 
-    bin_dir = Path(os.environ.get("THEROCK_BIN_DIR", "build/bin"))
-    artifacts_dir = Path(os.environ.get("OUTPUT_ARTIFACTS_DIR", "build"))
+    bin_dir = Path(os.environ.get("THEROCK_BIN_DIR", THEROCK_DIR / "build" / "bin"))
     config = Path(args.config)
     if not config.is_absolute():
-        config = artifacts_dir / "share" / "rocjitsu" / "configs" / config
+        # Same location print_driver_gpu_info.py --rocjitsu-config uses.
+        config = bin_dir.parent / "share" / "rocjitsu" / "configs" / config
     launcher = bin_dir / "rocjitsu"
     for path in (launcher, config):
         if not path.exists():
@@ -156,42 +187,51 @@ def main(argv: list[str] | None = None) -> int:
         budget = args.time_budget_minutes * 60
         deadline = time.monotonic() + budget
         reserve = batch_reserve_seconds(budget, len(batches))
-    failed, timed_out, not_run = [], [], []
-    for number, (index, total) in enumerate(batches, start=1):
-        label = f"rj batch {number} (shard {index} of {total})"
-        limit = None
-        if deadline is not None:
-            limit = batch_time_limit(
-                deadline - time.monotonic(), len(batches) - number, reserve
-            )
-            if limit <= 0:
-                print(f"error: {label} not run: time budget used up", flush=True)
-                not_run.append(number)
-                continue
 
-        env = emulator_env(dict(os.environ), args.timeout_multiplier)
-        env["SHARD_INDEX"] = str(index)
-        env["TOTAL_SHARDS"] = str(total)
-        print(
-            f"::group::rj batch {number}/{len(batches)}: shard {index} of {total}",
-            flush=True,
-        )
-        # Its own session, so a timeout kills the launcher, the emulator daemon,
-        # and the tests together.
-        process = subprocess.Popen(command, env=env, start_new_session=True)
-        try:
-            returncode = process.wait(timeout=limit)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-            returncode = None
-        print("::endgroup::", flush=True)
-        if returncode is None:
-            print(f"error: {label} timed out after {limit:.0f} s", flush=True)
-            timed_out.append(number)
-        elif returncode != 0:
-            print(f"error: {label} exited with {returncode}", flush=True)
-            failed.append(number)
+    running: list[subprocess.Popen] = []
+
+    def on_terminate(signum, _frame):
+        for process in running:
+            kill_session(process)
+        sys.exit(128 + signum)
+
+    # The runner sends SIGINT, then SIGTERM, to a cancelled or timed-out step.
+    previous_handlers = {
+        signum: signal.signal(signum, on_terminate)
+        for signum in (signal.SIGINT, signal.SIGTERM)
+    }
+    failed, timed_out, not_run = [], [], []
+    try:
+        for number, (index, total) in enumerate(batches, start=1):
+            label = f"rj batch {number} (shard {index} of {total})"
+            limit = None
+            if deadline is not None:
+                limit = batch_time_limit(
+                    deadline - time.monotonic(), len(batches) - number, reserve
+                )
+                if limit <= 0:
+                    print(f"error: {label} not run: time budget used up", flush=True)
+                    not_run.append(number)
+                    continue
+
+            env = emulator_env(dict(os.environ), args.timeout_multiplier)
+            env["SHARD_INDEX"] = str(index)
+            env["TOTAL_SHARDS"] = str(total)
+            print(
+                f"::group::rj batch {number}/{len(batches)}: shard {index} of {total}",
+                flush=True,
+            )
+            returncode = run_batch(command, env, limit, running)
+            print("::endgroup::", flush=True)
+            if returncode is None:
+                print(f"error: {label} timed out after {limit:.0f} s", flush=True)
+                timed_out.append(number)
+            elif returncode != 0:
+                print(f"error: {label} exited with {returncode}", flush=True)
+                failed.append(number)
+    finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
 
     problems = [
         (failed, "failed"),

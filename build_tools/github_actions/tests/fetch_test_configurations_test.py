@@ -1595,6 +1595,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         total_shards_dict=None,
         **probe_settings,
     ):
+        if total_shards_dict is None:
+            total_shards_dict = {"rocjitsu": 20}
         sys.argv = ["fetch_test_configurations.py", "--platform=rocjitsu"]
         os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
         os.environ["TEST_RUNS_ON"] = self._RJ_RUNNER
@@ -1605,12 +1607,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             "timeout_minutes": timeout_minutes,
             "test_script": self._RJ_PROBE_SCRIPT,
             "platform": ["linux", "rocjitsu"],
+            "total_shards_dict": total_shards_dict,
             **probe_settings,
         }
-        if total_shards_dict is not None:
-            fetch_test_configurations.test_matrix["rj-probe"][
-                "total_shards_dict"
-            ] = total_shards_dict
         if family_linux is None:
             family_linux = {
                 "test-runs-on": "linux-mi455-gpu-rocm",
@@ -1637,7 +1636,6 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         probe = self._run_rj()["rj-probe"]
         self.assertEqual(probe["test_runner"], self._RJ_RUNNER)
         self.assertTrue(probe["expect_failure"])
-        # One quick shard on a GPU, times the default timeout multiplier (20).
         self.assertEqual(probe["shard_arr"], list(range(1, 21)))
         self.assertEqual(probe["fetch_artifact_args"], "--blas --tests --rocjitsu")
         self.assertEqual(probe["rocjitsu_config"], "gfx1250_mi455x.json")
@@ -1675,7 +1673,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 "rocjitsu-timeout-multiplier": 3,
             }
         )["rj-probe"]
-        self.assertEqual(probe["total_shards"], 3)
+        # Only test timeouts stretch; shards and the step timeout stay put.
+        self.assertEqual(probe["total_shards"], 20)
         self.assertEqual(probe["timeout_minutes"], 30)
         argv = shlex.split(probe["test_script"])
         self.assertEqual(argv[argv.index("--timeout-multiplier") + 1], "3")
@@ -1689,23 +1688,28 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         probe = self._run_rj(rocjitsu_trusted=True)["rj-probe"]
         self.assertFalse(probe["expect_failure"])
 
-    def test_rj_explicit_shard_count_wins(self):
+    def test_rj_trusted_component_keeps_listed_families_advisory(self):
+        probe = self._run_rj(
+            rocjitsu_trusted=True, expect_failure={"rocjitsu": ["gfx125X-dcgpu"]}
+        )["rj-probe"]
+        self.assertTrue(probe["expect_failure"])
+
+    def test_rj_shard_count_comes_from_rocjitsu_entry(self):
         probe = self._run_rj(total_shards_dict={"linux": 4, "rocjitsu": 7})["rj-probe"]
         self.assertEqual(probe["total_shards"], 7)
 
-    def test_rj_default_shards_follow_linux_shards_above_quick(self):
-        self.assertEqual(
-            fetch_test_configurations._rocjitsu_total_shards(
-                {"total_shards_dict": {"linux": 4}}, "standard", 20
-            ),
-            80,
-        )
-        self.assertEqual(
-            fetch_test_configurations._rocjitsu_total_shards(
-                {"total_shards_dict": {"linux": 4}}, "quick", 20
-            ),
-            20,
-        )
+    def test_rj_requires_explicit_shard_count(self):
+        with self.assertRaisesRegex(ValueError, 'no "rocjitsu" entry'):
+            self._run_rj(total_shards_dict={"linux": 4})
+
+    def test_rj_ignores_linux_family_filters(self):
+        """rj jobs are platform rocjitsu, so a Linux exclude does not drop them."""
+        probe = self._run_rj(exclude_family={"linux": ["gfx125X-dcgpu"]})["rj-probe"]
+        self.assertEqual(probe["total_shards"], 20)
+
+    def test_rj_honors_rocjitsu_family_filters(self):
+        jobs = self._run_rj(exclude_family={"rocjitsu": ["gfx125X-dcgpu"]})
+        self.assertNotIn("rj-probe", jobs)
 
     def test_rj_quick_keeps_component_shards(self):
         """rj runs are always quick, but emulation still needs the shards."""
@@ -1746,6 +1750,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             "test_script": self._RJ_PROBE_SCRIPT,
             "platform": ["linux", "rocjitsu"],
             "expect_failure": {"rocjitsu": ["gfx94X-dcgpu"]},
+            "total_shards_dict": {"linux": 1, "rocjitsu": 20},
         }
         fetch_test_configurations.run()
         probe = {job["job_name"]: job for job in self._get_components()}["rj-probe"]

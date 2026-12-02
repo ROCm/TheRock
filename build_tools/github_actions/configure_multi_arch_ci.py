@@ -1215,7 +1215,8 @@ def _apply_rj_labels(
     the real-hardware test list: rj tests and real tests are independent
     switches over the same build. Mutates linux_names in place.
 
-    Raises ValueError for a family with no rocjitsu emulation config.
+    Raises ValueError for an unknown family or one with no rocjitsu emulation
+    config.
     """
     rj_families: list[str] = []
     # Like the other arch labels, these come from the PR payload or the
@@ -1227,13 +1228,17 @@ def _apply_rj_labels(
         target = parse_rj_label(label)
         if target is None:
             continue
-        linux_info = all_families.get(target, {}).get("linux", {})
-        if not linux_info.get("rocjitsu-config"):
-            capable = sorted(
-                name
-                for name, family in all_families.items()
-                if family.get("linux", {}).get("rocjitsu-config")
+        capable = sorted(
+            name
+            for name, family in all_families.items()
+            if family.get("linux", {}).get("rocjitsu-config")
+        )
+        if target not in all_families:
+            raise ValueError(
+                f"Label '{label}': unknown family '{target}'. rj-capable "
+                f"families: {capable}"
             )
+        if not all_families[target].get("linux", {}).get("rocjitsu-config"):
             raise ValueError(
                 f"Label '{label}': family '{target}' has no rocjitsu emulation "
                 f"config, so it cannot be tested under rj. rj-capable "
