@@ -1220,7 +1220,7 @@ def do_build_pytorch(
     # works with the Windows toolchain. Mixed clang-cl/clang++ frontend variants
     # currently cause false failures: https://github.com/pytorch/pytorch/issues/207648
     # Switching HIP to clang-cl should resolve this: https://github.com/pytorch/pytorch/pull/207665
-    if platform.system() == "Linux":
+    if not is_windows:
         env["TORCH_HIP_OFFLOAD_JOBS"] = os.environ.get("TORCH_HIP_OFFLOAD_JOBS", "4")
     env["PYTORCH_BUILD_VERSION"] = pytorch_build_version
     env["PYTORCH_BUILD_NUMBER"] = args.pytorch_build_number
