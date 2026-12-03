@@ -228,6 +228,9 @@ jobs:
           echo "ROCM_HOME=${ROCM_HOME}" >> "${GITHUB_ENV}"
           echo "ROCM_PATH=${ROCM_HOME}" >> "${GITHUB_ENV}"
           echo "HIP_PATH=${ROCM_HOME}" >> "${GITHUB_ENV}"
+          # hipcc can't locate device libs in the SDK layout without these.
+          echo "HIP_DEVICE_LIB_PATH=${ROCM_HOME}/lib/llvm/amdgcn/bitcode" >> "${GITHUB_ENV}"
+          echo "ROCM_DEVICE_LIB_PATH=${ROCM_HOME}/lib/llvm/amdgcn/bitcode" >> "${GITHUB_ENV}"
           echo "USE_MSLK=0" >> "${GITHUB_ENV}"
 
       - name: Set up MSVC for cpp_extension tests
