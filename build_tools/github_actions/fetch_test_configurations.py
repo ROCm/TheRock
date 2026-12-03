@@ -286,15 +286,12 @@ def _manual_test_runs_on(
     return test_runs_on or ""
 
 
-def _select_multi_gpu_runner(
-    *, job_name: str, pool: str | None, pools: dict, is_asan_build: bool = False
-) -> str:
+def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) -> str:
     """Pick the runner label for a multi-GPU component, or "" if none is configured.
 
     `pools` holds the family's multi-GPU runner pools keyed by config key (see
     MULTI_GPU_RUNNER_KEYS). `pool` is the component's "multi_gpu_pool" (e.g.
-    "2gpu"), or None for the default 8-GPU pool. ASan jobs requesting two GPUs
-    use the sandbox when it is available.
+    "2gpu"), or None for the default 8-GPU pool.
     """
     if pool is not None and pool not in MULTI_GPU_POOL_NAMES:
         # Catch typos here: an unknown pool would otherwise match nothing and
@@ -307,11 +304,6 @@ def _select_multi_gpu_runner(
 
     # e.g. "rccl-2gpu", "rocshmem-multi-gpu"
     context_name = f"{job_name}-{pool or 'multi-gpu'}"
-    if is_asan_build and pool == "2gpu":
-        sandbox_key = "test-runs-on-multi-gpu-sandbox"
-        if pools.get(sandbox_key) or pools.get(f"{sandbox_key}-labels"):
-            key = sandbox_key
-            context_name = f"{context_name}-sandbox"
     labels = pools.get(f"{key}-labels")
     if labels:
         return select_weighted_label(labels, context_name)
@@ -1561,6 +1553,7 @@ def compute_test_configurations(
     multi_gpu_pools = {}
     # For ASAN builds, use the sandbox runner if available
     test_runs_on_sandbox = None
+    test_runs_on_multi_gpu_sandbox = None
     # Labels whose jobs get Apptainer container options: the known ones plus
     # every label in the family's Apptainer pools.
     apptainer_labels = set(_APPTAINER_RUNNER_LABELS)
@@ -1645,6 +1638,9 @@ def compute_test_configurations(
                     for entry in platform_info.get(key, [])
                 }
             test_runs_on_sandbox = platform_info.get("test-runs-on-sandbox", "")
+            test_runs_on_multi_gpu_sandbox = platform_info.get(
+                "test-runs-on-multi-gpu-sandbox", ""
+            )
 
             # Enforce test_type_for_family if set in the family matrix.
             # This is a strict override - families with limited hardware (e.g., MI455)
@@ -1906,12 +1902,14 @@ def compute_test_configurations(
             # Multi-GPU components use multi-GPU runner labels, from the tier
             # matching their "gpu_count" when the family configures one.
             pool = component.get("multi_gpu_pool")
-            runner = _select_multi_gpu_runner(
-                job_name=job_name,
-                pool=pool,
-                pools=multi_gpu_pools,
-                is_asan_build=is_asan_build,
-            )
+            if is_asan_build and pool == "2gpu" and test_runs_on_multi_gpu_sandbox:
+                runner = test_runs_on_multi_gpu_sandbox
+            else:
+                runner = _select_multi_gpu_runner(
+                    job_name=job_name,
+                    pool=pool,
+                    pools=multi_gpu_pools,
+                )
             if not runner:
                 # No matching runner for this family; skip the component rather
                 # than moving it onto a pool with a different GPU count.

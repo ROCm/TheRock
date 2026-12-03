@@ -41,13 +41,12 @@ VALID_TRIGGERS = frozenset(["presubmit", "postsubmit", "submodule_bump", "nightl
 MULTI_GPU_POOL_NAMES = frozenset(["2gpu", "4gpu"])
 
 # Family keys holding a multi-GPU runner pool: the default pool
-# ("test-runs-on-multi-gpu"), each named pool above, and the 2-GPU ASan sandbox.
-# Each has an optional "-labels" weighted list variant.
+# ("test-runs-on-multi-gpu") and each named pool above, each with an optional
+# "-labels" weighted list variant. When adding a pool, add it to both this list
+# and MULTI_GPU_POOL_NAMES or its key will not be forwarded to the test matrix.
 MULTI_GPU_RUNNER_KEYS = [
     "test-runs-on-multi-gpu",
     "test-runs-on-multi-gpu-labels",
-    "test-runs-on-multi-gpu-sandbox",
-    "test-runs-on-multi-gpu-sandbox-labels",
     "test-runs-on-2gpu",
     "test-runs-on-2gpu-labels",
     "test-runs-on-4gpu",
@@ -939,7 +938,7 @@ def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
         for family in ("gfx94x", "gfx950"):
             runners = result.get(family, {}).get("linux", {})
             for key in ("test-runs-on-sandbox", "test-runs-on-multi-gpu-sandbox"):
-                if key in runners or f"{key}-labels" in runners:
+                if key in runners:
                     runners[key] = ""
                     runners[f"{key}-labels"] = []
 

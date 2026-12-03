@@ -1657,34 +1657,6 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 hipblas = next(j for j in components if j["job_name"] == "hipblas")
                 self.assertEqual(hipblas["test_runner"], "linux-sandbox-runner")
 
-    def test_2gpu_asan_jobs_use_multi_gpu_sandbox_when_available(self):
-        sandbox_key = "test-runs-on-multi-gpu-sandbox"
-        sandbox = {sandbox_key: "linux-2gpu-sandbox"}
-        sandbox_labels = {
-            **sandbox,
-            f"{sandbox_key}-labels": [{"label": "linux-2gpu-pooled", "count": 1}],
-        }
-        os.environ["PROJECTS_TO_TEST"] = "rccl,rocshmem"
-
-        for variant, pools, expected in (
-            ("asan", sandbox, "linux-2gpu-sandbox"),
-            ("host-asan-debug", sandbox_labels, "linux-2gpu-pooled"),
-            ("asan-debug", {}, "linux-mi300-2gpu"),
-            ("release", sandbox_labels, "linux-mi300-2gpu"),
-        ):
-            with self.subTest(variant=variant, pools=pools), patch.object(
-                fetch_test_configurations,
-                "get_all_families_for_trigger_types",
-                return_value=_families(**pools),
-            ):
-                os.environ["BUILD_VARIANT"] = variant
-                fetch_test_configurations.run()
-                components = {job["job_name"]: job for job in self._get_components()}
-                self.assertEqual(components["rccl"]["multi_gpu_runner"], expected)
-                self.assertEqual(
-                    components["rocshmem"]["multi_gpu_runner"], "linux-mi300-mgpu"
-                )
-
     def test_release_build_uses_count_runner(self):
         """Release builds should use count-based runner labels, not sandbox."""
         os.environ["BUILD_VARIANT"] = "release"
