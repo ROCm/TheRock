@@ -46,6 +46,9 @@ def _repo_root() -> Path | None:
 
 REPO_ROOT = _repo_root()
 
+# The install job installs ``make`` for this generator.
+GENERATOR = "Unix Makefiles"
+
 
 def _cmake_path(path: Path | str) -> str:
     """Render ``path`` with the forward slashes cmake accepts.
@@ -107,7 +110,6 @@ def build_command(
     binary_dir: Path,
     driver: Path,
     prefix: Path,
-    generator: str,
     cxx_compiler: str | None = None,
     hip_architecture: str | None = None,
 ) -> list[str]:
@@ -127,7 +129,6 @@ def build_command(
         binary_dir: Build directory outside the install prefix.
         driver: ``examples/clean_configure_test_project.cmake``.
         prefix: Installed ROCm prefix.
-        generator: CMake generator. The install job uses ``Unix Makefiles``.
         cxx_compiler: Host C++ compiler. None leaves the choice to cmake.
         hip_architecture: Device target for ``CMAKE_HIP_ARCHITECTURES``, such
             as ``gfx942``. None leaves CMake to detect a GPU.
@@ -139,7 +140,7 @@ def build_command(
         cmake,
         f"-DSOURCE_DIR={_cmake_path(source_dir)}",
         f"-DBINARY_DIR={_cmake_path(binary_dir)}",
-        f"-DGENERATOR={generator}",
+        f"-DGENERATOR={GENERATOR}",
     ]
     if cxx_compiler:
         child.append(f"-DCMAKE_CXX_COMPILER={_cmake_path(cxx_compiler)}")
@@ -272,7 +273,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
         help="clean_configure_test_project.cmake driver.",
     )
-    parser.add_argument("--generator", default="Unix Makefiles")
     parser.add_argument("--cmake", default="cmake", help="cmake executable.")
     parser.add_argument(
         "--cxx-compiler",
@@ -312,9 +312,12 @@ def main(argv: list[str] | None = None) -> int:
     source_dir = args.source_dir
     driver = args.driver
     try:
-        validate_layout(args.prefix, binary_dir, source_dir, driver)
-        if source_dir is None or driver is None:
-            raise ValueError(f"cpp-sdk-user project not found: {source_dir}")
+        validate_layout(
+            prefix=args.prefix,
+            binary_dir=binary_dir,
+            source_dir=source_dir,
+            driver=driver,
+        )
         cmake = resolve_cmake(args.cmake)
         cxx_compiler = host_cxx_compiler(args.prefix, args.cxx_compiler)
     except ValueError as exc:
@@ -332,7 +335,6 @@ def main(argv: list[str] | None = None) -> int:
         binary_dir=binary_dir,
         driver=driver,
         prefix=args.prefix,
-        generator=args.generator,
         cxx_compiler=cxx_compiler,
         hip_architecture=args.hip_architecture,
     )

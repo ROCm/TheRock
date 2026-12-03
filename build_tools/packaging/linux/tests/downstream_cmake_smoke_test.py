@@ -31,12 +31,12 @@ class CommandTests(unittest.TestCase):
             binary_dir=Path("/tmp/cpp-sdk-user"),
             driver=Path("/src/examples/clean_configure_test_project.cmake"),
             prefix=Path("/opt/rocm/core"),
-            generator="Unix Makefiles",
         )
         self.assertEqual(
             command[:5],
             ["cmake", "-E", "env", "CMAKE_PREFIX_PATH=/opt/rocm/core", "--"],
         )
+        self.assertIn("-DGENERATOR=Unix Makefiles", command)
         self.assertFalse(any(arg.startswith("-DTHEROCK_ENABLE_") for arg in command))
         self.assertEqual(
             command[-2:], ["-P", "/src/examples/clean_configure_test_project.cmake"]
@@ -54,7 +54,6 @@ class CommandTests(unittest.TestCase):
             binary_dir=Path("/tmp/cpp-sdk-user"),
             driver=Path("/src/examples/clean_configure_test_project.cmake"),
             prefix=Path("/opt/rocm/core"),
-            generator="Unix Makefiles",
         )
         pinned = sdk.build_command(**common, hip_architecture="gfx942")
         self.assertIn("-DCMAKE_HIP_ARCHITECTURES=gfx942", pinned)
@@ -106,6 +105,45 @@ class CommandTests(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(sdk.host_cxx_compiler(Path(tmp)))
+
+    def test_validate_layout_rejects_missing_paths(self) -> None:
+        """Reject a missing prefix, project, or driver before cmake runs.
+
+        Each case starts from a valid layout and breaks one path.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefix = root / "prefix"
+            prefix.mkdir()
+            source = root / "cpp-sdk-user"
+            source.mkdir()
+            (source / "CMakeLists.txt").write_text("project(cpp_sdk_user)\n")
+            driver = root / "clean_configure_test_project.cmake"
+            driver.write_text("# driver\n")
+            empty_source = root / "empty-source"
+            empty_source.mkdir()
+            valid = dict(
+                prefix=prefix,
+                binary_dir=root / "build",
+                source_dir=source,
+                driver=driver,
+            )
+
+            self.assertIsNone(sdk.validate_layout(**valid))
+
+            # Each case replaces one argument of the valid layout.
+            cases = [
+                ("Install prefix does not exist", dict(prefix=root / "no-prefix")),
+                ("Install prefix does not exist", dict(prefix=driver)),
+                ("cpp-sdk-user project not found", dict(source_dir=None)),
+                ("cpp-sdk-user project not found", dict(source_dir=empty_source)),
+                ("CMake driver not found", dict(driver=None)),
+                ("CMake driver not found", dict(driver=root / "no-driver.cmake")),
+            ]
+            for message, override in cases:
+                with self.subTest(message=message, override=override):
+                    with self.assertRaisesRegex(ValueError, message):
+                        sdk.validate_layout(**{**valid, **override})
 
     def test_build_dir_inside_prefix_fails(self) -> None:
         """Reject a build directory inside the install prefix."""
