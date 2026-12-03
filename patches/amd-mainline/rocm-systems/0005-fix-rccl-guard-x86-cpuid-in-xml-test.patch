@@ -1,4 +1,4 @@
-From 607979108255d49a236c08cf05e11d9037909817 Mon Sep 17 00:00:00 2001
+From b26a44af3d99d0416249ab9b9aa1aa4f3d903a8b Mon Sep 17 00:00:00 2001
 From: benrichard-amd <ben.richard@amd.com>
 Date: Mon, 23 Nov 2026 19:42:02 +0000
 Subject: [PATCH] fix(rccl): guard x86 cpuid and arch assertions in xml-test.cc
@@ -12,17 +12,12 @@ Two other tests hardcode EXPECT_EQ("x86_64", ...) for the arch
 attribute, but the SUT correctly returns the host arch (e.g. "ppc64").
 Add a NCCL_HOST_ARCH macro that mirrors the SUT logic from xml.cc
 so these tests pass on any architecture.
-
-Refreshed after upstream #15356 moved the host tests from
-test/host/xml-test.cc to test/host/graph/xml-test.cc.
-
-Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
- projects/rccl/test/host/graph/xml-test.cc | 21 +++++++++++++++++++--
- 1 file changed, 19 insertions(+), 2 deletions(-)
+ projects/rccl/test/host/graph/xml-test.cc | 24 +++++++++++++++++++----
+ 1 file changed, 20 insertions(+), 4 deletions(-)
 
 diff --git a/projects/rccl/test/host/graph/xml-test.cc b/projects/rccl/test/host/graph/xml-test.cc
-index ceea8c31452..f319e78ea9c 100644
+index ceea8c31452..10aa6a234a0 100644
 --- a/projects/rccl/test/host/graph/xml-test.cc
 +++ b/projects/rccl/test/host/graph/xml-test.cc
 @@ -9,7 +9,19 @@
@@ -61,24 +56,28 @@ index ceea8c31452..f319e78ea9c 100644
  
  class XmlSysfsMicrotest : public XmlMicrotest {
   protected:
-@@ -749,6 +763,7 @@ class XmlSysfsMicrotest : public XmlMicrotest {
-   }
- };
- 
-+#if defined(__x86_64__) || defined(_M_X64)
- TEST_F(XmlSysfsMicrotest, GetXmlFromCpu_FillsAffinityArchAndCpuid) {
+@@ -753,16 +767,18 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromCpu_FillsAffinityArchAndCpuid) {
    ncclXmlNode* cpu = Add(system_, "cpu", {{"numaid", "3"}});
    g_numaCpumap[3] = "0000ffff";
-@@ -765,6 +780,8 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromCpu_FillsAffinityArchAndCpuid) {
+   g_numaCpuOffset = 64;
+-  CpuId host = HostCpuId();
+ 
+   ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromCpu(cpu, xml_.get()));
+ 
+   EXPECT_EQ("0000ffff", Attr(cpu, "affinity"));
+   EXPECT_EQ("64", Attr(cpu, "affinity_offset"));
+-  EXPECT_EQ("x86_64", Attr(cpu, "arch"));
++  EXPECT_EQ(NCCL_HOST_ARCH, Attr(cpu, "arch"));
++#if defined(__x86_64__) || defined(_M_X64)
++  CpuId host = HostCpuId();
+   EXPECT_EQ(host.vendor, Attr(cpu, "vendor"));
+   EXPECT_EQ(std::to_string(host.family), Attr(cpu, "familyid"));
    EXPECT_EQ(std::to_string(host.model), Attr(cpu, "modelid"));
++#endif  // defined(__x86_64__) || defined(_M_X64)
  }
  
-+#endif // defined(__x86_64__) || defined(_M_X64)
-+
  TEST_F(XmlSysfsMicrotest, GetXmlFromCpu_KeepsWhatTheTopologyFileProvides) {
-   ncclXmlNode* cpu = Add(system_, "cpu", {{"affinity", "1"}, {"arch", "arm64"}, {"vendor", "V"}, {"familyid", "7"}});
-   g_numaCpumap[0] = "ffff";
-@@ -902,7 +919,7 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromSys_NoSysfsAttachesToTheUnknownCpu) {
+@@ -902,7 +918,7 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromSys_NoSysfsAttachesToTheUnknownCpu) {
    ASSERT_NE(nullptr, cpu);
    EXPECT_EQ(cpu, b->parent);
    EXPECT_EQ("-1", Attr(cpu, "numaid"));
@@ -87,7 +86,7 @@ index ceea8c31452..f319e78ea9c 100644
    ASSERT_EQ(2, cpu->nSubs);
    EXPECT_EQ(a, cpu->subs[0]);  // ordered by bus id, not by arrival
    EXPECT_EQ(b, cpu->subs[1]);
-@@ -984,7 +1001,7 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromSys_ExistingParentIsFilledInTurn) {
+@@ -984,7 +1000,7 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromSys_ExistingParentIsFilledInTurn) {
    ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromSys(pci, xml_.get()));
    ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromSys(orphan, xml_.get()));
  
@@ -97,5 +96,5 @@ index ceea8c31452..f319e78ea9c 100644
  }
  
 -- 
-2.52.0
+2.52.1
 
