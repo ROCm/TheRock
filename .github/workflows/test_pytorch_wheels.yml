@@ -299,42 +299,27 @@ jobs:
       # Rather than calling pytest or PyTorch's run_test.py directly, we use a
       # test runner script that invokes run_test.py after first handling our
       # custom skip-list integration, serialized execution, GPU selection, and
-      # more. The list of included test suites is limited here compared to in
-      # test_pytorch_wheels_full.yml.
+      # more.
+      #
+      # Scoped to the three inductor modules re-enabled by removing them from
+      # EXCLUDED_TEST_MODULES in run_pytorch_tests_full.py. The multi-arch
+      # wheel workflow calls this file, and running the rest of the suite is
+      # too slow just to validate these three. Restore the core include list
+      # (test_nn, test_torch, test_cuda, test_unary_ufuncs,
+      # test_binary_ufuncs, test_autograd, and the separate test_transformers
+      # step) before merging.
       - name: Run PyTorch tests
-        timeout-minutes: 120
+        timeout-minutes: 300
         run: |
           python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config default \
             --device-query "${DEVICE_QUERY}" \
             --gpu-policy "${GPU_POLICY}" \
             --include \
-              test_nn \
-              test_torch \
-              test_cuda \
-              test_unary_ufuncs \
-              test_binary_ufuncs \
-              test_autograd \
+              inductor/test_max_autotune \
+              inductor/test_torchinductor_opinfo_properties \
+              inductor/test_compiled_autograd \
             -- \
-            --continue-on-collection-errors
-
-      # Keep this separate from the core invocation because bypassing upstream's
-      # Windows blocklist would also re-enable blocklisted core modules.
-      - name: Run PyTorch transformer tests
-        if: ${{ !cancelled() }}
-        timeout-minutes: 60
-        env:
-          # Opt Navi into AOTriton kernels that are disabled by default so the
-          # transformer suite exercises them instead of only fallback paths.
-          TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL: "1"
-        run: |
-          python ./external-builds/pytorch/run_pytorch_tests_full.py \
-            --test-config default \
-            --device-query "${DEVICE_QUERY}" \
-            --gpu-policy "${GPU_POLICY}" \
-            --include test_transformers \
-            -- \
-            --ignore-win-blocklist \
             --continue-on-collection-errors
 
       - name: Upload test reports
