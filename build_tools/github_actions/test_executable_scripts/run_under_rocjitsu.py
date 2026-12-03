@@ -119,11 +119,6 @@ def cgroup_cpu_seconds() -> float | None:
     return None
 
 
-def emulator_thread_budget(host_cores: int, parallel: int) -> int:
-    """Threads each of `parallel` emulators may use, sharing the host's cores."""
-    return max(1, host_cores // parallel)
-
-
 def host_cpu_count() -> int:
     try:
         return len(os.sched_getaffinity(0))
@@ -204,17 +199,8 @@ def main(argv: list[str] | None = None) -> int:
 
     shard_index = int(os.environ.get("SHARD_INDEX") or 1)
     total_shards = int(os.environ.get("TOTAL_SHARDS") or 1)
-    command = [str(launcher)]
-    if args.parallel > 1:
-        # Each emulator otherwise sizes its thread pool for the whole host.
-        budget = emulator_thread_budget(host_cpu_count(), args.parallel)
-        command += ["--cpu-thread-budget", str(budget)]
-        print(
-            f"rj emulator thread budget: {budget} per emulator "
-            f"({args.parallel} at a time on {host_cpu_count()} cores)",
-            flush=True,
-        )
-    command += [
+    command = [
+        str(launcher),
         "--daemon",
         "--config",
         str(config),

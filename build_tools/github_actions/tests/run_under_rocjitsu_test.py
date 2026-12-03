@@ -25,14 +25,6 @@ _STUB_LAUNCHER = (
 )
 
 
-class EmulatorThreadBudgetTest(unittest.TestCase):
-    def test_cores_are_shared_evenly(self):
-        self.assertEqual(run_under_rocjitsu.emulator_thread_budget(128, 8), 16)
-
-    def test_never_below_one_thread(self):
-        self.assertEqual(run_under_rocjitsu.emulator_thread_budget(4, 8), 1)
-
-
 class SubShardsTest(unittest.TestCase):
     def test_one_batch_keeps_the_shard(self):
         self.assertEqual(run_under_rocjitsu.sub_shards(3, 10, 1), [(3, 10)])
