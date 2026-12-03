@@ -1,7 +1,10 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-name: Test PyTorch Wheels (Full Suite)
+# Windows counterpart of test_pytorch_wheels_full.yml. It shares the shard
+# matrix, run_pytorch_tests_full.py, skip_tests and the test summarizer; only
+# runner setup (no container, MSVC, ROCm SDK env) is Windows-specific.
+name: Test PyTorch Wheels (Full Suite, Windows)
 
 on:
   workflow_dispatch:
@@ -10,33 +13,33 @@ on:
         description: GPU family to test
         required: true
         type: string
-        default: "gfx94X-dcgpu"
+        default: "gfx110X-all"
       test_runs_on:
-        description: Runner label to use. The selected runner should have a GPU supported by amdgpu_family
+        description: Windows runner label. The selected runner should have a GPU supported by amdgpu_family
         required: true
         type: string
-        default: "linux-gfx942-1gpu-ccs-csp-ossci-rocm"
-      test_runs_on_multi_gpu:
-        description: Runner label for multi-GPU test configs (e.g. distributed). Corresponds to test-runs-on-4gpu in amdgpu_family_matrix.py
-        type: string
-        # Distributed tests assume world_size <= 4, so they take a 4-GPU slice
-        # rather than a whole 8-GPU host (ROCm/TheRock#5623).
-        default: "linux-gfx942-4gpu-ossci-rocm"
+        default: "windows-gfx110X-gpu-rocm"
       package_index_url:
         description: Python package index URL to test, typically a repo.amd.com aggregate whl-next index
         required: true
         type: string
         default: "https://nightly.repo.amd.com/rocm/whl-next/"
+      rocm_package_index_url:
+        description: >-
+          Optional ROCm package index for use with --extra-index-url, for when
+          the torch wheel pins a ROCm version that package_index_url lacks.
+        type: string
+        default: ""
       python_version:
         required: true
         type: string
         default: "3.12"
       torch_version:
-        description: torch package version to install. (e.g. "2.7.1+rocm7.10.0a20251120")
+        description: torch package version to install. (e.g. "2.17.0a0+rocm10.3.0a20261203")
         required: true
         type: string
       pytorch_git_ref:
-        description: PyTorch ref to checkout test sources from. (e.g. "nightly", or "release/2.13")
+        description: PyTorch ref the wheel was built from (e.g. "nightly", or "release/2.13"). Logged only; sources are pinned to the wheel's commit.
         type: string
         default: "nightly"
       pytorch_git_repo:
@@ -44,50 +47,21 @@ on:
         type: string
         default: "pytorch/pytorch"
       test_configs:
-        description: Space-separated test configs to run (e.g. "default", "default distributed", "default distributed inductor")
+        description: >-
+          Space-separated test configs to run ("default", "inductor").
+          Windows GPU runners are single-GPU, so "distributed" is rejected.
         type: string
-        default: "default distributed inductor"
+        default: "default"
       tests_to_include:
         description: Space-separated list of test modules to run (passed as TESTS_TO_INCLUDE to run_test.py). Leave empty to run all tests.
         type: string
         default: ""
-      device_query:
-        description: >-
-          GPU candidate-set selection (--device-query, stage 1). "unique": one
-          device per architecture. "all": every device of each architecture.
-          "auto": derive from the test config ("all" for distributed, "unique"
-          otherwise).
-        type: choice
-        options:
-          - "auto"
-          - "unique"
-          - "all"
-        default: "auto"
-      gpu_policy:
-        description: >-
-          How many candidate GPUs are made visible (--gpu-policy, stage 2).
-          "single": one GPU visible at a time. "all": all candidate GPUs visible
-          at once. "auto": derive from the test config ("all" for distributed,
-          "single" otherwise).
-        type: choice
-        options:
-          - "auto"
-          - "single"
-          - "all"
-        default: "auto"
       repository:
         description: "Repository to checkout. Otherwise, defaults to `github.repository`."
         type: string
       ref:
         description: "Branch, tag or SHA to checkout. Defaults to the reference or SHA that triggered the workflow."
         type: string
-      quartz_tracking_id:
-        description: >-
-          Leave empty. Internal Quartz tracking id, set automatically by the
-          top-level orchestrator to link this run to its release lineage. Do not
-          set it manually.
-        type: string
-        default: ""
 
   workflow_call:
     inputs:
@@ -95,15 +69,14 @@ on:
         required: true
         type: string
       test_runs_on:
-        required: false
+        required: true
         type: string
-        default: "linux-gfx942-1gpu-ccs-csp-ossci-rocm"
-      test_runs_on_multi_gpu:
-        type: string
-        default: "linux-gfx942-4gpu-ossci-rocm"
       package_index_url:
         required: true
         type: string
+      rocm_package_index_url:
+        type: string
+        default: ""
       python_version:
         required: true
         type: string
@@ -116,64 +89,35 @@ on:
       pytorch_git_repo:
         type: string
         default: "pytorch/pytorch"
+      test_configs:
+        type: string
+        default: "default"
+      tests_to_include:
+        type: string
+        default: ""
       repository:
         description: "Repository to checkout. Otherwise, defaults to `github.repository`."
         type: string
       ref:
         description: "Branch, tag or SHA to checkout. Defaults to the reference or SHA that triggered the workflow."
         type: string
-      test_configs:
-        type: string
-        default: "default distributed inductor"
-      tests_to_include:
-        description: Space-separated list of test modules to run (passed as TESTS_TO_INCLUDE to run_test.py). Leave empty to run all tests.
-        type: string
-        default: ""
-      device_query:
-        description: >-
-          --device-query. "unique": one device per architecture; "all": every
-          device of each architecture; "auto": derive from the test config.
-        type: string
-        default: "auto"
-      gpu_policy:
-        description: >-
-          --gpu-policy. "single": one GPU visible at a time; "all": all candidate
-          GPUs visible at once; "auto": derive from the test config.
-        type: string
-        default: "auto"
-      quartz_tracking_id:
-        type: string
-        default: ""
 
 permissions:
   contents: read
 
-run-name: Test PyTorch Full (${{ inputs.amdgpu_family }}, ${{ inputs.torch_version}}, ${{ inputs.test_runs_on }})
+run-name: Test PyTorch Full Windows (${{ inputs.amdgpu_family }}, ${{ inputs.torch_version }}, ${{ inputs.test_runs_on }})
 
 jobs:
   prepare_matrix:
     runs-on: ubuntu-26.04
     outputs:
       matrix: ${{ steps.generate.outputs.matrix }}
-      summary: ${{ steps.summary.outputs.summary }}
     env:
       INPUT_TEST_CONFIGS: ${{ inputs.test_configs }}
       TEST_RUNS_ON: ${{ inputs.test_runs_on }}
-      TEST_RUNS_ON_MULTI_GPU: ${{ inputs.test_runs_on_multi_gpu }}
-
     steps:
-      - name: "Quartz - started - test PyTorch wheels (full suite)"
-        continue-on-error: true
-        if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-        uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
-        with:
-          run_phase: started
-          reporting_workflow: test_pytorch_wheels_full.yml
-          workflow_inputs: ${{ toJSON(inputs) }}
-          gh_app_client_id: ${{ secrets.GH_APP_HAULY_CID }}
-          gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
-
       - name: Checkout
+        timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -182,52 +126,32 @@ jobs:
 
       - id: generate
         run: |
+          if [[ " ${INPUT_TEST_CONFIGS} " == *" distributed "* ]]; then
+            echo "::error::Windows GPU runners are single-GPU; the distributed config is not supported."
+            exit 1
+          fi
           python external-builds/pytorch/generate_test_sharding_matrix.py \
             --test-configs "${INPUT_TEST_CONFIGS}" \
             --default-runner "${TEST_RUNS_ON}" \
-            --multi-gpu-runner "${TEST_RUNS_ON_MULTI_GPU}"
-
-      - name: Capture job summary
-        id: summary
-        if: always()
-        run: python build_tools/github_actions/capture_job_summary.py
+            --multi-gpu-runner "${TEST_RUNS_ON}"
 
   test_wheels:
     needs: prepare_matrix
-    name: Test PyTorch Full | ${{ inputs.amdgpu_family }} / ${{ matrix.test_config }} (shard ${{ matrix.shard }}/${{ matrix.num_shards }})
+    name: Test PyTorch Full Windows | ${{ inputs.amdgpu_family }} / ${{ matrix.test_config }} (shard ${{ matrix.shard }}/${{ matrix.num_shards }})
     runs-on: ${{ matrix.runs_on }}
-    outputs:
-      summary: ${{ steps.summary.outputs.summary }}
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare_matrix.outputs.matrix) }}
-    container:
-      # Linux uses the digest-pinned image below; other platforms run without a container.
-      image: ${{ contains(inputs.test_runs_on, 'linux') && 'ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:a13e8370a2d1d33a910e47669cdf075dbe9554685e78592f22935ec7c7c35e39' || null }} # zizmor: ignore[unpinned-images]
-      # SYS_PTRACE is required by PyTorch's test infra which uses gdb to
-      # collect stack traces on segfaults and hangs (torch/testing/_internal).
-      options: --shm-size=10g
-        --cap-add=SYS_PTRACE
-        --group-add video
-        --device /dev/kfd
-        --device /dev/dri
-        --group-add 992
-        --group-add 110
-        --env-file /etc/podinfo/gha-gpu-isolation-settings
-        --user 0:0 # Running as root, by recommendation of GitHub: https://docs.github.com/en/actions/reference/workflows-and-actions/dockerfile-support#user
     defaults:
       run:
         shell: bash
-    # These env vars are set at the job level so they are available to all steps
-    # (e.g. export_test_times.py, run_pytorch_tests_full.py). The Python script
-    # uses os.environ.setdefault() so values set here take precedence.
     env:
       PYTORCH_GIT_REPO: ${{ inputs.pytorch_git_repo }}
       PYTORCH_GIT_REF: ${{ inputs.pytorch_git_ref }}
       TORCH_VERSION: ${{ inputs.torch_version }}
       PACKAGE_INDEX_URL: ${{ inputs.package_index_url }}
-      DEVICE_QUERY: ${{ inputs.device_query }}
-      GPU_POLICY: ${{ inputs.gpu_policy }}
+      ROCM_PACKAGE_INDEX_URL: ${{ inputs.rocm_package_index_url }}
       VENV_DIR: ${{ github.workspace }}/.venv
       AMDGPU_FAMILY: ${{ inputs.amdgpu_family }}
       SHARD_NUMBER: ${{ matrix.shard }}
@@ -235,9 +159,8 @@ jobs:
       CI: "1"
       PYTORCH_TEST_WITH_ROCM: "1"
       PYTORCH_TESTING_DEVICE_ONLY_FOR: "cuda"
-      # Pin OpenBLAS threads to 1 for deterministic reductions; without this,
-      # OpenBLAS defaults to the number of CPU cores, which causes
-      # non-deterministic results in tests like test_entropy_monte_carlo.
+      # Pin to 1 for deterministic reductions; the core-count default makes
+      # tests like test_entropy_monte_carlo flaky.
       OPENBLAS_NUM_THREADS: "1"
       PYTORCH_NUM_PYTEST_RERUNS: "2"
       MATRIX_TEST_CONFIG: ${{ matrix.test_config }}
@@ -245,6 +168,7 @@ jobs:
 
     steps:
       - name: Checkout
+        timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -257,9 +181,6 @@ jobs:
           python-version: ${{ inputs.python_version }}
           allow-prereleases: true
 
-      # Multi-arch packages use pip extras (e.g. torch[device-gfx942]) to
-      # select GPU-specific device packages. Expand the family to get the
-      # comma-separated device extras string for pip install.
       - name: Expand GPU family to device extras
         id: expand
         run: |
@@ -267,27 +188,25 @@ jobs:
             --amdgpu-families "${AMDGPU_FAMILY}" \
             --output-mode=device-extras
 
-      # safe.directory must be set before Runner Health Status
       - name: Adjust git config
         run: |
-          git config --global --add safe.directory $PWD
+          git config --global --add safe.directory "$PWD"
           git config fetch.parallel 10
           git config --global core.longpaths true
 
+      # rocm[devel] provides hipcc and headers for torch.utils.cpp_extension tests.
       - name: Set up virtual environment
         timeout-minutes: 15
         env:
           DEVICE_EXTRAS: ${{ steps.expand.outputs.device_extras }}
         run: |
-          python build_tools/setup_venv.py ${VENV_DIR} \
+          python build_tools/setup_venv.py "${VENV_DIR}" \
             --packages "torch[${DEVICE_EXTRAS}]==${TORCH_VERSION} rocm[devel,${DEVICE_EXTRAS}]" \
             --index-url="${PACKAGE_INDEX_URL}" \
+            --extra-index-url="${ROCM_PACKAGE_INDEX_URL}" \
             --activate-in-future-github-actions-steps
 
-      # Check out the exact PyTorch commit the installed wheel was built from so
-      # the test sources match it. PYTORCH_GIT_REF is a moving branch (e.g.
-      # "nightly"), so pin to the wheel's torch.version.git_version instead.
-      # HIPIFY, patches and submodules are skipped to save time.
+      # Pin test sources to the wheel's own commit; PYTORCH_GIT_REF may move.
       - name: Checkout PyTorch Source
         timeout-minutes: 30
         run: |
@@ -299,50 +218,23 @@ jobs:
             --no-hipify \
             --no-submodules
 
+      # Unlike Linux, keep ROCm bin off PATH and leave CC/CXX unset: torch
+      # loads its own ROCm DLLs and cpp_extension needs MSVC, not clang.
       - name: Initialize ROCm SDK and configure environment
         run: |
           rocm-sdk init
-
           ROCM_HOME="$(rocm-sdk path --root)"
-          ROCM_BIN="$(rocm-sdk path --bin)"
-          ROCM_CMAKE_PREFIX="$(rocm-sdk path --cmake)"
-
           echo "ROCM_HOME=${ROCM_HOME}"
-          echo "ROCM_BIN=${ROCM_BIN}"
-          echo "ROCM_CMAKE_PREFIX=${ROCM_CMAKE_PREFIX}"
-
-          ROCM_SYSDEPS="${ROCM_HOME}/lib/rocm_sysdeps"
-          ROCM_SYSDEPS_INCLUDE="${ROCM_SYSDEPS}/include"
-          ROCM_SYSDEPS_PKGCONFIG="${ROCM_SYSDEPS}/lib/pkgconfig"
-
-          # Add ROCm bin to PATH for all subsequent steps
-          echo "${ROCM_BIN}" >> "${GITHUB_PATH}"
-
-          # Persist ROCm env vars across workflow steps (mirrors install_rocm.sh)
-          echo "ROCM_PATH=${ROCM_HOME}" >> "${GITHUB_ENV}"
           echo "ROCM_HOME=${ROCM_HOME}" >> "${GITHUB_ENV}"
-          echo "ROCM_SOURCE_DIR=${ROCM_HOME}" >> "${GITHUB_ENV}"
-          echo "ROCM_BIN=${ROCM_BIN}" >> "${GITHUB_ENV}"
-          echo "ROCM_CMAKE=${ROCM_CMAKE_PREFIX}" >> "${GITHUB_ENV}"
-          echo "CMAKE_PREFIX_PATH=${ROCM_CMAKE_PREFIX}:${CMAKE_PREFIX_PATH:-}" >> "${GITHUB_ENV}"
-          echo "HIP_DEVICE_LIB_PATH=${ROCM_HOME}/lib/llvm/amdgcn/bitcode" >> "${GITHUB_ENV}"
-          echo "ROCM_DEVICE_LIB_PATH=${ROCM_HOME}/lib/llvm/amdgcn/bitcode" >> "${GITHUB_ENV}"
-          echo "ROCM_SYSDEPS_INCLUDE=${ROCM_SYSDEPS_INCLUDE}" >> "${GITHUB_ENV}"
-          echo "CPLUS_INCLUDE_PATH=${ROCM_SYSDEPS_INCLUDE}:${CPLUS_INCLUDE_PATH:-}" >> "${GITHUB_ENV}"
-          echo "C_INCLUDE_PATH=${ROCM_SYSDEPS_INCLUDE}:${C_INCLUDE_PATH:-}" >> "${GITHUB_ENV}"
-          echo "PKG_CONFIG_PATH=${ROCM_SYSDEPS_PKGCONFIG}:${PKG_CONFIG_PATH:-}" >> "${GITHUB_ENV}"
-          echo "LD_LIBRARY_PATH=${ROCM_HOME}/lib/host-math/lib:${ROCM_SYSDEPS}/lib:${LD_LIBRARY_PATH:-}" >> "${GITHUB_ENV}"
-          echo "LIBRARY_PATH=${ROCM_HOME}/lib/host-math/lib:${ROCM_SYSDEPS}/lib:${LIBRARY_PATH:-}" >> "${GITHUB_ENV}"
+          echo "ROCM_PATH=${ROCM_HOME}" >> "${GITHUB_ENV}"
+          echo "HIP_PATH=${ROCM_HOME}" >> "${GITHUB_ENV}"
           echo "USE_MSLK=0" >> "${GITHUB_ENV}"
 
-          # Use ROCm's clang for JIT C++ compilation (torch.utils.cpp_extension)
-          # instead of requiring gcc/build-essential.
-          echo "CC=${ROCM_HOME}/lib/llvm/bin/clang" >> "${GITHUB_ENV}"
-          echo "CXX=${ROCM_HOME}/lib/llvm/bin/clang++" >> "${GITHUB_ENV}"
+      - name: Set up MSVC for cpp_extension tests
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
-      # export_test_times.py must run from the PyTorch repo root with
-      # PYTHONPATH=. because it imports internal PyTorch modules (e.g.
-      # tools.stats.*) that expect the repo root on sys.path.
+      # Writes .additional_ci_files/test-times.json so run_test.py balances
+      # shards by duration instead of round robin.
       - name: Export test times for sharding
         run: |
           pushd external-builds/pytorch/pytorch
@@ -354,10 +246,6 @@ jobs:
           python -m pip install -r external-builds/pytorch/requirements-test.txt
           python -m pip install -r external-builds/pytorch/pytorch/.ci/docker/requirements-ci.txt
           pip freeze
-
-      - name: Runner health status
-        run: |
-          ./build_tools/health_status.py
 
       - name: Driver / GPU sanity check
         timeout-minutes: 3
@@ -376,13 +264,13 @@ jobs:
             --log-cli-level=INFO \
             -v
 
-      - name: (Linux) Run PyTorch full test suite
-        if: ${{ runner.os == 'Linux' }}
+      # Upstream run_test.py applies its Windows blocklist here, matching
+      # upstream Windows CI coverage.
+      - name: Run PyTorch full test suite
+        timeout-minutes: 300
         run: |
           python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config "${MATRIX_TEST_CONFIG}" \
-            --device-query "${DEVICE_QUERY}" \
-            --gpu-policy "${GPU_POLICY}" \
             -- \
             --continue-on-collection-errors
 
@@ -395,38 +283,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      # HACK: The test process does not terminate on its own gracefully,
-      # so we write to run_pytorch_tests_exit_code.txt and then kill the process.
-      # After killing the process we read the return code to signal it normally.
-      # See https://github.com/ROCm/TheRock/issues/999.
-      - name: (Windows) Run PyTorch tests
-        if: ${{ runner.os == 'Windows'}}
-        continue-on-error: true
-        run: |
-          python ./external-builds/pytorch/run_pytorch_tests.py -- \
-            --continue-on-collection-errors \
-            -v
-
-      - name: (Windows) Read and propagate exit code
-        if: ${{ runner.os == 'Windows'}}
-        run: |
-          if [ -f run_pytorch_tests_exit_code.txt ]; then
-            EXIT_CODE=$(cat run_pytorch_tests_exit_code.txt)
-            echo "Exit code from file: ${EXIT_CODE}"
-            exit ${EXIT_CODE}
-          else
-            echo "No run_pytorch_tests_exit_code.txt found"
-            exit 1
-          fi
-
       - name: Capture job summary
-        id: summary
         if: always()
         run: python build_tools/github_actions/capture_job_summary.py
 
-  # Aggregate every shard's JUnit XML test reports into a single failure table
-  # on the run's summary page, so all failures across configs/shards are visible
-  # in one place without digging into individual matrix jobs or artifacts.
   test_summary:
     if: always()
     needs: test_wheels
@@ -434,10 +294,9 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    outputs:
-      summary: ${{ steps.summary.outputs.summary }}
     steps:
       - name: Checkout
+        timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -463,26 +322,3 @@ jobs:
         run: |
           python external-builds/pytorch/summarize_test_results.py \
             --combined-dir artifacts
-
-      - name: Capture job summary
-        id: summary
-        if: always()
-        run: python build_tools/github_actions/capture_job_summary.py
-
-  notify_quartz_completed:
-    if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-    needs: [prepare_matrix, test_wheels, test_summary]
-    name: "Quartz - completed - test PyTorch wheels (full suite)"
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    continue-on-error: true
-    steps:
-      - name: "Quartz - completed - test PyTorch wheels (full suite)"
-        uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
-        with:
-          run_phase: completed
-          reporting_workflow: test_pytorch_wheels_full.yml
-          workflow_inputs: ${{ toJSON(inputs) }}
-          workflow_captured_outputs: ${{ toJSON(needs) }}
-          gh_app_client_id: ${{ secrets.GH_APP_HAULY_CID }}
-          gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
