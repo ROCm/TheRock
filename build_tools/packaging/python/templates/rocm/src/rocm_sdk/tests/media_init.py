@@ -24,7 +24,6 @@ The child prints one result line and exits with `EXIT_PASS`, `EXIT_SKIP` or
 under WSL, with a sanitizer runtime preloaded, when HIP sees no GPU, and when
 the library fails on a GPU for which the kernel reports no engine of the kind
 the library decodes with. Anything else that goes wrong fails the check.
-See https://github.com/ROCm/TheRock/issues/10187.
 """
 
 import argparse
@@ -257,9 +256,6 @@ def check_rocjpeg() -> str:
     # Printed before rocJpegDestroy, so the log has it if destroy crashes.
     print(f"rocJpegCreate: {status_name}", flush=True)
     if status != SUCCESS:
-        # No rocJpegDestroy: after a failed create it can crash on an
-        # uninitialized VA context ID (ROCm/rocm-systems#17289), and this
-        # process exits next anyway.
         raise DecoderInitFailed(f"rocJpegCreate returned {status_name}")
     status = lib.rocJpegDestroy(handle)
     if status != SUCCESS:
