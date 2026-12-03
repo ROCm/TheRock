@@ -302,7 +302,7 @@ jobs:
       - name: Checkout PyTorch Source
         timeout-minutes: 30
         run: |
-          TORCH_SHA=$(LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python -c "import torch; print(torch.version.git_version)")
+          TORCH_SHA=$(LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python -c "import torch; print(torch.version.git_version)")
           echo "Pinning pytorch test source to wheel commit: ${TORCH_SHA} (ref: ${PYTORCH_GIT_REF})"
           python external-builds/pytorch/pytorch_torch_repo.py checkout \
             --gitrepo-origin https://github.com/"${PYTORCH_GIT_REPO}".git \
@@ -312,7 +312,7 @@ jobs:
 
       - name: Initialize ROCm SDK and configure environment
         run: |
-          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" rocm-sdk init
+          LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" rocm-sdk init
 
           ROCM_HOME="$(rocm-sdk path --root)"
           ROCM_BIN="$(rocm-sdk path --bin)"
@@ -381,24 +381,24 @@ jobs:
       - name: Driver / GPU sanity check
         timeout-minutes: 3
         run: |
-          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python ./build_tools/print_driver_gpu_info.py
+          LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python ./build_tools/print_driver_gpu_info.py
 
       - name: Run rocm-sdk sanity tests
         timeout-minutes: 5
         run: |
-          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" rocm-sdk test
+          LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" rocm-sdk test
 
       - name: Run PyTorch smoketests
         timeout-minutes: 10
         run: |
-          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_smoke_tests.py -- \
+          LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_smoke_tests.py -- \
             --log-cli-level=INFO \
             -v
 
       - name: (Linux) Run PyTorch full test suite
         if: ${{ runner.os == 'Linux' }}
         run: |
-          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_tests_full.py \
+          LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config "${MATRIX_TEST_CONFIG}" \
             --device-query "${DEVICE_QUERY}" \
             --gpu-policy "${GPU_POLICY}" \

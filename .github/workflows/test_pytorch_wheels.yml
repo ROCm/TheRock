@@ -273,7 +273,7 @@ jobs:
           else
             ORIGIN="https://github.com/ROCm/pytorch.git"
           fi
-          TORCH_SHA=$(LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python -c "import torch; print(torch.version.git_version)")
+          TORCH_SHA=$(LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python -c "import torch; print(torch.version.git_version)")
           echo "Pinning pytorch test source to wheel commit: ${TORCH_SHA}"
           python external-builds/pytorch/pytorch_torch_repo.py checkout \
             --gitrepo-origin "${ORIGIN}" \
@@ -306,17 +306,17 @@ jobs:
       - name: Driver / GPU sanity check
         timeout-minutes: 3
         run: |
-          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python ./build_tools/print_driver_gpu_info.py
+          LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python ./build_tools/print_driver_gpu_info.py
 
       - name: Run rocm-sdk sanity tests
         timeout-minutes: 5
         run: |
-          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" rocm-sdk test
+          LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" rocm-sdk test
 
       - name: Run PyTorch smoketests
         timeout-minutes: 10
         run: |
-          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_smoke_tests.py -- \
+          LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_smoke_tests.py -- \
             --log-cli-level=INFO \
             -v
 
@@ -328,7 +328,7 @@ jobs:
       - name: Run PyTorch tests
         timeout-minutes: 120
         run: |
-          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_tests_full.py \
+          LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config default \
             --device-query "${DEVICE_QUERY}" \
             --gpu-policy "${GPU_POLICY}" \
@@ -352,7 +352,7 @@ jobs:
           # transformer suite exercises them instead of only fallback paths.
           TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL: "1"
         run: |
-          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_tests_full.py \
+          LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config default \
             --device-query "${DEVICE_QUERY}" \
             --gpu-policy "${GPU_POLICY}" \
@@ -432,7 +432,7 @@ jobs:
       - name: Verify PyTorch import and GPU execution
         timeout-minutes: 5
         env:
-          LD_PRELOAD: ${{ env.ASAN_RUNTIME_PATH }}
+          LD_PRELOAD: ${{ env.PYTORCH_ASAN_PRELOAD }}
         run: |
           test -f "$ASAN_RUNTIME_PATH"
           python - <<'PY'

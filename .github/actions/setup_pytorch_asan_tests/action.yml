@@ -41,7 +41,7 @@ runs:
         TORCH_VERSION: ${{ inputs.torch-version }}
         AMDGPU_FAMILY: ${{ inputs.amdgpu-family }}
       run: |
-        LD_PRELOAD="$ASAN_RUNTIME_PATH" python - <<'PY'
+        LD_PRELOAD="$PYTORCH_ASAN_PRELOAD" python - <<'PY'
         import os
 
         import torch

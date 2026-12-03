@@ -1,13 +1,22 @@
 name: Configure PyTorch ASan runtime
-description: Locate the sanitizer and OpenMP runtimes from the installed ROCm SDK wheels.
+description: Configure the loader for PyTorch and the matching ROCm ASan SDK.
 runs:
   using: composite
   steps:
     - shell: bash
+      run: python build_tools/github_actions/configure_asan_env.py
+    - shell: bash
       run: |
-        python build_tools/github_actions/configure_asan_env.py
-        llvm_lib=$(python -c 'from importlib.metadata import distribution; print(distribution("rocm-sdk-core").locate_file("_rocm_sdk_core/lib/llvm/lib"))')
+        core_lib=$(python -c 'from importlib.metadata import distribution; print(distribution("rocm-sdk-core").locate_file("_rocm_sdk_core/lib"))')
+        torch_lib=$(python -c 'from importlib.metadata import distribution; print(distribution("torch").locate_file("torch/lib"))')
+        hsa_runtime="$core_lib/libhsa-runtime64.so.1"
+        llvm_lib="$core_lib/llvm/lib"
         libomp=$(find -L "$llvm_lib" -name libomp.so -print -quit)
+        test -f "$ASAN_RUNTIME_PATH"
+        test -f "$hsa_runtime"
         test -f "$libomp"
+        test -d "$torch_lib"
+        echo "ROCr runtime: $hsa_runtime"
         echo "ROCm OpenMP runtime: $libomp"
-        printf 'LD_LIBRARY_PATH=%s:%s%s\n' "$(dirname "$libomp")" "$llvm_lib" "${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+        printf 'PYTORCH_ASAN_PRELOAD=%s:%s\n' "$ASAN_RUNTIME_PATH" "$hsa_runtime" >> "$GITHUB_ENV"
+        printf 'LD_LIBRARY_PATH=%s:%s:%s:%s%s\n' "$torch_lib" "$core_lib" "$(dirname "$libomp")" "$llvm_lib" "${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
