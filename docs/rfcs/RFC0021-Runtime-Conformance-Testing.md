@@ -1,7 +1,7 @@
 ---
 author: Zachary Garvey (zjgarvey)
 created: 2026-11-06
-modified: 2026-11-18
+modified: 2026-12-03
 status: draft
 ---
 
@@ -11,27 +11,29 @@ status: draft
 
 This RFC proposes developing a conformance test suite (CTS) in rocm-systems and
 adding a TheRock CI job that applies it to the implementations in
-[rocm-systems/runtimes/][runtime-build] and the KFD driver environment they use.
+[rocm-systems/runtimes/][runtime-build] and their kernel-driver environment.
 
-These components include [rocddi], the private Rust device-interface
-layer that owns hardware discovery, driver contexts, and GPU memory and queue
-resources. [libamdf] and [libhsa] implement the AMDF and HSA C
-APIs over rocddi. KFD supplies the Linux kernel interface for GPU memory and
-queues.
+These components include [rocddi], the Rust device-interface layer used by the
+AMDF and HSA frontends. It owns hardware discovery, driver contexts, and GPU
+memory and queue resources. [libamdf] and [libhsa] implement the AMDF and HSA C
+APIs over rocddi. On Linux, the [`amdgpu` kernel driver][amdgpu-driver] includes
+Kernel Fusion Driver (KFD) compute interfaces and Direct Rendering Manager (DRM)
+render-node interfaces used by the runtime.
 
-The CTS groups contracts into three independently selectable test families:
+The CTS has three independently selectable contract groups:
 
-- **KFD:** driver/firmware contracts relied upon by the runtime, evaluated
-  against production or simulated KFD.
+- **Kernel-driver interfaces:** selected driver and firmware contracts relied
+  upon by the runtime. Each case identifies the interface and requirement it
+  checks against a native or modeled implementation.
 - **Direct DDI:** rocddi's Rust interface consumed by the API frontends.
 - **Runtime API:** the public AMDF/HSA C API and ABI contracts.
 
 The job should report conformance whenever these components or their test
 dependencies change. The recommended first delivery is a bounded set of host and
-native GPU cases spanning all three families. The roadmap expands contract
-coverage and the architecture/platform matrix. The initial test set, runner
-capacity, change-trigger integration, and enforcement policy are
-[decisions for review](#decisions-for-review).
+native GPU cases spanning all three groups. The roadmap expands contract
+coverage and the architecture/platform matrix. The initial test set and
+configuration, execution budgets, change-trigger integration, and enforcement
+policy are [decisions for review](#decisions-for-review).
 
 ## Motivation and scope
 
@@ -43,11 +45,11 @@ directly, providing a foundation for bottom-up diagnosis.
 
 This proposal has two deliverables:
 
-1. A reusable CTS for the three families, owned in rocm-systems alongside the
+1. A reusable CTS for the three groups, owned in rocm-systems alongside the
    interfaces and implementations it evaluates.
 1. TheRock CI integration that builds or obtains the required artifacts,
    supplies the execution environment, runs the CTS, and reports results for the
-   selected `runtimes/` implementations and current KFD.
+   selected `runtimes/` implementations and kernel-driver environment.
 
 The HSA CTS should be capable of evaluating both the implementation in
 `runtimes/` and ROCr against their common HSA contracts. Automated ROCr testing
@@ -84,40 +86,42 @@ Host-only and device-required cases belong in the same CTS. Each case declares
 the capabilities and environment it needs, including conditions for testing
 specified rejection behavior.
 
-### Families, subjects, and dependencies
+### Contract groups, subjects, and dependencies
 
-| Family      | Subject under test                                                                                         | Dependency boundary and implementation selection                                                                                                                   |
-| ----------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| KFD         | Driver/firmware contracts relied upon by the runtime, evaluated against production or simulated KFD.       | Test-owned, versioned kernel userspace API (UAPI) expectations and declared support. The prepared OS/device or simulation environment supplies the implementation. |
-| Direct DDI  | rocddi's frontend-facing Rust interface, including device, memory, queue, and resource-lifetime contracts. | Build and link the tests against the selected rocddi revision and its dependencies. Record that revision with the executable.                                      |
-| Runtime API | Public AMDF/HSA API and ABI contracts.                                                                     | Build against versioned public headers and test support; select a compatible runtime library at execution.                                                         |
+| Contract group           | Subject under test                                                                                         | Dependency boundary and implementation selection                                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kernel-driver interfaces | Selected driver/firmware contracts relied upon by the runtime, identified by interface and requirement.    | Test-owned, versioned kernel userspace API (UAPI) expectations and declared support. The prepared OS/device or modeled environment supplies the implementation. |
+| Direct DDI               | rocddi's frontend-facing Rust interface, including device, memory, queue, and resource-lifetime contracts. | Build and link the tests against the selected rocddi revision and its dependencies. Record that revision with the executable.                                   |
+| Runtime API              | Public AMDF/HSA API and ABI contracts.                                                                     | Build against versioned public headers and test support; select a compatible runtime library at execution.                                                      |
 
-Each family should be independently buildable and executable. KFD-only selection
-resolves its headers and declared support; DDI selection resolves rocddi's build
-dependencies; API consumers identify the runtime they load. The
+Each group should be independently buildable and executable. Kernel-driver
+selection resolves its headers and declared support; DDI selection resolves
+rocddi's build dependencies; API consumers identify the runtime they load. The
 [rocddi interface][rocddi] is a Rust library linked into its consumers;
 selecting a different revision requires rebuilding the DDI tests.
 
-KFD cases may use a fixed thunk or other support library. Each case records that
-dependency and the driver behavior it observes. The support revision and linkage
-are part of the test artifact's identity. The expected UAPI contract remains
-separately versioned from the driver or model under test.
+Kernel-driver cases may use a fixed thunk or other support library. Each case
+records that dependency and the driver behavior it observes. The support
+revision and linkage are part of the test artifact's identity. The expected UAPI
+contract remains separately versioned from the driver or model under test.
 
-Production and simulated KFD implementations must satisfy the same applicable
-contracts. Setup selects the implementation and device before launching tests.
-Native results identify the kernel/driver, firmware, and hardware; simulated
-results identify the model and configuration.
+Native and modeled configurations must satisfy the same applicable contracts.
+Setup selects the implementation and device before launching tests. Native
+results identify the kernel/driver, firmware, hardware, and applicable interface
+capabilities; modeled results identify the model, configuration, and supported
+interfaces and capabilities. A KFD-only model establishes coverage for the
+applicable KFD contracts it executes.
 
-Related operations provide complementary evidence: KFD assertions check driver
-contracts, DDI assertions check rocddi's frontend-facing obligations, and API
-assertions check application-visible behavior. Each family reports its own
-results. Cross-layer cases declare the interfaces they combine.
+Related operations provide complementary evidence: kernel-driver assertions
+check driver contracts, DDI assertions check rocddi's frontend-facing
+obligations, and API assertions check application-visible behavior. Each group
+reports its own results. Cross-layer cases declare the interfaces they combine.
 
 ### Ownership and delivery
 
 The proposed ownership split is:
 
-- **rocm-systems:** contracts, CTS cases, family selection, test
+- **rocm-systems:** contracts, CTS cases, contract-group selection, test
   build/packaging, and the suite execution entry point. Interface maintainers
   resolve contract ambiguities and own the expected behavior.
 - **TheRock:** CI orchestration, candidate artifact selection, runner and
@@ -133,18 +137,21 @@ developers and CI.
 
 Add a runtime conformance job using TheRock's existing
 [subproject build and test infrastructure][testing]. The job may contain
-separate family and device executions while presenting a combined summary.
+separate contract-group and device executions while presenting a combined
+summary.
 
 The proposed flow is:
 
 1. Resolve the candidate source revision, CTS revision, contract/test set, build
    configuration, and required execution configurations.
-1. Build or obtain the selected runtime and CTS artifacts with each family's
+1. Build or obtain the selected runtime and CTS artifacts with each group's
    dependencies. Package fixtures and support needed on separate test hosts.
 1. Prepare the declared host, native GPU, or simulated environment. Native runs
-   use the installed KFD and record its actual identity.
+   use the installed kernel driver and firmware and record their actual
+   identities.
 1. Execute the cases: API tests load the chosen runtime, DDI tests exercise
-   their linked rocddi, and KFD tests exercise the prepared driver/model.
+   their linked rocddi, and kernel-driver tests exercise the prepared
+   driver/model.
 1. Reconcile results with the required inventory and link the report and
    diagnostics from the CI check.
 
@@ -158,37 +165,40 @@ allowing reproduction against the same inputs.
 The CTS integration should use TheRock's [test-filtering policy][test-filtering]
 and its cumulative selections:
 
-| Tier            | CTS selection and intended use                                                          | Test execution budget per shard |
+| Tier            | CTS selection and intended use                                                          | Serial test execution per shard |
 | --------------- | --------------------------------------------------------------------------------------- | ------------------------------- |
 | `quick`         | Readiness and critical-path checks for build/CI changes.                                | Less than 5 minutes             |
 | `standard`      | The agreed core contract baseline for runtime component changes.                        | Less than 30 minutes            |
 | `comprehensive` | Deeper contract cases and additional combinations for nightly or scheduled runs.        | Less than 2 hours               |
 | `full`          | The broadest contract, stress, and configuration sets for prerelease or on-demand runs. | 2 hours or more                 |
 
-These budgets count total serial test execution on one shard and exclude
-environment setup, following that policy. Measure setup cost and GPU occupancy
-when sizing the lane. Run host-only cases on CPU runners and reserve GPU
-capacity for device-required cases assigned to native execution.
-
-CTS owners should maintain the case categories and CTest wrappers so TheRock's
-`TEST_TYPE` selects these tiers through the existing test infrastructure. The
-initial per-change component baseline should fit `standard`; broader coverage
-belongs in the scheduled and on-demand selections.
+These budgets apply to total serial execution of the selected tests on one
+shard, excluding environment setup. CTS owners maintain cumulative category
+selections and CTest wrappers that accept TheRock's `TEST_TYPE`. Measure each
+selection on its intended configuration and report setup cost, shard count, and
+GPU occupancy separately. Per-test timeouts bound individual executions;
+TheRock supplies runner routing, scheduling, and CI step limits through its
+existing infrastructure. Host-only and native cases use its CPU and GPU routing.
 
 ### Change-driven execution
 
-The objective is conformance feedback on every relevant candidate change. For
-runtime component changes, start by running the whole agreed initial `standard`
-set for affected components; later selection can use explicit contract/dependency
-mappings. Build/CI changes use the applicable `quick` checks under the
-[test-filtering policy][test-filtering].
+The objective is conformance feedback on every relevant candidate change.
+TheRock owns change-driven component selection and the
+[test-filtering policy][test-filtering]. CI-only changes normally use `quick`
+and component changes normally use `standard`, subject to scheduled, explicit,
+and GPU-family-specific selections. CTS supplies the corresponding cumulative
+category selections. The initial `standard` selection should contain the agreed
+core contracts for the affected runtime components.
 
-| Change                                                                                      | Required CTS execution                                                                                                        |
-| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `runtimes/` implementation, interface/header, or CTS changes                                | Run selected family sets against artifacts from the exact candidate, including the agreed host and native cases.              |
-| TheRock changes to runtime build inputs, packaging, CTS invocation, or runner configuration | Run affected CTS sets and verify artifact/environment selection and result collection.                                        |
-| Kernel/KFD or firmware update to a test environment                                         | Run KFD contracts and applicable DDI/API device cases against the candidate environment before adopting the changed baseline. |
-| Simulated KFD implementation or configuration change                                        | Run applicable KFD contracts against the candidate model, plus runtime cases assigned to that configuration.                  |
+| Change                                                                                      | Required CTS execution                                                                                                                           |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `runtimes/` implementation, interface/header, or CTS changes                                | Run selected contract groups against artifacts from the exact candidate, including the agreed host and native cases.                             |
+| TheRock changes to runtime build inputs, packaging, CTS invocation, or runner configuration | Run affected CTS sets and verify artifact/environment selection and result collection.                                                           |
+| Kernel, GPU driver, or firmware update to a test environment                                | Run selected kernel-driver contracts and applicable DDI/API device cases against the candidate environment before adopting the changed baseline. |
+| Simulated KFD implementation or configuration change                                        | Run applicable KFD contracts against the candidate model, plus runtime cases assigned to that configuration.                                     |
+
+These relationships identify affected contracts; TheRock selects the effective
+tiers and execution configurations under its existing policy.
 
 For rocm-systems changes, the integration must connect the candidate revision to
 a TheRock CI invocation and return its result to the originating change. The
@@ -243,14 +253,14 @@ integration; making the check a required merge condition is a
 
 Deliver a working CTS slice and its TheRock job on one Linux CPU/build
 configuration and one native GPU/driver baseline. Combine host-only contract
-cases with native GPU cases spanning all three families. The exact subset and
+cases with native GPU cases spanning all three groups. The exact subset and
 configuration need maintainer review; these are starting candidates:
 
-| Family      | Initial contract examples                                                                                                                                                           |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| KFD         | Memory mapping and release; queue creation, submitted work, completion, a checked memory-visible result, and teardown. Version/capability queries establish prerequisites.          |
-| Direct DDI  | A corresponding memory/queue operation through rocddi, asserting ownership, lifetime, and cleanup obligations. Include an applicable host-only contract.                            |
-| Runtime API | [AMDF API negotiation][amdf-contract], including specified output preservation on rejection; an HSA dispatch or AMDF device operation with checked completion, output, and cleanup. |
+| Contract group           | Initial contract examples                                                                                                                                                           |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kernel-driver interfaces | Memory mapping and release; queue creation, submitted work, completion, a checked memory-visible result, and teardown. Version/capability queries establish prerequisites.          |
+| Direct DDI               | A corresponding memory/queue operation through rocddi, asserting ownership, lifetime, and cleanup obligations. Include an applicable host-only contract.                            |
+| Runtime API              | [AMDF API negotiation][amdf-contract], including specified output preservation on rejection; an HSA dispatch or AMDF device operation with checked completion, output, and cleanup. |
 
 The initial cases should exercise meaningful device work and its observable
 result. Existing tests can supply reviewed workloads and assertions; new cases
@@ -258,37 +268,39 @@ cover the selected contracts' remaining requirements.
 
 Completion requires:
 
-1. Independently selectable family artifacts and a documented execution entry
-   point, with identified subjects and support dependencies.
+1. Independently selectable contract-group artifacts and a documented execution
+   entry point, with identified subjects and support dependencies.
 1. An automated run on the chosen host/native configurations, reporting the
-   required inventory and each family's results.
+   required inventory and each group's results.
 1. A relevant rocm-systems candidate change selecting the job, exercising the
    exact candidate, and receiving its CI status.
 1. Demonstrations that a contract failure produces a failing result and that
    missing required execution or reports prevent successful coverage. Verify
-   that an environment update selects the corresponding KFD checks.
+   that an environment update selects the corresponding kernel-driver checks.
 1. A reproducible failure using retained artifacts and configuration.
 
-Per-change execution of this bounded set within the `standard` tier is the
-recommendation. Native merge enforcement and expansion of the required matrix
-depend on agreed capacity and ownership. Simulated configurations receive their
-own applicable contract sets and retained environment identities when added.
+The bounded core selection should fit the `standard` budget and run under
+TheRock's existing selection policy. Native merge enforcement and expansion of
+the required matrix depend on the agreed initial configuration, measured
+execution costs, and ownership. Simulated configurations receive their own
+applicable contract sets and retained environment identities when added.
 
 ## Coverage roadmap
 
 The long-term goal is comprehensive conformance coverage across all three
-families and every supported architecture/platform configuration. Maintain an
-inventory mapping requirements to cases, applicability, execution results, and
-owners of gaps. Expose untested contracts and configurations as it grows.
+contract groups and every supported architecture/platform configuration.
+Maintain an inventory mapping requirements to cases, applicability, execution
+results, and owners of gaps. Expose untested contracts and configurations as it
+grows.
 
-| Coverage area                                   | Expansion and completion evidence                                                                                                                                                                                                              |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Interface coverage                              | Inventory every KFD contract relied upon by the runtime, rocddi frontend-facing obligation, and public API/ABI requirement. Map valid inputs, errors, capability conditions, and resource lifetimes to assertions.                             |
-| Execution semantics                             | Cover loading and dispatch, memory allocation/mapping/sharing, queues, events, synchronization, completion, visibility/ordering, images, and applicable extensions through their specifying interfaces.                                        |
-| Failure and concurrency                         | Cover specified failures, partial construction and cleanup, resource pressure, overlapping operations, callbacks, initialization/shutdown, and process/device interactions. Retain reproducible inputs and checked lifetime/ordering outcomes. |
-| Architecture and platform matrix                | Extend to every supported GPU architecture/revision, CPU ABI, kernel/firmware combination, memory configuration, and topology, including multiple devices and peer operations. Record required and executed combinations and gaps.             |
-| Native and simulated implementations            | Apply common contracts to each applicable production/model configuration. Record modeled capabilities, implementation identity, and which configurations have native evidence.                                                                 |
-| Systematic exploration and continuous execution | Add generated inputs, lifecycle/concurrency exploration, stress runs, and replayable regressions with contract-based assertions. Expand per-change and scheduled sets while tracking coverage and execution cost.                              |
+| Coverage area                                   | Expansion and completion evidence                                                                                                                                                                                                                                             |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Interface coverage                              | Inventory kernel-driver/firmware contracts relied upon by the runtime, rocddi frontend-facing obligations, and public API/ABI requirements. Identify driver contracts by interface and map valid inputs, errors, capability conditions, and resource lifetimes to assertions. |
+| Execution semantics                             | Cover loading and dispatch, memory allocation/mapping/sharing, queues, events, synchronization, completion, visibility/ordering, images, and applicable extensions through their specifying interfaces.                                                                       |
+| Failure and concurrency                         | Cover specified failures, partial construction and cleanup, resource pressure, overlapping operations, callbacks, initialization/shutdown, and process/device interactions. Retain reproducible inputs and checked lifetime/ordering outcomes.                                |
+| Architecture and platform matrix                | Extend to every supported GPU architecture/revision, CPU ABI, kernel/firmware combination, memory configuration, and topology, including multiple devices and peer operations. Record required and executed combinations and gaps.                                            |
+| Native and simulated implementations            | Apply common contracts to each applicable production/model configuration. Record modeled capabilities, implementation identity, and which configurations have native evidence.                                                                                                |
+| Systematic exploration and continuous execution | Add generated inputs, lifecycle/concurrency exploration, stress runs, and replayable regressions with contract-based assertions. Expand per-change and scheduled sets while tracking coverage and execution cost.                                                             |
 
 New capabilities and contract revisions should add test requirements with the
 implementation change. Sampling configurations or input/state spaces needs an
@@ -299,7 +311,7 @@ interface obligations those cases establish.
 ## Decisions for review
 
 The proposed defaults are a rocm-systems-owned CTS, TheRock orchestration, three
-independent families, and a host/native first delivery with per-change
+independent contract groups, and a host/native first delivery with per-change
 execution. Four decisions shape the initial integration:
 
 1. **Contract slice and configurations.** Which contracts and native GPU/driver
@@ -310,18 +322,22 @@ execution. Four decisions shape the initial integration:
    changes invoke the job and receive status? Where should this fit into
    existing test selection, and when should the check become required for
    merging? Identify driver/model environment-update entry points.
-1. **Ownership and resources.** Who maintains the CTS/interface contracts and
-   TheRock integration, and who supplies native capacity and operates
-   preparation, reservation, health checks, and recovery?
-1. **Execution policy.** Which initial cases and runner configurations fit the
-   published test-tier budgets, and what runner access policy should the job
-   use? Which disruptive or expensive contract sets need separate scheduling and
-   isolation as coverage grows?
+1. **Ownership and integration.** Confirm the CTS/interface-contract maintainers
+   and TheRock integration maintainers. TheRock supplies runner access, routing,
+   and environment operation through its existing CI infrastructure; CTS owners
+   declare each selection's execution requirements.
+1. **Initial selections and execution budgets.** Which cases fit the cumulative
+   `quick` and `standard` selections on the chosen configurations? Establish
+   their measured serial execution time, setup cost, GPU occupancy, and CI step
+   limits. Which expensive or disruptive contract sets belong in broader
+   selections or require additional isolation or recovery arrangements with
+   TheRock maintainers?
 
 Detailed CTS layout, result schema, retention, and exact CI stage can follow
 these decisions using the owning repositories' conventions.
 
 [amdf-contract]: https://github.com/ROCm/rocm-systems/blob/b21309d8249bacf94ebb2d8c1ebc51316314432c/runtimes/api-headers/include/amdf/api.h
+[amdgpu-driver]: https://docs.kernel.org/gpu/amdgpu/index.html
 [libamdf]: https://github.com/ROCm/rocm-systems/blob/b21309d8249bacf94ebb2d8c1ebc51316314432c/runtimes/ddi/libamdf/README.md
 [libhsa]: https://github.com/ROCm/rocm-systems/blob/b21309d8249bacf94ebb2d8c1ebc51316314432c/runtimes/ddi/libhsa/README.md
 [rocddi]: https://github.com/ROCm/rocm-systems/blob/b21309d8249bacf94ebb2d8c1ebc51316314432c/runtimes/ddi/rocddi/README.md
