@@ -258,21 +258,32 @@ def _family_matches(
     )
 
 
-def _manual_test_runs_on(*, sanity: bool = False) -> str:
+def _manual_test_runs_on(
+    *,
+    event_name: str | None,
+    actor: str | None,
+    test_runs_on: str | None,
+    sanity: bool = False,
+) -> str:
     """The runner test_artifacts.yml forces on a GPU job of a manual run, or "".
 
     Mirrors its test_runs_on rules: a user's workflow_dispatch with test_runs_on
     set runs every GPU job there (the sanity job even for bot actors), whatever
     this script picked. Container options and whole-node routing must follow it.
+
+    `event_name` and `actor` are the GitHub Actions context (GITHUB_EVENT_NAME /
+    GITHUB_ACTOR), passed in rather than read here so that the result depends
+    only on arguments. A caller outside Actions leaves them None, which reads as
+    "not a manual dispatch".
     """
     # pull_request, push, schedule, workflow_call: not a manual dispatch.
-    if os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch":
+    if event_name != "workflow_dispatch":
         return ""
     # Bot dispatch (actor contains "github-actions", e.g. rockrel). A bot's
-    # sanity job skips this and still returns TEST_RUNS_ON below.
-    if not sanity and "github-actions" in os.getenv("GITHUB_ACTOR", ""):
+    # sanity job skips this and still returns test_runs_on below.
+    if not sanity and "github-actions" in (actor or ""):
         return ""
-    return os.getenv("TEST_RUNS_ON", "")
+    return test_runs_on or ""
 
 
 def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) -> str:
@@ -1503,16 +1514,24 @@ def compute_test_configurations(
     build_variant: str = "release",
     test_runs_on: str | None = None,
     test_runs_on_cpu: str | None = None,
+    event_name: str | None = None,
+    actor: str | None = None,
 ) -> dict:
     """Compute the test configurations for one GPU family on one platform.
 
     This is the library entry point, taking everything it needs as arguments so
     callers other than the CI step can reach it. run() wraps it for the
-    standalone script path used by test_artifacts.yml.
+    standalone script path used by test_artifacts.yml, reading each argument
+    from the environment there.
 
     ``test_runs_on`` distinguishes None (not supplied, so fall back to the
     static family matrix) from "" (supplied but gated, so GPU tests are
     suppressed and only CPU-only components run).
+
+    ``event_name`` and ``actor`` are the GitHub Actions context
+    (GITHUB_EVENT_NAME / GITHUB_ACTOR), used only to detect the manual dispatch
+    that pins every GPU job to ``test_runs_on``. Omitting them reads as "not a
+    manual dispatch", which is what a caller outside Actions wants.
 
     Returns a dict with "sanity_component", "components" and "platform".
     """
@@ -1550,6 +1569,15 @@ def compute_test_configurations(
             "GPU tests gated (TEST_RUNS_ON is empty), only CPU-only components will run"
         )
 
+    # Resolved once, since the dispatch context cannot change mid-run. The
+    # sanity job gets its own value because it honors a bot's dispatch too.
+    manual_runs_on = _manual_test_runs_on(
+        event_name=event_name, actor=actor, test_runs_on=test_runs_on
+    )
+    manual_runs_on_sanity = _manual_test_runs_on(
+        event_name=event_name, actor=actor, test_runs_on=test_runs_on, sanity=True
+    )
+
     if amdgpu_families:
         shortened_family = amdgpu_families.split("-")[0].lower()
         all_families = get_all_families_for_trigger_types(
@@ -1572,7 +1600,7 @@ def compute_test_configurations(
                     # entry was chosen on purpose; spreading would ignore it.
                     if (
                         test_runs_on_from_workflow == platform_info.get("test-runs-on")
-                        and not _manual_test_runs_on()
+                        and not manual_runs_on
                     ):
                         test_runs_on_labels = pool_with_apptainer(
                             platform_info, "test-runs-on-labels"
@@ -1926,7 +1954,7 @@ def compute_test_configurations(
         manual_runner = (
             ""
             if component.get("linux_cpu_runner")
-            else _manual_test_runs_on(sanity=job_name == "sanity")
+            else (manual_runs_on_sanity if job_name == "sanity" else manual_runs_on)
         )
         if manual_runner:
             # test_artifacts.yml will run the job on the label typed in the
@@ -1994,6 +2022,8 @@ def run():
         build_variant=os.getenv("BUILD_VARIANT", "release"),
         test_runs_on=os.getenv("TEST_RUNS_ON"),
         test_runs_on_cpu=os.getenv("TEST_RUNS_ON_CPU"),
+        event_name=os.getenv("GITHUB_EVENT_NAME"),
+        actor=os.getenv("GITHUB_ACTOR"),
     )
     gha_set_output(
         {
