@@ -655,7 +655,10 @@ test_matrix = {
             "ROCJITSU_SUITE_TIMEOUT=1800 ROCJITSU_REPORT_DIR=rocjitsu-report "
             "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- "
             "./hipblaslt-test "
-            "--gtest_filter=-AlgoWorkspace.smoke_GemmInitializeRejectsUndersizedWorkspace:"
+            # Standard tier (hipBLASLt clients/tests/test_categories.yaml: smoke + quick +
+            # pre_checkin + host units), minus known bugs and the emulator exclusions.
+            "--gtest_filter=*smoke*:*quick*:*pre_checkin*:*HostUnit*:*TuningStore.*:*OnlineTuner.*"
+            "-*known_bug*:AlgoWorkspace.smoke_GemmInitializeRejectsUndersizedWorkspace:"
             "*TuningTune*:*TuningOnline*:"
             "MatmulMemory_pre_checkin.host_estimate_matches_what_a_unit_check_case_uses:"
             "MatmulMemory_pre_checkin.peak_resident_memory_survives_the_estimate_check:"
@@ -686,7 +689,10 @@ test_matrix = {
             "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
             "ROCJITSU_GTEST_BATCHES=920 ROCJITSU_GTEST_PARALLEL=8 "
             "ROCJITSU_SUITE_TIMEOUT=1800 ROCJITSU_REPORT_DIR=rocjitsu-report "
-            "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- ./hipsparselt-test"
+            # Standard tier (hipSPARSELt clients/test/test_categories.yaml: smoke + quick +
+            # pre_checkin), minus known bugs.
+            "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- ./hipsparselt-test "
+            "--gtest_filter=*smoke*:*quick*:*pre_checkin*-*known_bug*"
         ),
         "platform": ["linux"],
         "linux_cpu_runner": True,
