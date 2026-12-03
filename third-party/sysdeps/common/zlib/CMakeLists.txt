@@ -163,7 +163,7 @@ configure_file(
 include(CMakePackageConfigHelpers)
 write_basic_package_version_file(
   "${CMAKE_CURRENT_BINARY_DIR}/zlib-config-version.cmake"
-  VERSION "${ZLIB_BUILD_VERSION}"
+  VERSION "${PROJECT_VERSION}"
   COMPATIBILITY SameMajorVersion
 )
 
