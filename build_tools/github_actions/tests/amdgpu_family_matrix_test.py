@@ -422,6 +422,10 @@ class TestExternalConfig(unittest.TestCase):
                         "test-runs-on-sandbox-labels": [
                             {"label": "external-sandbox", "count": 4}
                         ],
+                        "test-runs-on-multi-gpu-sandbox": "external-2gpu-sandbox",
+                        "test-runs-on-multi-gpu-sandbox-labels": [
+                            {"label": "external-2gpu-sandbox", "count": 1}
+                        ],
                     }
                 }
             }
@@ -454,6 +458,14 @@ class TestExternalConfig(unittest.TestCase):
                 self.assertEqual(
                     runners["test-runs-on-sandbox-labels"],
                     [{"label": "external-sandbox", "count": 4}] if enabled else [],
+                )
+                self.assertEqual(
+                    runners["test-runs-on-multi-gpu-sandbox"],
+                    "external-2gpu-sandbox" if enabled else "",
+                )
+                self.assertEqual(
+                    runners["test-runs-on-multi-gpu-sandbox-labels"],
+                    [{"label": "external-2gpu-sandbox", "count": 1}] if enabled else [],
                 )
                 self.assertEqual(runners["family"], "gfx94X-dcgpu")
                 self.assertIn("release", runners["build_variants"])
