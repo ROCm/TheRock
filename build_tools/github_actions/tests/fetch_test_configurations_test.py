@@ -679,6 +679,32 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             with self.subTest(stage=stage), patch.dict(os.environ, SKIP_STAGES=stage):
                 self.assertNotIn("hipblaslt-rocjitsu-race", self._selected_names())
 
+    def test_hipblaslt_solution_indices_is_advisory_nightly_on_cpu_runner(self):
+        os.environ["TEST_TYPE"] = "comprehensive"
+        for families, gfx_target in (
+            ("gfx94X-dcgpu", "gfx942"),
+            ("gfx950-dcgpu", "gfx950"),
+        ):
+            with self.subTest(families=families):
+                job = self._selected_job(
+                    "hipblaslt-solution-indices", families, True, gfx_target
+                )
+                self.assertIsNotNone(job)
+                self.assertTrue(job["linux_cpu_runner"])
+                self.assertTrue(job["test_runner"])
+                self.assertTrue(job["expect_failure"])
+
+    def test_hipblaslt_solution_indices_runs_only_nightly(self):
+        # A full sweep takes several runner-hours, so PR tiers never schedule it.
+        for test_type in ("quick", "standard", "full"):
+            with self.subTest(test_type=test_type):
+                os.environ["TEST_TYPE"] = test_type
+                self.assertIsNone(
+                    self._selected_job(
+                        "hipblaslt-solution-indices", "gfx950-dcgpu", False, "gfx950"
+                    )
+                )
+
     def test_skip_build_variant_only_drops_listed_variants(self):
         self._inject_job("asan-incompatible", skip_build_variant=["asan"])
         os.environ["BUILD_VARIANT"] = "asan"

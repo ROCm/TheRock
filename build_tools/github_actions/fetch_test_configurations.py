@@ -658,6 +658,30 @@ test_matrix = {
             "linux": 1,
         },
     },
+    # Every solution index of the built hipBLASLt library, one GEMM each, under
+    # the rocjitsu race detector on CPU runners. Nightly only: a full sweep takes
+    # several CPU-runner hours per family. Advisory while known kernel failures
+    # are fixed. The driver ships with hipBLASLt beside the race check above.
+    "hipblaslt-solution-indices": {
+        "job_name": "hipblaslt-solution-indices",
+        "skip_stages": ["emulation"],
+        "fetch_artifact_args": "--blas --rocjitsu --tests",
+        "timeout_minutes": 120,
+        "test_script": f"python {_get_script_path('test_hipblaslt_solution_indices.py')}",
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "test_types": ["comprehensive"],
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "include_family": {
+            "linux": ["gfx942", "gfx950"],
+        },
+        "expect_failure": {
+            "linux": ["gfx942", "gfx950"],
+        },
+        "total_shards_dict": {
+            "linux": 4,
+        },
+    },
     # SOLVER tests
     "hipsolver": {
         "job_name": "hipsolver",
