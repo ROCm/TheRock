@@ -136,7 +136,7 @@ run-name: Test PyTorch (${{ inputs.amdgpu_family }}, ${{ inputs.torch_version}},
 
 jobs:
   test_wheels:
-    if: ${{ !contains(inputs.torch_version, '.asandebug') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.torch_version == '2.15.0+rocm10.3.0a20261203.asandebug') }}
     name: Test PyTorch | ${{ inputs.amdgpu_family }}
     runs-on: ${{ inputs.test_runs_on }}
     outputs:
@@ -366,9 +366,9 @@ jobs:
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
   test_asan_smoke:
-    name: PyTorch ASan smoke test on gfx942
-    if: ${{ github.event_name == 'workflow_dispatch' && contains(inputs.torch_version, '.asandebug') }}
-    runs-on: linux-gfx942-1gpu-ccs-csp-ossci-rocm
+    name: PyTorch ASan smoke test | ${{ inputs.amdgpu_family }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.torch_version == '2.15.0+rocm10.3.0a20261203.asandebug' }}
+    runs-on: ${{ inputs.test_runs_on }}
     timeout-minutes: 25
     container:
       image: ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:a13e8370a2d1d33a910e47669cdf075dbe9554685e78592f22935ec7c7c35e39
@@ -381,6 +381,7 @@ jobs:
         shell: bash
     env:
       TORCH_VERSION: ${{ inputs.torch_version }}
+      GPU_ARCH: ${{ inputs.amdgpu_family == 'gfx950-dcgpu' && 'gfx950' || 'gfx942' }}
       ROCM_VERSION: "10.3.0a20261203+asandebug"
       TORCH_INDEX: https://nightly.repo.amd.com/rocm/pytorch/whl-next-asan/
       ROCM_INDEX: https://nightly.repo.amd.com/rocm/core/whl-next-asan/
@@ -398,11 +399,11 @@ jobs:
             --index-url "$TORCH_INDEX" \
             --extra-index-url "$ROCM_INDEX" \
             --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
-            "torch[device-gfx942]==${TORCH_VERSION}" \
-            "amd-torch-device-gfx942==${TORCH_VERSION}" \
-            "rocm[libraries,device-gfx942]==${ROCM_VERSION}"
+            "torch[device-${GPU_ARCH}]==${TORCH_VERSION}" \
+            "amd-torch-device-${GPU_ARCH}==${TORCH_VERSION}" \
+            "rocm[libraries,device-${GPU_ARCH}]==${ROCM_VERSION}"
           python -m pip check
-          python -m pip show torch amd-torch-device-gfx942 rocm rocm-sdk-device-gfx942
+          python -m pip show torch amd-torch-device-${GPU_ARCH} rocm rocm-sdk-device-${GPU_ARCH}
       - name: Configure the ASan runtime
         run: python build_tools/github_actions/configure_asan_env.py
       - name: Verify PyTorch import and GPU execution
@@ -421,7 +422,7 @@ jobs:
           assert torch.cuda.is_available(), "PyTorch could not initialize the GPU"
           properties = torch.cuda.get_device_properties(0)
           print(f"PyTorch {torch.__version__}, HIP {torch.version.hip}, GPU {properties}", flush=True)
-          assert properties.gcnArchName.split(":")[0] == "gfx942", properties
+          assert properties.gcnArchName.split(":")[0] == os.environ["GPU_ARCH"], properties
           values = torch.arange(4, dtype=torch.float32, device="cuda").reshape(2, 2)
           result = values @ values
           torch.cuda.synchronize()
