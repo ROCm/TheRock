@@ -51,6 +51,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:skip-rocm`             | Skip ROCm builds and tests; use published ROCm packages for frameworks. See [Building frameworks with published ROCm](#building-frameworks-with-published-rocm).                                  |
 | `ci:build-pytorch`         | Opt-in to building PyTorch packages.                                                                                                                                                              |
 | `ci:skip-pytorch`          | Skip PyTorch package builds.                                                                                                                                                                      |
+| `ci:test-pytorch`          | Run PyTorch GPU tests against the wheels built by this run. Implies `ci:build-pytorch`. See [Testing PyTorch on a pull request](#testing-pytorch-on-a-pull-request).                              |
 | `ci:build-jax`             | Opt-in to building JAX packages.                                                                                                                                                                  |
 | `ci:skip-jax`              | Skip JAX package builds.                                                                                                                                                                          |
 
@@ -234,6 +235,35 @@ Explicit labels override automatic selection:
 See
 [ci_overview.md - "Skipping ROCm builds for Framework-only CI runs"](ci_overview.md#skipping-rocm-builds-for-framework-only-ci-runs)
 for more details.
+
+#### Testing PyTorch on a pull request
+
+PRs build PyTorch wheels but do not test them: the tests need a GPU runner on
+top of the build, which is not worth paying for on every PR that touches a ROCm
+component. `ci:test-pytorch` opts in.
+
+Reach for it when a change is expected to reach PyTorch — a fix for a downstream
+bug report, or a feature PyTorch consumes. Without it, the breakage surfaces
+later in a submodule bump PR, where it blocks the bump and the regression range
+covers everything in the bump rather than one change.
+
+```
+ci:test-pytorch
+```
+
+Notes:
+
+- It implies `ci:build-pytorch`, since the tests install this run's wheels.
+  Pairing it with `ci:skip-pytorch` is rejected as a conflict.
+- Tests run for every family the PyTorch wheel targets. Families without a
+  configured test runner, or with PyTorch tests disabled, drop out. Combine with
+  arch labels (or `ci:exactly`) to narrow the build, and the tests follow.
+- Combine with `ci:skip-rocm` to test against published ROCm packages when the
+  change does not require a ROCm build.
+- Linux only for now. The Windows PyTorch build has no test job yet.
+- This is the smoke suite. The full suite
+  ([`test_pytorch_wheels_full.yml`](../../.github/workflows/test_pytorch_wheels_full.yml))
+  remains `workflow_dispatch`-only.
 
 ### Push
 

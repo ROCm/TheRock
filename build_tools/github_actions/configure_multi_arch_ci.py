@@ -302,6 +302,11 @@ EXACTLY_LABEL = "ci:exactly"
 # ready for review. This label opts a draft back in to the normal CI behavior.
 RUN_ON_DRAFT_LABEL = "ci:run-on-draft"
 
+# Testing PyTorch wheels costs a GPU runner on top of the build, so it stays
+# opt-in. Use it when a change is expected to reach PyTorch, so breakage
+# surfaces here instead of in a later bump PR. Implies ci:build-pytorch.
+TEST_PYTORCH_LABEL = "ci:test-pytorch"
+
 
 def _apply_stage_test_labels(
     platform: str,
@@ -430,6 +435,10 @@ class CIInputs:
             skip_label = f"ci:skip-{job}"
             if build_label in self.pr_labels and skip_label in self.pr_labels:
                 raise ValueError(f"{build_label} conflicts with {skip_label}")
+
+        # ci:test-pytorch implies the build, so it conflicts with the skip.
+        if TEST_PYTORCH_LABEL in self.pr_labels and "ci:skip-pytorch" in self.pr_labels:
+            raise ValueError(f"{TEST_PYTORCH_LABEL} conflicts with ci:skip-pytorch")
 
         if "ci:skip-rocm" in self.pr_labels:
             conflicts = {
@@ -921,6 +930,9 @@ class BuildConfig:
     build_python_packages: bool
     build_pytorch: bool
     build_jax: bool
+    # Opt-in via ci:test-pytorch. Always false when build_pytorch is false,
+    # since the tests install the wheels this run builds.
+    test_pytorch: bool = False
     # ROCm Python packages used by Python framework builds: use --find-links
     # for packages built by this run, or --index-url for published packages when
     # skipping package builds in this workflow run.
@@ -1723,7 +1735,8 @@ def decide_jobs(
             build_jax_action = JobAction.SKIP
 
     # Explicit labels override the inputs and implicit path selection.
-    if "ci:build-pytorch" in pr_labels:
+    # ci:test-pytorch implies the build: the tests install this run's wheels.
+    if "ci:build-pytorch" in pr_labels or TEST_PYTORCH_LABEL in pr_labels:
         build_pytorch_action = JobAction.RUN
     elif "ci:skip-pytorch" in pr_labels:
         build_pytorch_action = JobAction.SKIP
@@ -1731,6 +1744,13 @@ def decide_jobs(
         build_jax_action = JobAction.RUN
     elif "ci:skip-jax" in pr_labels:
         build_jax_action = JobAction.SKIP
+
+    # Unlike the build, PyTorch tests never run implicitly: only the label.
+    test_pytorch_action = (
+        JobAction.RUN
+        if TEST_PYTORCH_LABEL in pr_labels and build_pytorch_action == JobAction.RUN
+        else JobAction.SKIP
+    )
 
     if use_published_rocm_for_changes or "ci:skip-rocm" in pr_labels:
         if ci_inputs.build_variant != "release":
@@ -1745,7 +1765,7 @@ def decide_jobs(
             test_rocm=TestRocmDecision(action=JobAction.SKIP),
             build_rocm_python=JobGroupDecision(action=JobAction.PREBUILT),
             build_pytorch=JobGroupDecision(action=build_pytorch_action),
-            test_pytorch=JobGroupDecision(action=build_pytorch_action),
+            test_pytorch=JobGroupDecision(action=test_pytorch_action),
             build_jax=JobGroupDecision(action=build_jax_action),
         )
 
@@ -1905,7 +1925,7 @@ def decide_jobs(
         test_rocm=test_rocm,
         build_rocm_python=JobGroupDecision(action=JobAction.RUN),
         build_pytorch=JobGroupDecision(action=build_pytorch_action),
-        test_pytorch=JobGroupDecision(action=build_pytorch_action),
+        test_pytorch=JobGroupDecision(action=test_pytorch_action),
         build_jax=JobGroupDecision(action=build_jax_action),
         auto_stage_reuse=auto_stage_reuse,
     )
@@ -2365,6 +2385,10 @@ def _expand_build_config_for_platform(
             )
         print(f"  {platform} framework ROCm package version: {framework_rocm_version}")
 
+    # Derived last, so every path that disables the build above (empty matrix,
+    # skipped stages, missing ROCm artifacts) also disables the tests.
+    test_pytorch = jobs.test_pytorch.action == JobAction.RUN and build_pytorch
+
     return BuildConfig(
         per_family_info=per_family_info,
         wsl_per_family_info=wsl_per_family_info,
@@ -2379,6 +2403,7 @@ def _expand_build_config_for_platform(
         build_python_packages=build_python_packages,
         build_pytorch=build_pytorch,
         build_jax=build_jax,
+        test_pytorch=test_pytorch,
         rocm_package_find_links_url=rocm_package_find_links_url,
         rocm_package_index_url=rocm_package_index_url,
         framework_rocm_version=framework_rocm_version,
