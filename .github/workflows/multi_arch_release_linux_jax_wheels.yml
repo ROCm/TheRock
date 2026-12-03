@@ -133,7 +133,7 @@ jobs:
   build_jax_wheels:
     needs: setup_matrix
     # The build and the tests for this cell are both shown under this name.
-    name: Release | py ${{ matrix.python_version }} | JAX ${{ matrix.jax_label }}
+    name: Release | py ${{ matrix.python_version }} | JAX ${{ matrix.jax_label }}${{ matrix.trigger_xla_tests && ' | XLA tests' || '' }}
     if: ${{ needs.setup_matrix.outputs.jax_matrix != '[]' }}
     strategy:
       fail-fast: false

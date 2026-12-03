@@ -465,6 +465,7 @@ class ConfiguredJaxReleaseMatrixTest(unittest.TestCase):
         # gets no XLA signal at all, rather than a KeyError or a wrong row.
         other_ref = next(ref for ref in m.JAX_REF_CONFIGS if ref != m.XLA_TEST_JAX_REF)
         matrix = m.generate_jax_matrix(
+            release_type="dev",
             jax_refs=[other_ref],
             python_versions=[m.XLA_TEST_PYTHON_VERSION],
         )
