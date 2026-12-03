@@ -94,7 +94,15 @@ python build_prod_wheels.py build ^
     --pytorch-vision-dir C:/b/vision
 ```
 
-4. Compiler caching (optional):
+## Optimization options
+
+### Device offloading parallelism
+
+HIP compilation defaults to four device offloading jobs per compiler invocation
+to speed up multi-target builds. Set `TORCH_HIP_OFFLOAD_JOBS` to override this
+default, for example `TORCH_HIP_OFFLOAD_JOBS=1` to disable device offloading parallelism.
+
+### Compiler caching
 
 ```
 # Use ccache:
@@ -1207,6 +1215,8 @@ def do_build_pytorch(
     env["USE_CUDA"] = "OFF"
     env["USE_MPI"] = "OFF"
     env["USE_NUMA"] = "OFF"
+    # Parallelize device offloading for multi-target builds, allowing overrides.
+    env["TORCH_HIP_OFFLOAD_JOBS"] = os.environ.get("TORCH_HIP_OFFLOAD_JOBS", "4")
     env["PYTORCH_BUILD_VERSION"] = pytorch_build_version
     env["PYTORCH_BUILD_NUMBER"] = args.pytorch_build_number
 
