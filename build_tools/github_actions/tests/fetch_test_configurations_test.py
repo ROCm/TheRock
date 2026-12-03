@@ -1593,6 +1593,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         family_linux=None,
         timeout_minutes=30,
         total_shards_dict=None,
+        test_type="quick",
         **probe_settings,
     ):
         if total_shards_dict is None:
@@ -1600,7 +1601,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         sys.argv = ["fetch_test_configurations.py", "--platform=rocjitsu"]
         os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
         os.environ["TEST_RUNS_ON"] = self._RJ_RUNNER
-        os.environ["TEST_TYPE"] = "quick"
+        os.environ["TEST_TYPE"] = test_type
         fetch_test_configurations.test_matrix["rj-probe"] = {
             "job_name": "rj-probe",
             "fetch_artifact_args": "--blas --tests",
@@ -1699,8 +1700,53 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(probe["total_shards"], 7)
 
     def test_rj_requires_explicit_shard_count(self):
-        with self.assertRaisesRegex(ValueError, 'no "rocjitsu" entry'):
+        with self.assertRaisesRegex(ValueError, 'no "rocjitsu" shard count'):
             self._run_rj(total_shards_dict={"linux": 4})
+
+    def test_rj_runs_quick_unless_the_component_allows_more(self):
+        probe = self._run_rj(test_type="comprehensive")["rj-probe"]
+        self.assertEqual(probe["test_type"], "quick")
+
+    def test_rj_runs_the_deepest_allowed_tier_up_to_the_run_tier(self):
+        probe = self._run_rj(
+            test_type="full",
+            rocjitsu_test_types=["quick", "standard"],
+            total_shards_dict={"rocjitsu": {"quick": 2, "standard": 9}},
+        )["rj-probe"]
+        self.assertEqual(probe["test_type"], "standard")
+        self.assertEqual(probe["total_shards"], 9)
+
+    def test_rj_skips_a_component_with_no_tier_at_or_below_the_run(self):
+        jobs = self._run_rj(
+            rocjitsu_test_types=["standard"],
+            total_shards_dict={"rocjitsu": {"standard": 9}},
+        )
+        self.assertNotIn("rj-probe", jobs)
+
+    def test_rj_requires_a_shard_count_for_the_tier(self):
+        with self.assertRaisesRegex(ValueError, "for the standard tier"):
+            self._run_rj(
+                test_type="standard",
+                rocjitsu_test_types=["quick", "standard"],
+                total_shards_dict={"rocjitsu": {"quick": 2}},
+            )
+
+    def test_rj_rejects_unknown_tiers(self):
+        with self.assertRaisesRegex(ValueError, "unknown rocjitsu_test_types"):
+            self._run_rj(rocjitsu_test_types=["nightly"])
+
+    def test_rj_ignores_the_family_hardware_tier_override(self):
+        probe = self._run_rj(
+            family_linux={
+                "test-runs-on": "linux-mi455-gpu-rocm",
+                "rocjitsu-config": "gfx1250_mi455x.json",
+                "test_type_for_family": "quick",
+            },
+            test_type="standard",
+            rocjitsu_test_types=["quick", "standard"],
+            total_shards_dict={"rocjitsu": {"quick": 2, "standard": 9}},
+        )["rj-probe"]
+        self.assertEqual(probe["test_type"], "standard")
 
     def test_rj_ignores_linux_family_filters(self):
         """rj jobs are platform rocjitsu, so a Linux exclude does not drop them."""

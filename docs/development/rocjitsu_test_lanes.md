@@ -47,6 +47,20 @@ ignores `SHARD_INDEX` and `TOTAL_SHARDS` would run its whole suite in every
 shard. A starting point is the Linux shard count for the tier times the
 multiplier, then measure.
 
+### Test tiers
+
+rj jobs run the run's test tier (`quick` on most pull requests, deeper with a
+`test_filter:` label, a `test:` label, or on scheduled runs), capped by the
+component's `"rocjitsu_test_types"`, which defaults to `["quick"]`. A job runs
+the deepest listed tier that is no deeper than the run's; if none qualifies, no
+rj job is scheduled. The family's `test_type_for_family` does not apply: it
+reflects scarce hardware, not the emulator. A component that lists more than
+one tier gives `total_shards_dict["rocjitsu"]` as a map from tier to shard
+count, for example `{"quick": 3, "standard": 12}`. Deeper tiers usually also
+need tests that only make sense on hardware (very large buffers, stress, live
+tuning) excluded under emulation, ideally in the component's own test
+categories.
+
 Within a job, `run_under_rocjitsu.py` gives each batch the time left in the job,
 less a reserve for each wave of batches still waiting after it. A batch that runs
 out of time is stopped with its emulator and reported, and the rest still run.
@@ -132,6 +146,9 @@ retry would only run into the step timeout.
    measured times so each shard fits in the step timeout.
 1. **Family filters.** Add `"rocjitsu"` entries to `include_family` or
    `exclude_family` if needed; the `"linux"` ones do not apply.
+1. **Deeper tiers (optional).** To run more than `quick` under emulation, list
+   the tiers in `"rocjitsu_test_types"` and give a shard count per tier. Tune
+   each tier separately; see [Test tiers](#test-tiers).
 1. **Batches.** If the test process grows large under emulation, set
    `"rocjitsu_batches"` so each process runs fewer tests. Measure peak memory
    locally first.

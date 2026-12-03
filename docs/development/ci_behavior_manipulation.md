@@ -202,8 +202,10 @@ Notes:
 - Only families with a `rocjitsu-config` in
   [`amdgpu_family_matrix.py`](../../build_tools/github_actions/amdgpu_family_matrix.py)
   accept the label.
-- rj jobs are Linux only, skip ASAN variants, and always run the `quick` test
-  tier: emulation is far slower than hardware.
+- rj jobs are Linux only and skip ASAN variants. They run the run's test tier
+  (for example from a `test_filter:` label), capped per component: most
+  components run only `quick` under emulation, which is far slower than
+  hardware.
 - Only components that list `"rocjitsu"` in their `platform` in
   [`fetch_test_configurations.py`](../../build_tools/github_actions/fetch_test_configurations.py)
   run in rj jobs. rj jobs are advisory by default, so a failing rj test does not

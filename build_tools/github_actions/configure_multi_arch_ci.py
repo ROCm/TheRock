@@ -72,7 +72,6 @@ from _therock_utils.workflow_outputs import WorkflowOutputRoot
 from amdgpu_family_matrix import (
     MULTI_GPU_RUNNER_KEYS,
     RJ_LABEL_PREFIX,
-    RJ_TEST_TYPE,
     all_build_variants,
     get_all_families_for_trigger_types,
     get_ci_label_required_artifacts,
@@ -2176,7 +2175,9 @@ def _expand_build_config_for_platform(
             wsl_per_family_info.append(wsl_family_info)
 
         # rj tests ignore the real-hardware decision above (trigger gating,
-        # ci:build:gfx*, ci:cpu-test-only): the label asked for emulation.
+        # ci:build:gfx*, ci:cpu-test-only): the label asked for emulation. They
+        # take the run's tier, not test_type_for_family, which reflects scarce
+        # hardware; each component caps it (rocjitsu_test_types).
         test_runs_on_rj = (
             ""
             if family_name not in rj_families or jobs.test_rocm.action == JobAction.SKIP
@@ -2189,7 +2190,7 @@ def _expand_build_config_for_platform(
                     "amdgpu_targets": family_info["amdgpu_targets"],
                     "test-runs-on": test_runs_on_rj,
                     "tests_enabled": True,
-                    "test_type": RJ_TEST_TYPE,
+                    "test_type": jobs.test_rocm.test_type,
                     "sanity_check_only_for_family": False,
                 }
             )
