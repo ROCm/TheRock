@@ -1367,8 +1367,10 @@ def do_build_pytorch(
         # making progress and 1.13.0 has an MSVC link.exe RSP-file regression
         # (ninja-build/ninja#2616). Some PyTorch branches still pin
         # ninja==1.13.0 in requirements-build.txt, so upgrade past it.
+        # CMake 4.5 rejects HIP's GNU-style clang alongside clang-cl C/C++
+        # ("mixed frontend variants"); PyTorch main leaves cmake unpinned.
         run_command(
-            [sys.executable, "-m", "pip", "install", "ninja>=1.13.2"]
+            [sys.executable, "-m", "pip", "install", "ninja>=1.13.2", "cmake<4.5"]
             + pip_install_args,
             cwd=pytorch_dir,
         )

@@ -976,6 +976,30 @@ function(therock_cmake_subproject_activate target_name)
 
   list(APPEND _cmake_args "${${target_name}_CMAKE_ARGS}")
 
+  # Fingerprint the combined arguments in configure-command order, including
+  # per-project overrides. Match the command's unquoted list expansion. Hash
+  # each argument separately to retain argument boundaries and duplicates.
+  # Keep this outside the prebuilt branch so requested options still contribute
+  # when a stage is imported. Absolute paths remain significant, as elsewhere
+  # in this fingerprint implementation.
+  #
+  # Generator expressions are evaluated after fingerprints are computed, so
+  # hashing their text could miss a change in their value. They are not
+  # supported yet: an argument containing one makes the fingerprint invalid.
+  set(_cmake_args_fprint "")
+  foreach(_cmake_arg ${_cmake_args})
+    string(GENEX_STRIP "${_cmake_arg}" _cmake_arg_without_genex)
+    if(NOT _cmake_arg_without_genex STREQUAL _cmake_arg)
+      set(_fprint_is_valid FALSE)
+      if(THEROCK_VERBOSE)
+        message(STATUS "  FPRINT invalid: CMake argument '${_cmake_arg}' contains a generator expression")
+      endif()
+    endif()
+    string(SHA256 _cmake_arg_fprint "${_cmake_arg}")
+    string(APPEND _cmake_args_fprint "${_cmake_arg_fprint}")
+  endforeach()
+  list(APPEND _fprint_content "CMAKE_ARGS_V1=${_cmake_args_fprint}")
+
   # Derive the CMAKE_BUILD_TYPE from either {project}_BUILD_TYPE or the global
   # CMAKE_BUILD_TYPE.
   set(_cmake_build_type "${${target_name}_BUILD_TYPE}")

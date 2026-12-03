@@ -1413,6 +1413,10 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
         },
+        # rocjpeg requires FFmpeg dev libraries (libavcodec-dev, libavformat-dev,
+        # libavutil-dev) and pkg-config for its MD5 tests, which check the decoded
+        # images against reference digests and are left out when FFmpeg is not found.
+        "container_image": "ghcr.io/rocm/no_rocm_image_ubuntu24_04_media@sha256:7853bb7fc56e8ddd768e849b5594d0b7f2e89aad9618e29943888ee9d916c6d2",
     },
     "rpp": {
         "job_name": "rpp",
