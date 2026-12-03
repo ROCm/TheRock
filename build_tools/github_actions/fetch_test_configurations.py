@@ -151,20 +151,44 @@ _GPU_CONTAINER_OPTIONS = {
 _RJ_BUDGET_MARGIN_MINUTES = 5
 
 
-def _rocjitsu_total_shards(job_config: dict) -> int:
+_TEST_TIERS = ["quick", "standard", "comprehensive", "full"]
+
+
+def _rocjitsu_test_type(job_config: dict, run_test_type: str) -> str | None:
+    """The tier an rj job runs: the run's tier, capped by "rocjitsu_test_types".
+
+    Returns the deepest tier the component allows under emulation that is no
+    deeper than the run's tier, or None if the component allows none of them
+    (so no rj job is scheduled). Components that do not set the key run quick.
+    """
+    allowed = job_config.get("rocjitsu_test_types", ["quick"])
+    unknown = set(allowed) - set(_TEST_TIERS)
+    if unknown:
+        raise ValueError(
+            f"{job_config['job_name']}: unknown rocjitsu_test_types {sorted(unknown)}"
+        )
+    depth = _TEST_TIERS.index(run_test_type) if run_test_type in _TEST_TIERS else 0
+    eligible = [tier for tier in _TEST_TIERS[: depth + 1] if tier in allowed]
+    return eligible[-1] if eligible else None
+
+
+def _rocjitsu_total_shards(job_config: dict, test_type: str) -> int:
     """Shards for an rj job: the component's "rocjitsu" entry in total_shards_dict.
 
-    There is no derived default: a test script that ignores SHARD_INDEX and
-    TOTAL_SHARDS would run its whole suite in every shard. See "Opting in a
-    component" in docs/development/rocjitsu_test_lanes.md for choosing the count.
+    The entry is a count, or a map from tier to count when deeper tiers need
+    more shards. There is no derived default: a test script that ignores
+    SHARD_INDEX and TOTAL_SHARDS would run its whole suite in every shard. See
+    "Opting in a component" in docs/development/rocjitsu_test_lanes.md.
     """
-    shards = job_config.get("total_shards_dict", {})
-    if "rocjitsu" not in shards:
+    shards = job_config.get("total_shards_dict", {}).get("rocjitsu")
+    if isinstance(shards, dict):
+        shards = shards.get(test_type)
+    if shards is None:
         raise ValueError(
             f"{job_config['job_name']} lists the rocjitsu platform but has no "
-            f'"rocjitsu" entry in total_shards_dict'
+            f'"rocjitsu" shard count for the {test_type} tier in total_shards_dict'
         )
-    return shards["rocjitsu"]
+    return shards
 
 
 def _get_rocjitsu_settings(amdgpu_families: str) -> tuple[str, int]:
@@ -496,7 +520,10 @@ _rocgdb_common = {
 # test that cannot work under ASAN. Omit the field to run on every build variant.
 #
 # A component opts in to rj (rocjitsu-emulated) jobs by listing "rocjitsu" in its
-# "platform" and setting a "rocjitsu" entry in "total_shards_dict" (required). rj jobs
+# "platform" and setting a "rocjitsu" entry in "total_shards_dict" (required): a count,
+# or a map from tier to count. rj jobs run the run's test tier, capped by the
+# component's "rocjitsu_test_types" (default ["quick"]), so a deeper tier runs under
+# emulation only once the component lists it and its shard count. rj jobs
 # are platform "rocjitsu", so only "rocjitsu" keys apply to them: the component's
 # "linux" include_family, exclude_family, and expect_failure lists do not. For
 # example, hipBLASLt excludes gfx1250 on Linux hardware but runs in the rj gfx1250
@@ -1730,8 +1757,13 @@ def run():
             # Enforce test_type_for_family if set in the family matrix.
             # This is a strict override - families with limited hardware (e.g., MI455)
             # should always run quick tests regardless of what's passed in TEST_TYPE.
+            # rj jobs are not limited by the family's hardware.
             test_type_for_family = platform_info.get("test_type_for_family")
-            if test_type_for_family and test_type_for_family != test_type:
+            if (
+                test_type_for_family
+                and test_type_for_family != test_type
+                and platform != "rocjitsu"
+            ):
                 logging.info(
                     f"Overriding test_type from '{test_type}' to '{test_type_for_family}' "
                     f"(test_type_for_family for {amdgpu_families})"
@@ -1838,10 +1870,19 @@ def run():
         # the list -- e.g. miopen-dbsync runs standard/comprehensive/full only, never
         # quick, and the hipfft/rocfft multi-GPU split jobs run comprehensive/full
         # only. Omit the field to run on every tier.
+        component_test_type = test_type
+        if platform == "rocjitsu" and platform in test_matrix[key]["platform"]:
+            component_test_type = _rocjitsu_test_type(test_matrix[key], test_type)
+            if component_test_type is None:
+                logging.info(
+                    f"Excluding job {job_name}: no rocjitsu_test_types tier at or "
+                    f"below {test_type}"
+                )
+                continue
         allowed_test_types = test_matrix[key].get("test_types")
-        if allowed_test_types and test_type not in allowed_test_types:
+        if allowed_test_types and component_test_type not in allowed_test_types:
             logging.info(
-                f"Excluding job {job_name}: test_type {test_type} not in {allowed_test_types}"
+                f"Excluding job {job_name}: test_type {component_test_type} not in {allowed_test_types}"
             )
             continue
 
@@ -1853,7 +1894,9 @@ def run():
         if platform in test_matrix[key]["platform"] and (
             key == "sanity" or selection_key in project_array or "*" in project_array
         ):
-            logging.info(f"Requesting job {job_name} with test_type {test_type}")
+            logging.info(
+                f"Requesting job {job_name} with test_type {component_test_type}"
+            )
 
             # Hip-tests on Windows run with both PAL and ROCR backends.
             # See: https://github.com/ROCm/TheRock/issues/3587
@@ -1895,7 +1938,7 @@ def run():
                 continue
 
             job_config_data = {**_common_settings, **test_matrix[key]}
-            job_config_data["test_type"] = test_type
+            job_config_data["test_type"] = component_test_type
 
             # A component declares the families it is advisory on via
             # "expect_failure" (see the key reference above). Resolve that
@@ -1935,7 +1978,9 @@ def run():
             # This way, the test jobs will be split up into X shards. (ex: [1, 2, 3, 4] = 4 test shards)
             # For display purposes, we add "i + 1" for the job name (ex: 1 of 4). During the actual test sharding in the test executable, this array will become 0th index
             if platform == "rocjitsu":
-                total_shards = _rocjitsu_total_shards(job_config_data)
+                total_shards = _rocjitsu_total_shards(
+                    job_config_data, job_config_data["test_type"]
+                )
             else:
                 total_shards = job_config_data.get("total_shards_dict", {}).get(
                     platform, 1

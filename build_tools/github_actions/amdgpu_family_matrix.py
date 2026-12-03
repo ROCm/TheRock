@@ -1081,10 +1081,6 @@ RJ_LABEL_PREFIX = "ci:rj:"
 # The rj test jobs install and run the emulator from these artifacts.
 RJ_REQUIRED_ARTIFACTS = ["rocjitsu"]
 
-# Test tier for rj jobs. Emulation is far slower than hardware, so they stay on
-# the quick tier whatever the run's own tier is.
-RJ_TEST_TYPE = "quick"
-
 # How many times longer a test takes under rocjitsu emulation than on a GPU, for
 # families without their own rocjitsu-timeout-multiplier. hipBLASLt's quick
 # suite took ~85 min of test time under gfx1250 emulation on CI CPU runners and

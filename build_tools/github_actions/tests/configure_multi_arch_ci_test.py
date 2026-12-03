@@ -4755,6 +4755,18 @@ class TestRjLabels(unittest.TestCase):
             ],
         )
 
+    def test_rj_lane_takes_the_run_test_type(self):
+        """gfx125x forces quick on hardware; the rj lane follows the run instead."""
+        config = self._rj_info(
+            cm.TargetSelection(
+                linux_families=["gfx125x"], linux_rj_families=["gfx125x"]
+            ),
+            jobs=_jobs(test_type="comprehensive"),
+        )
+        self.assertEqual(
+            config.rocjitsu_per_family_info[0]["test_type"], "comprehensive"
+        )
+
     def test_rj_lane_with_build_only_family(self):
         config = self._rj_info(
             cm.TargetSelection(
