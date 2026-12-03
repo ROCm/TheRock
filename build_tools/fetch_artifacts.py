@@ -332,7 +332,7 @@ def main(argv):
         "--platform",
         type=str,
         choices=["linux", "windows"],
-        default=platform.system().lower(),
+        default="windows", #platform.system().lower(),
         help="Platform to download artifacts for (matches artifact folder name suffixes in S3)",
     )
     filter_group.add_argument(
