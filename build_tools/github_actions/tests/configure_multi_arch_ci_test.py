@@ -600,16 +600,54 @@ class TestResolveChangedProjects(unittest.TestCase):
             repo_projects=[],
         )
 
-    def test_lone_monorepo_bump_hands_down_its_name(self):
+    _EXTERNAL = '{"repository":"ROCm/rocm-libraries","ref":"abc123"}'
+
+    def _resolve_external(self, external_changed_files, repo_projects=()):
+        return cm.resolve_changed_projects(
+            self._inputs(external_repo=self._EXTERNAL),
+            cm.GitContext.from_external_repo(
+                "rocm-libraries", external_changed_files=external_changed_files
+            ),
+            external_skip_patterns=None,
+            repo_projects=list(repo_projects),
+        )
+
+    def test_monorepo_bump_hands_down_its_name(self):
         self.assertEqual(self._resolve(["rocm-libraries"]), ["rocm-libraries"])
         self.assertEqual(self._resolve(["rocm-systems"]), ["rocm-systems"])
+
+    def test_bumping_both_monorepos_reports_both(self):
+        self.assertEqual(
+            self._resolve(["rocm-systems", "rocm-libraries"]),
+            ["rocm-libraries", "rocm-systems"],
+        )
 
     def test_non_monorepo_bump_runs_everything(self):
         # amd-llvm is submoduled separately and carries no attribution to scope by.
         self.assertEqual(self._resolve(["amd-llvm"]), [])
+        self.assertEqual(self._resolve(["rocm-libraries", "amd-llvm"]), [])
 
     def test_bump_alongside_other_changes_runs_everything(self):
         self.assertEqual(self._resolve(["rocm-libraries", "CMakeLists.txt"]), [])
+
+    def test_external_run_falls_back_to_its_own_monorepo(self):
+        # The cases that sent rocm-systems tests into rocm-libraries CI: a
+        # caller-workflow-only diff, and a scheduled run with no diff at all.
+        # Neither narrows to projects, and neither can reach rocm-systems.
+        self.assertEqual(
+            self._resolve_external([".github/workflows/therock-multi-arch-ci.yml"]),
+            ["rocm-libraries"],
+        )
+        self.assertEqual(self._resolve_external(None), ["rocm-libraries"])
+
+    def test_external_project_scope_beats_the_monorepo_fallback(self):
+        # A project path is strictly tighter, so the fallback must not widen it.
+        self.assertEqual(
+            self._resolve_external(
+                ["projects/rocprim/CMakeLists.txt"], repo_projects=["projects/rocprim"]
+            ),
+            ["projects/rocprim"],
+        )
 
     def test_no_git_context_runs_everything(self):
         self.assertEqual(
@@ -3942,16 +3980,20 @@ class TestConfigurePipeline(unittest.TestCase):
         )
         self.assertEqual(outputs.changed_projects, ["projects/hipblas"])
 
-    def test_unattributable_caller_changes_cover_every_project(self):
-        """A path belonging to no subtree cannot be narrowed, so the scope stays
-        empty and downstream test selection covers every project."""
+    def test_unattributable_caller_changes_fall_back_to_the_monorepo(self):
+        """A path belonging to no subtree cannot narrow the scope to projects.
+
+        The run still belongs to the calling monorepo, so it reports that name
+        rather than going empty. Empty means "test every project", which would
+        include every component of a monorepo this run cannot reach.
+        """
         outputs = self._configure_external_repo(
             external_changed_files=[
                 "projects/rocblas/src/rocblas.cpp",
                 "CMakeLists.txt",
             ],
         )
-        self.assertEqual(outputs.changed_projects, [])
+        self.assertEqual(outputs.changed_projects, ["rocm-libraries"])
 
     @patch("configure_multi_arch_ci.decide_jobs")
     def test_configure_propagates_auto_reuse_baseline_run_id(self, mock_decide_jobs):

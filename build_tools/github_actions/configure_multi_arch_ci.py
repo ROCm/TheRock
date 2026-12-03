@@ -703,20 +703,18 @@ class GitContext:
         return bool(set(self.submodule_paths) & set(self.changed_files))
 
     @property
-    def lone_submodule_bump(self) -> str | None:
-        """The submodule path when the diff touches nothing else, else None.
+    def bumped_monorepos(self) -> list[str]:
+        """The monorepo submodules this diff bumped, and nothing else.
 
-        A pure bump -- and an external repo run, synthesized to look like one --
-        says nothing about what moved inside the submodule, so test selection
-        reads the name as a whole-superrepo bump. Any other changed file means
-        the run cannot be scoped that way.
+        Empty when the diff moved anything beyond such bumps: a loose file, or
+        a submodule that is not one of the monorepos (amd-llvm), carries no
+        attribution to scope by, so the run cannot be read as a bump at all.
         """
         if self.changed_files is None or self.submodule_paths is None:
-            return None
-        changed = set(self.changed_files)
-        if len(changed) == 1 and changed <= set(self.submodule_paths):
-            return changed.pop()
-        return None
+            return []
+        bumped = set(self.changed_files)
+        scopeable = set(self.submodule_paths) & set(EXTERNAL_MONOREPO_ROOTS)
+        return sorted(bumped) if bumped and bumped <= scopeable else []
 
     def log(self) -> None:
         """Log git context for CI diagnostics."""
@@ -1075,6 +1073,29 @@ def resolve_repo_projects(ci_inputs: CIInputs) -> list[str]:
     )
 
 
+def resolve_monorepo_scope(ci_inputs: CIInputs, git_context: GitContext) -> list[str]:
+    """The monorepos this run could have changed. Empty means *unknown*.
+
+    A run is confined to a monorepo for one of two reasons, and neither is a
+    property of its diff:
+
+      * an external repo run belongs to its calling repository, whatever that
+        run's diff touches and even when there is no diff at all, as on a
+        schedule;
+      * a TheRock run that only bumps monorepo submodules is confined to the
+        ones it bumped.
+
+    Coarse, but sound, and far tighter than "every project": rocm-systems is
+    upstream of rocm-libraries, so a rocm-libraries-only run cannot reach a
+    single rocm-systems component. determine_rocm_test_dependencies.py proves
+    that from the consumer graph rather than hardcoding it.
+    """
+    if ci_inputs.external_repo:
+        repo = parse_external_repo(ci_inputs.external_repo).repo_name
+        return [repo] if repo in EXTERNAL_MONOREPO_ROOTS else []
+    return git_context.bumped_monorepos
+
+
 def resolve_changed_projects(
     ci_inputs: CIInputs,
     git_context: GitContext,
@@ -1089,22 +1110,25 @@ def resolve_changed_projects(
     the scope. This is the sole owner of that precedence: callers pass their
     input in and read the output back rather than choosing between the two.
 
-    A TheRock run that bumped exactly one monorepo submodule reports that
-    monorepo's name in place of project paths. The bump says nothing about what
-    moved inside it, so there are no paths to report, but the name alone lets
-    test selection scope by the consumer graph. Any other bump -- amd-llvm, say
-    -- stays empty, since only the monorepos carry the attribution to scope by.
+    Falling back to the monorepo the run belongs to matters as much as the
+    project scope itself. Project scope goes empty whenever the diff cannot be
+    attributed -- a caller-workflow edit, test-selection plumbing, a scheduled
+    run with no diff at all -- and empty otherwise means "test every project",
+    including every component of a monorepo this run provably cannot affect.
     """
     if ci_inputs.changed_projects:
         return ci_inputs.changed_projects
 
-    if not ci_inputs.external_repo:
-        bumped = git_context.lone_submodule_bump
-        return [bumped] if bumped in EXTERNAL_MONOREPO_ROOTS else []
+    if ci_inputs.external_repo:
+        scoped = determine_changed_projects(
+            git_context.external_changed_files,
+            set(repo_projects),
+            external_skip_patterns,
+        )
+        if scoped:
+            return scoped
 
-    return determine_changed_projects(
-        git_context.external_changed_files, set(repo_projects), external_skip_patterns
-    )
+    return resolve_monorepo_scope(ci_inputs, git_context)
 
 
 def should_skip_ci(
