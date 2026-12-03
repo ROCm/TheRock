@@ -55,6 +55,7 @@ endif()
 # Otherwise, this is the sub-project build.
 cmake_minimum_required(VERSION 3.25)
 project(POPT_BUILD VERSION "1.19")
+include(GNUInstallDirs)
 
 include(ProcessorCount)
 ProcessorCount(PAR_JOBS)
@@ -94,10 +95,10 @@ add_custom_target(
     "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/patch_install.py" ${CMAKE_INSTALL_PREFIX}
   COMMAND
     # The license texts, shipped with the binaries (the doc component); after
-    # patch_install.py, which drops the rest of share/doc.
-    "${CMAKE_COMMAND}" -E make_directory "${CMAKE_INSTALL_PREFIX}/share/doc/popt"
+    # patch_install.py, which drops the rest of the installed documentation.
+    "${CMAKE_COMMAND}" -E make_directory "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATAROOTDIR}/doc/popt"
   COMMAND
     "${CMAKE_COMMAND}" -E copy
       "${SOURCE_DIR}/COPYING"
-      "${CMAKE_INSTALL_PREFIX}/share/doc/popt"
+      "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATAROOTDIR}/doc/popt"
 )

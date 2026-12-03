@@ -78,6 +78,7 @@ endif()
 # Otherwise, this is the sub-project build.
 cmake_minimum_required(VERSION 3.25)
 project(LTTNG_TOOLS_BUILD VERSION "2.13.15")
+include(GNUInstallDirs)
 
 include(ProcessorCount)
 ProcessorCount(PAR_JOBS)
@@ -148,13 +149,13 @@ add_custom_target(
     "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/patch_install.py" ${CMAKE_INSTALL_PREFIX}
   COMMAND
     # The license texts, shipped with the binaries (the doc component); after
-    # patch_install.py, which drops the rest of share/doc.
-    "${CMAKE_COMMAND}" -E make_directory "${CMAKE_INSTALL_PREFIX}/share/doc/lttng-tools"
+    # patch_install.py, which drops the rest of the installed documentation.
+    "${CMAKE_COMMAND}" -E make_directory "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATAROOTDIR}/doc/lttng-tools"
   COMMAND
     "${CMAKE_COMMAND}" -E copy
       "${SOURCE_DIR}/LICENSE"
-      "${CMAKE_INSTALL_PREFIX}/share/doc/lttng-tools"
+      "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATAROOTDIR}/doc/lttng-tools"
   COMMAND
     "${CMAKE_COMMAND}" -E copy_directory "${SOURCE_DIR}/LICENSES"
-      "${CMAKE_INSTALL_PREFIX}/share/doc/lttng-tools/LICENSES"
+      "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATAROOTDIR}/doc/lttng-tools/LICENSES"
 )
