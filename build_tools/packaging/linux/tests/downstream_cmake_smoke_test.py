@@ -11,12 +11,27 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import NamedTuple
 from unittest.mock import patch
 
 LINUX_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LINUX_DIR))
 
 import downstream_cmake_smoke as sdk  # noqa: E402
+
+
+class LayoutCase(NamedTuple):
+    """One broken layout for ``validate_layout``.
+
+    Attributes:
+        name: Short label for the subtest.
+        message: Regex the ``ValueError`` message must match.
+        override: Keyword arguments that replace those of a valid layout.
+    """
+
+    name: str
+    message: str
+    override: dict[str, Path | None]
 
 
 class CommandTests(unittest.TestCase):
@@ -133,17 +148,43 @@ class CommandTests(unittest.TestCase):
 
             # Each case replaces one argument of the valid layout.
             cases = [
-                ("Install prefix does not exist", dict(prefix=root / "no-prefix")),
-                ("Install prefix does not exist", dict(prefix=driver)),
-                ("cpp-sdk-user project not found", dict(source_dir=None)),
-                ("cpp-sdk-user project not found", dict(source_dir=empty_source)),
-                ("CMake driver not found", dict(driver=None)),
-                ("CMake driver not found", dict(driver=root / "no-driver.cmake")),
+                LayoutCase(
+                    "prefix_missing",
+                    "Install prefix does not exist",
+                    dict(prefix=root / "no-prefix"),
+                ),
+                LayoutCase(
+                    "prefix_is_a_file",
+                    "Install prefix does not exist",
+                    dict(prefix=driver),
+                ),
+                LayoutCase(
+                    "source_is_none",
+                    "cpp-sdk-user project not found",
+                    dict(source_dir=None),
+                ),
+                LayoutCase(
+                    "source_without_cmakelists",
+                    "cpp-sdk-user project not found",
+                    dict(source_dir=empty_source),
+                ),
+                LayoutCase(
+                    "driver_is_none",
+                    "CMake driver not found",
+                    dict(driver=None),
+                ),
+                LayoutCase(
+                    "driver_missing",
+                    "CMake driver not found",
+                    dict(driver=root / "no-driver.cmake"),
+                ),
             ]
-            for message, override in cases:
-                with self.subTest(message=message, override=override):
-                    with self.assertRaisesRegex(ValueError, message):
-                        sdk.validate_layout(**{**valid, **override})
+            for case in cases:
+                # Only plain strings go to subTest: pytest-xdist serializes the
+                # parameters and cannot send a pathlib.Path between processes.
+                with self.subTest(case=case.name):
+                    with self.assertRaisesRegex(ValueError, case.message):
+                        sdk.validate_layout(**{**valid, **case.override})
 
     def test_build_dir_inside_prefix_fails(self) -> None:
         """Reject a build directory inside the install prefix."""
