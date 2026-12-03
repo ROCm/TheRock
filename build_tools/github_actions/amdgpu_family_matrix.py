@@ -39,9 +39,6 @@ VALID_TRIGGERS = frozenset(["presubmit", "postsubmit", "submodule_bump", "nightl
 # fetch_test_configurations.py. Omitting the field requests the default 8-GPU
 # pool, which has no name here because it is not opt-in.
 MULTI_GPU_POOL_NAMES = frozenset(["2gpu", "4gpu"])
-MULTI_GPU_SANDBOX_KEYS = [
-    f"test-runs-on-{pool}-sandbox" for pool in sorted(MULTI_GPU_POOL_NAMES)
-]
 
 # Family keys holding a multi-GPU runner pool: the default pool
 # ("test-runs-on-multi-gpu") and each named pool above, each with an optional
@@ -54,7 +51,6 @@ MULTI_GPU_RUNNER_KEYS = [
     "test-runs-on-2gpu-labels",
     "test-runs-on-4gpu",
     "test-runs-on-4gpu-labels",
-    *MULTI_GPU_SANDBOX_KEYS,
 ]
 
 # Apptainer runner pools (e.g. Crusoe), joined to the pool on the left only by
@@ -941,7 +937,7 @@ def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
     ):
         for family in ("gfx94x", "gfx950"):
             runners = result.get(family, {}).get("linux", {})
-            for key in ("test-runs-on-sandbox", *MULTI_GPU_SANDBOX_KEYS):
+            for key in ("test-runs-on-sandbox", "test-runs-on-multi-gpu-sandbox"):
                 if key in runners:
                     runners[key] = ""
                     runners[f"{key}-labels"] = []
