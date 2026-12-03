@@ -90,7 +90,8 @@ endfunction()
 # Download the ROCgdb CI helper files from a single amd-staging commit into
 # dest_dir. Each name is relative to .github/scripts and may include a
 # subdirectory (for example sanitizers/tsan.supp), which is created under
-# dest_dir. Resolves the branch first so a push landing between the
+# dest_dir. Names after the OPTIONAL keyword are best-effort: a failed
+# download warns instead of failing the configuration. Resolves the branch first so a push landing between the
 # downloads cannot give a mismatched set.
 #
 # Use curl rather than file(DOWNLOAD): file(DOWNLOAD)'s STATUS is the libcurl
@@ -98,6 +99,7 @@ endfunction()
 # error-page body is written to disk. curl --fail returns non-zero on
 # HTTP >= 400, and verifies TLS by default.
 function(_rocgdb_download_ci_scripts dest_dir)
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "REQUIRED;OPTIONAL")
   find_package(Git REQUIRED)
   execute_process(
     COMMAND "${GIT_EXECUTABLE}" ls-remote
@@ -113,7 +115,8 @@ function(_rocgdb_download_ci_scripts dest_dir)
   message(STATUS "Downloading CI scripts from ROCm/ROCgdb at ${ci_scripts_sha}")
 
   find_program(CURL_EXECUTABLE curl REQUIRED)
-  foreach(script ${ARGN})
+  set(optional_scripts ${arg_OPTIONAL})
+  foreach(script ${arg_REQUIRED} ${arg_OPTIONAL})
     set(script_path "${dest_dir}/${script}")
     set(script_url "https://raw.githubusercontent.com/ROCm/ROCgdb/${ci_scripts_sha}/.github/scripts/${script}")
     set(download_success FALSE)
@@ -139,7 +142,11 @@ function(_rocgdb_download_ci_scripts dest_dir)
     endforeach()
 
     if(NOT download_success)
-      message(FATAL_ERROR "Failed to download ${script} after 3 attempts")
+      if(script IN_LIST optional_scripts)
+        message(WARNING "Failed to download optional ${script} after 3 attempts; skipping")
+      else()
+        message(FATAL_ERROR "Failed to download ${script} after 3 attempts")
+      endif()
     endif()
   endforeach()
 endfunction()
@@ -834,10 +841,10 @@ if(BUILD_TESTING)
   # same amd-staging commit so they always match.
   set(ROCGDB_CI_SCRIPTS test_rocgdb.py rocjitsu_emulator.py rocgdb_emulate.py)
   # The suppression files that test_rocgdb.py picks up from a "sanitizers"
-  # directory next to it.  They are not required, so they do not make the
-  # configuration fail when missing, but when the scripts have to be
-  # downloaded they are downloaded with them, so they come from the same
-  # commit as the test_rocgdb.py that reads them.
+  # directory next to it.  They are optional: when the scripts have to be
+  # downloaded they are downloaded best-effort from the same commit as the
+  # test_rocgdb.py that reads them, and a file missing from amd-staging only
+  # produces a warning instead of failing the configuration.
   set(ROCGDB_CI_SANITIZER_SUPPRESSIONS
     sanitizers/asan.supp
     sanitizers/hwasan.supp
@@ -861,7 +868,8 @@ if(BUILD_TESTING)
     message(STATUS "${missing_ci_scripts_list} missing from the source tree")
     set(ROCGDB_CI_SCRIPTS_DIR "${CMAKE_CURRENT_BINARY_DIR}")
     _rocgdb_download_ci_scripts("${ROCGDB_CI_SCRIPTS_DIR}"
-      ${ROCGDB_CI_SCRIPTS} ${ROCGDB_CI_SANITIZER_SUPPRESSIONS})
+      REQUIRED ${ROCGDB_CI_SCRIPTS}
+      OPTIONAL ${ROCGDB_CI_SANITIZER_SUPPRESSIONS})
   endif()
 
   install(
