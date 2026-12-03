@@ -41,25 +41,29 @@ inherited from the Core SDK via RFC0009 and RFC0012.
   `stable`. CV does not share Core's schedule, promotion flow, or GA
   date. New features and components ship with the next Core
   `<major.minor>`; a stable line only receives fixes.
+
 - **Streams.** `dev`, `nightly`, `rc`, `stable`, as Core. `weekly` is
   deferred in Core; CV adds it when Core does.
+
 - **Versioning.** CV packages carry the version of the Core release they
   are built against (on `stable`, the line's `X.Y.0`). There is no
   separate CV version. CV-only fixes bump the package revision (native
   `<pkgrel>`, wheel and tarball `.postN`).
+
 - **Core build per stream.**
 
-  | CV stream | Triggered by          | Built against             | Core dependency       |
-  | --------- | --------------------- | ------------------------- | --------------------- |
-  | `dev`     | `rocm-vision` commit  | Latest Core `nightly`     | Exact Core build      |
-  | `nightly` | Core `nightly`        | That Core `nightly`       | Exact Core build      |
-  | `rc`      | Each Core `rc`        | That Core `rc`            | Exact Core build      |
-  | `stable`  | Core GA `X.Y.0`       | Published GA Core `X.Y.0` | `>= X.Y.0, < X.(Y+1)` |
+  | CV stream | Triggered by         | Built against             | Core dependency       |
+  | --------- | -------------------- | ------------------------- | --------------------- |
+  | `dev`     | `rocm-vision` commit | Latest Core `nightly`     | Exact Core build      |
+  | `nightly` | Core `nightly`       | That Core `nightly`       | Exact Core build      |
+  | `rc`      | Each Core `rc`       | That Core `rc`            | Exact Core build      |
+  | `stable`  | Core GA `X.Y.0`      | Published GA Core `X.Y.0` | `>= X.Y.0, < X.(Y+1)` |
 
   Each build records the exact Core version it used. Stable CV is
   rebuilt against GA Core, not promoted from an RC, so promotion never
   rewrites dependency pins. Pinned CV builds are pruned no later than
   the Core build they pin.
+
 - **Core patches.** One stable CV release covers every Core patch
   `X.Y.N` without a rebuild (requires Core ABI stability, section 6).
 
