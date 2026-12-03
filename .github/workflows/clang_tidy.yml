@@ -1,0 +1,200 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# clang-tidy
+#
+# Runs clang-tidy against a stage's sources, reusing a prior build's artifacts
+# instead of rebuilding ROCm from scratch.
+#
+# Why this is shaped differently from test_component.yml:
+#
+# test_component.yml fetches artifacts and runs test *binaries*, which are
+# self-contained. clang-tidy is a compiler frontend: it re-parses source, so it
+# needs (a) the source itself and (b) a compile_commands.json describing how
+# each translation unit is compiled. Neither ships in a published artifact --
+# the artifact components (lib/run/dbg/dev/sys/doc/test) only slice out of
+# `stage/` install trees, and the merged compile database is written to the
+# build tree, not installed.
+#
+# So artifacts are used for what they can provide -- the prebuilt *dependencies*
+# of the stage plus the LLVM toolchain -- while source comes from a submodule
+# checkout and the compile database is regenerated locally:
+#
+#   1. artifact_manager.py fetch --bootstrap   -> inbound deps from a prior run
+#   2. fetch_sources.py --stage                -> the sources to analyze
+#   3. cmake configure                         -> per-subproject compile_commands
+#   4. build therock_merged_compile_commands   -> merged database
+#   5. run_clang_tidy.py                       -> analysis
+#
+# Step 4 only runs each subproject's `+configure` step, not its build: the
+# compile_commands fragment is a BYPRODUCT of the configure custom command (see
+# cmake/therock_subproject.cmake). The dependency stage dirs that configure
+# needs are supplied by step 1.
+
+name: clang-tidy
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: "Workflow run ID to fetch prebuilt dependency artifacts from"
+        type: string
+        required: true
+      stage_name:
+        description: "Build stage to analyze (see configure_stage.py --list-stages)"
+        type: string
+        default: "math-libs"
+      amdgpu_families:
+        description: "GPU family for per-arch stages. Leave empty for generic stages."
+        type: string
+        default: "gfx94X-dcgpu"
+      rebuild_artifacts:
+        description: "Comma-separated artifact names to scope configure to (e.g. blas). Empty = whole stage."
+        type: string
+        default: ""
+      include_regex:
+        description: "Only analyze files whose repo-relative path matches this regex"
+        type: string
+        default: "^(math-libs|rocm-libraries)/"
+      max_files:
+        description: "Cap the number of files analyzed. 0 = no cap. Use a small value to smoke-test."
+        type: string
+        default: "50"
+      fail_on_findings:
+        description: "Fail the job when clang-tidy reports findings"
+        type: boolean
+        default: false
+      run_github_repo:
+        description: "Repository that owns artifact_run_id"
+        type: string
+        default: "ROCm/TheRock"
+      build_runs_on:
+        description: "Runner label"
+        type: string
+        default: "az-linux-scale-rocm-default-prod"
+
+permissions:
+  contents: read
+
+jobs:
+  clang_tidy:
+    name: "clang-tidy (${{ inputs.stage_name }})"
+    runs-on: ${{ inputs.build_runs_on }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+    container:
+      image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
+    defaults:
+      run:
+        shell: bash
+    env:
+      STAGE_NAME: ${{ inputs.stage_name }}
+      AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+      DIST_AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+      REBUILD_ARTIFACTS: ${{ inputs.rebuild_artifacts }}
+      ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
+      RUN_GITHUB_REPO: ${{ inputs.run_github_repo }}
+      INCLUDE_REGEX: ${{ inputs.include_regex }}
+      MAX_FILES: ${{ inputs.max_files }}
+      BUILD_DIR: build
+      TEATIME_FORCE_INTERACTIVE: 0
+
+    steps:
+      - name: Checkout TheRock
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install python deps
+        run: pip install -r requirements.txt
+
+      - name: Adjust git config
+        run: |
+          git config --global --add safe.directory $PWD
+          git config fetch.parallel 10
+
+      # CI buckets have public read access, so no AWS credentials are needed.
+      - name: Fetch inbound artifacts
+        timeout-minutes: 30
+        run: |
+          python build_tools/artifact_manager.py fetch \
+            --run-id="${ARTIFACT_RUN_ID}" \
+            --run-github-repo="${RUN_GITHUB_REPO}" \
+            --stage="${STAGE_NAME}" \
+            --amdgpu-families="${AMDGPU_FAMILIES}" \
+            --output-dir="${BUILD_DIR}" \
+            --bootstrap
+
+      - name: Fetch submodules with fetch_sources.py
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git --hostname github.com
+          ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 12 --depth 1
+
+      - name: Get stage configuration
+        id: stage_config
+        run: |
+          python build_tools/configure_stage.py \
+            --stage="${STAGE_NAME}" \
+            --artifacts="${REBUILD_ARTIFACTS}" \
+            --amdgpu-families="${AMDGPU_FAMILIES}" \
+            --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
+            --manylinux \
+            --gha-output
+
+      - name: Install stage python deps
+        if: ${{ steps.stage_config.outputs.pip_install_cmd }}
+        # configure_stage.py emits argument fragments from repository build
+        # configuration. Trust that configuration as executable build input.
+        run: | # zizmor: ignore[template-injection]
+          pip install ${{ steps.stage_config.outputs.pip_install_cmd }}
+
+      - name: Configure
+        # As above: the cmake_args fragment is generated build configuration and
+        # its word splitting is intentional.
+        run: | # zizmor: ignore[template-injection]
+          cmake -B "${BUILD_DIR}" -S . -GNinja \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            ${{ steps.stage_config.outputs.cmake_args }}
+
+      # Builds only the per-subproject configure steps plus the merge, because
+      # the compile_commands fragments are byproducts of `<target>+configure`.
+      - name: Generate compile_commands.json
+        timeout-minutes: 60
+        run: |
+          cmake --build "${BUILD_DIR}" --target therock_merged_compile_commands
+
+      - name: Report compile database size
+        run: |
+          DB="${BUILD_DIR}/compile_commands_merged.json"
+          if [[ ! -f "${DB}" ]]; then
+            echo "::error::${DB} was not produced by the configure step"
+            exit 1
+          fi
+          echo "Database entries: $(python -c "import json,sys; print(len(json.load(open(sys.argv[1]))))" "${DB}")"
+
+      - name: Run clang-tidy
+        id: clang_tidy
+        timeout-minutes: 90
+        run: |
+          python build_tools/github_actions/run_clang_tidy.py \
+            --compile-commands "${BUILD_DIR}/compile_commands_merged.json" \
+            --source-dir . \
+            --artifacts-dir "${BUILD_DIR}" \
+            --include-regex "${INCLUDE_REGEX}" \
+            --max-files "${MAX_FILES}" \
+            --output clang-tidy-report.txt \
+            ${{ inputs.fail_on_findings && ' ' || '--no-fail-on-findings' }}
+
+      - name: Upload clang-tidy report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clang-tidy-report-${{ inputs.stage_name }}
+          path: clang-tidy-report.txt
+          if-no-files-found: warn

@@ -1,0 +1,72 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+#
+# clang-tidy configuration for TheRock.
+#
+# Deliberately conservative starting point. The check list is an allowlist
+# (leading `-*`) rather than a category glob, because enabling whole categories
+# such as `modernize-*` or `readability-*` against the ROCm sources produces
+# findings in the tens of thousands and makes the signal unusable.
+#
+# Formatting checks are intentionally absent: clang-format owns layout, and
+# overlapping checks here would fight it. See .pre-commit-config.yaml.
+#
+# To widen coverage, add individual checks and let one CI run report the volume
+# before promoting anything into WarningsAsErrors.
+
+Checks: >
+  -*,
+  bugprone-assert-side-effect,
+  bugprone-bool-pointer-implicit-conversion,
+  bugprone-copy-constructor-init,
+  bugprone-dangling-handle,
+  bugprone-fold-init-type,
+  bugprone-inaccurate-erase,
+  bugprone-incorrect-roundings,
+  bugprone-integer-division,
+  bugprone-macro-repeated-side-effects,
+  bugprone-misplaced-widening-cast,
+  bugprone-move-forwarding-reference,
+  bugprone-multiple-statement-macro,
+  bugprone-sizeof-container,
+  bugprone-sizeof-expression,
+  bugprone-string-constructor,
+  bugprone-suspicious-memset-usage,
+  bugprone-suspicious-semicolon,
+  bugprone-swapped-arguments,
+  bugprone-undefined-memory-manipulation,
+  bugprone-undelegated-constructor,
+  bugprone-unused-raii,
+  bugprone-use-after-move,
+  bugprone-virtual-near-miss,
+  misc-unused-alias-decls,
+  misc-unused-using-decls,
+  performance-faster-string-find,
+  performance-for-range-copy,
+  performance-implicit-conversion-in-loop,
+  performance-inefficient-algorithm,
+  performance-inefficient-vector-operation,
+  performance-move-const-arg,
+  performance-move-constructor-init,
+  performance-no-automatic-move,
+  performance-trivially-destructible,
+  performance-unnecessary-copy-initialization,
+  performance-unnecessary-value-param,
+  readability-container-size-empty,
+  readability-misleading-indentation,
+  readability-redundant-control-flow,
+  readability-redundant-smartptr-get,
+  readability-redundant-string-cstr,
+  readability-string-compare
+
+# Nothing is gating yet. The workflow reports findings and, by default, does not
+# fail the job. Promote checks here once a baseline is clean.
+WarningsAsErrors: ''
+
+# Empty means "diagnose the main source file only, not headers it includes".
+# Analyzing headers multiplies duplicate findings across every translation unit
+# that includes them, so keep this off until the per-file volume is known.
+HeaderFilterRegex: ''
+
+# clang-format owns layout; do not let clang-tidy reformat applied fixes.
+FormatStyle: none
