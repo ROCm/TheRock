@@ -367,6 +367,28 @@ check. A later `pytorch_smoke_test.py` run on a GPU machine needs the same
 two libraries on `LD_PRELOAD`, in that order, and `torch/lib` on
 `LD_LIBRARY_PATH`.
 
+### Testing published PyTorch ASan wheels
+
+Use Linux x86_64 runners with XNACK-capable GPUs for the device-instrumented
+`asan-debug` wheels. Install the exact Torch host wheel and its matching device
+wheel from the [PyTorch ASan index](https://nightly.repo.amd.com/rocm/pytorch/whl-next-asan/).
+Install the corresponding dated `rocm[libraries,devel,device-*]` packages from
+the [ROCm ASan index](https://nightly.repo.amd.com/rocm/core/whl-next-asan/).
+
+The [CI runtime setup](/.github/actions/configure_pytorch_asan_runtime/action.yml)
+enables XNACK and preloads the SDK's ASan runtime followed by
+`libhsa-runtime64.so.1`. It adds `torch/lib` and the SDK library directories
+to `LD_LIBRARY_PATH`, including the directory that contains `libomp.so`.
+
+Start with the one-GPU smoke test in
+[Test PyTorch Wheels](/.github/workflows/test_pytorch_wheels.yml).
+For the standard unit tests and the [full suite](/.github/workflows/test_pytorch_wheels_full.yml),
+use a two-GPU ASan runner. Pass that label for both runner inputs in the full
+suite. Keep the default, distributed, and Inductor configurations enabled.
+Distributed cases that require more than two GPUs can be skipped by PyTorch.
+The Inductor job for the December 3 PyTorch 2.15 nightly uses the matching
+release Triton wheel because the ASan build publishes Torch only.
+
 ### Other ways to install the rocm packages
 
 The `rocm[libraries,devel,device-*]` packages can be installed in multiple ways.
