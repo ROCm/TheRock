@@ -275,6 +275,7 @@ jobs:
           git config --global core.longpaths true
 
       - name: Set up virtual environment
+        if: ${{ !contains(inputs.torch_version, '.asandebug') }}
         timeout-minutes: 15
         env:
           DEVICE_EXTRAS: ${{ steps.expand.outputs.device_extras }}
@@ -284,6 +285,16 @@ jobs:
             --index-url="${PACKAGE_INDEX_URL}" \
             --activate-in-future-github-actions-steps
 
+      - name: Install pinned PyTorch and ROCm ASan wheels
+        if: ${{ contains(inputs.torch_version, '.asandebug') }}
+        timeout-minutes: 20
+        uses: ./.github/actions/setup_pytorch_asan_tests
+        with:
+          torch-version: ${{ inputs.torch_version }}
+          device-extras: ${{ steps.expand.outputs.device_extras }}
+          venv-dir: ${{ env.VENV_DIR }}
+          amdgpu-family: ${{ inputs.amdgpu_family }}
+
       # Check out the exact PyTorch commit the installed wheel was built from so
       # the test sources match it. PYTORCH_GIT_REF is a moving branch (e.g.
       # "nightly"), so pin to the wheel's torch.version.git_version instead.
@@ -291,7 +302,7 @@ jobs:
       - name: Checkout PyTorch Source
         timeout-minutes: 30
         run: |
-          TORCH_SHA=$(python -c "import torch; print(torch.version.git_version)")
+          TORCH_SHA=$(LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python -c "import torch; print(torch.version.git_version)")
           echo "Pinning pytorch test source to wheel commit: ${TORCH_SHA} (ref: ${PYTORCH_GIT_REF})"
           python external-builds/pytorch/pytorch_torch_repo.py checkout \
             --gitrepo-origin https://github.com/"${PYTORCH_GIT_REPO}".git \
@@ -301,7 +312,7 @@ jobs:
 
       - name: Initialize ROCm SDK and configure environment
         run: |
-          rocm-sdk init
+          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" rocm-sdk init
 
           ROCM_HOME="$(rocm-sdk path --root)"
           ROCM_BIN="$(rocm-sdk path --bin)"
@@ -349,6 +360,14 @@ jobs:
           PYTHONPATH=. python tools/stats/export_test_times.py
           popd
 
+      - name: Install the matching release Triton for ASan wheel tests
+        if: ${{ inputs.torch_version == '2.15.0+rocm10.3.0a20261203.asandebug' }}
+        run: |
+          triton_pin=$(cat external-builds/pytorch/pytorch/.ci/docker/ci_commit_pins/triton.txt)
+          test "${triton_pin:0:8}" = 0a6e13e6
+          python -m pip install --index-url https://nightly.repo.amd.com/rocm/pytorch/whl-next/ \
+            'triton==3.9.0+git0a6e13e6.rocm10.3.0a20261203'
+
       - name: Install test requirements
         run: |
           python -m pip install -r external-builds/pytorch/requirements-test.txt
@@ -362,24 +381,24 @@ jobs:
       - name: Driver / GPU sanity check
         timeout-minutes: 3
         run: |
-          python ./build_tools/print_driver_gpu_info.py
+          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python ./build_tools/print_driver_gpu_info.py
 
       - name: Run rocm-sdk sanity tests
         timeout-minutes: 5
         run: |
-          rocm-sdk test
+          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" rocm-sdk test
 
       - name: Run PyTorch smoketests
         timeout-minutes: 10
         run: |
-          python ./external-builds/pytorch/run_pytorch_smoke_tests.py -- \
+          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_smoke_tests.py -- \
             --log-cli-level=INFO \
             -v
 
       - name: (Linux) Run PyTorch full test suite
         if: ${{ runner.os == 'Linux' }}
         run: |
-          python ./external-builds/pytorch/run_pytorch_tests_full.py \
+          LD_PRELOAD="${ASAN_RUNTIME_PATH:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config "${MATRIX_TEST_CONFIG}" \
             --device-query "${DEVICE_QUERY}" \
             --gpu-policy "${GPU_POLICY}" \

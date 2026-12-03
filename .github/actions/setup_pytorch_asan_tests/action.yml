@@ -1,0 +1,57 @@
+name: Set up the PyTorch ASan test environment
+description: Install the pinned nightly ASan wheels and verify that exactly two GPUs are visible.
+inputs:
+  torch-version:
+    description: Exact version from the PyTorch ASan index.
+    required: true
+  device-extras:
+    description: Device extras selected by the GPU family.
+    required: true
+  venv-dir:
+    description: Virtual environment directory.
+    required: true
+  amdgpu-family:
+    description: Expected GPU family for the two-GPU runner.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TORCH_VERSION: ${{ inputs.torch-version }}
+        DEVICE_EXTRAS: ${{ inputs.device-extras }}
+        VENV_DIR: ${{ inputs.venv-dir }}
+      run: |
+        if [[ ! "$TORCH_VERSION" =~ \+rocm([0-9]+\.[0-9]+\.[0-9]+a[0-9]{8})\.asandebug$ ]]; then
+          echo "::error::Expected a dated asandebug Torch wheel, got $TORCH_VERSION"
+          exit 1
+        fi
+        rocm_version="${BASH_REMATCH[1]}+asandebug"
+        python build_tools/setup_venv.py "$VENV_DIR" --activate-in-future-github-actions-steps
+        "$VENV_DIR/bin/python" -m pip install \
+          --index-url https://nightly.repo.amd.com/rocm/pytorch/whl-next-asan/ \
+          --extra-index-url https://nightly.repo.amd.com/rocm/core/whl-next-asan/ \
+          --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+          "torch[$DEVICE_EXTRAS]==$TORCH_VERSION" \
+          "rocm[libraries,devel,$DEVICE_EXTRAS]==$rocm_version"
+        "$VENV_DIR/bin/python" -m pip check
+    - uses: ./.github/actions/configure_pytorch_asan_runtime
+    - shell: bash
+      env:
+        TORCH_VERSION: ${{ inputs.torch-version }}
+        AMDGPU_FAMILY: ${{ inputs.amdgpu-family }}
+      run: |
+        LD_PRELOAD="$ASAN_RUNTIME_PATH" python - <<'PY'
+        import os
+
+        import torch
+
+        assert torch.__version__ == os.environ["TORCH_VERSION"], torch.__version__
+        expected = {"gfx94X-dcgpu": "gfx942", "gfx950-dcgpu": "gfx950"}[os.environ["AMDGPU_FAMILY"]]
+        count = torch.cuda.device_count()
+        assert count == 2, f"Expected two visible GPUs, got {count}"
+        for index in range(count):
+            properties = torch.cuda.get_device_properties(index)
+            assert properties.gcnArchName.split(":")[0] == expected, properties
+            print(f"GPU {index}: {properties}", flush=True)
+        PY
