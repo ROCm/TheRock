@@ -165,6 +165,13 @@ native packaging tools for the target format:
 - deb (`ubuntu2204`, `ubuntu2404`, `ubuntu2604`, `debian12`, `debian13`):
   `debhelper`, `dpkg-dev`, `build-essential`
 - rpm (`rhel8`, `rhel9`, `rhel10`, `sles15`, `sles16`, `azl3`): `rpm-build`
+  (the `rpm` package on Debian or Ubuntu)
+
+The build host does not have to be the target distro: everything distro-specific
+comes from the OS profile. Only the rpm payload compression follows the build
+host; the gzip an Ubuntu host uses installs on every supported rpm distro. CI
+builds every profile in one Ubuntu 24.04 image, the one the ROCm packages are
+built in, with `build_tools/packaging/linux/stage_repo_setup_packages.py`.
 
 Some rpm base images ship no system `python3` at all — UBI 8, for example — so
 Python may need installing first. `setup_python_cmd.sh --install-runtime` does

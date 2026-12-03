@@ -82,7 +82,7 @@ on:
         description: "JSON list of the OS profiles amd-repo-setup was built for"
         value: ${{ jobs.resolve_repo_setup_params.outputs.os_profiles }}
       repo_setup_images:
-        description: "JSON map of each OS profile to the image its package was built in"
+        description: "JSON map of each OS profile to the image to test its package in"
         value: ${{ jobs.resolve_repo_setup_params.outputs.images }}
 
 permissions:
@@ -92,9 +92,9 @@ run-name: Build ${{ inputs.native_package_type }} packages (${{ inputs.rocm_vers
 
 jobs:
   # Resolve the parameters used to build and upload the amd-repo-setup package:
-  # the OS-profile build matrix for this package type, each profile's container
-  # image, and the repo.amd.com stream the build line configures, with its
-  # packages base URL, signing-key URL, build sub-folder and version suffix.
+  # the OS profiles of this package type, the image to test each one in, and the
+  # repo.amd.com stream the build line configures, with its packages base URL,
+  # signing-key URL, build sub-folder and version suffix.
   #
   # The build line and the stream are different vocabularies: prerelease
   # configures rc. release_type stays the workflow input because it also selects
@@ -125,8 +125,6 @@ jobs:
       gpg_key_url: ${{ steps.derive.outputs.gpg_key_url }}
       repo_sub_folder: ${{ steps.derive.outputs.repo_sub_folder }}
       version_suffix: ${{ steps.derive.outputs.version_suffix }}
-      # Only older source outputs a tier; see the upload step.
-      tier: ${{ steps.derive.outputs.tier }}
     steps:
       - name: "Quartz - started - build amd-repo-setup"
         continue-on-error: true
@@ -155,16 +153,16 @@ jobs:
       - name: Install Python requirements
         run: pip install jinja2==3.1.6
 
-      # Source older than amd-repo-setup (an older `ref`) has no setup-package
-      # scripts. Skip it then: the outputs stay empty, the stage job skips and
-      # the release carries on. This only checks that the code exists, so a
-      # broken script still fails.
+      # Source older than the scripts the stage job runs (an older `ref`) is
+      # skipped: the outputs stay empty, the stage job skips and the release
+      # carries on. This only checks that the code exists, so a broken script
+      # still fails.
       - name: Derive amd-repo-setup parameters
         id: derive
         run: |
-          if [ ! -f build_tools/packaging/linux/build_repo_setup_package.py ] ||
+          if [ ! -f build_tools/packaging/linux/stage_repo_setup_packages.py ] ||
              ! grep -q get-repo-setup-params build_tools/packaging/linux/get_url_repo_params.py 2>/dev/null; then
-            echo "::notice::This source predates amd-repo-setup, so the package is skipped."
+            echo "::notice::This source predates the amd-repo-setup scripts this workflow runs, so the package is skipped."
             exit 0
           fi
           python ./build_tools/packaging/linux/get_url_repo_params.py get-repo-setup-params \
@@ -329,40 +327,32 @@ jobs:
           gh_app_client_id: ${{ secrets.GH_APP_HAULY_CID }}
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
-  # Build the amd-repo-setup package for each OS profile of this package type,
-  # check its contents and upload it to this run's artifacts bucket, under
-  # amd-repo-setup/<os_profile>/.
+  # Build the amd-repo-setup package for every OS profile of this package type,
+  # check each one and upload it to this run's artifacts bucket, under
+  # amd-repo-setup/<os_profile>/. Nothing a package installs depends on the build
+  # host, so like build_native_packages, every distro builds in this one image.
   stage_repo_setup_package:
-    name: Stage amd-repo-setup (${{ matrix.os_profile }})
+    name: Stage amd-repo-setup (${{ inputs.native_package_type }})
     needs: [resolve_repo_setup_params]
     if: inputs.enable_repo_setup_package && needs.resolve_repo_setup_params.outputs.repo_base_url != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        # resolve_repo_setup_params does not run on the lines that do not upload, and a
-        # skipped job's outputs are empty strings, which fromJSON cannot parse.
-        # Fall back to an empty matrix so this job skips cleanly.
-        os_profile: ${{ fromJSON(needs.resolve_repo_setup_params.outputs.os_profiles || '[]') }}
     runs-on: ${{ github.repository_owner == 'ROCm' && inputs.build_runs_on || 'ubuntu-26.04' }}
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write # Authenticate to AWS to upload the amd-repo-setup package.
     container:
-      # get_url_repo_params.py manages image references for each OS profile.
-      # zizmor cannot inspect the dynamically selected image.
-      image: ${{ fromJSON(needs.resolve_repo_setup_params.outputs.images || '{}')[matrix.os_profile] }} # zizmor: ignore[unpinned-images]
+      image: ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:a13e8370a2d1d33a910e47669cdf075dbe9554685e78592f22935ec7c7c35e39
     env:
       ROCM_VERSION: ${{ inputs.rocm_version }}
       NATIVE_PACKAGE_TYPE: ${{ inputs.native_package_type }}
       RELEASE_TYPE: ${{ inputs.release_type }}
       ARTIFACT_RUN_ID: "${{ inputs.artifact_run_id != '' && inputs.artifact_run_id || github.run_id }}"
-      OS_PROFILE: ${{ matrix.os_profile }}
+      OS_PROFILES: ${{ needs.resolve_repo_setup_params.outputs.os_profiles }}
       STREAM: ${{ needs.resolve_repo_setup_params.outputs.stream }}
       REPO_BASE_URL: ${{ needs.resolve_repo_setup_params.outputs.repo_base_url }}
       GPG_KEY_URL: ${{ needs.resolve_repo_setup_params.outputs.gpg_key_url }}
       REPO_SUB_FOLDER: ${{ needs.resolve_repo_setup_params.outputs.repo_sub_folder }}
       VERSION_SUFFIX: ${{ needs.resolve_repo_setup_params.outputs.version_suffix }}
-      TIER: ${{ needs.resolve_repo_setup_params.outputs.tier }}
     steps:
       - name: Checkout
         timeout-minutes: 15
@@ -372,56 +362,35 @@ jobs:
           repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.ref || '' }}
 
-      - name: Install system prerequisites
-        run: |
-          bash build_tools/packaging/linux/setup_repo_build_deps.sh \
-            --os-profile "${OS_PROFILE}"
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
 
-      - name: Setup Python
-        run: |
-          bash build_tools/packaging/linux/setup_python_cmd.sh \
-            --os-profile "${OS_PROFILE}" \
-            --install-runtime \
-            --output-format github
+      - name: Install Python requirements
+        run: pip install jinja2==3.1.6 boto3==1.39.15
 
-      - name: Install Python dependencies
+      # gnupg prepares the signing key; rpm provides rpmbuild.
+      - name: Install system requirements
         run: |
-          $PYTHON_CMD -m venv /tmp/repo-venv
-          /tmp/repo-venv/bin/python -m pip install --upgrade pip
-          /tmp/repo-venv/bin/python -m pip install jinja2==3.1.6 boto3==1.39.15
-          echo "PYTHON_CMD=/tmp/repo-venv/bin/python" >> "$GITHUB_ENV"
-          # configure_aws_artifacts_credentials runs bare `python`, which these
-          # per-distro images do not provide. A venv always does, so putting its
-          # bin/ on PATH lets the credentials action run here and the package
-          # upload from the job that built it.
-          echo "/tmp/repo-venv/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates gnupg rpm debhelper-compat dpkg-dev build-essential
 
-      - name: Build amd-repo-setup
+      # Builds and checks each profile's package into repo-setup-package-out/<os_profile>/.
+      # The sub-folder and key URL are empty on streams that take none; the version
+      # suffix (the run id on a per-build stream) gives each build its own file name.
+      - name: Build and inspect amd-repo-setup
         run: |
-          # The build sub-folder is empty except on a per-build stream, which is
-          # the only kind the builder accepts one for. The key URL is empty on an
-          # unsigned stream, where the builder needs none. The version suffix (the
-          # run id on a per-build stream) gives each build its own file name.
-          $PYTHON_CMD build_tools/packaging/linux/build_repo_setup_package.py \
-            --os-profile "${OS_PROFILE}" \
+          python build_tools/packaging/linux/stage_repo_setup_packages.py build \
+            --os-profiles "${OS_PROFILES}" \
+            --out-dir repo-setup-package-out \
             --stream "${STREAM}" \
             --repo-base-url "${REPO_BASE_URL}" \
             --gpg-key-url "${GPG_KEY_URL}" \
             --repo-sub-folder "${REPO_SUB_FOLDER}" \
             ${VERSION_SUFFIX:+--version-suffix "${VERSION_SUFFIX}"} \
             --rocm-version "${ROCM_VERSION}" \
-            --dest-dir repo-setup-package-out \
             --verify-repo-url
-
-      # Check the package before it is uploaded: the repository file for this
-      # stream (and, on a signed stream, the key) at the expected paths, nothing
-      # it must not ship, and everything owned by root.
-      - name: Inspect amd-repo-setup
-        run: |
-          $PYTHON_CMD build_tools/packaging/linux/inspect_repo_setup_package.py \
-            --package-dir repo-setup-package-out \
-            --os-profile "${OS_PROFILE}" \
-            --stream "${STREAM}"
 
       # Configured after the build so the key fetch, the repository check and
       # the package build run without artifacts-bucket credentials.
@@ -430,16 +399,12 @@ jobs:
         with:
           release_type: ${{ inputs.release_type }}
 
-      # Older source (an older `ref`) requires --tier, so pass it when the
-      # resolve step outputs one.
       - name: Upload amd-repo-setup
-        id: upload-repo-setup-package
         run: |
-          $PYTHON_CMD build_tools/packaging/linux/upload_repo_setup_package.py \
-            --dest-dir repo-setup-package-out \
-            ${TIER:+--tier "${TIER}"} \
+          python build_tools/packaging/linux/stage_repo_setup_packages.py upload \
+            --os-profiles "${OS_PROFILES}" \
+            --out-dir repo-setup-package-out \
             --run-id "${ARTIFACT_RUN_ID}" \
-            --os-profile "${OS_PROFILE}" \
             --pkg-type "${NATIVE_PACKAGE_TYPE}"
 
   # Report the amd-repo-setup jobs' result to Quartz. resolve_repo_setup_params reports

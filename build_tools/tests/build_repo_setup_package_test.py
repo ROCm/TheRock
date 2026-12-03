@@ -498,7 +498,7 @@ def test_an_unexpected_error_keeps_its_traceback(monkeypatch, tmp_path):
     "os_profile, tool, package",
     [
         ("ubuntu2404", "dpkg-buildpackage", "dpkg-dev"),
-        ("rhel10", "rpmbuild", "rpm-build"),
+        ("rhel10", "rpmbuild", "rpm-build (rpm on Debian or Ubuntu)"),
     ],
 )
 def test_a_missing_build_tool_names_the_package_to_install(

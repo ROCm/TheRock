@@ -938,7 +938,7 @@ def build_rpm_package(
     args: argparse.Namespace, profile: dict, context: dict, dest_dir: Path
 ) -> None:
     # Checked before the signing key is fetched, so a missing tool fails fast.
-    _require_build_tool("rpmbuild", "rpm-build")
+    _require_build_tool("rpmbuild", "rpm-build (rpm on Debian or Ubuntu)")
     # Build in a private scratch directory and move only the finished package
     # into dest_dir, so nothing else there is touched and nothing is left
     # behind if the build fails. Failing to remove the scratch directory must
