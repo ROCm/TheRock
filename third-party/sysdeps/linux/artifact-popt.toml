@@ -1,0 +1,12 @@
+[options]
+unmatched_exclude = [
+  "lib/rocm_sysdeps/share/locale/**",
+  "lib/rocm_sysdeps/share/man/**",
+]
+
+# popt
+[components.lib."third-party/sysdeps/linux/popt/build/stage"]
+[components.dev."third-party/sysdeps/linux/popt/build/stage"]
+
+# The license texts, in share/doc/popt.
+[components.doc."third-party/sysdeps/linux/popt/build/stage"]
