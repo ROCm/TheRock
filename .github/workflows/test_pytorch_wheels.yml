@@ -405,7 +405,7 @@ jobs:
           python -m pip check
           python -m pip show torch amd-torch-device-${GPU_ARCH} rocm rocm-sdk-device-${GPU_ARCH}
       - name: Configure the ASan runtime
-        run: python build_tools/github_actions/configure_asan_env.py
+        uses: ./.github/actions/configure_pytorch_asan_runtime
       - name: Verify PyTorch import and GPU execution
         timeout-minutes: 5
         env:
