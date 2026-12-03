@@ -98,7 +98,7 @@ python build_prod_wheels.py build ^
 
 ### Device offloading parallelism
 
-HIP compilation defaults to four device offloading jobs per compiler invocation
+On Linux, HIP compilation defaults to four device offloading jobs per compiler invocation
 to speed up multi-target builds. Set `TORCH_HIP_OFFLOAD_JOBS` to override this
 default, for example `TORCH_HIP_OFFLOAD_JOBS=1` to disable device offloading parallelism.
 
@@ -1215,8 +1215,13 @@ def do_build_pytorch(
     env["USE_CUDA"] = "OFF"
     env["USE_MPI"] = "OFF"
     env["USE_NUMA"] = "OFF"
-    # Parallelize device offloading for multi-target builds, allowing overrides.
-    env["TORCH_HIP_OFFLOAD_JOBS"] = os.environ.get("TORCH_HIP_OFFLOAD_JOBS", "4")
+    # Parallelize device offloading for Linux multi-target builds, allowing overrides.
+    # TODO: Re-enable the Windows default once nightly's offload-jobs compiler check
+    # works with the Windows toolchain. Mixed clang-cl/clang++ frontend variants
+    # currently cause false failures: https://github.com/pytorch/pytorch/issues/207648
+    # Switching HIP to clang-cl should resolve this: https://github.com/pytorch/pytorch/pull/207665
+    if platform.system() == "Linux":
+        env["TORCH_HIP_OFFLOAD_JOBS"] = os.environ.get("TORCH_HIP_OFFLOAD_JOBS", "4")
     env["PYTORCH_BUILD_VERSION"] = pytorch_build_version
     env["PYTORCH_BUILD_NUMBER"] = args.pytorch_build_number
 
