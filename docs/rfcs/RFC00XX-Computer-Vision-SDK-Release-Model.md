@@ -59,13 +59,13 @@ is inherited from the Core SDK via RFC0009 and RFC0012.
 - **Versioning.** CV artifacts carry the version of the Core build they
   are built against, in Core's per-stream wheel and native formats
   (`docs/packaging/versioning.md`) except `dev` (below), e.g. stable
-  `10.2.0`, nightly `10.2.0a20261203` (wheel, tarball) and
-  `10.2.0~20261203` (deb, rpm). There is no separate CV version.
+  `10.3.0`, nightly `10.3.0a20261203` (wheel, tarball) and
+  `10.3.0~20261203` (deb, rpm). There is no separate CV version.
   `<pkgrel>` and `.dev<N>` are the CV CI run ID. On `stable` and `rc`,
   CV-only fixes bump `<pkgrel>` natively and `.postN` for wheels and
   tarballs. `dev` uses the Core nightly version it builds against:
   deb/rpm as-is (`<pkgrel>` keeps builds unique), and wheels and
-  tarballs append `.dev<N>`, e.g. `10.2.0a20261203.dev42`; wheels also
+  tarballs append `.dev<N>`, e.g. `10.3.0a20261203.dev42`; wheels also
   add `+<rocm-vision sha>`. CV publishes at most one `nightly` per Core
   nightly.
 
@@ -114,7 +114,7 @@ rocPyDecode) are built for CPython 3.11–3.14; the others are
 
 ## 3. Contents and dependencies
 
-**Components** (first release, ROCm 10.2): MIVisionX (without its
+**Components** (first release, ROCm 10.3): MIVisionX (without its
 neural-network extensions), rocAL, rocCV, rocPyDecode. OpenCV and FFmpeg
 are not dependencies. The CV SDK team owns this list.
 
@@ -133,8 +133,8 @@ suffix, and an unversioned alias each, as Core (`<pkgrel>` shown as
 
 ```
 amdrocm-<component>[-devel|-test]<X.Y>   # package name
-amdrocm-rocal10.2_10.2.0-1_amd64.deb     # deb file
-amdrocm-rocal10.2-10.2.0-1.x86_64.rpm    # rpm file
+amdrocm-rocal10.3_10.3.0-1_amd64.deb     # deb file
+amdrocm-rocal10.3-10.3.0-1.x86_64.rpm    # rpm file
 ```
 
 They are fat binaries for every supported gfx target (section 6).
@@ -195,7 +195,7 @@ for its line (Core commitments, section 6).
 - **Native packages.** CV installs into Core's
   `/opt/rocm/core-<X.Y>` prefix, reusing Core's `/opt/rocm`
   compatibility symlinks. Install the version-qualified name matching
-  the installed Core, e.g. `apt install amdrocm-vision10.2`.
+  the installed Core, e.g. `apt install amdrocm-vision10.3`.
 
 - **Overlay tarball.** Contains only CV content, laid out like the Core
   SDK; extract it into an extracted Core SDK. On `stable`, one overlay
