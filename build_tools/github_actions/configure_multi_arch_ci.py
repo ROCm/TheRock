@@ -50,6 +50,7 @@ Outputs (written to GITHUB_OUTPUT):
     windows_build_config  : JSON object with build config, or "" if skipped
     enable_build_jobs     : "true" or "false"
     test_type             : "quick", "standard", "comprehensive", or "full"
+    changed_projects      : Comma-separated project scope, or "" for every project
 """
 
 import enum
@@ -66,10 +67,17 @@ _BUILD_TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 sys.path.insert(0, str(_BUILD_TOOLS_DIR / "packaging" / "python"))
 from _therock_utils.build_topology import get_topology
+from _therock_utils.external_repo_config import (
+    REPOS_CONFIG_PATH,
+    load_repos_config,
+    parse_external_repo,
+    subtree_prefixes,
+)
 from _therock_utils.workflow_outputs import WorkflowOutputRoot
 
 from amdgpu_family_matrix import (
     CI_LABEL_REQUIRED_ARTIFACTS,
+    MULTI_GPU_RUNNER_KEYS,
     all_build_variants,
     get_all_families_for_trigger_types,
     get_cpu_test_runner,
@@ -77,12 +85,15 @@ from amdgpu_family_matrix import (
     select_build_runner,
 )
 from configure_ci_path_filters import (
+    EXTERNAL_REPO_CONFIG_DIR,
+    determine_changed_projects,
     get_changed_files_for_external_repo,
     get_jobs_for_changes,
     get_git_commit_hash,
     get_git_modified_paths,
     get_git_submodule_paths,
     is_ci_run_required,
+    is_external_repo_ci_only_change,
     load_skip_ci_patterns_for_external_repo,
 )
 from configure_jax_release_matrix import generate_jax_matrix_for_release_type
@@ -92,9 +103,10 @@ from github_actions_api import (
     gha_append_step_summary,
     gha_load_github_event,
     gha_set_output,
+    str2bool,
 )
 from get_latest_python_package_version import get_latest_python_package_version
-from stage_impact import analyze_artifact_impact_from_projects
+from stage_impact import stages_affected_by_subprojects
 from stage_reuse_decision import (
     AutoStageReuse,
     StageReuseMode,
@@ -141,6 +153,47 @@ def _parse_prebuilt_stages(raw: str) -> list[str]:
     if "all" in stages:
         return _get_all_build_stages()
     return stages
+
+
+def _drop_stages_affected_by_changed_projects(
+    prebuilt_stages: list[str],
+    changed_projects: list[str],
+    repo_projects: list[str],
+) -> list[str]:
+    """Remove prebuilt stages that a changed subproject compiles into.
+
+    A caller's prebuilt_stages list names the stages its repository never
+    affects, so copying them from a baseline is safe. That premise breaks for a
+    monorepo whose subprojects span several stages: rocm-libraries holds RPP in
+    cv-libs and everything else in math-libs/ml-libs, so a run that changes RPP
+    must not copy cv-libs or it ships an RPP that does not match the run.
+
+    An empty changed_projects means the scope could not be narrowed, not that
+    nothing changed, so it cannot be read as "no stage was invalidated" -- a
+    diff touching RPP and one unattributable path lands here, and honoring the
+    caller's list would copy cv-libs and ship the wrong RPP. repo_projects, the
+    full registry of subprojects in the calling repository, is the sound upper
+    bound on what such a run may have changed, so it stands in for the scope.
+
+    TODO(#8651): a caller should not have to name its prebuilt stages at all.
+    The dynamic job graph already records which stages a run affects, so under
+    a generalized artifact cache this filtering stops being a correction
+    applied to a static caller-supplied list and becomes a property of the
+    cache lookup itself.
+    """
+    affected = stages_affected_by_subprojects(changed_projects or repo_projects)
+    dropped = [stage for stage in prebuilt_stages if stage in affected]
+    if dropped:
+        logging.info(
+            "[STAGE-REUSE] rebuilding %s: affected by %s",
+            ", ".join(dropped),
+            (
+                f"changed projects {', '.join(changed_projects)}"
+                if changed_projects
+                else "the calling repo, whose scope could not be narrowed"
+            ),
+        )
+    return [stage for stage in prebuilt_stages if stage not in affected]
 
 
 def _resolve_skipped_stages(build_stages: list[str]) -> list[str]:
@@ -300,6 +353,7 @@ class CIInputs:
     build_variant: str  # Build variant label, e.g. "release", "asan", "tsan"
     release_type: str = "ci"  # "ci", or one of the supported release types
     built_rocm_version: str = ""  # ROCM_PACKAGE_VERSION computed during setup
+    run_rocm_tests: bool = True
     build_python_packages: bool = True
     build_pytorch: bool = True
     build_jax: bool = False
@@ -309,6 +363,8 @@ class CIInputs:
 
     # Labels from the PR event payload or workflow_dispatch pr_labels input.
     pr_labels: list[str] = field(default_factory=list)
+    pull_request_opt_in_label: str = ""  # Skip PRs lacking this label; "" disables
+    pull_request_opt_out_label: str = ""  # Skip PRs with this label; "" disables
     pr_base_ref: str = ""  # PR target branch, distinct from the git diff base_ref
     checkout_ref: str = ""  # Source ref used for TheRock (CI code and scripts)
     checkout_commit: str = ""  # Resolved TheRock commit from actions/checkout
@@ -446,6 +502,8 @@ class CIInputs:
         # push before-commit) comes from the event payload.
         build_variant = os.environ.get("BUILD_VARIANT", "release")
         release_type = os.environ.get("RELEASE_TYPE", "ci")
+        # str2bool("") is False, so an unset variable must default to "true".
+        run_rocm_tests = str2bool(os.environ.get("RUN_ROCM_TESTS", "true"))
         build_python_packages = (
             os.environ.get("BUILD_PYTHON_PACKAGES", "true").lower() != "false"
         )
@@ -516,6 +574,7 @@ class CIInputs:
             build_variant=build_variant,
             release_type=release_type,
             built_rocm_version=os.environ.get("ROCM_PACKAGE_VERSION", ""),
+            run_rocm_tests=run_rocm_tests,
             build_python_packages=build_python_packages,
             build_pytorch=build_pytorch,
             build_jax=build_jax,
@@ -523,6 +582,8 @@ class CIInputs:
             build_native_windows=build_native_windows,
             python_versions=[python_version] if python_version else [],
             pr_labels=pr_labels,
+            pull_request_opt_in_label=os.environ.get("PULL_REQUEST_OPT_IN_LABEL", ""),
+            pull_request_opt_out_label=os.environ.get("PULL_REQUEST_OPT_OUT_LABEL", ""),
             pr_base_ref=pr_base_ref,
             checkout_ref=os.environ.get("THEROCK_CHECKOUT_REF", ""),
             checkout_commit=os.environ.get("THEROCK_CHECKOUT_COMMIT", ""),
@@ -568,6 +629,12 @@ class GitContext:
     # List of paths of all git submodules in the repo
     submodule_paths: list[str] | None = None
 
+    # Paths changed in the *calling* repository, for external repo runs. Kept
+    # separate from changed_files, which for those runs holds just the repo
+    # name so stage reuse can treat the repo as a single unit. None means the
+    # diff could not be determined.
+    external_changed_files: list[str] | None = None
+
     @staticmethod
     def from_repo(base_ref: str) -> "GitContext":
         """Compute from the actual repo. Only called from main()."""
@@ -595,12 +662,17 @@ class GitContext:
         return GitContext()
 
     @staticmethod
-    def from_external_repo(external_repo_name: str) -> "GitContext":
+    def from_external_repo(
+        external_repo_name: str,
+        external_changed_files: list[str] | None = None,
+    ) -> "GitContext":
         """Create context for external repo builds (e.g., rocm-libraries).
 
         For external repos, we treat the repo name as both a changed file and
         a submodule path so that stage reuse analysis can determine which
-        TheRock stages are affected.
+        TheRock stages are affected. The calling repo's own diff is carried
+        separately, in external_changed_files, and drives skip-CI and test
+        depth decisions.
 
         Note: has_submodule_changes will be True, but _get_current_triggers()
         ignores this for external repos since submodule_bump only applies to
@@ -610,6 +682,7 @@ class GitContext:
         return GitContext(
             changed_files=[external_repo_name],
             submodule_paths=[external_repo_name],
+            external_changed_files=external_changed_files,
         )
 
     @property
@@ -863,6 +936,9 @@ class BuildConfig:
     build_runs_on_large: str = ""
     build_runs_on_small: str = ""
     build_runs_on_medium: str = ""
+    build_runs_on_native_package: str = ""
+    # Release tarballs use a Linux container, including for Windows artifacts.
+    build_runs_on_tarballs: str = ""
     # Prebuilt stage configuration — set by configure() from JobDecisions.
     prebuilt_stages: list[str] = field(default_factory=list)
     # Stages excluded from the build graph entirely (no build, no artifact copy).
@@ -922,6 +998,13 @@ class CIOutputs:
     # and PR test:* labels.
     linux_test_labels: list[str] = field(default_factory=list)
     windows_test_labels: list[str] = field(default_factory=list)
+    # Project paths this run is scoped to, for external repo runs. Empty means
+    # downstream test selection covers every project.
+    # TODO: this should not be limited to external repo runs. Per RFC0013, a
+    # submodule-bump PR in TheRock that only moves rocm-libraries should scope
+    # to the projects that submodule contributes, ideally to the individual
+    # subprojects the bump touches rather than the whole repository.
+    changed_projects: list[str] = field(default_factory=list)
 
     @staticmethod
     def skipped() -> "CIOutputs":
@@ -934,15 +1017,76 @@ class CIOutputs:
 # ---------------------------------------------------------------------------
 
 
+def load_external_repo_skip_patterns(ci_inputs: CIInputs) -> list[str] | None:
+    """Skip-CI patterns from the calling repo's TOML config, if any.
+
+    Resolved once per run and shared by skip-CI evaluation, test-depth selection
+    and project scoping, all of which must agree on which paths are docs-only
+    noise.
+    """
+    if not ci_inputs.external_repo:
+        return None
+    skip_ci_config = parse_external_repo(ci_inputs.external_repo).skip_ci_config
+    if not skip_ci_config:
+        return None
+    return load_skip_ci_patterns_for_external_repo(skip_ci_config)
+
+
+def resolve_repo_projects(ci_inputs: CIInputs) -> list[str]:
+    """Every subproject the calling repository contains.
+
+    The upper bound on what one of its runs can change, so it stands in for
+    changed_projects wherever a run could not be narrowed. setup_multi_arch.yml
+    sparse-checks out the caller's .github directory, which carries this subtree
+    registry alongside the skip-CI config.
+
+    TODO(#7782): stop reading this registry, and delete the repo config files
+    from the component repositories. The build system already knows which paths
+    belong to which subprojects and which artifacts those subprojects feed, so
+    this second source of truth only adds a way for the two to disagree.
+    """
+    if not ci_inputs.external_repo:
+        return []
+    return sorted(
+        subtree_prefixes(
+            load_repos_config(Path(EXTERNAL_REPO_CONFIG_DIR) / REPOS_CONFIG_PATH)
+        )
+    )
+
+
+def resolve_changed_projects(
+    ci_inputs: CIInputs,
+    git_context: GitContext,
+    external_skip_patterns: list[str] | None,
+    repo_projects: list[str],
+) -> list[str]:
+    """Project scope for this run, derived from the calling repo's diff.
+
+    Deciding breadth here keeps it on the same diff and the same skip-CI
+    patterns that depth selection reads, both already resolved for this run. An
+    explicitly supplied changed_projects input still wins, so a caller can pin
+    the scope.
+    """
+    if not ci_inputs.external_repo or ci_inputs.changed_projects:
+        return ci_inputs.changed_projects
+
+    return determine_changed_projects(
+        git_context.external_changed_files, set(repo_projects), external_skip_patterns
+    )
+
+
 def should_skip_ci(
     ci_inputs: CIInputs,
     git_context: GitContext,
+    external_skip_patterns: list[str] | None = None,
 ) -> bool:
     """Determine whether CI should be skipped entirely.
 
     Returns True for:
     - 'ci:skip' PR label
     - Draft PRs without the 'ci:run-on-draft' label
+    - Pull requests missing the workflow's opt-in label, or carrying its
+      opt-out label (pull_request_opt_in_label / pull_request_opt_out_label)
     - Only skippable files changed (docs, .md, etc.)
     - No files changed
     - ASAN builds on PRs without ci:asan or ci:host-asan labels
@@ -967,38 +1111,34 @@ def should_skip_ci(
         )
         return True
 
+    # 1c. Per-workflow label policy (pull_request events only). Checked before
+    #     the path filters so a label skip never needs the changed-file lookup.
+    #     The opt-out label wins when the PR has both labels.
+    if ci_inputs.is_pull_request:
+        opt_in = ci_inputs.pull_request_opt_in_label
+        if opt_in and opt_in not in ci_inputs.pr_labels:
+            print(f"  Skipping: pull request lacks the opt-in label '{opt_in}'")
+            return True
+        opt_out = ci_inputs.pull_request_opt_out_label
+        if opt_out and opt_out in ci_inputs.pr_labels:
+            print(f"  Skipping: pull request has the opt-out label '{opt_out}'")
+            return True
+
     # 2. Path filter skipping - check before ASAN label logic so we don't print
     #    "Running: ASAN CI triggered by PR label" when CI will be skipped anyway.
 
-    # 2a. External repo builds: get changed files and evaluate against skip patterns
-    # from the TOML config. This allows external repos to skip TheRock CI when only
-    # docs/metadata files are changed.
+    # 2a. External repo builds: evaluate the calling repo's diff (fetched once
+    # in main()) against the skip patterns from its TOML config. This allows
+    # external repos to skip TheRock CI when only docs/metadata files changed.
     if ci_inputs.external_repo:
-        try:
-            external_repo = json.loads(ci_inputs.external_repo)
-        except (json.JSONDecodeError, TypeError) as e:
-            raise ValueError(
-                f"Invalid external_repo JSON: {ci_inputs.external_repo!r}"
-            ) from e
-
-        if not isinstance(external_repo, dict):
-            raise ValueError(
-                f"external_repo must be a JSON object, got: {type(external_repo).__name__}"
-            )
-
-        repo_name = external_repo.get("repository", "").split("/")[-1]
-
-        # Get changed files via helper function (uses API or git diff)
-        changed_files = get_changed_files_for_external_repo(external_repo)
-
-        # Get skip patterns from TOML config file
-        skip_ci_config = external_repo.get("skip_ci_config")
-        skip_ci_patterns = None
-        if skip_ci_config:
-            skip_ci_patterns = load_skip_ci_patterns_for_external_repo(skip_ci_config)
+        repo_name = parse_external_repo(ci_inputs.external_repo).repo_name
+        if external_skip_patterns is None:
+            external_skip_patterns = load_external_repo_skip_patterns(ci_inputs)
 
         # Evaluate skip logic
-        if not is_ci_run_required(changed_files, skip_ci_patterns, repo_name):
+        if not is_ci_run_required(
+            git_context.external_changed_files, external_skip_patterns, repo_name
+        ):
             print("  External repo build: CI can be skipped")
             return True
 
@@ -1404,6 +1544,7 @@ _VALID_TEST_FILTER_TYPES = {"quick", "standard", "comprehensive", "full"}
 def _determine_test_type(
     ci_inputs: CIInputs,
     git_context: GitContext,
+    external_skip_patterns: list[str] | None = None,
 ) -> tuple[str, str]:
     """Determine test_type and reason based on trigger, labels, and changed files.
 
@@ -1454,7 +1595,31 @@ def _determine_test_type(
     if ci_inputs.is_schedule:
         return "comprehensive", "scheduled run"
 
-    # Priority 4: a submodule change means actual library code changed
+    # Priority 4: an external repo diff confined to TheRock CI plumbing (the
+    # workflow calling TheRock, project discovery scripts, shared CTest logic)
+    # builds no new library code, so it runs at quick depth, mirroring
+    # TheRock's own CI-workflow changes.
+    #
+    # Confined is the operative word. A diff that edits CI plumbing *and*
+    # library source is not eligible: it falls through to Priority 5 and keeps
+    # "standard" depth, because the source change still needs real testing.
+    # determine_changed_projects() reads the same diff and narrows such a run to
+    # the projects that source belongs to, so the two decisions compose into
+    # "every project, quick" or "the changed projects, standard" -- never the
+    # prohibitive "every project, standard".
+    #
+    # This check must precede the submodule check below because
+    # from_external_repo() synthesizes changed_files=[repo_name] and
+    # submodule_paths=[repo_name] so that stage reuse can treat the repo as a
+    # single unit.  That synthesis makes has_submodule_changes True for *every*
+    # external repo run, so without this early return a CI-plumbing-only change
+    # would incorrectly fall through to Priority 5 and get "standard" depth.
+    if is_external_repo_ci_only_change(
+        git_context.external_changed_files, external_skip_patterns
+    ):
+        return "quick", "external repo change confined to TheRock CI plumbing"
+
+    # Priority 5: a submodule change means actual library code changed
     # (e.g. rocBLAS, MIOpen). These need standard testing since the change
     # could affect any downstream consumer.
     if git_context.has_submodule_changes is True:
@@ -1513,12 +1678,18 @@ def decide_jobs(
     ci_inputs: CIInputs,
     git_context: GitContext,
     targets: TargetSelection,
+    external_skip_patterns: list[str] | None = None,
+    changed_projects: list[str] | None = None,
+    repo_projects: list[str] | None = None,
 ) -> JobDecisions:
     """Determine which job groups to run, skip, or satisfy with prebuilt files.
     ``targets`` (the per-platform family selection from ``select_targets()``)
     scopes automatic stage reuse to the platforms and families actually being
     built, so a stage is only reused when its artifacts exist for every one of
     those platforms.
+    ``changed_projects`` is the resolved project scope from
+    ``resolve_changed_projects()``, and ``repo_projects`` the calling repo's
+    full subproject registry that stands in for it when it is empty.
     """
 
     pr_labels = ci_inputs.pr_labels
@@ -1625,7 +1796,14 @@ def decide_jobs(
         stage_decisions = {}
         explicit_prebuilt_stages: list[str] = []
         if ci_inputs.prebuilt_stages:
-            explicit_prebuilt_stages = _parse_prebuilt_stages(ci_inputs.prebuilt_stages)
+            requested_prebuilt_stages = _parse_prebuilt_stages(
+                ci_inputs.prebuilt_stages
+            )
+            explicit_prebuilt_stages = _drop_stages_affected_by_changed_projects(
+                requested_prebuilt_stages,
+                changed_projects or [],
+                repo_projects or [],
+            )
             for stage in explicit_prebuilt_stages:
                 stage_decisions[stage] = JobAction.PREBUILT
 
@@ -1681,23 +1859,19 @@ def decide_jobs(
         for stage in skipped_stages:
             stage_decisions[stage] = JobAction.SKIP
 
-    # For external repos, use changed_projects to determine artifact-level reuse.
-    # This handles the case where SKIP_PATH_FILTERS=true disables the normal
-    # changed-file analysis.
+    # Artifact reuse is a build decision (RFC0013 step 3), so it comes solely
+    # from compute_auto_stage_reuse(), which derives it from the changed files
+    # and the build graph that relates artifacts to their consumers.
+    # changed_projects answers the separate question of which projects this run
+    # tests (RFC0013 step 2) and carries no consumer information, so it is not
+    # an input here.
+    # TODO(#3399): make reuse artifact-granular rather than stage-granular.
     rebuild_artifacts: list[str] = (
         list(auto_stage_reuse.rebuild_artifacts) if auto_stage_reuse else []
     )
     reusable_artifacts: list[str] = (
         list(auto_stage_reuse.reusable_artifacts) if auto_stage_reuse else []
     )
-    if (
-        stage_reuse_mode is not StageReuseMode.OFF
-        and ci_inputs.changed_projects
-        and not rebuild_artifacts
-    ):
-        rebuild_artifacts, reusable_artifacts = analyze_artifact_impact_from_projects(
-            ci_inputs.changed_projects
-        )
 
     build_rocm = BuildRocmDecision(
         action=JobAction.RUN,
@@ -1711,23 +1885,20 @@ def decide_jobs(
     test_type, test_type_reason = _determine_test_type(
         ci_inputs=ci_inputs,
         git_context=git_context,
+        external_skip_patterns=external_skip_patterns,
     )
-    test_rocm = TestRocmDecision(
-        action=JobAction.RUN,
-        test_type=test_type,
-        test_type_reason=test_type_reason,
-    )
-
-    # TODO(#3433): Plumb test_rocm.action through workflow outputs. Until then,
-    # the skip is enforced in _expand_build_config_for_platform() via test_runs_on.
-    if ci_inputs.build_variant == "asan":
-        # Only run ASAN tests on scheduled or workflow_dispatch runs, to avoid impact on submodule bumps
-        if not (ci_inputs.is_schedule or ci_inputs.is_workflow_dispatch):
-            test_rocm = TestRocmDecision(
-                action=JobAction.SKIP,
-                test_type=test_type,
-                test_type_reason="ASAN tests skipped due to non-nightly trigger",
-            )
+    if ci_inputs.run_rocm_tests:
+        test_rocm = TestRocmDecision(
+            action=JobAction.RUN,
+            test_type=test_type,
+            test_type_reason=test_type_reason,
+        )
+    else:
+        test_rocm = TestRocmDecision(
+            action=JobAction.SKIP,
+            test_type=test_type,
+            test_type_reason="run_rocm_tests is false",
+        )
 
     return JobDecisions(
         build_rocm=build_rocm,
@@ -1919,44 +2090,18 @@ def _expand_build_config_for_platform(
                     f"runner available, disabling tests"
                 )
 
-        # TODO(#3433): Remove once ASAN tests pass and test_rocm.action is plumbed.
-        if build_variant.startswith("host-asan"):
-            # Run host-asan tests only on nightly (schedule or workflow_dispatch)
-            # due to limited ASAN runner capacity and stability concerns.
-            if not (ci_inputs.is_schedule or ci_inputs.is_workflow_dispatch):
-                test_runs_on = ""
-                print(
-                    f"  {family_name}: host-asan tests only run on nightly, "
-                    f"disabling tests"
-                )
-            elif "test-runs-on-sandbox" in platform_info:
-                test_runs_on = platform_info["test-runs-on-sandbox"]
-                print(
-                    f"  {family_name}: using host-asan sandbox runner: {test_runs_on}"
-                )
-            else:
-                test_runs_on = ""
-                print(
-                    f"  {family_name}: no host-asan sandbox runner available, "
-                    f"disabling tests"
-                )
-        elif "asan" in build_variant:
-            # Only run full ASAN tests on scheduled or workflow_dispatch runs
-            if not (ci_inputs.is_schedule or ci_inputs.is_workflow_dispatch):
-                test_runs_on = ""
-                print(
-                    f"  {family_name}: ASAN tests skipped for non-nightly trigger, "
-                    f"disabling tests"
-                )
-            elif "test-runs-on-sandbox" in platform_info:
-                test_runs_on = platform_info["test-runs-on-sandbox"]
+        # asan-family variants use the sandbox runner when one is configured
+        # (it is blanked to "" outside rocm-systems PRs, so check truthiness),
+        # otherwise the family's regular runner.
+        if "asan" in build_variant:
+            sandbox_runner = platform_info.get("test-runs-on-sandbox")
+            if sandbox_runner:
+                test_runs_on = sandbox_runner
                 print(f"  {family_name}: using ASAN sandbox runner: {test_runs_on}")
-            else:
-                test_runs_on = ""
-                print(
-                    f"  {family_name}: no ASAN sandbox runner available, "
-                    f"disabling tests"
-                )
+
+        # run_rocm_tests=false (test_rocm SKIP) disables all test jobs.
+        if jobs.test_rocm.action == JobAction.SKIP:
+            test_runs_on = ""
 
         # If run-full-tests-only is set and test_type is "quick", disable testing
         if (
@@ -2013,7 +2158,11 @@ def _expand_build_config_for_platform(
         # CPU test runner for components that don't need GPU access (e.g.,
         # components with linux_cpu_runner: True). This allows CPU-only tests
         # to run even when GPU testing is gated (e.g., trigger_test_label_only).
-        test_runs_on_cpu = get_cpu_test_runner(platform)
+        test_runs_on_cpu = (
+            ""
+            if jobs.test_rocm.action == JobAction.SKIP
+            else get_cpu_test_runner(platform)
+        )
 
         # tests_enabled is true when any test runner (GPU or CPU) is available.
         # This provides a single flag for workflows to gate test jobs.
@@ -2036,14 +2185,10 @@ def _expand_build_config_for_platform(
         # Include multi-GPU runner info only when GPU tests are enabled.
         # When test_runs_on is empty (tests gated by trigger), multi-GPU tests
         # should also be gated to respect the same trigger policy.
-        if test_runs_on and "test-runs-on-multi-gpu" in platform_info:
-            family_info["test-runs-on-multi-gpu"] = platform_info[
-                "test-runs-on-multi-gpu"
-            ]
-        if test_runs_on and "test-runs-on-multi-gpu-labels" in platform_info:
-            family_info["test-runs-on-multi-gpu-labels"] = platform_info[
-                "test-runs-on-multi-gpu-labels"
-            ]
+        if test_runs_on:
+            for key in MULTI_GPU_RUNNER_KEYS:
+                if key in platform_info:
+                    family_info[key] = platform_info[key]
         # Per-family test labels allow limiting which tests run for specific architectures
         if "test_labels_for_family" in platform_info:
             family_info["test_labels_for_family"] = platform_info[
@@ -2082,6 +2227,12 @@ def _expand_build_config_for_platform(
     )
     build_runs_on_medium = select_build_runner(
         platform, build_variant, size="medium", triggers=triggers
+    )
+    build_runs_on_native_package = select_build_runner(
+        platform, build_variant, size="native_package", triggers=triggers
+    )
+    build_runs_on_tarballs = select_build_runner(
+        "linux", build_variant, size="large", triggers=triggers
     )
 
     pytorch_build_matrix: list[dict[str, str]] = []
@@ -2236,6 +2387,8 @@ def _expand_build_config_for_platform(
         build_runs_on_large=build_runs_on_large,
         build_runs_on_small=build_runs_on_small,
         build_runs_on_medium=build_runs_on_medium,
+        build_runs_on_native_package=build_runs_on_native_package,
+        build_runs_on_tarballs=build_runs_on_tarballs,
         test_python_packages_matrix=test_python_packages_matrix,
         prebuilt_stages=jobs.build_rocm.prebuilt_stages,
         skip_stages=jobs.build_rocm.skipped_stages,
@@ -2428,6 +2581,7 @@ def write_outputs(
         "test_type": test_type,
         "linux_test_labels": outputs.linux_test_labels,
         "windows_test_labels": outputs.windows_test_labels,
+        "changed_projects": ",".join(outputs.changed_projects),
     }
     gha_set_output(output_vars)
 
@@ -2464,10 +2618,26 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
     ci_inputs.log()
     git_context.log()
 
+    # Read the calling repo's skip-CI config once; skip-CI evaluation and test
+    # depth selection both need it to tell docs-only noise from real changes.
+    external_skip_patterns = load_external_repo_skip_patterns(ci_inputs)
+
     print("\n=== Checking if CI should run ===")
-    if should_skip_ci(ci_inputs=ci_inputs, git_context=git_context):
+    if should_skip_ci(
+        ci_inputs=ci_inputs,
+        git_context=git_context,
+        external_skip_patterns=external_skip_patterns,
+    ):
         return CIOutputs.skipped()
     print("Result: CI will run")
+
+    print("\n=== Scoping the run to changed projects ===")
+    # The caller's full subproject registry backs both the narrowing itself and
+    # the prebuilt-stage fallback for when narrowing fails.
+    repo_projects = resolve_repo_projects(ci_inputs)
+    changed_projects = resolve_changed_projects(
+        ci_inputs, git_context, external_skip_patterns, repo_projects
+    )
 
     print("\n=== Selecting GPU target families ===")
     targets = select_targets(ci_inputs)
@@ -2476,7 +2646,14 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
     print("\n=== Deciding job configuration ===")
     # Target selection runs first so automatic stage reuse can scope its
     # prebuilt artifact checks to those targets.
-    jobs = decide_jobs(ci_inputs=ci_inputs, git_context=git_context, targets=targets)
+    jobs = decide_jobs(
+        ci_inputs=ci_inputs,
+        git_context=git_context,
+        targets=targets,
+        external_skip_patterns=external_skip_patterns,
+        changed_projects=changed_projects,
+        repo_projects=repo_projects,
+    )
     jobs.log()
 
     print("\n=== Building per-platform configs ===")
@@ -2494,6 +2671,7 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
         jobs=jobs,
         linux_test_labels=ci_inputs.linux_test_labels,
         windows_test_labels=ci_inputs.windows_test_labels,
+        changed_projects=changed_projects,
     )
 
 
@@ -2512,21 +2690,16 @@ def main():
     # Check if this is an external repo build (e.g., rocm-libraries calling TheRock workflows)
     if ci_inputs.external_repo:
         # External repo: use repo name for stage reuse analysis.
-        # external_repo is JSON like {"repository":"ROCm/rocm-libraries","ref":"..."}
-        try:
-            external_repo = json.loads(ci_inputs.external_repo)
-        except (json.JSONDecodeError, TypeError) as exc:
-            raise ValueError(
-                f"EXTERNAL_REPO contains invalid JSON: {ci_inputs.external_repo!r}"
-            ) from exc
+        external_repo = parse_external_repo(ci_inputs.external_repo)
 
-        repo_full_name = external_repo.get("repository", "")
-        if not repo_full_name:
-            raise ValueError(
-                f"EXTERNAL_REPO missing 'repository' field: {ci_inputs.external_repo!r}"
-            )
-        external_repo_name = repo_full_name.split("/")[-1]
-        git_context = GitContext.from_external_repo(external_repo_name)
+        # Fetch the calling repo's diff once here; both skip-CI and test depth
+        # read it off the context.
+        git_context = GitContext.from_external_repo(
+            external_repo.repo_name,
+            external_changed_files=get_changed_files_for_external_repo(
+                asdict(external_repo)
+            ),
+        )
     elif (ci_inputs.is_pull_request or ci_inputs.is_push) and ci_inputs.base_ref:
         # 'pull_request' and 'push' events can use the list of changed files
         # compared to the "prior commit" to affect job selections/options.
