@@ -129,6 +129,11 @@ CI_JAX_REFS = {
     ],
 }
 
+# XLA tests do not depend on the Python version or the JAX build, so they run
+# in exactly one release matrix cell.
+XLA_TEST_PYTHON_VERSION = "3.12"
+XLA_TEST_JAX_REF = "rocm-jaxlib-v0.11.2"
+
 
 def _split_values(raw: str) -> list[str]:
     """Split comma, semicolon, or whitespace-separated workflow input values."""
@@ -198,6 +203,9 @@ def generate_jax_matrix(
                     in ref_cfg.get("publish_release_types", RELEASE_TYPES),
                     # Whether the release build tests what it published.
                     "run_tests": ref_cfg.get("run_tests", True),
+                    "trigger_xla_tests": (
+                        py == XLA_TEST_PYTHON_VERSION and ref == XLA_TEST_JAX_REF
+                    ),
                 }
             )
 
