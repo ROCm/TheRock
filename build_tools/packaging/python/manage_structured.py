@@ -35,7 +35,7 @@ Example usage:
     python manage_structured.py v5/rocm/core/whl --bucket my-python-bucket \
         --package numpy --upload
 
-    # Regenerate only the product root index from package directory names:
+    # Regenerate only the product root index from published package pages:
     python manage_structured.py v5/rocm/core/whl --bucket my-python-bucket \
         --root-only --upload
 
@@ -383,7 +383,8 @@ def list_package_dirs(
     S3's delimiter-based listing returns immediate child prefixes without
     enumerating the objects inside each package directory. A directory is
     listed whenever any object exists below it, so unlike `discover_packages`
-    this does not require the directory to contain an accepted artifact.
+    this does not require the directory to contain an accepted artifact; use
+    `filter_published_packages` to keep only directories with a package page.
     Objects directly under the root (e.g. the root index.html) are ignored.
 
     Returns:
@@ -428,6 +429,54 @@ def list_package_dirs(
                 )
             packages.append(PackageDir(name=package_name, files=[]))
     return sorted(packages, key=lambda package: package.name)
+
+
+def filter_published_packages(
+    client: botocore.client.BaseClient,
+    bucket_name: str,
+    root: str,
+    packages: list[PackageDir],
+) -> list[PackageDir]:
+    """Keep only package directories whose `<package>/index.html` exists.
+
+    Returns:
+        The published package directories, in input order.
+
+    Raises:
+        botocore.exceptions.ClientError: for any HEAD failure other than the
+            package page not existing (e.g. AccessDenied, throttling).
+    """
+    root = root.rstrip("/")
+
+    def _is_published(package: PackageDir) -> bool:
+        try:
+            client.head_object(
+                Bucket=bucket_name, Key=f"{root}/{package.name}/index.html"
+            )
+            return True
+        except botocore.exceptions.ClientError as e:
+            if e.response.get("Error", {}).get("Code") in {
+                "404",
+                "NoSuchKey",
+                "NotFound",
+            }:
+                return False
+            raise
+
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=_METADATA_MAX_WORKERS
+    ) as executor:
+        published = list(executor.map(_is_published, packages))
+
+    for package, is_published in zip(packages, published):
+        if not is_published:
+            print(
+                f"INFO Skipping {root}/{package.name}/: "
+                "package index.html not published"
+            )
+    return [
+        package for package, is_published in zip(packages, published) if is_published
+    ]
 
 
 def fetch_metadata(
@@ -557,8 +606,9 @@ def generate_structured_index(
         skip_checksum: If True (default), omit the #sha256 fragment from
             artifact links. Pass False (via --include-checksums) to include.
         root_only: If True, regenerate only the product-local root index from
-            package directory names. This mode does not list package contents
-            or fetch artifact metadata.
+            the package directories whose package index.html exists. This
+            mode does not list package contents or fetch artifact metadata;
+            it issues one HEAD request per package directory.
 
     Returns:
         Number of package directories processed.
@@ -567,7 +617,9 @@ def generate_structured_index(
         raise ValueError("package and root_only modes are mutually exclusive")
 
     if root_only:
-        packages = list_package_dirs(client, bucket_name, root)
+        packages = filter_published_packages(
+            client, bucket_name, root, list_package_dirs(client, bucket_name, root)
+        )
         pages = [
             IndexPage(
                 key=f"{root.rstrip('/')}/index.html",
@@ -621,8 +673,9 @@ def create_parser() -> argparse.ArgumentParser:
         "--root-only",
         action="store_true",
         help=(
-            "Regenerate only the product root index from package directory "
-            "names without listing artifacts or fetching metadata."
+            "Regenerate only the product root index from package directories "
+            "that have a published index.html, without listing artifacts or "
+            "fetching metadata."
         ),
     )
     parser.add_argument(

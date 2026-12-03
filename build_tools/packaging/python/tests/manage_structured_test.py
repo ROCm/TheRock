@@ -30,6 +30,7 @@ from manage_structured import (
     create_parser,
     discover_packages,
     fetch_metadata,
+    filter_published_packages,
     generate_structured_index,
     list_package_dirs,
     pep503_normalize,
@@ -70,7 +71,8 @@ class _InMemoryS3Client:
     Listing follows S3 delimiter semantics: keys with the delimiter after the
     prefix collapse into CommonPrefixes, the rest are returned as Contents.
     Each page holds at most `page_size` entries. head_object returns a fixed
-    size for existing keys and raises a 404 ClientError otherwise.
+    size for existing keys and raises a 404 ClientError otherwise. put_object
+    stores the key, so later listings and HEADs see uploaded pages.
     """
 
     def __init__(self, keys: list[str], page_size: int = 1000) -> None:
@@ -125,6 +127,9 @@ class _InMemoryS3Client:
 
     def put_object(self, **kwargs: object) -> None:
         self.put_calls.append(kwargs)
+        key = str(kwargs["Key"])
+        if key not in self._keys:
+            self._keys = sorted([*self._keys, key])
 
 
 class _CannedListClient:
@@ -163,6 +168,11 @@ _PYTORCH_KEYS = [
     f"{_PYTORCH_ROOT}/amd-torch-device-gfx1170/index.html",
     f"{_PYTORCH_ROOT}/amd-torch-device-gfx1170/"
     "amd_torch_device_gfx1170-2.10.0-py3-none-any.whl",
+]
+_PYTORCH_PACKAGE_INDEX_KEYS = [
+    f"{_PYTORCH_ROOT}/amd-torch-device-gfx1170/index.html",
+    f"{_PYTORCH_ROOT}/torch/index.html",
+    f"{_PYTORCH_ROOT}/torchvision/index.html",
 ]
 
 
@@ -641,6 +651,100 @@ def test_list_package_dirs_propagates_s3_errors() -> None:
             list_package_dirs(client, "bucket", "core/whl")
 
 
+def test_filter_published_packages_keeps_only_packages_with_index() -> None:
+    client = _InMemoryS3Client(
+        [
+            "pytorch/whl/torch/index.html",
+            "pytorch/whl/torch/torch-2.10.0-cp310-cp310-linux_x86_64.whl",
+            "pytorch/whl/torchvision/torchvision-0.25.0-cp310-cp310-linux_x86_64.whl",
+        ]
+    )
+    packages = list_package_dirs(client, "bucket", "pytorch/whl")
+
+    published = filter_published_packages(client, "bucket", "pytorch/whl/", packages)
+
+    assert [p.name for p in published] == ["torch"]
+    assert sorted(client.head_keys) == [
+        "pytorch/whl/torch/index.html",
+        "pytorch/whl/torchvision/index.html",
+    ]
+
+
+def test_filter_published_packages_preserves_input_order() -> None:
+    names = [f"pkg-{i:02d}" for i in range(20)]
+    client = _InMemoryS3Client([f"pytorch/whl/{name}/index.html" for name in names])
+    packages = [PackageDir(name=name, files=[]) for name in names]
+
+    published = filter_published_packages(client, "bucket", "pytorch/whl", packages)
+
+    assert [p.name for p in published] == names
+
+
+class _DeniedHeadClient:
+    def head_object(self, *, Bucket: str, Key: str) -> dict[str, object]:
+        raise botocore.exceptions.ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "Access Denied"}},
+            "HeadObject",
+        )
+
+
+def test_filter_published_packages_propagates_non_404_errors() -> None:
+    with pytest.raises(botocore.exceptions.ClientError, match="AccessDenied"):
+        filter_published_packages(
+            _DeniedHeadClient(),
+            "bucket",
+            "pytorch/whl",
+            [PackageDir(name="torch", files=[])],
+        )
+
+
+def test_generate_root_only_skips_directories_without_package_page() -> None:
+    client = _InMemoryS3Client(
+        [
+            "pytorch/whl/torch/index.html",
+            "pytorch/whl/torch/torch-2.10.0-cp310-cp310-linux_x86_64.whl",
+            "pytorch/whl/torchvision/torchvision-0.25.0-cp310-cp310-linux_x86_64.whl",
+            "pytorch/whl/only-sidecar/only_sidecar-1.0-py3-none-any.whl.metadata",
+        ]
+    )
+
+    count = generate_structured_index(
+        client=client, bucket_name="bucket", root="pytorch/whl", root_only=True
+    )
+
+    assert count == 1
+    assert _hrefs(_put_bodies(client)["pytorch/whl/index.html"]) == ["torch/"]
+
+
+def test_root_only_links_new_packages_only_after_their_page_is_published() -> None:
+    # Two new packages are uploaded together but indexed in separate batches,
+    # each running a package-scoped regeneration followed by a root-only one.
+    root = "pytorch/whl"
+    root_key = f"{root}/index.html"
+    client = _InMemoryS3Client(
+        [
+            f"{root}/torch/torch-2.10.0-cp310-cp310-linux_x86_64.whl",
+            f"{root}/torchvision/torchvision-0.25.0-cp310-cp310-linux_x86_64.whl",
+        ]
+    )
+
+    generate_structured_index(
+        client=client, bucket_name="bucket", root=root, package="torch"
+    )
+    generate_structured_index(
+        client=client, bucket_name="bucket", root=root, root_only=True
+    )
+    assert _hrefs(_put_bodies(client)[root_key]) == ["torch/"]
+
+    generate_structured_index(
+        client=client, bucket_name="bucket", root=root, package="torchvision"
+    )
+    generate_structured_index(
+        client=client, bucket_name="bucket", root=root, root_only=True
+    )
+    assert _hrefs(_put_bodies(client)[root_key]) == ["torch/", "torchvision/"]
+
+
 def test_generate_root_only_uploads_only_root_page() -> None:
     client = _InMemoryS3Client(_PYTORCH_KEYS)
 
@@ -652,7 +756,7 @@ def test_generate_root_only_uploads_only_root_page() -> None:
     )
 
     assert count == 3
-    assert client.head_keys == []
+    assert sorted(client.head_keys) == _PYTORCH_PACKAGE_INDEX_KEYS
     assert [call["Delimiter"] for call in client.list_calls] == ["/"]
     assert len(client.put_calls) == 1
     put = client.put_calls[0]
@@ -685,10 +789,11 @@ def test_generate_root_only_matches_full_mode_root_page() -> None:
     root_only_root = _put_bodies(root_only_client)[root_key]
     assert _hrefs(root_only_root) == _hrefs(full_root)
     # Full mode does a HEAD per artifact and sidecar and rewrites every
-    # package page; root-only does neither.
+    # package page; root-only does one HEAD per package page and writes only
+    # the root page.
     assert full_client.head_keys
     assert len(full_client.put_calls) == 4
-    assert root_only_client.head_keys == []
+    assert sorted(root_only_client.head_keys) == _PYTORCH_PACKAGE_INDEX_KEYS
     assert len(root_only_client.put_calls) == 1
 
 
@@ -802,7 +907,7 @@ def test_main_root_only_uploads_only_root_page(
 
     manage_structured.main()
 
-    assert client.head_keys == []
+    assert sorted(client.head_keys) == _PYTORCH_PACKAGE_INDEX_KEYS
     assert [call["Key"] for call in client.put_calls] == [f"{_PYTORCH_ROOT}/index.html"]
 
 
