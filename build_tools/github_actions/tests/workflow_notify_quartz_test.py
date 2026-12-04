@@ -27,8 +27,9 @@ extraction and these rules mirror the Quartz counterparts, so keep them in sync:
 
 In addition, and not checked by Quartz, the `completed` call must run even when
 a job fails or the run is cancelled, or Quartz never learns that the run ended.
-Therefore, it needs `always()` in its step `if:`, or it must be the first step of a job with
-`always()` in its `if:`.
+Therefore, its job needs `always()` in its `if:` when it has `needs:`, and the
+step needs `always()` in its own `if:` unless it is the first step and has no
+`if:`.
 
 If you are unsure whether or how a workflow should report to Quartz, contact
 the Quartz admins: https://github.com/orgs/ROCm/teams/quartz-admins
@@ -41,6 +42,9 @@ import unittest
 from workflow_utils import WORKFLOWS_DIR, load_workflow
 
 _NOTIFY_QUARTZ_ACTION = "actions/notify_quartz"
+# Matches `always()` unless negated as `!always()`. Applied after removing all
+# whitespace, so `! always()` is caught as well.
+_ALWAYS_RE = re.compile(r"(?<!!)\balways\(\)")
 # Matches `${{ env.NAME }}` (spaces optional) and captures `NAME`.
 _ENV_REFERENCE_RE = re.compile(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _CONTACT = (
@@ -59,6 +63,7 @@ class NotifyQuartzCall:
     # The `if:` conditions of the job and of the step, empty if not set.
     job_condition: str
     step_condition: str
+    job_has_needs: bool
     # Position of the step within its job, starting at 0.
     step_index: int
 
@@ -94,7 +99,8 @@ def get_notify_quartz_calls(workflow: dict) -> list[NotifyQuartzCall]:
 
     Returns: [NotifyQuartzCall(job_name="build", run_phase="started",
                                reporting_workflow="build.yml", job_condition="",
-                               step_condition="", step_index=0)]
+                               step_condition="", job_has_needs=False,
+                               step_index=0)]
     """
     workflow_env = workflow.get("env") or {}
     calls = []
@@ -115,10 +121,36 @@ def get_notify_quartz_calls(workflow: dict) -> list[NotifyQuartzCall]:
                     reporting_workflow=with_block.get("reporting_workflow", ""),
                     job_condition=str(job.get("if", "")),
                     step_condition=str(step.get("if", "")),
+                    job_has_needs=bool(job.get("needs")),
                     step_index=step_index,
                 )
             )
     return calls
+
+
+def _has_always(condition: str) -> bool:
+    """Returns whether an `if:` condition contains a non-negated `always()`."""
+    return bool(_ALWAYS_RE.search(re.sub(r"\s+", "", condition)))
+
+
+def completed_call_always_runs(call: NotifyQuartzCall) -> bool:
+    """Returns whether a `completed` call also runs after failures.
+
+    GitHub skips a job with `needs:` when a needed job fails, unless the job's
+    `if:` has `always()`. Within a job, it skips every step after a failed step,
+    unless the step's `if:` has `always()`. A first step without `if:` cannot
+    follow a failed step.
+    """
+    job_runs = not call.job_has_needs or _has_always(call.job_condition)
+    step_runs = _has_always(call.step_condition) or (
+        call.step_index == 0 and not call.step_condition
+    )
+    return job_runs and step_runs
+
+
+# ---------------------------------------------------------------------------
+# Live tests: check the real workflows in .github/workflows/.
+# ---------------------------------------------------------------------------
 
 
 class WorkflowNotifyQuartzTest(unittest.TestCase):
@@ -127,7 +159,9 @@ class WorkflowNotifyQuartzTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.calls_by_workflow = {}
-        for workflow_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        # GitHub accepts both extensions, even though TheRock only uses `.yml`.
+        workflow_paths = [*WORKFLOWS_DIR.glob("*.yml"), *WORKFLOWS_DIR.glob("*.yaml")]
+        for workflow_path in sorted(workflow_paths):
             calls = get_notify_quartz_calls(load_workflow(workflow_path))
             if calls:
                 cls.calls_by_workflow[workflow_path.name] = calls
@@ -202,14 +236,9 @@ class WorkflowNotifyQuartzTest(unittest.TestCase):
         errors = []
         for workflow_name, calls in self.calls_by_workflow.items():
             for call in calls:
-                if call.run_phase != "completed":
-                    continue
-                # Steps after a failed step are skipped unless they have
-                # `always()` themselves, so a job-level `always()` only covers
-                # the first step.
-                step_always = "always()" in call.step_condition
-                job_always = "always()" in call.job_condition and call.step_index == 0
-                if not (step_always or job_always):
+                if call.run_phase == "completed" and not completed_call_always_runs(
+                    call
+                ):
                     errors.append(f"{workflow_name} (job {call.job_name})")
 
         if errors:
@@ -217,12 +246,209 @@ class WorkflowNotifyQuartzTest(unittest.TestCase):
             self.fail(
                 "notify_quartz 'completed' call does not always run in: "
                 + ", ".join(errors)
-                + "\n\nAdd `always()` to the step `if:`, e.g. "
-                "`if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}`, "
-                "or make it the first step of a dedicated job with `always()` in "
-                "its `if:`.\n\n"
+                + "\n\nUse one of these patterns:\n"
+                "  - Single job without `needs:`: 'completed' as its last step with "
+                "`if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}`.\n"
+                "  - Dedicated job with `needs:`: the same `if:` on the job, and "
+                "'completed' as its first step without `if:`.\n\n"
                 f"{_CONTACT}"
             )
+
+
+# ---------------------------------------------------------------------------
+# Synthetic tests: prove that the helpers above catch the failures the live
+# tests rely on, using small hand-written workflows.
+# ---------------------------------------------------------------------------
+
+# `uses:` of a notify_quartz step in the synthetic workflows below.
+_TEST_NOTIFY_USES = "ROCm/Quartz/.github/actions/notify_quartz@0"
+
+
+def _notify_step(**fields: object) -> dict:
+    """Returns a synthetic notify_quartz step with the given `with:` fields."""
+    return {"uses": _TEST_NOTIFY_USES, "with": fields}
+
+
+class GetNotifyQuartzCallsTest(unittest.TestCase):
+    """Verifies get_notify_quartz_calls() on synthetic workflows."""
+
+    def test_env_reference_precedence(self):
+        """Step env overrides job env, which overrides workflow env."""
+        step = _notify_step(reporting_workflow="${{ env.WORKFLOW }}")
+        cases = {
+            "workflow.yml": {"env": {"WORKFLOW": "workflow.yml"}, "job_env": {}},
+            "job.yml": {
+                "env": {"WORKFLOW": "workflow.yml"},
+                "job_env": {"WORKFLOW": "job.yml"},
+            },
+            "step.yml": {
+                "env": {"WORKFLOW": "workflow.yml"},
+                "job_env": {"WORKFLOW": "job.yml"},
+                "step_env": {"WORKFLOW": "step.yml"},
+            },
+        }
+        for expected, envs in cases.items():
+            with self.subTest(expected=expected):
+                workflow = {
+                    "env": envs["env"],
+                    "jobs": {
+                        "build": {
+                            "env": envs["job_env"],
+                            "steps": [{**step, "env": envs.get("step_env")}],
+                        }
+                    },
+                }
+                (call,) = get_notify_quartz_calls(workflow)
+                self.assertEqual(call.reporting_workflow, expected)
+
+    def test_unresolved_env_reference_is_kept(self):
+        """Unknown and null names stay as-is, so the filename check reports them."""
+        for env in ({}, {"WORKFLOW": None}):
+            with self.subTest(env=env):
+                workflow = {
+                    "env": env,
+                    "jobs": {
+                        "build": {
+                            "steps": [
+                                _notify_step(reporting_workflow="${{ env.WORKFLOW }}")
+                            ]
+                        }
+                    },
+                }
+                (call,) = get_notify_quartz_calls(workflow)
+                self.assertEqual(call.reporting_workflow, "${{ env.WORKFLOW }}")
+
+    def test_only_notify_quartz_steps_are_returned(self):
+        """Other steps and jobs calling a reusable workflow are skipped."""
+        workflow = {
+            "jobs": {
+                "call_reusable": {"uses": "./.github/workflows/build.yml"},
+                "build": {
+                    "steps": [
+                        {"uses": "actions/checkout@0"},
+                        {"run": "true"},
+                        _notify_step(run_phase="started"),
+                    ]
+                },
+            }
+        }
+        (call,) = get_notify_quartz_calls(workflow)
+        self.assertEqual(call.job_name, "build")
+        self.assertEqual(call.run_phase, "started")
+        self.assertEqual(call.step_index, 2)
+
+    def test_job_fields(self):
+        """Conditions and `needs:` are taken from the job and the step."""
+        workflow = {
+            "jobs": {
+                "build": {"steps": [{"run": "true"}]},
+                "notify": {
+                    "needs": ["build"],
+                    "if": "${{ always() }}",
+                    "steps": [_notify_step(run_phase="completed")],
+                },
+            }
+        }
+        (call,) = get_notify_quartz_calls(workflow)
+        self.assertEqual(call.job_condition, "${{ always() }}")
+        self.assertEqual(call.step_condition, "")
+        self.assertTrue(call.job_has_needs)
+
+
+class HasAlwaysTest(unittest.TestCase):
+    """Verifies _has_always() for different positions of `always()`."""
+
+    def test_always_is_found(self):
+        conditions = [
+            "always()",
+            "${{ always() }}",
+            "${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}",
+            "${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' && always() }}",
+            "${{ github.event_name == 'push' && always() && inputs.notify }}",
+            "${{ (always() && inputs.notify) || inputs.force }}",
+            "${{\n  always()\n  && vars.NOTIFY_QUARTZ_ENABLED == 'true'\n}}",
+        ]
+        for condition in conditions:
+            with self.subTest(condition=condition):
+                self.assertTrue(_has_always(condition))
+
+    def test_always_is_not_found(self):
+        conditions = [
+            "",
+            "${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}",
+            "${{ success() }}",
+            "${{ inputs.always_notify }}",
+            "${{ !always() }}",
+            "${{ ! always() }}",
+            "${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' && !always() }}",
+        ]
+        for condition in conditions:
+            with self.subTest(condition=condition):
+                self.assertFalse(_has_always(condition))
+
+
+class CompletedCallAlwaysRunsTest(unittest.TestCase):
+    """Verifies completed_call_always_runs() on synthetic workflows."""
+
+    def _always_runs(
+        self,
+        job_if: str = "",
+        step_if: str = "",
+        needs: bool = True,
+        step_index: int = 0,
+    ) -> bool:
+        job = {
+            "steps": [{"run": "true"}] * step_index
+            + [_notify_step(run_phase="completed")]
+        }
+        if needs:
+            job["needs"] = ["build"]
+        if job_if:
+            job["if"] = job_if
+        if step_if:
+            job["steps"][-1]["if"] = step_if
+        (call,) = get_notify_quartz_calls({"jobs": {"notify": job}})
+        return completed_call_always_runs(call)
+
+    def test_dedicated_job(self):
+        self.assertTrue(self._always_runs(job_if="${{ always() }}"))
+
+    def test_last_step_of_single_job(self):
+        self.assertTrue(
+            self._always_runs(step_if="${{ always() }}", needs=False, step_index=3)
+        )
+
+    def test_later_step_of_dependent_job(self):
+        # Both levels can be blocked, so both need `always()`.
+        self.assertTrue(
+            self._always_runs(
+                job_if="${{ always() }}", step_if="${{ always() }}", step_index=1
+            )
+        )
+
+    def test_last_step_of_single_job_without_always(self):
+        # GitHub skips the step when an earlier step in the job fails.
+        self.assertFalse(self._always_runs(needs=False, step_index=3))
+
+    def test_always_only_on_step_of_dependent_job(self):
+        # GitHub skips the whole job when a needed job fails.
+        self.assertFalse(self._always_runs(step_if="${{ always() }}"))
+
+    def test_first_step_with_own_condition(self):
+        # The job runs, but the step's own `if:` skips it when build failed.
+        # Any step `if:` must therefore contain `always()` itself.
+        self.assertFalse(
+            self._always_runs(
+                job_if="${{ always() }}", step_if="needs.build.result == 'success'"
+            )
+        )
+
+    def test_later_step_relying_on_job_always(self):
+        self.assertFalse(self._always_runs(job_if="${{ always() }}", step_index=1))
+
+    def test_negated_always(self):
+        self.assertFalse(self._always_runs(job_if="${{ !always() }}"))
+        self.assertFalse(self._always_runs(job_if="${{ ! always() }}"))
 
 
 if __name__ == "__main__":
