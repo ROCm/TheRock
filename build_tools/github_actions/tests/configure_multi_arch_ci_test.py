@@ -4811,11 +4811,16 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         """Each pool reaches the test matrix with the label the family declares.
 
         Forwarding the wrong key would send a job to another pool's hardware, so
-        assert the values rather than just that the keys exist.
+        assert the values rather than just that the keys exist. Every pool is
+        optional (e.g. gfx94x declares no ASan sandbox pool), so only the keys
+        the family actually declares are checked.
         """
         entry = self._expand()
         declared = get_all_families_for_trigger_types([])["gfx94x"]["linux"]
-        for key in MULTI_GPU_RUNNER_KEYS:
+        forwarded = [key for key in MULTI_GPU_RUNNER_KEYS if key in declared]
+        # Guard against the loop below going empty and passing vacuously.
+        self.assertIn("test-runs-on-2gpu", forwarded)
+        for key in forwarded:
             self.assertEqual(entry[key], declared[key], f"{key} forwarded wrong")
         # The pools must be distinct, otherwise the split buys nothing.
         self.assertNotEqual(entry["test-runs-on-2gpu"], entry["test-runs-on-multi-gpu"])

@@ -40,6 +40,12 @@ VALID_TRIGGERS = frozenset(["presubmit", "postsubmit", "submodule_bump", "nightl
 # pool, which has no name here because it is not opt-in.
 MULTI_GPU_POOL_NAMES = frozenset(["2gpu", "4gpu"])
 
+# ASan sandbox override for each named pool above, e.g. "test-runs-on-2gpu-sandbox".
+# ASan builds prefer these over the regular pool; see _select_multi_gpu_runner().
+MULTI_GPU_SANDBOX_KEYS = [
+    f"test-runs-on-{pool}-sandbox" for pool in sorted(MULTI_GPU_POOL_NAMES)
+]
+
 # Family keys holding a multi-GPU runner pool: the default pool
 # ("test-runs-on-multi-gpu") and each named pool above, each with an optional
 # "-labels" weighted list variant. When adding a pool, add it to both this list
@@ -51,6 +57,7 @@ MULTI_GPU_RUNNER_KEYS = [
     "test-runs-on-2gpu-labels",
     "test-runs-on-4gpu",
     "test-runs-on-4gpu-labels",
+    *MULTI_GPU_SANDBOX_KEYS,
 ]
 
 # Apptainer runner pools (e.g. Crusoe), joined to the pool on the left only by
@@ -287,6 +294,9 @@ amdgpu_family_info_matrix dictionary fields:
     "multi_gpu_pool" in fetch_test_configurations.py. Pools never fall back to one another: a
     family without the named pool skips those components, so 2-GPU-capable jobs stay off the
     scarce 8-GPU nodes and jobs needing 8 GPUs never land on a 2-GPU node.
+- test-runs-on-<N>gpu-sandbox: (optional) ASan sandbox runner for the N-GPU pool, the multi-GPU
+    counterpart of test-runs-on-sandbox. ASan builds prefer it over test-runs-on-<N>gpu; absent
+    or blank, they fall back to the regular N-GPU pool.
 - test-runs-on-apptainer-labels / test-runs-on-multi-gpu-apptainer-labels: (optional) Apptainer
     runner pools (e.g. Crusoe), same format as test-runs-on-labels. Only component tests draw
     them, joined to test-runs-on-labels / test-runs-on-multi-gpu-labels; they get Apptainer
@@ -937,7 +947,7 @@ def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
     ):
         for family in ("gfx94x", "gfx950"):
             runners = result.get(family, {}).get("linux", {})
-            for key in ("test-runs-on-sandbox", "test-runs-on-multi-gpu-sandbox"):
+            for key in ("test-runs-on-sandbox", *MULTI_GPU_SANDBOX_KEYS):
                 if key in runners:
                     runners[key] = ""
                     runners[f"{key}-labels"] = []
