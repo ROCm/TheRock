@@ -120,7 +120,7 @@ neural-network extensions), rocAL, rocCV, rocPyDecode. OpenCV and FFmpeg
 are not dependencies. The CV SDK team owns this list.
 
 **Meta-packages**, mirroring the HPC SDK meta-packages (`amdrocm-hpc`,
-`-hpc-sdk`, `-hpc-tests`):
+`amdrocm-hpc-sdk`, `amdrocm-hpc-tests`):
 `amdrocm-vision<X.Y>`, `amdrocm-vision-sdk<X.Y>`,
 `amdrocm-vision-tests<X.Y>`, each with an unversioned alias (e.g.
 `amdrocm-vision`) pointing at the newest line. None is a dependency of
