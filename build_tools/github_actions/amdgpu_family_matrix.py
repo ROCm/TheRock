@@ -40,26 +40,21 @@ VALID_TRIGGERS = frozenset(["presubmit", "postsubmit", "submodule_bump", "nightl
 # pool, which has no name here because it is not opt-in.
 MULTI_GPU_POOL_NAMES = frozenset(["2gpu", "4gpu"])
 
-# ASan sandbox override for each named pool above. ASan builds prefer these over
-# the regular pool; see _select_multi_gpu_runner(). One entry per pool in
-# MULTI_GPU_POOL_NAMES: a pool missing here just never gets a sandbox runner.
-MULTI_GPU_SANDBOX_KEYS = [
-    "test-runs-on-2gpu-sandbox",
-    "test-runs-on-4gpu-sandbox",
-]
-
 # Family keys holding a multi-GPU runner pool: the default pool
 # ("test-runs-on-multi-gpu") and each named pool above, each with an optional
-# "-labels" weighted list variant. When adding a pool, add it to both this list
-# and MULTI_GPU_POOL_NAMES or its key will not be forwarded to the test matrix.
+# "-labels" weighted list variant and an optional "-sandbox" ASan override that
+# ASan builds prefer (see _select_multi_gpu_runner()). When adding a pool, add it
+# to both this list and MULTI_GPU_POOL_NAMES or its key will not be forwarded to
+# the test matrix.
 MULTI_GPU_RUNNER_KEYS = [
     "test-runs-on-multi-gpu",
     "test-runs-on-multi-gpu-labels",
     "test-runs-on-2gpu",
     "test-runs-on-2gpu-labels",
+    "test-runs-on-2gpu-sandbox",
     "test-runs-on-4gpu",
     "test-runs-on-4gpu-labels",
-    *MULTI_GPU_SANDBOX_KEYS,
+    "test-runs-on-4gpu-sandbox",
 ]
 
 # Apptainer runner pools (e.g. Crusoe), joined to the pool on the left only by
@@ -949,7 +944,11 @@ def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
     ):
         for family in ("gfx94x", "gfx950"):
             runners = result.get(family, {}).get("linux", {})
-            for key in ("test-runs-on-sandbox", *MULTI_GPU_SANDBOX_KEYS):
+            for key in (
+                "test-runs-on-sandbox",
+                "test-runs-on-2gpu-sandbox",
+                "test-runs-on-4gpu-sandbox",
+            ):
                 if key in runners:
                     runners[key] = ""
                     runners[f"{key}-labels"] = []
