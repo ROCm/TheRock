@@ -3,7 +3,7 @@
 Tools for reusing prebuilt TheRock artifacts instead of rebuilding them, by
 matching a build's artifact fingerprints (`THEROCK_FPRINT`) with fingerprints
 from earlier CI runs. See [#8651](https://github.com/ROCm/TheRock/issues/8651)
-and RFC0016, [Fingerprint-Based CI Artifact Cache](https://github.com/ROCm/TheRock/pull/9500).
+and RFC0017, [Fingerprint-Based CI Artifact Cache](https://github.com/ROCm/TheRock/pull/9500).
 
 This directory is expected to grow. Planned contents include populating a local
 cache, using the cache in a build, testing the cache, and talking to a
