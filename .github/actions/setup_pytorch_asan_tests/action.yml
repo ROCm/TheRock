@@ -46,7 +46,7 @@ runs:
 
         import torch
 
-        assert torch.__version__ == os.environ["TORCH_VERSION"], torch.__version__
+        assert torch.__version__.replace("-asandebug", ".asandebug") == os.environ["TORCH_VERSION"], torch.__version__
         expected = {"gfx94X-dcgpu": "gfx942", "gfx950-dcgpu": "gfx950"}[os.environ["AMDGPU_FAMILY"]]
         count = torch.cuda.device_count()
         assert count == 2, f"Expected two visible GPUs, got {count}"
