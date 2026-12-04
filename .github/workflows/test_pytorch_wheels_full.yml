@@ -210,7 +210,7 @@ jobs:
         --cap-add=SYS_PTRACE
         --group-add video
         --device /dev/kfd
-        --device /dev/dri
+        ${{ !contains(inputs.torch_version, '.asandebug') && '--device /dev/dri' || '' }}
         --group-add 992
         --group-add 110
         --env-file /etc/podinfo/gha-gpu-isolation-settings

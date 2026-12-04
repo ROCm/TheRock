@@ -154,7 +154,7 @@ jobs:
         --cap-add=SYS_PTRACE
         --group-add video
         --device /dev/kfd
-        --device /dev/dri
+        ${{ !contains(inputs.torch_version, '.asandebug') && '--device /dev/dri' || '' }}
         --group-add 992
         --group-add 110
         --env-file /etc/podinfo/gha-gpu-isolation-settings
@@ -252,6 +252,7 @@ jobs:
             --activate-in-future-github-actions-steps
 
       - name: Install pinned PyTorch and ROCm ASan wheels
+        id: asan_setup
         if: ${{ contains(inputs.torch_version, '.asandebug') }}
         timeout-minutes: 20
         uses: ./.github/actions/setup_pytorch_asan_tests
@@ -345,7 +346,7 @@ jobs:
       # Keep this separate from the core invocation because bypassing upstream's
       # Windows blocklist would also re-enable blocklisted core modules.
       - name: Run PyTorch transformer tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (!contains(inputs.torch_version, '.asandebug') || steps.asan_setup.outcome == 'success') }}
         timeout-minutes: 60
         env:
           # Opt Navi into AOTriton kernels that are disabled by default so the
