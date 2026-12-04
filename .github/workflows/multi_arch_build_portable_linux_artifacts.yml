@@ -248,6 +248,12 @@ jobs:
         env:
           TEATIME_FORCE_INTERACTIVE: 1
         run: |
+          # A restored amd-comgr has no build tree or build-test target; the run
+          # that built it already ran these tests.
+          if [ -f "${BUILD_DIR}/compiler/amd-comgr/stage.prebuilt" ]; then
+            echo "amd-comgr was restored as prebuilt; skipping its build tests."
+            exit 0
+          fi
           cmake --build "${BUILD_DIR}" --target build-test-amd-comgr -- -k 0
 
       # Rocjitsu and mirage build tests report failures without gating CI.
