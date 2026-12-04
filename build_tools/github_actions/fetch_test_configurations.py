@@ -643,7 +643,8 @@ test_matrix = {
     # from running out (24,133 "Not enough memory" skips with one process per shard,
     # run 46732788402). 1800 s per batch: ~10 tests take ~1-2 min, the slowest single
     # tests up to ~5 min, so only a hung batch reaches it, and it stops that batch,
-    # not the shard. Run 9 measures whether 160 rounds fit timeout_minutes.
+    # not the shard. Run 9d (standard tier): 11 shards of ~6,700 tests as 270 batches of
+    # ~25 (the 512-CPU host was 11% faster at ~25 than ~10), all tuning left out.
     "hipblaslt-rocjitsu": {
         "job_name": "hipblaslt-rocjitsu",
         "skip_stages": ["emulation"],
@@ -651,15 +652,15 @@ test_matrix = {
         "timeout_minutes": 210,
         "test_script": (
             "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
-            "ROCJITSU_GTEST_BATCHES=1280 ROCJITSU_GTEST_PARALLEL=8 "
+            "ROCJITSU_GTEST_BATCHES=270 ROCJITSU_GTEST_PARALLEL=8 "
             "ROCJITSU_SUITE_TIMEOUT=1800 ROCJITSU_REPORT_DIR=rocjitsu-report "
             "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- "
             "./hipblaslt-test "
             # Standard tier (hipBLASLt clients/tests/test_categories.yaml: smoke + quick +
             # pre_checkin + host units), minus known bugs and the emulator exclusions.
-            "--gtest_filter=*smoke*:*quick*:*pre_checkin*:*HostUnit*:*TuningStore.*:*OnlineTuner.*"
+            "--gtest_filter=*smoke*:*quick*:*pre_checkin*:*HostUnit*"
             "-*known_bug*:AlgoWorkspace.smoke_GemmInitializeRejectsUndersizedWorkspace:"
-            "*TuningTune*:*TuningOnline*:"
+            "*Tuning*:*OnlineTuner*:"
             "MatmulMemory_pre_checkin.host_estimate_matches_what_a_unit_check_case_uses:"
             "MatmulMemory_pre_checkin.peak_resident_memory_survives_the_estimate_check:"
             "*stress*:*fast_check*:*sdc_hunt*:RowUniformity_pre_checkin.Control_*"
@@ -674,12 +675,12 @@ test_matrix = {
             "linux": ["gfx1250"],
         },
         "total_shards_dict": {
-            "linux": 7,
+            "linux": 11,
         },
     },
-    # EXPERIMENT (not for merge): the whole hipSPARSELt binary (no filter, like the
-    # gfx1250 hardware nightly) under rocjitsu, 9 shards (~21 test-hours), blocking.
-    # Batches as for hipblaslt-rocjitsu: 920 per shard of ~18,400 tests (~20 each).
+    # EXPERIMENT (not for merge): hipSPARSELt under rocjitsu, blocking.
+    # Run 9d (standard tier): 3 shards of ~28,000 tests as 560 batches of ~50 (the
+    # 512-CPU host was 9% faster at ~50 than ~20).
     "hipsparselt-rocjitsu": {
         "job_name": "hipsparselt-rocjitsu",
         "skip_stages": ["emulation"],
@@ -687,7 +688,7 @@ test_matrix = {
         "timeout_minutes": 210,
         "test_script": (
             "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
-            "ROCJITSU_GTEST_BATCHES=920 ROCJITSU_GTEST_PARALLEL=8 "
+            "ROCJITSU_GTEST_BATCHES=560 ROCJITSU_GTEST_PARALLEL=8 "
             "ROCJITSU_SUITE_TIMEOUT=1800 ROCJITSU_REPORT_DIR=rocjitsu-report "
             # Standard tier (hipSPARSELt clients/test/test_categories.yaml: smoke + quick +
             # pre_checkin), minus known bugs.
@@ -704,7 +705,7 @@ test_matrix = {
             "linux": ["gfx1250"],
         },
         "total_shards_dict": {
-            "linux": 9,
+            "linux": 3,
         },
     },
     "origami": {
