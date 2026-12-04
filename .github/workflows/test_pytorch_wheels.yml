@@ -279,6 +279,16 @@ jobs:
           python -m pip install -r external-builds/pytorch/pytorch/.ci/docker/requirements-ci.txt
           pip freeze
 
+      # Inductor compiles CPU kernels (e.g. for 0-dim CPU scalar operands in
+      # GPU graphs) with g++ by default. clang alone cannot build them: it does
+      # not find gcc's omp.h, which Inductor's CPU prefix header includes.
+      - name: Install g++ for Inductor CPU codegen
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends g++
+          g++ --version
+
       - name: Driver / GPU sanity check
         timeout-minutes: 3
         run: |
