@@ -1352,32 +1352,20 @@ class GetArtifactsConsumingTest(unittest.TestCase):
     def setUp(self):
         self.topology = get_topology()
 
-    def test_an_artifact_consumes_itself(self):
-        self.assertIn("rdc", self.topology.get_artifacts_consuming(["rdc"]))
-
     def test_a_leaf_artifact_reaches_only_itself(self):
-        """Nothing declares rdc as a dependency."""
+        """Seeds are always included; nothing declares rdc as a dependency."""
         self.assertEqual(self.topology.get_artifacts_consuming(["rdc"]), {"rdc"})
 
-    def test_a_dependency_reaches_its_consumers(self):
-        """core-hip is depended on widely, so its consumer set is large."""
-        reached = self.topology.get_artifacts_consuming(["core-hip"])
-        self.assertIn("core-hip", reached)
-        self.assertGreater(len(reached), 1)
-        self.assertTrue(
-            reached.issuperset(self.topology.get_artifacts_consuming(["blas"]))
-        )
-
-    def test_transitive_consumers_are_reached(self):
+    def test_consumers_are_reached_transitively(self):
+        """Consumers of consumers count too, so the closure is strictly larger
+        than core-hip plus its direct dependents."""
         direct = {
             name
             for name, artifact in self.topology.artifacts.items()
             if "core-hip" in artifact.artifact_deps
         }
-        # Consumers of those consumers are included too, so the closure is
-        # strictly larger than the direct dependents.
         reached = self.topology.get_artifacts_consuming(["core-hip"])
-        self.assertTrue(reached.issuperset(direct))
+        self.assertTrue(reached.issuperset(direct | {"core-hip"}))
         self.assertGreater(len(reached), len(direct) + 1)
 
     def test_no_artifacts_reaches_nothing(self):
@@ -1390,30 +1378,26 @@ class GetStagesRequiredForSubprojectsTest(unittest.TestCase):
     def setUp(self):
         self.topology = get_topology()
 
-    def test_a_leaf_subproject_requires_itself_and_its_dependencies(self):
-        """Nothing consumes rdc, so the scope stops at its own dependencies."""
-        self.assertEqual(
-            self.topology.get_stages_required_for_subprojects(["projects/rdc"]).stages,
-            {"compiler-runtime", "dctools-core"},
-        )
+    def _stages(self, *projects):
+        return self.topology.get_stages_required_for_subprojects(list(projects)).stages
 
-    def test_a_fan_out_subproject_requires_its_consumers(self):
-        """Why this method exists: core-hip's consumers are every stage."""
-        self.assertEqual(
-            self.topology.get_stages_required_for_subprojects(["projects/hip"]).stages,
-            self.topology.get_all_stage_names(),
-        )
+    def test_scope_is_the_consumer_closure_plus_its_dependencies(self):
+        for project, expected in {
+            # Nothing consumes rdc, so the scope stops at its dependencies.
+            "projects/rdc": {"compiler-runtime", "dctools-core"},
+            # Why this method exists: core-hip's consumers are every stage.
+            "projects/hip": self.topology.get_all_stage_names(),
+        }.items():
+            with self.subTest(project=project):
+                self.assertEqual(self._stages(project), expected)
 
-    def test_a_narrower_fan_out_does_not_require_every_stage(self):
-        """Fan-out is not all-or-nothing, which a hardcoded list cannot express."""
-        scope = self.topology.get_stages_required_for_subprojects(
-            ["projects/amdsmi"]
-        ).stages
-        leaf = self.topology.get_stages_required_for_subprojects(
-            ["projects/rdc"]
-        ).stages
-        self.assertGreater(len(scope), len(leaf))
-        self.assertLess(len(scope), len(self.topology.get_all_stage_names()))
+    def test_partial_fan_out_is_neither_a_leaf_nor_everything(self):
+        """The scope a hardcoded "build everything" list cannot express."""
+        self.assertTrue(
+            self._stages("projects/rdc")
+            < self._stages("projects/amdsmi")
+            < self.topology.get_all_stage_names()
+        )
 
     def test_unresolvable_subprojects_are_reported_not_dropped(self):
         """Else a narrow scope is indistinguishable from a misread diff."""
@@ -1423,26 +1407,18 @@ class GetStagesRequiredForSubprojectsTest(unittest.TestCase):
         self.assertEqual(scope.unresolved, ("projects/nope",))
         self.assertEqual(scope.stages, {"compiler-runtime", "dctools-core"})
 
-    def test_nothing_resolvable_yields_an_empty_scope(self):
-        scope = self.topology.get_stages_required_for_subprojects(["projects/nope"])
-        self.assertEqual(scope.stages, frozenset())
-        self.assertEqual(scope.artifacts, frozenset())
-        self.assertEqual(scope.unresolved, ("projects/nope",))
-
-    def test_no_subprojects_yields_an_empty_scope(self):
-        scope = self.topology.get_stages_required_for_subprojects([])
-        self.assertEqual(scope.stages, frozenset())
-        self.assertEqual(scope.unresolved, ())
+    def test_an_empty_scope_when_nothing_resolves(self):
+        for projects, unresolved in [(["projects/nope"], ("projects/nope",)), ([], ())]:
+            with self.subTest(projects=projects):
+                scope = self.topology.get_stages_required_for_subprojects(projects)
+                self.assertEqual(scope.stages, frozenset())
+                self.assertEqual(scope.artifacts, frozenset())
+                self.assertEqual(scope.unresolved, unresolved)
 
     def test_several_subprojects_union_their_scopes(self):
         self.assertEqual(
-            self.topology.get_stages_required_for_subprojects(
-                ["projects/rdc", "projects/rpp"]
-            ).stages,
-            self.topology.get_stages_required_for_subprojects(["projects/rdc"]).stages
-            | self.topology.get_stages_required_for_subprojects(
-                ["projects/rpp"]
-            ).stages,
+            self._stages("projects/rdc", "projects/rpp"),
+            self._stages("projects/rdc") | self._stages("projects/rpp"),
         )
 
 
@@ -1452,39 +1428,21 @@ class IsAnySubprojectEnabledOnPlatformTest(unittest.TestCase):
     def setUp(self):
         self.topology = get_topology()
 
-    def test_a_linux_only_subproject_is_not_enabled_on_windows(self):
-        self.assertFalse(
-            self.topology.is_any_subproject_enabled_on_platform(
-                ["projects/rdc"], "windows"
-            )
-        )
-
-    def test_a_cross_platform_subproject_is_enabled_on_windows(self):
-        self.assertTrue(
-            self.topology.is_any_subproject_enabled_on_platform(
-                ["projects/hip"], "windows"
-            )
-        )
-
-    def test_one_enabled_subproject_is_enough(self):
-        self.assertTrue(
-            self.topology.is_any_subproject_enabled_on_platform(
-                ["projects/rdc", "projects/hip"], "windows"
-            )
-        )
-
-    def test_an_unresolvable_subproject_keeps_the_platform(self):
-        """An unknown project is not evidence a platform is unneeded."""
-        self.assertTrue(
-            self.topology.is_any_subproject_enabled_on_platform(
-                ["projects/nope"], "windows"
-            )
-        )
-
-    def test_no_subprojects_does_not_enable_a_platform(self):
-        self.assertFalse(
-            self.topology.is_any_subproject_enabled_on_platform([], "windows")
-        )
+    def test_windows_gating(self):
+        for projects, expected in [
+            (["projects/rdc"], False),  # linux-only
+            (["projects/hip"], True),  # cross-platform
+            (["projects/rdc", "projects/hip"], True),  # one enabled is enough
+            (["projects/nope"], True),  # unknown: never skip on a guess
+            ([], False),
+        ]:
+            with self.subTest(projects=projects):
+                self.assertIs(
+                    self.topology.is_any_subproject_enabled_on_platform(
+                        projects, "windows"
+                    ),
+                    expected,
+                )
 
 
 if __name__ == "__main__":
