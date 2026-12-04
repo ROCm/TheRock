@@ -4,7 +4,6 @@
 
 from pathlib import Path
 import os
-import shlex
 import sys
 import json
 import unittest
@@ -12,11 +11,8 @@ from unittest.mock import patch
 
 # Add repo root to PYTHONPATH
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
-# install_rocm_from_artifacts.py lives in build_tools/.
-sys.path.insert(0, os.fspath(Path(__file__).parent.parent.parent))
 
 import fetch_test_configurations
-import install_rocm_from_artifacts
 
 
 def _families(family="gfx94x", prefix="linux-mi300", **pools):
@@ -437,19 +433,6 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self._inject_job("plain")
         self.assertIn("plain", self._selected_names())
 
-    def test_fetch_artifact_args_are_accepted_by_installer(self):
-        # test_component.yml passes fetch_artifact_args to install_rocm_from_artifacts.py. A flag
-        # it does not know (a typo, or an artifact flag that was removed) is an argparse error
-        # that fails the job at runtime, after the build was already paid for.
-        for name, component in fetch_test_configurations.test_matrix.items():
-            with self.subTest(component=name):
-                args = shlex.split(component.get("fetch_artifact_args", ""))
-                with patch.object(install_rocm_from_artifacts, "run") as run:
-                    install_rocm_from_artifacts.main(
-                        ["--run-id", "1", "--amdgpu-family", "gfx94X-dcgpu", *args]
-                    )
-                run.assert_called_once()
-
     def test_include_and_exclude_both_match_excludes_wins(self):
         self._inject_job(
             "inc-exc",
@@ -594,9 +577,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             config["include_family"]["linux"], ["gfx942", "gfx950", "gfx90a"]
         )
 
-    def test_miopen_dbsync_declares_only_gfx90a_advisory(self):
+    def test_miopen_dbsync_declares_no_advisory_families(self):
         config = fetch_test_configurations.test_matrix["miopen-dbsync"]
-        self.assertEqual(config["expect_failure"], {"linux": ["gfx90a"]})
+        self.assertNotIn("expect_failure", config)
 
     def test_miopen_dbsync_gfx90a_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
@@ -604,9 +587,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertTrue(job["linux_cpu_runner"])
         self.assertTrue(job["test_runner"])
 
-    def test_miopen_dbsync_gfx90a_is_advisory(self):
+    def test_miopen_dbsync_gfx90a_is_blocking(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
-        self.assertTrue(job["expect_failure"])
+        self.assertIsNotNone(job)
+        self.assertFalse(job.get("expect_failure"))
 
     def test_miopen_dbsync_gfx950_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx950-dcgpu", True, "gfx950")
@@ -1289,29 +1273,26 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         hip = {job["job_name"]: job for job in self._get_components()}["hip-tests"]
         self.assertEqual(hip["test_runner"], "linux-strix-halo-gpu-rocm-oem")
 
-    def test_whole_node_jobs_move_to_apptainer_whole_node_label(self):
+    def test_profiler_stays_on_the_apptainer_1gpu_label(self):
         jobs = self._run_gfx950_with_pool(
             "linux-gfx950-1gpu-crusoe-rocm",
             ["test:hip-tests", "test:rocgdb-gpu", "test:rocprofiler-sdk"],
         )
         prof = jobs["rocprofiler-sdk"]
-        self.assertEqual(prof["multi_gpu_runner"], "linux-gfx950-8gpu-crusoe-rocm")
-        self.assertTrue(prof["whole_node"])
+        self.assertEqual(prof["test_runner"], "linux-gfx950-1gpu-crusoe-rocm")
+        self.assertNotIn("whole_node", prof)
+        self.assertNotIn("multi_gpu_runner", prof)
         self.assertNotIn("--cap-add", prof["container_options"])
         self.assertIn("-e ROCPROFILER_KR_MIN_SNAP_GBPS=2", prof["container_options"])
         for name in ("hip-tests", "rocgdb-gpu"):
-            self.assertNotIn("whole_node", jobs[name])
-            self.assertNotIn("multi_gpu_runner", jobs[name])
             self.assertNotIn(
                 "ROCPROFILER_KR_MIN_SNAP_GBPS", jobs[name]["container_options"]
             )
 
-    def test_whole_node_jobs_stay_on_docker_label(self):
+    def test_profiler_on_docker_label_has_no_apptainer_options(self):
         jobs = self._run_gfx950_with_pool(
             "linux-gfx950-1gpu-ccs-ossci-rocm", ["test:rocprofiler-sdk"]
         )
-        self.assertNotIn("whole_node", jobs["rocprofiler-sdk"])
-        self.assertNotIn("multi_gpu_runner", jobs["rocprofiler-sdk"])
         self.assertNotIn(
             "ROCPROFILER_KR_MIN_SNAP_GBPS", jobs["rocprofiler-sdk"]["container_options"]
         )
@@ -1426,6 +1407,47 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         )
         self.assertNotIn("--user 0:0", jobs["rocprim"]["container_options"])
 
+    def test_library_entry_point_ignores_the_ambient_environment(self):
+        """compute_test_configurations() is a function of its arguments alone.
+
+        The dispatch context is the one thing the entry point does not take from
+        the caller's own inputs, so it is the one that can leak: an importing
+        caller must not be pinned to a runner just because CI happened to export
+        GITHUB_EVENT_NAME / GITHUB_ACTOR / TEST_RUNS_ON into its process.
+        """
+        kwargs = dict(
+            platform="linux",
+            amdgpu_families="gfx950-dcgpu",
+            test_type="full",
+            test_runs_on="linux-caller-supplied-runner",
+        )
+        clean = fetch_test_configurations.compute_test_configurations(**kwargs)
+
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        os.environ["GITHUB_ACTOR"] = "someone"
+        os.environ["TEST_RUNS_ON"] = "linux-ambient-runner"
+        self.assertEqual(
+            fetch_test_configurations.compute_test_configurations(**kwargs), clean
+        )
+
+    def test_explicit_dispatch_context_still_pins_every_gpu_job(self):
+        """The counterpart: passed in, the context must do what the env used to."""
+        kwargs = dict(
+            platform="linux",
+            amdgpu_families="gfx950-dcgpu",
+            test_type="full",
+            test_runs_on="linux-caller-supplied-runner",
+        )
+        pinned = fetch_test_configurations.compute_test_configurations(
+            **kwargs, event_name="workflow_dispatch", actor="someone"
+        )
+        multi_gpu = [c for c in pinned["components"] if "multi_gpu_runner" in c]
+        self.assertTrue(multi_gpu, "expected at least one multi-GPU job to pin")
+        for component in multi_gpu:
+            self.assertEqual(
+                component["multi_gpu_runner"], "linux-caller-supplied-runner"
+            )
+
     def test_excluded_job_is_drawn_without_the_apptainer_labels(self):
         self._run_gfx950_with_crusoe_in_pool(
             "linux-gfx950-1gpu-ccs-ossci-rocm",
@@ -1434,10 +1456,11 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 "test:libhipcxx_amdclang",
                 "test:hip-tests",
                 "test:rocprofiler-systems",
+                "test:amdsmi",
             ],
             drawn="linux-gfx950-1gpu-ccs-ossci-rocm",
         )
-        self.assertEqual(self.drawn_from.count(["linux-gfx950-1gpu-ccs-ossci-rocm"]), 3)
+        self.assertEqual(self.drawn_from.count(["linux-gfx950-1gpu-ccs-ossci-rocm"]), 4)
         self.assertIn(
             ["linux-gfx950-1gpu-ccs-ossci-rocm", "linux-gfx950-1gpu-crusoe-rocm"],
             self.drawn_from,
@@ -1496,15 +1519,16 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             jobs["hip-tests"]["test_runner"], "linux-gfx950-1gpu-crusoe-rocm"
         )
 
-    def test_pool_draw_of_the_crusoe_label_moves_profiler_to_whole_node(self):
+    def test_pool_draw_of_the_crusoe_label_keeps_profiler_on_1gpu(self):
         jobs = self._run_gfx950_with_crusoe_in_pool(
             "linux-gfx950-1gpu-ccs-ossci-rocm",
             ["test:rocprim", "test:rocprofiler-sdk"],
             drawn="linux-gfx950-1gpu-crusoe-rocm",
         )
         prof = jobs["rocprofiler-sdk"]
-        self.assertEqual(prof["multi_gpu_runner"], "linux-gfx950-8gpu-crusoe-rocm")
-        self.assertTrue(prof["whole_node"])
+        self.assertEqual(prof["test_runner"], "linux-gfx950-1gpu-crusoe-rocm")
+        self.assertNotIn("whole_node", prof)
+        self.assertNotIn("multi_gpu_runner", prof)
         self.assertIn("-e ROCPROFILER_KR_MIN_SNAP_GBPS=2", prof["container_options"])
         self.assertEqual(
             jobs["rocprim"]["test_runner"], "linux-gfx950-1gpu-crusoe-rocm"

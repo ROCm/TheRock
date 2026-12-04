@@ -55,7 +55,11 @@ on:
         type: string
         default: "release"
       publish:
-        description: "Upload the wheels to the release bucket and test them from there. False builds only."
+        description: "Upload the wheels to the release bucket. False builds only."
+        type: boolean
+        default: true
+      run_tests:
+        description: "Test the published wheels from the release index. Needs publish."
         type: boolean
         default: true
       rocm_version:
@@ -78,6 +82,11 @@ on:
           time, with the whole end-to-end set.
         type: string
         default: "medium"
+      trigger_xla_tests:
+        description: >-
+          Run also the XLA test suite.
+        type: boolean
+        default: false
       repository:
         description: "Repository to checkout. Defaults to github.repository."
         type: string
@@ -144,7 +153,11 @@ on:
           - nightly
         default: release
       publish:
-        description: "Upload the wheels to the release bucket and test them from there. False builds only."
+        description: "Upload the wheels to the release bucket. False builds only."
+        type: boolean
+        default: true
+      run_tests:
+        description: "Test the published wheels from the release index. Needs publish."
         type: boolean
         default: true
       rocm_version:
@@ -171,6 +184,11 @@ on:
           - medium
           - large
         default: medium
+      trigger_xla_tests:
+        description: >-
+          Run also the XLA test suite.
+        type: boolean
+        default: false
       repository:
         description: "Repository to checkout. Defaults to github.repository."
         type: string
@@ -346,7 +364,7 @@ jobs:
   configure_jax_tests:
     name: Configure JAX Tests
     # The tests install from the release index, so unpublished wheels go untested.
-    if: ${{ inputs.publish && inputs.test_amdgpu_family != '' }}
+    if: ${{ inputs.publish && inputs.run_tests && inputs.test_amdgpu_family != '' }}
     runs-on: ubuntu-26.04
     outputs:
       enabled: ${{ steps.configure.outputs.enabled }}
@@ -390,6 +408,24 @@ jobs:
         if: always()
         run: python build_tools/github_actions/capture_job_summary.py
 
+  test_xla:
+    name: Test XLA
+    if: ${{ inputs.trigger_xla_tests }}
+    uses: ./.github/workflows/test_multi_arch_linux_xla.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit]
+    with:
+      test_amdgpu_family: "gfx950-dcgpu"
+      rocm_package_find_links_url: ${{ inputs.rocm_package_find_links_url }}
+      rocm_version: ${{ inputs.rocm_version }}
+      therock_repo: ${{ inputs.repository || github.repository }}
+      therock_ref: ${{ inputs.ref }}
+      # XLA and JAX release branches share the same name (e.g. rocm-jaxlib-vX.Y.Z).
+      xla_ref: ${{ inputs.jax_ref }}
+      test_runs_on: "linux-gfx950-1gpu-ccs-ossci-rocm"
+      quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
+    permissions:
+      contents: read
+
   test_jax_wheels:
     if: ${{ needs.configure_jax_tests.outputs.enabled == 'true' }}
     needs: [build_jax_wheels, configure_jax_tests]
@@ -427,7 +463,7 @@ jobs:
 
   notify_quartz_completed:
     if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-    needs: [build_jax_wheels, configure_jax_tests, test_jax_wheels]
+    needs: [build_jax_wheels, configure_jax_tests, test_jax_wheels, test_xla]
     name: "Quartz - completed - build JAX Wheels"
     runs-on: ubuntu-26.04
     timeout-minutes: 10

@@ -1,0 +1,12 @@
+[options]
+unmatched_exclude = [
+  "lib/rocm_sysdeps/share/locale/**",
+  "lib/rocm_sysdeps/share/man/**",
+]
+
+# lttng-ust
+[components.lib."third-party/sysdeps/linux/lttng-ust/build/stage"]
+[components.dev."third-party/sysdeps/linux/lttng-ust/build/stage"]
+
+# The license texts, in share/doc/lttng-ust.
+[components.doc."third-party/sysdeps/linux/lttng-ust/build/stage"]
