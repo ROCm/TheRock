@@ -63,6 +63,7 @@ TEST_THEROCK_COMMIT_OLDER = "02946b2295f8fae31fd506c1be6735b5911cdc6b"
 class FindLatestArtifactsTest(unittest.TestCase):
     """Tests for find_latest_artifacts() with real GitHub API calls."""
 
+    @unittest.skip("Pinned GitHub runs expired; see ROCm/TheRock#10365")
     @_skip_unless_authenticated_github_api_is_available
     @mock.patch("find_artifacts_for_commit.S3Backend")
     @mock.patch("find_artifacts_for_commit.check_if_artifacts_exist", return_value=True)
@@ -88,6 +89,7 @@ class FindLatestArtifactsTest(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0].git_commit_sha, TEST_THEROCK_COMMIT_NEWER)
 
+    @unittest.skip("Pinned GitHub runs expired; see ROCm/TheRock#10365")
     @_skip_unless_authenticated_github_api_is_available
     @mock.patch("find_artifacts_for_commit.S3Backend")
     @mock.patch("find_artifacts_for_commit.check_if_artifacts_exist")
@@ -167,6 +169,7 @@ class FindLatestArtifactsTest(unittest.TestCase):
 class FindLatestArtifactsMultiGroupTest(unittest.TestCase):
     """Tests for multi-group behavior of find_latest_artifacts()."""
 
+    @unittest.skip("Pinned GitHub runs expired; see ROCm/TheRock#10365")
     @_skip_unless_authenticated_github_api_is_available
     @mock.patch("find_artifacts_for_commit.S3Backend")
     @mock.patch("find_artifacts_for_commit.check_if_artifacts_exist", return_value=True)
@@ -193,6 +196,7 @@ class FindLatestArtifactsMultiGroupTest(unittest.TestCase):
         # Both from the same commit
         self.assertEqual(results[0].git_commit_sha, results[1].git_commit_sha)
 
+    @unittest.skip("Pinned GitHub runs expired; see ROCm/TheRock#10365")
     @_skip_unless_authenticated_github_api_is_available
     @mock.patch("find_artifacts_for_commit.S3Backend")
     @mock.patch("find_artifacts_for_commit.check_if_artifacts_exist")
