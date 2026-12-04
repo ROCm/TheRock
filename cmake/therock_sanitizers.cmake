@@ -55,17 +55,20 @@ function(therock_sanitizer_configure
       foreach(_language C CXX HIP)
         string(APPEND _stanza "string(APPEND CMAKE_${_language}_FLAGS_INIT \" -Xarch_host -fsanitize=${_sanitizer_string} -Xarch_host -fno-omit-frame-pointer\")\n")
       endforeach()
-      # ccache 4.9.1 drops -Xarch_host and its argument, producing uninstrumented
-      # objects even on cache misses. Bypass ccache until these flags are supported;
-      # preserve other compiler launchers and keep device compilation unsanitized.
-      string(APPEND _stanza [=[
+      if(_sanitizer STREQUAL "TSAN")
+        # ccache 4.9.1 drops -Xarch_host even on a cache miss. CI uses ccache
+        # directly or through a launcher such as resource_info.py.
+        string(APPEND _stanza [=[
 foreach(_therock_language C CXX HIP)
-  if(CMAKE_${_therock_language}_COMPILER_LAUNCHER)
+  if(CMAKE_${_therock_language}_COMPILER_LAUNCHER STREQUAL "ccache")
+    set(CMAKE_${_therock_language}_COMPILER_LAUNCHER "")
+  elseif(CMAKE_${_therock_language}_COMPILER_LAUNCHER)
     list(PREPEND CMAKE_${_therock_language}_COMPILER_LAUNCHER
       "${CMAKE_COMMAND}" -E env CCACHE_DISABLE=1)
   endif()
 endforeach()
 ]=])
+      endif()
     else()
       # TODO: Support ASAN_STATIC/TSAN_STATIC to use static sanitizer linkage. Shared is almost always the right thing,
       # so make the sanitizer imply shared linkage.

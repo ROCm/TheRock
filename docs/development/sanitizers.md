@@ -183,11 +183,14 @@ export LD_PRELOAD="${ASAN_LIB_PATH%/*}/$ASAN_LIB_NAME:${ROCM_ASAN_PATH}/lib/liba
 
 ## Troubleshooting
 
-`HOST_ASAN` and `TSAN` bypass ccache because ccache 4.9.1 drops `-Xarch_host`
+`TSAN` bypasses ccache because ccache 4.9.1 drops `-Xarch_host`
 and its argument even on cache misses. Rebuild affected objects after changing
 the sanitizer configuration; clearing the cache alone does not fix this.
 
-On Linux, `python tests/test_host_sanitizer.py --rocm-path /path/to/rocm --sanitizer TSAN --build-dir /path/to/new-directory` verifies C/C++/HIP host
-instrumentation, direct and ccache launches, clean runs, expected sanitizer
-reports, and unsanitized HIP device code. It requires CMake, Ninja and ccache.
-Use `--sanitizer HOST_ASAN` with a compatible dependency tree for ASAN controls.
+The Linux artifact sanity suite checks the installed ROCR library for TSAN memory
+access instrumentation and runs a host race control with the installed compiler.
+To run these checks on an extracted SDK, including on a machine without a GPU:
+
+```bash
+BUILD_VARIANT=tsan THEROCK_BIN_DIR=/path/to/rocm/bin python -m pytest tests/test_host_sanitizer.py
+```
