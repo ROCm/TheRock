@@ -24,7 +24,7 @@ on:
       test_amdgpu_families:
         description: "GPU families to use for JAX tests."
         type: string
-        default: "gfx94X-dcgpu"
+        default: ""
       python_version:
         description: "Python version to build wheels for."
         type: string
@@ -114,7 +114,7 @@ on:
       test_amdgpu_families:
         description: "GPU families to use for JAX tests."
         type: string
-        default: "gfx94X-dcgpu"
+        default: ""
       python_version:
         description: "Python version to build wheels for."
         type: string
@@ -360,7 +360,7 @@ jobs:
       enabled: ${{ steps.configure.outputs.enabled }}
       matrix: ${{ steps.configure.outputs.matrix }}
       summary: ${{ steps.summary.outputs.summary }}
-      test_amdgpu_family: "gfx94X-dcgpu"
+      test_amdgpu_family: ${{ env.TEST_AMDGPU_FAMILY }}
     env:
       TEST_AMDGPU_FAMILY: "gfx94X-dcgpu"
       TEST_SIZE: ${{ inputs.test_size }}

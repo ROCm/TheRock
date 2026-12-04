@@ -373,7 +373,7 @@ jobs:
     outputs:
       enabled: ${{ steps.configure.outputs.enabled }}
       matrix: ${{ steps.configure.outputs.matrix }}
-      test_amdgpu_family: "gfx94X-dcgpu"
+      test_amdgpu_family: ${{ env.TEST_AMDGPU_FAMILY }}
     env:
       TEST_AMDGPU_FAMILY: "gfx94X-dcgpu"
       TEST_SIZE: ${{ inputs.test_size }}
