@@ -46,11 +46,11 @@ on:
       test_configs:
         description: Space-separated test configs to run (e.g. "default", "default distributed", "default distributed inductor")
         type: string
-        default: "default"
+        default: "default distributed inductor"
       tests_to_include:
         description: Space-separated list of test modules to run (passed as TESTS_TO_INCLUDE to run_test.py). Leave empty to run all tests.
         type: string
-        default: "inductor/test_max_autotune inductor/test_torchinductor_opinfo_properties inductor/test_compiled_autograd"
+        default: ""
       device_query:
         description: >-
           GPU candidate-set selection (--device-query, stage 1). "unique": one
@@ -124,11 +124,11 @@ on:
         type: string
       test_configs:
         type: string
-        default: "default"
+        default: "default distributed inductor"
       tests_to_include:
         description: Space-separated list of test modules to run (passed as TESTS_TO_INCLUDE to run_test.py). Leave empty to run all tests.
         type: string
-        default: "inductor/test_max_autotune inductor/test_torchinductor_opinfo_properties inductor/test_compiled_autograd"
+        default: ""
       device_query:
         description: >-
           --device-query. "unique": one device per architecture; "all": every
@@ -358,9 +358,10 @@ jobs:
       # Inductor compiles CPU kernels (e.g. for 0-dim CPU scalar operands in
       # GPU graphs) with $CXX. ROCm's clang++ cannot build them, so Inductor's
       # HAS_CPU probe fails and modules such as test_max_autotune and
-      # test_compiled_autograd silently run zero tests.
+      # test_compiled_autograd silently run zero tests. Limited to targeted
+      # runs (tests_to_include) so the full suite keeps its current compiler.
       - name: Install g++ for Inductor CPU codegen
-        if: ${{ runner.os == 'Linux' }}
+        if: ${{ runner.os == 'Linux' && inputs.tests_to_include != '' }}
         run: |
           apt-get update
           apt-get install -y --no-install-recommends g++
@@ -390,7 +391,9 @@ jobs:
       - name: (Linux) Run PyTorch full test suite
         if: ${{ runner.os == 'Linux' }}
         run: |
-          export CXX=g++
+          if [[ -n "${TESTS_TO_INCLUDE}" ]]; then
+            export CXX=g++
+          fi
           python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config "${MATRIX_TEST_CONFIG}" \
             --device-query "${DEVICE_QUERY}" \
