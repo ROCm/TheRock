@@ -746,32 +746,60 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         rocshmem = next(j for j in components if j["job_name"] == "rocshmem")
         self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
 
-    def test_multi_gpu_asan_build_uses_the_pool_sandbox_runner(self):
-        """ASan sends rccl to the 2-GPU sandbox; release keeps the regular 2-GPU pool.
+    def test_multi_gpu_sandbox_runner_selection(self):
+        """ASan routes a pooled multi-GPU job to its tier's sandbox runner.
 
-        End-to-end counterpart to SelectMultiGpuRunnerTest: the family's sandbox
-        key has to survive MULTI_GPU_RUNNER_KEYS forwarding to be selectable at
-        all, which a unit test on the resolver cannot catch.
+        Driven end to end because the family's sandbox key has to survive
+        MULTI_GPU_RUNNER_KEYS forwarding to be selectable at all, which a unit
+        test on the resolver cannot catch. rccl asks for the "2gpu" pool;
+        rocshmem uses the default pool and must never be diverted.
+
+        A None value in the family patch drops that key; a None expectation
+        means rccl is excluded entirely.
         """
-        families = _families(
-            **{"test-runs-on-2gpu-sandbox": "linux-mi300-2gpu-sandbox"}
-        )
-        fetch_test_configurations.get_all_families_for_trigger_types = (
-            lambda _: families
-        )
-
-        for build_variant, expected in (
-            ("asan", "linux-mi300-2gpu-sandbox"),
-            ("release", "linux-mi300-2gpu"),
-        ):
-            with self.subTest(build_variant=build_variant):
+        sandbox = "linux-mi300-2gpu-sandbox"
+        regular = "linux-mi300-2gpu"
+        weighted = [{"label": "lbl-weighted", "count": 2}]
+        cases = [
+            # (why, build_variant, family patch, expected rccl runner)
+            ("asan takes the sandbox", "asan", {"2gpu-sandbox": sandbox}, sandbox),
+            ("asan-debug too", "asan-debug", {"2gpu-sandbox": sandbox}, sandbox),
+            ("release stays off it", "release", {"2gpu-sandbox": sandbox}, regular),
+            ("none configured", "asan", {}, regular),
+            # Withheld pools are blanked, not removed, by the family matrix.
+            ("blank label means none", "asan", {"2gpu-sandbox": ""}, regular),
+            # "-labels" otherwise outranks the plain key.
+            (
+                "sandbox beats weighted labels",
+                "asan",
+                {"2gpu-sandbox": sandbox, "2gpu-labels": weighted},
+                sandbox,
+            ),
+            # Falling back to the 8-GPU pool would eat a whole node.
+            ("no tier to fall back to", "asan", {"2gpu": None}, None),
+        ]
+        for why, build_variant, patch_keys, expected in cases:
+            with self.subTest(why=why, build_variant=build_variant):
                 os.environ["BUILD_VARIANT"] = build_variant
+                families = _families(
+                    **{f"test-runs-on-{k}": v for k, v in patch_keys.items()}
+                )
+                linux = families["gfx94x"]["linux"]
+                for key in [k for k, v in linux.items() if v is None]:
+                    del linux[key]
+                fetch_test_configurations.get_all_families_for_trigger_types = (
+                    lambda _, f=families: f
+                )
+
                 fetch_test_configurations.run()
                 components = self._get_components()
 
-                rccl = next(j for j in components if j["job_name"] == "rccl")
-                self.assertEqual(rccl["multi_gpu_runner"], expected)
-                # rocshmem uses the default pool, which has no sandbox tier.
+                rccl = next(
+                    (j for j in components if j["job_name"] == "rccl"),
+                    None,
+                )
+                self.assertEqual(rccl and rccl["multi_gpu_runner"], expected)
+                # The default pool is not opt-in, so rocshmem never moves.
                 rocshmem = next(j for j in components if j["job_name"] == "rocshmem")
                 self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
 
@@ -2028,12 +2056,9 @@ class SelectMultiGpuRunnerTest(unittest.TestCase):
 
     DEFAULT = "test-runs-on-multi-gpu"
 
-    def _select(self, pool, pools, job_name="job", is_asan_build=False):
+    def _select(self, pool, pools, job_name="job"):
         return fetch_test_configurations._select_multi_gpu_runner(
-            job_name=job_name,
-            pool=pool,
-            pools=pools,
-            is_asan_build=is_asan_build,
+            job_name=job_name, pool=pool, pools=pools
         )
 
     def test_resolves_requested_pool(self):
@@ -2087,63 +2112,12 @@ class SelectMultiGpuRunnerTest(unittest.TestCase):
         self.assertEqual(self._select("2gpu", {**empty, "test-runs-on-2gpu": "p"}), "p")
         self.assertEqual(self._select("2gpu", empty), "")
 
-    def test_asan_prefers_the_pools_sandbox_runner(self):
-        """ASan opts in to the sandbox; every other build must stay off it."""
-        pools = {
-            "test-runs-on-2gpu": "lbl-2gpu",
-            "test-runs-on-2gpu-sandbox": "lbl-2gpu-sandbox",
-        }
-        self.assertEqual(
-            self._select("2gpu", pools, is_asan_build=True), "lbl-2gpu-sandbox"
-        )
-        self.assertEqual(self._select("2gpu", pools), "lbl-2gpu")
-
-    def test_asan_sandbox_outranks_the_weighted_labels_variant(self):
-        """The sandbox is one dedicated host, so it wins over load balancing.
-
-        Checked because "-labels" otherwise takes precedence over the plain key.
-        """
-        pools = {
-            "test-runs-on-2gpu": "lbl-2gpu",
-            "test-runs-on-2gpu-labels": [{"label": "lbl-weighted", "count": 2}],
-            "test-runs-on-2gpu-sandbox": "lbl-2gpu-sandbox",
-        }
-        self.assertEqual(
-            self._select("2gpu", pools, is_asan_build=True), "lbl-2gpu-sandbox"
-        )
-
-    def test_asan_without_a_sandbox_uses_the_same_tiers_regular_pool(self):
-        """The sandbox is optional; falling back inside one tier keeps the GPU count."""
-        pools = {"test-runs-on-4gpu": "lbl-4gpu", "test-runs-on-2gpu-sandbox": "lbl-s"}
-        self.assertEqual(self._select("4gpu", pools, is_asan_build=True), "lbl-4gpu")
-
-    def test_blank_sandbox_label_falls_through_to_the_regular_pool(self):
-        """Withheld sandbox pools are blanked, not dropped, by the family matrix.
-
-        get_all_families_for_trigger_types() sets the key to "" outside
-        rocm-systems PRs, which must read as "no sandbox" rather than as a label.
-        """
-        pools = {"test-runs-on-2gpu": "lbl-2gpu", "test-runs-on-2gpu-sandbox": ""}
-        self.assertEqual(self._select("2gpu", pools, is_asan_build=True), "lbl-2gpu")
-
-    def test_sandbox_never_rescues_a_pool_the_family_lacks(self):
-        """A sandbox is still tied to its tier, so it cannot stand in for another."""
-        pools = {
-            self.DEFAULT: "lbl-8gpu",
-            # Not a real config key; present so the assertion below would catch
-            # the default pool starting to honour a sandbox override.
-            f"{self.DEFAULT}-sandbox": "lbl-8gpu-sandbox",
-            "test-runs-on-2gpu-sandbox": "lbl-2gpu-sandbox",
-        }
-        self.assertEqual(self._select("4gpu", pools, is_asan_build=True), "")
-        # The default pool is not opt-in, so it takes no sandbox override either.
-        self.assertEqual(self._select(None, pools, is_asan_build=True), "lbl-8gpu")
-
     def test_every_pool_has_a_forwarded_sandbox_key(self):
         """MULTI_GPU_RUNNER_KEYS is hand-maintained, so a new pool can be forgotten.
 
         A missing key is silent: the family's label never reaches the test matrix
-        and ASan jobs quietly keep using the shared pool.
+        and ASan jobs quietly keep using the shared pool. Only "2gpu" has a
+        component today, so the end-to-end test cannot cover the other tiers.
         """
         for name in fetch_test_configurations.MULTI_GPU_POOL_NAMES:
             with self.subTest(pool=name):
