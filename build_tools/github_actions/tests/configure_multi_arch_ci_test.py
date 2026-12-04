@@ -26,7 +26,7 @@ from amdgpu_family_matrix import (
     get_all_families_for_trigger_types,
 )
 from configure_multi_arch_ci_summary import format_summary
-from workflow_utils import WORKFLOWS_DIR
+from workflow_utils import WORKFLOWS_DIR, load_workflow
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -3623,6 +3623,26 @@ class TestConfigurePipeline(unittest.TestCase):
         outputs = cm.configure(inputs, cm.GitContext())
         self.assertEqual(outputs.jobs.test_rocm.action, cm.JobAction.SKIP)
         self.assertEqual(outputs.builds.linux.per_family_info[0]["test-runs-on"], "")
+
+    def test_tsan_dispatch_builds_sdk_without_component_tests(self):
+        workflow = load_workflow(WORKFLOWS_DIR / "multi_arch_ci_tsan.yml")
+        setup = workflow["jobs"]["setup"]["with"]
+        env = {name.upper(): str(value) for name, value in setup.items()}
+        env["LINUX_AMDGPU_FAMILIES"] = "gfx94x,gfx950"
+        with patch.dict(os.environ, env):
+            inputs = _run_from_environ("workflow_dispatch", {}, extra_env=env)
+            outputs = cm.configure(inputs, cm.GitContext.empty())
+
+        linux = outputs.builds.linux
+        self.assertTrue(linux.build_rocm)
+        self.assertEqual(linux.build_variant_cmake_preset, "linux-release-tsan")
+        self.assertEqual(linux.dist_amdgpu_families, "gfx94X-dcgpu;gfx950-dcgpu")
+        self.assertFalse(linux.skip_stages or linux.prebuilt_stages)
+        self.assertFalse(
+            any(family["tests_enabled"] for family in linux.per_family_info)
+        )
+        self.assertFalse(linux.build_native_linux or linux.build_python_packages)
+        self.assertFalse(linux.build_pytorch or linux.build_jax)
 
     @patch("configure_multi_arch_ci.should_skip_ci")
     def test_pipeline_skips_when_gate_says_skip(self, mock_skip):

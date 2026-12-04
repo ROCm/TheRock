@@ -1,0 +1,59 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+name: Multi-Arch CI TSAN
+
+on:
+  workflow_dispatch:
+    inputs:
+      linux_amdgpu_families:
+        type: string
+        description: "Comma-separated Linux GPU families to build, e.g. gfx94X or gfx950. Empty skips the build."
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  setup:
+    uses: ./.github/workflows/setup_multi_arch.yml
+    with:
+      build_variant: tsan
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families }}
+      windows_amdgpu_families: "none"
+      # Baseline selection does not yet check the sanitizer variant.
+      stage_reuse_mode: "off"
+      run_rocm_tests: false
+      build_python_packages: false
+      build_pytorch: false
+      build_jax: false
+      build_native_linux: false
+      ref: ${{ github.sha }}
+
+  linux_build:
+    name: Build Linux TSAN
+    needs: setup
+    if: ${{ needs.setup.outputs.linux_build_config != '' && needs.setup.outputs.enable_build_jobs == 'true' }}
+    uses: ./.github/workflows/multi_arch_ci_linux.yml
+    with:
+      build_config: ${{ needs.setup.outputs.linux_build_config }}
+      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
+      ref: ${{ needs.setup.outputs.ref }}
+    permissions:
+      contents: read
+      id-token: write
+
+  tarballs:
+    name: Publish TSAN tarballs
+    needs: [setup, linux_build]
+    uses: ./.github/workflows/multi_arch_build_tarballs.yml
+    with:
+      dist_amdgpu_families: ${{ fromJSON(needs.setup.outputs.linux_build_config).dist_amdgpu_families }}
+      build_runs_on: ${{ fromJSON(needs.setup.outputs.linux_build_config).build_runs_on_tarballs }}
+      package_version: ${{ needs.setup.outputs.rocm_package_version }}
+      actions_artifact_name: tsan-linux-tarballs
+      ref: ${{ needs.setup.outputs.ref }}
+    permissions:
+      contents: read
+      id-token: write
