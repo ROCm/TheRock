@@ -174,6 +174,9 @@ jobs:
       # tests like test_entropy_monte_carlo flaky.
       OPENBLAS_NUM_THREADS: "1"
       PYTORCH_NUM_PYTEST_RERUNS: "2"
+      # setuptools refuses to build extensions inside the VC environment that
+      # msvc-dev-cmd activates unless this is set.
+      DISTUTILS_USE_SDK: "1"
       MATRIX_TEST_CONFIG: ${{ matrix.test_config }}
       TESTS_TO_INCLUDE: ${{ inputs.tests_to_include }}
 
