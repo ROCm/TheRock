@@ -58,6 +58,13 @@ def test_tsan_reports_a_host_race(sdk: Path, tmp_path: Path) -> None:
         env=env,
         check=True,
     )
+    libraries = subprocess.check_output(["ldd", program], env=env, text=True)
+    tsan = re.search(
+        r"^\s*libclang_rt\.tsan(?:-[\w-]+)?\.so(?:\.\d+)* => (/.+) \(0x[\da-fA-F]+\)$",
+        libraries,
+        re.MULTILINE,
+    )
+    assert tsan and Path(tsan[1]).resolve(strict=True).is_relative_to(sdk), libraries
     subprocess.run([program], env=env, timeout=60, check=True)
     race = subprocess.run(
         [program, "race"], env=env, capture_output=True, text=True, timeout=60
