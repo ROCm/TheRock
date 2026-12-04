@@ -412,9 +412,9 @@ jobs:
             --os-profile "${OS_PROFILE}" \
             --pkg-type "${NATIVE_PACKAGE_TYPE}"
 
-  # Report the result of the whole workflow to Quartz: the native packages and,
-  # when enabled, the amd-repo-setup packages must all be built and uploaded for
-  # the run to count as a success. build_native_packages reports the start.
+  # Report the result of the whole workflow to Quartz; build_native_packages
+  # reports the start. `needs` only exposes direct dependencies, so every job
+  # whose result or outputs Quartz must see is listed here.
   notify_quartz_completed:
     name: "Quartz - completed - build rpm/deb packages"
     if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
