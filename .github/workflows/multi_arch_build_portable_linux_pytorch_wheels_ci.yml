@@ -77,16 +77,24 @@ on:
         default: ""
       run_pytorch_tests:
         description: >-
-          Run the PyTorch GPU smoke suite against the wheels built here. Opt-in;
+          Run the PyTorch GPU test suite against the wheels built here. Opt-in;
           PR CI sets this from the ci:test-pytorch label.
         type: boolean
         default: false
       test_amdgpu_families:
         description: >-
-          Semicolon-separated AMDGPU families to test. 'auto' tests every built
-          family, which is the whole fat wheel's target set.
+          Semicolon-separated AMDGPU families to test. PR CI passes the list
+          resolved by configure_multi_arch_ci.py, which is a subset of the
+          built families. 'auto' tests every built family, which is the whole
+          fat wheel's target set.
         type: string
         default: "auto"
+      pytorch_test_suite:
+        description: >-
+          Module set for the tests; see WHEEL_TEST_SUITES in
+          run_pytorch_tests_full.py. PR CI defaults to the reduced set.
+        type: string
+        default: "reduced"
   workflow_dispatch:
     inputs:
       artifact_group:
@@ -136,7 +144,7 @@ on:
         type: string
         default: "az-linux-scale-rocm-default-prod"
       run_pytorch_tests:
-        description: "Run the PyTorch GPU smoke suite against the wheels built here"
+        description: "Run the PyTorch GPU test suite against the wheels built here"
         type: boolean
         default: false
       test_amdgpu_families:
@@ -146,6 +154,13 @@ on:
           explicitly (e.g. 'gfx94X-dcgpu') to schedule tests.
         type: string
         default: ""
+      pytorch_test_suite:
+        description: "Module set for the tests; see WHEEL_TEST_SUITES in run_pytorch_tests_full.py"
+        type: choice
+        options:
+          - "reduced"
+          - "standard"
+        default: "reduced"
 
 permissions:
   contents: read
@@ -471,9 +486,10 @@ jobs:
       amdgpu_family: ${{ matrix.amdgpu_family }}
       test_runs_on: ${{ matrix.test_runs_on }}
       # CI wheels live on a flat page, not a PEP 503 index, so they resolve via
-      # --find-links. PyPI stays the index for torch's own dependencies; an
-      # empty index_url would make setup_venv.py use --no-index and fail.
-      package_index_url: "https://pypi.org/simple"
+      # --find-links. torch's own dependencies come from the dev index, matching
+      # what the release workflows use; an empty index_url would make
+      # setup_venv.py pass --no-index and fail to resolve them.
+      package_index_url: "https://dev.repo.amd.com/rocm/whl-next/"
       package_find_links_url: ${{ needs.build_pytorch_wheels.outputs.package_find_links_url }}
       # Set only when this run built against published ROCm packages. When ROCm
       # was built here its wheels are already on the find-links page.
@@ -481,5 +497,6 @@ jobs:
       python_version: ${{ inputs.python_version }}
       torch_version: ${{ needs.build_pytorch_wheels.outputs.torch_version }}
       pytorch_git_ref: ${{ inputs.pytorch_git_ref }}
+      test_suite: ${{ inputs.pytorch_test_suite }}
       repository: ${{ inputs.repository || github.repository }}
       ref: ${{ inputs.ref }}

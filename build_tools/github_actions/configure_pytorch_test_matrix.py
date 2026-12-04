@@ -24,6 +24,7 @@ sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 from github_actions.amdgpu_family_matrix import (
     get_all_families_for_trigger_types,
     is_framework_test_disabled_for_family,
+    select_weighted_label,
 )
 from github_actions.github_actions_api import gha_append_step_summary, gha_set_output
 from configure_pytorch_release_matrix import PYTORCH_TEST_LEVELS
@@ -34,6 +35,13 @@ def split_families(value: str) -> list[str]:
 
 
 def find_test_runs_on(*, amdgpu_family: str, platform: str) -> str:
+    """Pick this family's test runner, spreading load the same way CI does.
+
+    Resolved straight from the family matrix rather than from the per-family
+    info configure_multi_arch_ci.py emits: that clears the runner fields when
+    ROCm tests are skipped, which would disable PyTorch testing for the
+    ci:skip-rocm + ci:test-pytorch combination.
+    """
     matrix = get_all_families_for_trigger_types(["presubmit", "postsubmit", "nightly"])
     for info_for_key in matrix.values():
         platform_info = info_for_key.get(platform)
@@ -42,7 +50,17 @@ def find_test_runs_on(*, amdgpu_family: str, platform: str) -> str:
 
         family = platform_info["family"]
         if amdgpu_family.lower() == family.lower():
-            return platform_info["test-runs-on"]
+            test_runs_on = platform_info["test-runs-on"]
+            # A single default label would send every job to one pool. Only the
+            # Docker pools: this suite runs in a container, so it skips the
+            # Apptainer pools the same way the ROCm Python tests do.
+            labels_config = platform_info.get("test-runs-on-labels")
+            if test_runs_on and labels_config:
+                return select_weighted_label(
+                    labels_config=labels_config,
+                    context_name=f"pytorch-test-runner ({family})",
+                )
+            return test_runs_on
 
     raise ValueError(f"No {platform} AMDGPU family entry found for {amdgpu_family!r}")
 

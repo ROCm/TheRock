@@ -968,6 +968,13 @@ class TestDecideJobs(unittest.TestCase):
                 pr_labels=[cm.TEST_PYTORCH_LABEL, "ci:skip-pytorch"]
             ).validate()
 
+    def test_widening_labels_require_test_pytorch(self):
+        """On their own they would widen nothing, so reject rather than no-op."""
+        for label in (cm.TEST_PYTORCH_ALL_LABEL, cm.TEST_PYTORCH_STANDARD_LABEL):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, "requires ci:test-pytorch"):
+                    self._inputs(pr_labels=[label]).validate()
+
     @patch(
         "configure_multi_arch_ci.get_jobs_for_changes", return_value={"pytorch", "rocm"}
     )
@@ -3365,6 +3372,43 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertIsNotNone(result.linux)
         self.assertTrue(result.linux.build_pytorch)
         self.assertTrue(result.linux.test_pytorch)
+        # Narrower than the wheel's target set, which is what dist_amdgpu_families holds.
+        self.assertEqual(result.linux.pytorch_test_amdgpu_families, "gfx94X-dcgpu")
+        self.assertEqual(result.linux.pytorch_test_suite, "reduced")
+
+    def test_test_pytorch_standard_label_selects_the_nightly_suite(self):
+        inputs = self._inputs(
+            event_name="pull_request",
+            pr_labels=[cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_STANDARD_LABEL],
+        )
+        result = cm.expand_build_configs(
+            ci_inputs=inputs,
+            git_context=cm.GitContext(),
+            targets=cm.select_targets(inputs),
+            jobs=_jobs(build_pytorch=True, test_pytorch=True),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertEqual(result.linux.pytorch_test_suite, "standard")
+        # Depth and breadth are independent knobs.
+        self.assertEqual(result.linux.pytorch_test_amdgpu_families, "gfx94X-dcgpu")
+
+    def test_test_pytorch_all_label_widens_to_every_built_family(self):
+        inputs = self._inputs(
+            event_name="pull_request",
+            pr_labels=[cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_ALL_LABEL],
+        )
+        targets = cm.select_targets(inputs)
+        result = cm.expand_build_configs(
+            ci_inputs=inputs,
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_pytorch=True, test_pytorch=True),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertEqual(
+            result.linux.pytorch_test_amdgpu_families,
+            result.linux.dist_amdgpu_families,
+        )
 
     def test_test_pytorch_is_false_without_a_pytorch_build(self):
         """Nothing to test when no wheels are produced."""
@@ -3378,6 +3422,8 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertIsNotNone(result.linux)
         self.assertFalse(result.linux.build_pytorch)
         self.assertFalse(result.linux.test_pytorch)
+        self.assertEqual(result.linux.pytorch_test_amdgpu_families, "")
+        self.assertEqual(result.linux.pytorch_test_suite, "")
 
     def test_pytorch_forces_python_packages_even_with_skip_label(self):
         """PyTorch/JAX depend on python packages, so skip label is ignored."""
@@ -4015,6 +4061,81 @@ class TestConfigurePipeline(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+class TestResolvePytorchTestSuite(unittest.TestCase):
+    """Depth policy for ci:test-pytorch."""
+
+    def test_defaults_to_the_reduced_suite(self):
+        self.assertEqual(
+            cm.resolve_pytorch_test_suite([cm.TEST_PYTORCH_LABEL]), "reduced"
+        )
+
+    def test_standard_label_selects_the_nightly_suite(self):
+        self.assertEqual(
+            cm.resolve_pytorch_test_suite(
+                [cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_STANDARD_LABEL]
+            ),
+            "standard",
+        )
+
+    def test_suite_names_exist_in_the_test_runner(self):
+        """A typo here would only surface after burning a GPU runner."""
+        repo_root = WORKFLOWS_DIR.parents[1]
+        sys.path.insert(0, str(repo_root / "external-builds" / "pytorch"))
+        try:
+            import run_pytorch_tests_full
+        finally:
+            sys.path.pop(0)
+
+        self.assertIn(
+            cm.DEFAULT_PYTORCH_TEST_SUITE, run_pytorch_tests_full.WHEEL_TEST_SUITES
+        )
+        self.assertIn(
+            cm.STANDARD_PYTORCH_TEST_SUITE, run_pytorch_tests_full.WHEEL_TEST_SUITES
+        )
+
+
+class TestResolvePytorchTestFamilies(unittest.TestCase):
+    """Coverage policy for ci:test-pytorch, independent of the build matrix."""
+
+    def test_defaults_to_the_reference_family(self):
+        self.assertEqual(
+            cm.resolve_pytorch_test_families(
+                built_families=["gfx110X-dgpu", "gfx94X-dcgpu", "gfx1151"],
+                pr_labels=[cm.TEST_PYTORCH_LABEL],
+            ),
+            ["gfx94X-dcgpu"],
+        )
+
+    def test_all_label_keeps_every_built_family(self):
+        built = ["gfx110X-dgpu", "gfx94X-dcgpu"]
+        self.assertEqual(
+            cm.resolve_pytorch_test_families(
+                built_families=built,
+                pr_labels=[cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_ALL_LABEL],
+            ),
+            built,
+        )
+
+    def test_falls_back_when_no_default_family_is_built(self):
+        """The label is an explicit opt-in, so it must not resolve to nothing."""
+        built = ["gfx110X-dgpu", "gfx1151"]
+        self.assertEqual(
+            cm.resolve_pytorch_test_families(
+                built_families=built, pr_labels=[cm.TEST_PYTORCH_LABEL]
+            ),
+            built,
+        )
+
+    def test_returns_the_built_spelling_of_the_family(self):
+        """Matching is case-insensitive; the result feeds a workflow input."""
+        self.assertEqual(
+            cm.resolve_pytorch_test_families(
+                built_families=["GFX94X-DCGPU"], pr_labels=[cm.TEST_PYTORCH_LABEL]
+            ),
+            ["GFX94X-DCGPU"],
+        )
+
+
 class TestBuildConfigWorkflowContract(unittest.TestCase):
     """Verify that workflow YAML references to fromJSON(inputs.build_config).FIELD
     only use fields that exist in BuildConfig.to_dict().
@@ -4084,6 +4205,8 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
             "build_runs_on_tarballs",
             "build_runs_on_native_package",
             "test_pytorch",
+            "pytorch_test_amdgpu_families",
+            "pytorch_test_suite",
         }
         self.assertEqual(
             yaml_fields,
