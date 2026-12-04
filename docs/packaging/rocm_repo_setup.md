@@ -13,11 +13,27 @@ paths are documented in [native_packaging.md](native_packaging.md).
 `amd-repo-setup` is generated per OS profile and per stream. Every profile writes a
 single repo definition and, for signed streams, the repository signing key:
 
-| OS profile        | Package manager | Repo definition                                    | Signing key                            |
-| ----------------- | --------------- | -------------------------------------------------- | -------------------------------------- |
-| `ubuntu2404`      | `apt`           | `/etc/apt/sources.list.d/amdrocm-<stream>.sources` | `/usr/share/keyrings/amdrocm.gpg`      |
-| `rhel8`, `rhel10` | `dnf` / `yum`   | `/etc/yum.repos.d/amdrocm-<stream>.repo`           | `/etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm` |
-| `sles16`          | `zypper`        | `/etc/zypp/repos.d/amdrocm-<stream>.repo`          | `/etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm` |
+| OS profile                               | Package manager | Repo definition                                    | Signing key                            |
+| ---------------------------------------- | --------------- | -------------------------------------------------- | -------------------------------------- |
+| `ubuntu2204`, `ubuntu2404`, `ubuntu2604` | `apt`           | `/etc/apt/sources.list.d/amdrocm-<stream>.sources` | `/usr/share/keyrings/amdrocm.gpg`      |
+| `debian12`, `debian13`                   | `apt`           | `/etc/apt/sources.list.d/amdrocm-<stream>.sources` | `/usr/share/keyrings/amdrocm.gpg`      |
+| `rhel8`, `rhel9`, `rhel10`               | `dnf` / `yum`   | `/etc/yum.repos.d/amdrocm-<stream>.repo`           | `/etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm` |
+| `sles15`, `sles16`                       | `zypper`        | `/etc/zypp/repos.d/amdrocm-<stream>.repo`          | `/etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm` |
+| `azl3`                                   | `tdnf`          | `/etc/yum.repos.d/amdrocm-<stream>.repo`           | `/etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm` |
+
+On minimal Azure Linux container images, install `ca-certificates` before
+refreshing (`sudo tdnf install ca-certificates`). Those images ship only
+`ca-certificates-base`, which does not trust the repository's TLS certificate.
+Full Azure Linux installs already have it.
+
+On Azure Linux, installing the first ROCm package from a signed stream fails
+with `RPM is signed but failed to match with known keys`: `tdnf` checks the
+package before it imports the key that `gpgkey=` names. Import the key once
+beforehand, or run the install again:
+
+```bash
+sudo rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm
+```
 
 The filename and the rpm section id both identify the stream. The stem is
 `amdrocm-<stream>` for every stream except `rc`, whose file is
@@ -42,7 +58,8 @@ repository serves x86_64 (`amd64`) packages only.
 | --------- | ------------------------------------------------- | ------ | --------------------------------- |
 | `stable`  | `https://stable.repo.amd.com/rocm/core/packages`  | yes    | `amdrocm-stable.{sources,repo}`   |
 | `rc`      | `https://rc.repo.amd.com/rocm/core/packages`      | yes    | `amdrocm-stablerc.{sources,repo}` |
-| `nightly` | `https://nightly.repo.amd.com/rocm/core/packages` | no     | `amdrocm-nightly.{sources,repo}`  |
+| `nightly` | `https://nightly.repo.amd.com/rocm/core/packages` | yes    | `amdrocm-nightly.{sources,repo}`  |
+| `dev`     | `https://dev.repo.amd.com/rocm/core/packages`     | no     | `amdrocm-dev.{sources,repo}`      |
 
 `rc` is the release-candidate stream for the next GA release. Its package carries
 the prerelease version of the ROCm packages it serves (`10.1.0~pre3` on deb,
@@ -63,26 +80,28 @@ identifier appears in the path:
 | `stable`  | `<base>/<os-profile>/`           | `<base>/<os-profile>/x86_64/`           |
 | `rc`      | `<base>/<os-profile>/`           | `<base>/<os-profile>/x86_64/`           |
 | `nightly` | `<base>/<os-profile>/<date-id>/` | `<base>/<os-profile>/<date-id>/x86_64/` |
+| `dev`     | `<base>/<os-profile>/<date-id>/` | `<base>/<os-profile>/<date-id>/x86_64/` |
 
-The signing key is at `<stream-root>/gpg/packages.gpg` — for example
-`https://stable.repo.amd.com/rocm/gpg/packages.gpg`. Note that this is *not*
-under the repository base: packages live under `<stream-root>/core/packages/`
-while the key sits beside `core/`, so the two are supplied separately when
-building the package.
+The signing key is *not* under the repository base, and where it sits differs by
+stream, so the two are supplied separately when building the package:
 
-> **Nightly is unsigned and expires.** The nightly repository publishes no
-> signatures, so the nightly `amd-repo-setup` disables signature verification
-> (`gpgcheck=0` / apt `Trusted: yes`) and ships no key.
+| Stream         | Signing key                                              |
+| -------------- | -------------------------------------------------------- |
+| `stable`, `rc` | `https://<stream>.repo.amd.com/rocm/gpg/packages.gpg`    |
+| `nightly`      | `https://nightly.repo.amd.com/rocm/core/gpg/nightly.gpg` |
+
+`stable` and `rc` share one key; `nightly` is signed with its own.
+
+> **Dev packages don't check signatures, and nightly and dev packages expire.**
+> Dev repositories are unsigned, so the dev package disables signature
+> verification (`gpgcheck=0` / apt `Trusted: yes`) and ships no key.
 >
-> More importantly, a nightly repo file names **one specific build**. Nightly
-> retention prunes old builds, so a nightly `amd-repo-setup` stops resolving once
-> the build it points at is removed — `apt update` or `dnf makecache` then fails
-> against it — and the package must be rebuilt to follow the stream. Use
-> `stable` for anything beyond short-lived testing.
-
-Two further streams exist on `repo.amd.com` but no `amd-repo-setup` is built for
-them: `weekly` is not yet serving content, and `dev` is intended for developer
-testing rather than end users.
+> More importantly, a nightly or dev repo file names **one specific build**.
+> Retention prunes old builds, so the package stops resolving once the build it
+> points at is removed — `apt update` or `dnf makecache` then fails against it —
+> and the package must be rebuilt to follow the stream. Use `stable` for anything
+> beyond short-lived testing. `dev` is intended for developer testing rather than
+> end users.
 
 ## Relationship to `amdgpu-install`
 
@@ -141,8 +160,9 @@ that repository configuration too.
 stream. Use Python 3.10 or newer with the `jinja2` Python package, plus the
 native packaging tools for the target format:
 
-- deb (`ubuntu2404`): `debhelper`, `dpkg-dev`, `build-essential`
-- rpm (`rhel8`, `rhel10`, `sles16`): `rpm-build`
+- deb (`ubuntu2204`, `ubuntu2404`, `ubuntu2604`, `debian12`, `debian13`):
+  `debhelper`, `dpkg-dev`, `build-essential`
+- rpm (`rhel8`, `rhel9`, `rhel10`, `sles15`, `sles16`, `azl3`): `rpm-build`
 
 Some rpm base images ship no system `python3` at all — UBI 8, for example — so
 Python may need installing first. `setup_python_cmd.sh --install-runtime` does
@@ -153,7 +173,7 @@ fetches it over the network (see below), so `gpg` and `ca-certificates` must be
 present.
 
 `setup_repo_build_deps.sh` installs that set for a given profile, picking `apt`,
-`zypper` or `dnf` to match:
+`zypper`, or `dnf` (`tdnf` where dnf is missing) to match:
 
 ```bash
 bash build_tools/packaging/linux/setup_repo_build_deps.sh --os-profile ubuntu2404
@@ -174,13 +194,13 @@ python3 build_tools/packaging/linux/build_repo_setup_package.py \
 ```
 
 `--gpg-key-url` is the full URL of the key, used verbatim. It is a separate
-option because the key is not under `--repo-base-url` — packages live under
-`<root>/core/packages/` and the key beside `core/` — so one cannot be derived
-from the other. Taking it whole rather than assembling it from a root also keeps
-where the key lives a property of the repository rather than an assumption in
-this tool. The fetch is https-only, and the fetched file must hold only the key
-pinned in `build_repo_setup_package.py`, so a wrong, tampered or added key fails the
-build regardless of the URL it came from.
+option because the key is not under `--repo-base-url`, and its path differs by
+stream, so one cannot be derived from the other. Taking it whole rather than
+assembling it from a root also keeps where the key lives a property of the
+repository rather than an assumption in this tool. The fetch is https-only, and
+the fetched file must hold only the key pinned for the stream in
+`build_repo_setup_package.py`, so a wrong, tampered or added key fails the build
+regardless of the URL it came from.
 
 For a signed stream the key is fetched over the network at build time. To build
 offline, pass a key file you already trust instead. It is embedded as provided;
@@ -196,8 +216,8 @@ python3 build_tools/packaging/linux/build_repo_setup_package.py \
     --dest-dir ./repo-setup-package-out
 ```
 
-The nightly stream is pinned to a single build; pass its identifier. No key is
-needed, since the nightly repository is unsigned:
+The nightly stream is pinned to a single build; pass its identifier, and the
+nightly key:
 
 ```bash
 python3 build_tools/packaging/linux/build_repo_setup_package.py \
@@ -205,6 +225,7 @@ python3 build_tools/packaging/linux/build_repo_setup_package.py \
     --stream nightly \
     --repo-base-url https://nightly.repo.amd.com/rocm/core/packages \
     --repo-sub-folder 20260722-123456789 \
+    --gpg-key-url https://nightly.repo.amd.com/rocm/core/gpg/nightly.gpg \
     --rocm-version 10.0.0~20260722 \
     --dest-dir ./repo-setup-package-out
 ```
@@ -224,8 +245,10 @@ python3 build_tools/packaging/linux/build_repo_setup_package.py \
     --verify-repo-url
 ```
 
-`--verify-repo-url` has no effect for the nightly stream: its build folder is
-published by the same run that builds the package, so it does not exist yet.
+`--verify-repo-url` checks that the repository is reachable before building. It
+applies to stable and rc, whose repository already exists. It is skipped for
+nightly and dev: their package points at the build folder of the release run that
+builds it, and that run publishes the folder only afterwards.
 
 ### Package naming
 
@@ -270,9 +293,11 @@ See `build_repo_setup_package.py --help` for the full option list.
 
 ## Installing and using the repository
 
-`amd-repo-setup` is not yet published to a public download URL, so build it for
-your distro first using the previous section. Then install the resulting file,
-refresh the package manager's metadata, and install ROCm packages.
+Release runs (dev, nightly and prerelease) build and publish `amd-repo-setup`
+by default, but there is no public
+download URL for it yet, so build it for your distro first using the previous
+section. Then install the resulting file, refresh the package manager's
+metadata, and install ROCm packages.
 
 The examples below assume `--dest-dir ./repo-setup-package-out`. The built filename
 carries the package version, so the glob below is what selects it.
@@ -333,18 +358,24 @@ sudo apt install ./repo-setup-package-out/amd-repo-setup_*_all.deb
 Installing over the current package keeps the old stream's `.sources` file,
 because `dpkg` does not delete a configuration file that the version being
 installed no longer ships. The old repository stays active: after moving from `rc` to
-`stable`, `apt` keeps resolving `amdrocm` to the higher rc version, and after
-moving from a signed stream to `nightly`, `apt-get update` can no longer
-refresh the old repository, whose signing key was removed.
+`stable`, `apt` keeps resolving `amdrocm` to the higher rc version. Between
+`nightly` and `rc` or `stable`, which are signed with different keys, the old
+file still names the shared keyring, which now holds the new stream's key, so
+`apt-get update` warns `NO_PUBKEY` and can no longer refresh the old repository.
+Moving to `dev`, which ships no key, does the same.
 
 On RHEL, `dnf install` switches directly, reporting a move to a lower-versioned
-stream as a downgrade. On SLES, pass `--oldpackage`: without it, `zypper` skips a
-lower-versioned package with "Nothing to do" and still exits 0.
+stream as a downgrade. On SLES, pass `--oldpackage` (without it, `zypper` skips a
+lower-versioned package with "Nothing to do" and exits 0) and `--no-gpg-checks`,
+since the package file is unsigned.
 
 ```bash
 sudo dnf install ./repo-setup-package-out/amd-repo-setup-*.noarch.rpm
-sudo zypper install --oldpackage --allow-unsigned-rpm ./repo-setup-package-out/amd-repo-setup-*.noarch.rpm
+sudo zypper --no-gpg-checks install --oldpackage ./repo-setup-package-out/amd-repo-setup-*.noarch.rpm
 ```
+
+Same-day `dev` builds can sort in either order on rpm, since the version carries
+the git hash after the date, so moving to a newer one may need the commands above.
 
 Refresh the package manager metadata afterwards, exactly as after a first
 install. Switching changes where packages are installed from; ROCm packages that
