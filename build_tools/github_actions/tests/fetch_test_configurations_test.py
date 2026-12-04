@@ -378,7 +378,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIsNotNone(job)
         self.assertTrue(job["linux_cpu_runner"])
         self.assertTrue(job["expect_failure"])
-        self.assertEqual(job["shard_arr"], [1, 2])
+        self.assertEqual(job["shard_arr"], [1])
 
     def test_tensilelite_rocjitsu_wraps_pytest_runner_in_launcher(self):
         job = self._rocjitsu_lane_job()

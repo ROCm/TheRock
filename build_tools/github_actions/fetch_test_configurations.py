@@ -618,8 +618,10 @@ test_matrix = {
         "expect_failure": {
             "linux": ["gfx1250"],
         },
+        # Run 9e: one shard. A shard's time is set by its slowest config (~21 min at
+        # 8 CPUs per worker), so the whole suite should fit in about the time of a half.
         "total_shards_dict": {
-            "linux": 2,
+            "linux": 1,
         },
     },
     # EXPERIMENT (not for merge): the whole hipBLASLt binary (like the gfx1250
@@ -643,8 +645,9 @@ test_matrix = {
     # from running out (24,133 "Not enough memory" skips with one process per shard,
     # run 46732788402). 1800 s per batch: ~10 tests take ~1-2 min, the slowest single
     # tests up to ~5 min, so only a hung batch reaches it, and it stops that batch,
-    # not the shard. Run 9d (standard tier): 11 shards of ~6,700 tests as 270 batches of
-    # ~25 (the 512-CPU host was 11% faster at ~25 than ~10), all tuning left out.
+    # not the shard. Run 9e (standard tier): 7 shards of ~10,550 tests as 420 batches of
+    # ~25 (the 512-CPU host was 11% faster at ~25 than ~10), all tuning left out; target
+    # < 45 min per shard (run 9d: 264 test-minutes in total).
     "hipblaslt-rocjitsu": {
         "job_name": "hipblaslt-rocjitsu",
         "skip_stages": ["emulation"],
@@ -652,7 +655,7 @@ test_matrix = {
         "timeout_minutes": 210,
         "test_script": (
             "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
-            "ROCJITSU_GTEST_BATCHES=270 ROCJITSU_GTEST_PARALLEL=8 "
+            "ROCJITSU_GTEST_BATCHES=420 ROCJITSU_GTEST_PARALLEL=8 "
             "ROCJITSU_SUITE_TIMEOUT=1800 ROCJITSU_REPORT_DIR=rocjitsu-report "
             "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- "
             "./hipblaslt-test "
@@ -675,12 +678,12 @@ test_matrix = {
             "linux": ["gfx1250"],
         },
         "total_shards_dict": {
-            "linux": 11,
+            "linux": 7,
         },
     },
     # EXPERIMENT (not for merge): hipSPARSELt under rocjitsu, blocking.
-    # Run 9d (standard tier): 3 shards of ~28,000 tests as 560 batches of ~50 (the
-    # 512-CPU host was 9% faster at ~50 than ~20).
+    # Run 9e (standard tier): 2 shards of ~42,000 tests as 840 batches of ~50 (the
+    # 512-CPU host was 9% faster at ~50 than ~20); target < 45 min per shard.
     "hipsparselt-rocjitsu": {
         "job_name": "hipsparselt-rocjitsu",
         "skip_stages": ["emulation"],
@@ -688,7 +691,7 @@ test_matrix = {
         "timeout_minutes": 210,
         "test_script": (
             "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
-            "ROCJITSU_GTEST_BATCHES=560 ROCJITSU_GTEST_PARALLEL=8 "
+            "ROCJITSU_GTEST_BATCHES=840 ROCJITSU_GTEST_PARALLEL=8 "
             "ROCJITSU_SUITE_TIMEOUT=1800 ROCJITSU_REPORT_DIR=rocjitsu-report "
             # Standard tier (hipSPARSELt clients/test/test_categories.yaml: smoke + quick +
             # pre_checkin), minus known bugs.
@@ -705,7 +708,7 @@ test_matrix = {
             "linux": ["gfx1250"],
         },
         "total_shards_dict": {
-            "linux": 3,
+            "linux": 2,
         },
     },
     "origami": {
