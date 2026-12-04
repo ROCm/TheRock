@@ -288,6 +288,12 @@ skip_tests = {
             "test_amdsmi_explicit_unversioned_path_is_redirected",
             "test_amdsmi_versioned_library_path_is_preserved",
         ],
+        "cpp_extensions/test_libtorch_agnostic": [
+            # MSVC cl.exe can't compile HIP headers (clang-only __attribute__ in
+            # amd_hip_vector_types.h), and every test retries the extension
+            # build until the shard times out. Matches the CPU and CUDA classes.
+            "TestLibtorchAgnostic",
+        ],
         "nn": [
             # Hangs on some Windows ROCm runners until the job hits the 6h limit.
             # https://github.com/ROCm/TheRock/issues/5565
