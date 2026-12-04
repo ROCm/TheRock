@@ -2711,7 +2711,7 @@ class RepoSetupPackageContractTest(unittest.TestCase):
         cases = {
             "release": ("stable", "amdrocm-stable", True),
             "prerelease": ("rc", "amdrocm-stablerc", True),
-            "nightly": ("nightly", "amdrocm-nightly", False),
+            "nightly": ("nightly", "amdrocm-nightly", True),
         }
         for release_type, (stream, repo_id, signed) in cases.items():
             with self.subTest(release_type=release_type):
@@ -2727,8 +2727,11 @@ class RepoSetupPackageContractTest(unittest.TestCase):
     def test_rpm_per_distro_directory(self):
         cases = {
             "rhel8": "/etc/yum.repos.d/amdrocm-stablerc.repo",
+            "rhel9": "/etc/yum.repos.d/amdrocm-stablerc.repo",
             "rhel10": "/etc/yum.repos.d/amdrocm-stablerc.repo",
+            "sles15": "/etc/zypp/repos.d/amdrocm-stablerc.repo",
             "sles16": "/etc/zypp/repos.d/amdrocm-stablerc.repo",
+            "azl3": "/etc/yum.repos.d/amdrocm-stablerc.repo",
         }
         for os_profile, repo_file in cases.items():
             with self.subTest(os_profile=os_profile):
@@ -2953,8 +2956,8 @@ class InstallRepoSetupPackageTest(unittest.TestCase):
 
     @patch("native_linux_package_install_test._run_streaming")
     def test_published_file_name_is_found(self, mock_streaming):
-        # The published copy is named <name>-<tier>.<fmt>, not dpkg's
-        # <name>_<version>_<arch>.deb; the harness installs either.
+        # A file named <name>*.<fmt> other than dpkg's
+        # <name>_<version>_<arch>.deb is installed too.
         mock_streaming.return_value = 0
         with tempfile.TemporaryDirectory() as d:
             pkg = Path(d) / f"{_PKG}-stablerc.deb"
@@ -3064,43 +3067,37 @@ class AssertRepoConfiguredTest(unittest.TestCase):
             )
         )
 
-    def test_deb_nightly_needs_no_keyring(self):
+    def test_deb_dev_needs_no_keyring(self):
         with tempfile.TemporaryDirectory() as d:
-            sources = Path(d) / "amdrocm-nightly.sources"
+            sources = Path(d) / "amdrocm-dev.sources"
             sources.write_text("URIs: https://x/rocm/deb/\nTrusted: yes\n")
             self.assertTrue(
-                self._check(
-                    "ubuntu2404", "nightly", sources, "/nonexistent/amdrocm.gpg"
-                )
+                self._check("ubuntu2404", "dev", sources, "/nonexistent/amdrocm.gpg")
             )
 
     def test_structurally_invalid_repo_file_fails(self):
         # A repo file missing the expected deb822 marker (URIs:) is rejected,
         # independent of whether the host string contains "rocm".
         with tempfile.TemporaryDirectory() as d:
-            sources = Path(d) / "amdrocm-nightly.sources"
+            sources = Path(d) / "amdrocm-dev.sources"
             sources.write_text("not a valid deb822 sources file\n")
             self.assertFalse(
-                self._check(
-                    "ubuntu2404", "nightly", sources, "/nonexistent/amdrocm.gpg"
-                )
+                self._check("ubuntu2404", "dev", sources, "/nonexistent/amdrocm.gpg")
             )
 
     def test_marker_only_in_a_comment_fails(self):
         with tempfile.TemporaryDirectory() as d:
-            sources = Path(d) / "amdrocm-nightly.sources"
+            sources = Path(d) / "amdrocm-dev.sources"
             sources.write_text("# URIs: https://x/\nTypes: deb\n")
             self.assertFalse(
-                self._check(
-                    "ubuntu2404", "nightly", sources, "/nonexistent/amdrocm.gpg"
-                )
+                self._check("ubuntu2404", "dev", sources, "/nonexistent/amdrocm.gpg")
             )
 
     def test_mirror_host_without_rocm_still_passes(self):
         # deb822 with a rocm-less mirror host is valid: the marker check must
         # not reject it just because the URL lacks "rocm".
         with tempfile.TemporaryDirectory() as d:
-            sources = Path(d) / "amdrocm-nightly.sources"
+            sources = Path(d) / "amdrocm-dev.sources"
             sources.write_text(
                 "Types: deb\n"
                 "URIs: https://mirror.example.com/rocm/core/packages/ubuntu2404/20260716-1/\n"
@@ -3108,9 +3105,7 @@ class AssertRepoConfiguredTest(unittest.TestCase):
                 "Trusted: yes\n"
             )
             self.assertTrue(
-                self._check(
-                    "ubuntu2404", "nightly", sources, "/nonexistent/amdrocm.gpg"
-                )
+                self._check("ubuntu2404", "dev", sources, "/nonexistent/amdrocm.gpg")
             )
 
     def test_rpm_signed_requires_repo_file_and_key(self):
