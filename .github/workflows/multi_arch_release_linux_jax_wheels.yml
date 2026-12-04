@@ -18,7 +18,7 @@ on:
       test_amdgpu_families:
         description: "GPU families to use for JAX tests"
         type: string
-        default: "gfx94X-dcgpu"
+        default: "gfx94X-dcgpu,gfx950-dcgpu"
       release_type:
         description: 'Release type: "dev", "dev-bkc", "nightly", "nightly-bkc", or "prerelease".'
         type: string
@@ -55,7 +55,7 @@ on:
       test_amdgpu_families:
         description: "GPU families to use for JAX tests"
         type: string
-        default: "gfx94X-dcgpu"
+        default: "gfx94X-dcgpu,gfx950-dcgpu"
       release_type:
         description: 'Release type; ordinary developer-triggered jobs should use "dev".'
         type: choice
