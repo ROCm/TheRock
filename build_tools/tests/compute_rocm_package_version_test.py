@@ -257,11 +257,11 @@ class PythonPackageVersionTest(unittest.TestCase):
     def test_versions_are_valid_and_canonical(self):
         # Version() rejects non-PEP 440 versions such as "7.10.0~rc0".
         # See https://packaging.python.org/en/latest/specifications/version-specifiers/.
-        versions = self._compute_versions_by_release_type()
-
-        for release_type, version in versions.items():
-            with self.subTest(release_type=release_type):
-                self.assertEqual(str(Version(version)), version)
+        for build_variant in (None, "asan", "asan-debug", "host-asan", "tsan"):
+            versions = self._compute_versions_by_release_type(build_variant)
+            for release_type, version in versions.items():
+                with self.subTest(release_type=release_type, variant=build_variant):
+                    self.assertEqual(str(Version(version)), version)
 
     def test_versions_sort_by_release_type(self):
         # pip install --upgrade selects the greatest available version, so enforce:
@@ -290,10 +290,11 @@ class PythonPackageVersionTest(unittest.TestCase):
         )
 
     @staticmethod
-    def _compute_versions_by_release_type() -> dict[str, str]:
+    def _compute_versions_by_release_type(build_variant=None) -> dict[str, str]:
         common_args = {
             "package_type": "wheel",
             "override_base_version": "7.10.0",
+            "build_variant": build_variant,
         }
         return {
             "dev": compute_rocm_package_version.compute_version(
@@ -840,7 +841,7 @@ class MainFunctionTest(unittest.TestCase):
         self.assertEqual(outputs["rocm_rpm_package_version"], "7.99.0~20261106")
 
     def test_build_variant_suffix_varies_by_local_version(self):
-        """Build variant suffix uses + (no local) or . (has local version)."""
+        """Build variant suffix uses + (no local) or . (appends to existing local)."""
         test_cases = [
             # (release_type, git_sha, variant, expected_pattern, description)
             ("nightly", None, "asan", r"^7\.99\.0a[0-9]{8}\+asan$", "nightly +asan"),
@@ -852,23 +853,38 @@ class MainFunctionTest(unittest.TestCase):
                 r"^7\.99\.0\.dev0\+abcdef1234567890\.asan$",
                 "dev .asan",
             ),
-            # Dashes are removed from variant names
+            # Separators in variant names are normalized to "." (PEP 440)
             (
                 "nightly",
                 None,
                 "host-asan",
-                r"^7\.99\.0a[0-9]{8}\+hostasan$",
-                "host-asan -> hostasan",
+                r"^7\.99\.0a[0-9]{8}\+host\.asan$",
+                "host-asan -> host.asan",
             ),
             (
                 "nightly",
                 None,
                 "asan-debug",
-                r"^7\.99\.0a[0-9]{8}\+asandebug$",
-                "asan-debug -> asandebug",
+                r"^7\.99\.0a[0-9]{8}\+asan\.debug$",
+                "asan-debug -> asan.debug",
             ),
             # Other sanitizers work too
             ("nightly", None, "tsan", r"^7\.99\.0a[0-9]{8}\+tsan$", "tsan supported"),
+            # BKC appends to the existing local segment; prerelease starts one
+            (
+                "nightly-bkc",
+                None,
+                "host-asan",
+                r"^7\.99\.0a20260811\+bkc\.[0-9]{8}\.host\.asan$",
+                "nightly-bkc .host.asan",
+            ),
+            (
+                "prerelease",
+                None,
+                "host-asan",
+                r"^7\.99\.0rc2\+host\.asan$",
+                "prerelease +host.asan",
+            ),
         ]
         for release_type, git_sha, variant, pattern, desc in test_cases:
             with self.subTest(desc=desc):
@@ -877,6 +893,8 @@ class MainFunctionTest(unittest.TestCase):
                     build_variant=variant,
                     override_base_version="7.99.0",
                     override_git_sha=git_sha,
+                    prerelease_version=2,
+                    version_data=TEST_BKC_VERSION_DATA,
                 )
                 self.assertRegex(version, pattern)
 
@@ -891,6 +909,29 @@ class MainFunctionTest(unittest.TestCase):
                 )
                 # Should just be base version + nightly suffix, no variant
                 self.assertRegex(version, r"^7\.99\.0a[0-9]{8}$")
+
+
+# Unit tests for the PEP 440 local version label helper.
+class NormalizeBuildVariantTest(unittest.TestCase):
+    def test_normalize_build_variant(self):
+        """Variant separators normalize to '.' per PEP 440 local version labels."""
+        test_cases = [
+            ("asan", "asan"),
+            ("asan-debug", "asan.debug"),
+            ("host-asan", "host.asan"),
+            ("host-asan-debug", "host.asan.debug"),
+            ("host_asan", "host.asan"),
+            ("host.asan", "host.asan"),
+            ("HOST-ASAN", "host.asan"),
+            ("-host--asan-", "host.asan"),
+            ("-", ""),
+        ]
+        for variant, expected in test_cases:
+            with self.subTest(variant=variant):
+                self.assertEqual(
+                    compute_rocm_package_version.normalize_build_variant(variant),
+                    expected,
+                )
 
 
 if __name__ == "__main__":
