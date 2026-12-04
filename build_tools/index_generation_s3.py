@@ -551,7 +551,7 @@ def generate_windows_installer_index_s3(
     )
 
 
-def generate_native_package_index_s3(
+def generate_linux_native_package_index_s3(
     s3_client: botocore.client.BaseClient,
     bucket_name: str,
     prefix: str,
@@ -560,7 +560,7 @@ def generate_native_package_index_s3(
     page_title: str | None = None,
     empty_message: str = "No packages available.",
 ) -> str:
-    """Generate index.html listing .deb and .rpm packages at s3://bucket_name/prefix."""
+    """Generate index.html listing native Linux .deb and .rpm packages at s3://bucket_name/prefix."""
     return ArtifactIndexGenerator(
         s3_client,
         bucket_name,
@@ -622,10 +622,10 @@ examples:
         --directory v5/rocm/extras/rocoptiq/windows-installers/win11 \\
         --windows-installer-index --upload
 
-  Generate index.html for native packages (.deb and .rpm) under a prefix:
+  Generate index.html for native Linux packages (.deb and .rpm) under a prefix:
     ./index_generation_s3.py --bucket therock-repo-amd-nightly-core \\
         --directory v5/amd-repo-setup/ubuntu2404 \\
-        --native-package-index --upload
+        --linux-native-package-index --upload
 """,
     )
     parser.add_argument(
@@ -674,10 +674,10 @@ examples:
         ),
     )
     index_type_group.add_argument(
-        "--native-package-index",
+        "--linux-native-package-index",
         action="store_true",
         help=(
-            "List .deb and .rpm packages under --directory instead of "
+            "List native Linux .deb and .rpm packages under --directory instead of "
             ".tar.gz tarballs (default: list tarballs)."
         ),
     )
@@ -699,8 +699,8 @@ examples:
             upload=args.upload,
             page_title=args.page_title,
         )
-    elif args.native_package_index:
-        generate_native_package_index_s3(
+    elif args.linux_native_package_index:
+        generate_linux_native_package_index_s3(
             s3_client=s3,
             bucket_name=args.bucket,
             prefix=args.directory,

@@ -169,8 +169,8 @@ class IndexGenerationS3Test(unittest.TestCase):
         self.assertNotIn('id="filter"', html)
         self.assertNotIn("Combined (all GFX)", html)
 
-    def test_native_package_index_lists_debs_and_rpms(self) -> None:
-        """The native package helper lists both .deb and .rpm files, with no filter."""
+    def test_linux_native_package_index_lists_debs_and_rpms(self) -> None:
+        """The native Linux package helper lists both .deb and .rpm files, with no filter."""
         setup_prefix = "v5/amd-repo-setup/ubuntu2404"
         deb_name = "amd-repo-setup_10.3.0~20261112-123~ubuntu2404_all.deb"
         rpm_name = "amd-repo-setup-10.3.0~20261112-123.nightly.el10.noarch.rpm"
@@ -184,7 +184,7 @@ class IndexGenerationS3Test(unittest.TestCase):
             ]
         )
 
-        index_generation_s3.generate_native_package_index_s3(
+        index_generation_s3.generate_linux_native_package_index_s3(
             s3_client=self.s3_client,
             bucket_name=self.bucket_name,
             prefix=setup_prefix,
@@ -199,10 +199,10 @@ class IndexGenerationS3Test(unittest.TestCase):
         self.assertNotIn("notes.txt", html)
         self.assertNotIn('id="filter"', html)
 
-    def test_native_package_index_empty_prefix_names_all_suffixes(self) -> None:
+    def test_linux_native_package_index_empty_prefix_names_all_suffixes(self) -> None:
         """The empty-prefix error names every suffix that would have matched."""
         with self.assertRaises(FileNotFoundError) as raised:
-            index_generation_s3.generate_native_package_index_s3(
+            index_generation_s3.generate_linux_native_package_index_s3(
                 s3_client=self.s3_client,
                 bucket_name=self.bucket_name,
                 prefix=self.prefix,
