@@ -310,6 +310,17 @@ class SourceDependencyFingerprintTest(FingerprintTestCase):
         self.edit_and_commit(self.whole_repo, "input.txt")
         self.assert_changed(baseline, self.configure(hash_primary=True), INPUT_USERS)
 
+    def test_importing_a_stage_keeps_fingerprints(self) -> None:
+        """A prebuilt marker changes no fingerprint.
+
+        `artifact_manager.py fetch --bootstrap` imports a stage from artifacts
+        whose fingerprints match this build, so the imported subproject and its
+        dependents must keep the fingerprints they have when built from source.
+        """
+        built = self.configure()
+        self.assert_valid(built)
+        self.assertEqual(built, self.configure(prebuilt=True))
+
     def test_inputs_apply_to_prebuilt_fingerprints(self) -> None:
         """Inputs still count when the consumer is imported as prebuilt.
 
