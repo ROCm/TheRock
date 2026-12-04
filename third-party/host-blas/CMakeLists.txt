@@ -42,10 +42,11 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       set(_enable_dynamicArch "ON")
     endif()
 
-    ##############################################################################
-    # LP64 OpenBLAS
-    ##############################################################################
-    # On Linux, build with amdclang + libomp for multithreaded performance.
+    # Threading. On Linux, both builds (LP64 and ILP64) use amdclang + libomp
+    # (USE_OPENMP=ON). OpenBLAS's default pthreads pool runs beside the
+    # OpenMP pool of its callers (e.g. PyTorch's), and with both at one thread
+    # per CPU, CPU-side work between BLAS calls slows down 10x or more.
+    # OpenMP builds (with libomp or with GCC's libgomp) don't.
     # On Windows, using amdclang + libomp causes cblas symbol export failures in
     # the OpenBLAS ctest executables; use the default toolchain without OpenMP.
     if(NOT WIN32)
@@ -68,6 +69,9 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       set(_host_blas_openmp_cmake_args)
     endif()
 
+    ##############################################################################
+    # LP64 OpenBLAS
+    ##############################################################################
     set(_host_blas_subproject_names)
     therock_cmake_subproject_declare(therock-host-blas
       USE_DIST_AMDGPU_TARGETS
@@ -129,6 +133,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       INSTALL_RPATH_EXECUTABLE_DIR "lib/host-math/bin"
       INSTALL_RPATH_LIBRARY_DIR "lib/host-math/lib"
       INTERFACE_INSTALL_RPATH_DIRS "lib/host-math/lib"
+      ${_host_blas_rpath_dirs}
       CMAKE_ARGS
         "-DSOURCE_DIR=${_source_dir}"
         -DBUILD_SHARED_LIBS=ON
@@ -141,6 +146,9 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         -DDYNAMIC_ARCH=${_enable_dynamicArch}
         -DBUILD_TESTING=OFF
         -DINTERFACE64=1
+        ${_host_blas_openmp_cmake_args}
+      ${_host_blas_compiler_toolchain}
+      ${_host_blas_runtime_deps}
       EXTRA_DEPENDS
         "${_download_stamp}"
     )
