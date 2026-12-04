@@ -17,6 +17,14 @@ on:
       - release/therock-*
   workflow_dispatch:
     inputs:
+      # --- Source ---
+      # Decouples the workflow code from the source code being built: dispatch
+      # from the branch holding the workflow changes you want, then point this
+      # at the source ref to build. Empty = build the dispatched ref itself.
+      ref:
+        type: string
+        description: "Branch, tag, or SHA of the source to build (empty = the ref this workflow was dispatched from)"
+        default: ""
       # --- Build targets ---
       linux_amdgpu_families:
         type: string
@@ -145,6 +153,13 @@ on:
       changed_projects:
         type: string
         default: ""
+      # Callers that build a ref other than their own (e.g. compiler_bump.yml,
+      # which creates a branch and then builds it) must pass this. Reusable
+      # workflows otherwise run against the calling workflow's commit.
+      ref:
+        description: "Branch, tag, or SHA of the source to build (empty = the caller's commit)"
+        type: string
+        default: ""
   pull_request:
     types:
       - labeled
@@ -178,6 +193,7 @@ jobs:
     uses: ./.github/workflows/setup_multi_arch.yml
     with:
       build_variant: "release"
+      ref: ${{ inputs.ref || '' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
@@ -214,6 +230,9 @@ jobs:
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       changed_projects: ${{ inputs.changed_projects || '' }}
+      # Pin to the commit setup resolved, but only when a caller asked for a
+      # specific ref. Otherwise stay on the default triggering-ref behavior.
+      ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
     permissions:
       contents: read
       id-token: write
@@ -234,6 +253,7 @@ jobs:
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       changed_projects: ${{ inputs.changed_projects || '' }}
+      ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
     permissions:
       contents: read
       id-token: write
