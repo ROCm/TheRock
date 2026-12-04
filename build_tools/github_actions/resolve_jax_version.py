@@ -62,7 +62,7 @@ WHEELS = {
 # The ROCm toolchain pinned by the JAX release branches has no asan feature, so
 # --config=asan_shared alone does not instrument. The device opt-out must follow
 # -fsanitize=address; -fno-gpu-sanitize breaks HIP compiles on ROCm 10.0 Clang.
-ASAN_BAZEL_OPTIONS = (
+HOST_ASAN_BAZEL_OPTIONS = (
     "--bazel_options=--config=asan_shared"
     " --bazel_options=--copt=-fsanitize=address"
     " --bazel_options=--copt=-Xarch_device"
@@ -132,7 +132,7 @@ def main(argv: list[str] | None = None) -> None:
             "ml_wheel_version_suffix": suffix,
             "wheels": ",".join(WHEELS[args.wheel_type]),
             "bazel_options": (
-                ASAN_BAZEL_OPTIONS if is_asan_variant(args.build_variant) else ""
+                HOST_ASAN_BAZEL_OPTIONS if is_asan_variant(args.build_variant) else ""
             ),
         }
     )
