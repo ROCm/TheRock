@@ -40,10 +40,12 @@ VALID_TRIGGERS = frozenset(["presubmit", "postsubmit", "submodule_bump", "nightl
 # pool, which has no name here because it is not opt-in.
 MULTI_GPU_POOL_NAMES = frozenset(["2gpu", "4gpu"])
 
-# ASan sandbox override for each named pool above, e.g. "test-runs-on-2gpu-sandbox".
-# ASan builds prefer these over the regular pool; see _select_multi_gpu_runner().
+# ASan sandbox override for each named pool above. ASan builds prefer these over
+# the regular pool; see _select_multi_gpu_runner(). One entry per pool in
+# MULTI_GPU_POOL_NAMES: a pool missing here just never gets a sandbox runner.
 MULTI_GPU_SANDBOX_KEYS = [
-    f"test-runs-on-{pool}-sandbox" for pool in sorted(MULTI_GPU_POOL_NAMES)
+    "test-runs-on-2gpu-sandbox",
+    "test-runs-on-4gpu-sandbox",
 ]
 
 # Family keys holding a multi-GPU runner pool: the default pool
