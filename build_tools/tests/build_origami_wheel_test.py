@@ -82,6 +82,19 @@ class BuildOrigamiWheelTest(unittest.TestCase):
         self.assertEqual(len(list(self.output.glob("*.whl"))), 1)
         self.assert_source_unchanged()
 
+    def test_system_build_ignores_inherited_sdk_settings(self):
+        with patch.dict(
+            "os.environ",
+            {"ROCM_SDK_VERSION": "10.3.0", "ROCM_SDK_TARGETS": "gfx942"},
+        ):
+            build_wheel(self.source, self.rocm, self.output, isolation=False)
+        with zipfile.ZipFile(next(self.output.glob("*.whl"))) as wheel:
+            self.assertEqual(
+                json.loads(wheel.read("fixture/sdk.json")),
+                {"ROCM_SDK_VERSION": None, "ROCM_SDK_TARGETS": None},
+            )
+        self.assert_source_unchanged()
+
     def test_sdk_inputs_reach_isolated_backend(self):
         build_wheel(
             self.source,

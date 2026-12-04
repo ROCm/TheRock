@@ -197,6 +197,9 @@ pip install "rocm[libraries,devel,device-gfx942]" --pre \
 installed shared Origami CMake package. Use Python 3.12 or later; its
 `cp312-abi3` wheel covers supported CPython versions at or above that floor.
 Older Libraries pins without the binding project cannot build this wheel.
+The binding project landed in [Libraries PR #10975](https://github.com/ROCm/rocm-libraries/pull/10975),
+merged as `d4f5ee851aa0a99b8c4fdd8f37de111021a8934b`. Select that revision or
+a later revision containing the binding project when running the manual workflow.
 
 After installing the intended ROCm SDK wheels, including development files:
 
@@ -216,6 +219,8 @@ initializer. Import requires the selected SDK version and preloads its HIP and
 Origami libraries. For a system-ROCm build, omit `--sdk-version` and point
 `--rocm-dir` at its installed prefix. That wheel has no SDK dependency or SDK
 initialization hook behavior.
+Inherited `ROCM_SDK_VERSION` and `ROCM_SDK_TARGETS` settings do not affect a
+system-ROCm build; SDK builds use the command's explicit version and targets.
 
 The helper passes the installed prefix through `CMAKE_PREFIX_PATH`. Temporary
 build files stay outside the source tree and are removed after success or

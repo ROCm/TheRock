@@ -38,6 +38,8 @@ def build_wheel(
         command.append(str(source_dir.resolve()))
         environment = os.environ.copy()
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        environment.pop("ROCM_SDK_VERSION", None)
+        environment.pop("ROCM_SDK_TARGETS", None)
         if sdk_version is not None:
             environment["ROCM_SDK_VERSION"] = sdk_version
             if sdk_targets is None:
