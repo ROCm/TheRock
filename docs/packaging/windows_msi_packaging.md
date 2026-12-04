@@ -66,8 +66,8 @@ python build_tools\packaging\windows\generate_msi_wxs.py ^
     --artifacts-url https://therock-nightly-artifacts.s3.amazonaws.com/<run-id>-windows
 
 :: Compile to MSI (requires WiX v4: dotnet tool install --global wix --version "4.*")
-wix build build_tools\packaging\windows\<output-stem>.wxs -arch x64 ^
-    -o <output-stem>.msi
+wix build build_tools\packaging\windows\<output-stem>-<version>.wxs -arch x64 ^
+    -o <output-stem>-<version>.msi
 ```
 
 For the local-build workflow, all generator options, the file-collection

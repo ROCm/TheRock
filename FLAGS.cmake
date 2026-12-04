@@ -92,6 +92,20 @@ therock_declare_flag(
     hipkernelprovider
 )
 
+# jitkc, hipDNN's JIT kernel compiler, and its engines in the hip-kernel-provider
+# (rocm-libraries dnn-providers/hip-kernel-provider/jitkc/). The option is OFF in
+# rocm-libraries and this flag turns it on. Takes effect only with
+# HIPDNN_ENABLE_KERNEL_INGESTOR.
+therock_declare_flag(
+  NAME HIPKERNELPROVIDER_ENABLE_JITKC
+  DEFAULT_VALUE OFF
+  DESCRIPTION "Build jitkc and its engines, with their build-time AOT kernels, in the hip-kernel-provider"
+  CMAKE_VARS
+    HIPKERNELPROVIDER_ENABLE_JITKC=ON
+  SUB_PROJECTS
+    hipkernelprovider
+)
+
 # Gates the generic kernel ingestor platform described in RFC 0017:
 # rocm-libraries/projects/hipdnn/docs/rfcs/0017_UniversalKernelDescriptor.md
 therock_declare_flag(
