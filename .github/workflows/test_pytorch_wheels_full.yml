@@ -355,18 +355,6 @@ jobs:
           python -m pip install -r external-builds/pytorch/pytorch/.ci/docker/requirements-ci.txt
           pip freeze
 
-      # Inductor compiles CPU kernels (e.g. for 0-dim CPU scalar operands in
-      # GPU graphs) with $CXX. ROCm's clang++ cannot build them, so Inductor's
-      # HAS_CPU probe fails and modules such as test_max_autotune and
-      # test_compiled_autograd silently run zero tests. Limited to targeted
-      # runs (tests_to_include) so the full suite keeps its current compiler.
-      - name: Install g++ for Inductor CPU codegen
-        if: ${{ runner.os == 'Linux' && inputs.tests_to_include != '' }}
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends g++
-          g++ --version
-
       - name: Runner health status
         run: |
           ./build_tools/health_status.py
@@ -391,9 +379,6 @@ jobs:
       - name: (Linux) Run PyTorch full test suite
         if: ${{ runner.os == 'Linux' }}
         run: |
-          if [[ -n "${TESTS_TO_INCLUDE}" ]]; then
-            export CXX=g++
-          fi
           python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config "${MATRIX_TEST_CONFIG}" \
             --device-query "${DEVICE_QUERY}" \
