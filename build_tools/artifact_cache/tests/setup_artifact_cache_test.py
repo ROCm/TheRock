@@ -197,6 +197,7 @@ class SetupArtifactCacheTest(CacheTestCase):
         self.assertIn("amd-llvm_lib_generic.tar.zst", self.dest_files())
         self.assertIn("base_lib_generic.tar.zst", self.dest_files())
         self.assertIn("**toolchain:** all 2 artifacts copied; **skipped**.", report)
+        self.assertIn(f"Hits are copied into run {DEST_RUN_ID}.", report)
 
     def test_artifact_without_fingerprint_means_the_stage_is_built(self):
         """core-hip is provided but has no .fprint: nothing is copied."""
@@ -206,6 +207,8 @@ class SetupArtifactCacheTest(CacheTestCase):
         self.assertEqual(cached, [])
         self.assertEqual(self.dest_files(), set())
         self.assertIn("2 of 3 artifacts can be reused", report)
+        self.assertIn("7 archives: 7 hit.", report)
+        self.assertIn("Nothing copied: the stage is built.", report)
         self.assertIn("`core-hip` (no_fingerprint)", report)
         self.assertIn("| `core-hip_*` | miss | no_fingerprint | |", report)
 

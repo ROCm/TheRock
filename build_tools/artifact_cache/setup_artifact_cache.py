@@ -260,9 +260,14 @@ def format_report(
         lines.append(f"No artifacts to look up ({plan.reason}).")
         return "\n".join(lines) + "\n"
     totals = ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
-    lines.append(f"{len(results)} artifacts: {totals}.")
+    lines.append(f"{len(results)} archives: {totals}.")
     if not dest_run_id:
         lines.append("Report only: hits were checked but not copied.")
+    elif stage is not None and not stage.cached:
+        if any(result.status == "copied" for result in results):
+            lines.append(f"Some copies into run {dest_run_id} failed; built.")
+        else:
+            lines.append("Nothing copied: the stage is built.")
     else:
         lines.append(f"Hits are copied into run {dest_run_id}.")
     lines.append("")
