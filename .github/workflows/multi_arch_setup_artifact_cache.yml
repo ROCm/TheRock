@@ -113,7 +113,9 @@ jobs:
       run:
         shell: bash
     env:
-      PLATFORM: ${{ inputs.platform }}
+      # Not PLATFORM: on Windows, environment names ignore case, and the MSVC
+      # environment sets Platform=x64.
+      CACHE_PLATFORM: ${{ inputs.platform }}
       # Same build directories as multi_arch_build_portable_linux_artifacts.yml
       # and multi_arch_build_windows_artifacts.yml: paths end up in toolchain
       # files, so they affect fingerprints.
@@ -166,7 +168,7 @@ jobs:
 
       - name: Adjust git config
         run: |
-          if [ "${PLATFORM}" = windows ]; then
+          if [ "${CACHE_PLATFORM}" = windows ]; then
             git config --global core.symlinks true
             git config --global core.longpaths true
           else
@@ -209,7 +211,7 @@ jobs:
         # build does, once a looked-up stage has any.
         run: |
           configure_stage_args=""
-          if [ "${PLATFORM}" = linux ]; then
+          if [ "${CACHE_PLATFORM}" = linux ]; then
             configure_stage_args="--manylinux"
           fi
           mkdir -p plans
@@ -218,7 +220,7 @@ jobs:
             python -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "${BUILD_DIR}"
             cmake_args="$(python build_tools/configure_stage.py \
               --stage="${stage}" \
-              --platform="${PLATFORM}" \
+              --platform="${CACHE_PLATFORM}" \
               --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
               ${configure_stage_args} --oneline)"
             eval cmake -B "\"\${BUILD_DIR}\"" -S . -GNinja \
@@ -235,7 +237,7 @@ jobs:
             echo "::endgroup::"
             python build_tools/artifact_cache/setup_artifact_cache.py \
               --fingerprints-dir "${BUILD_DIR}/artifacts" \
-              --platform "${PLATFORM}" \
+              --platform "${CACHE_PLATFORM}" \
               --stage "${stage}" \
               --plan "plans/${stage}.json" \
               --copy-to-run-id "${COPY_TO_RUN_ID}" \
