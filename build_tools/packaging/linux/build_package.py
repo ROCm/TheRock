@@ -388,7 +388,9 @@ def cleanup_packaging_environment(config: PackageConfig, clean_artifacts: bool =
     This is called at the start and end of the packaging run to ensure
     a clean environment. Unlike cleanup_build_directory(), this also
     removes Python cache files. Set clean_artifacts=True to also remove
-    the artifacts directory (only once packaging is done reading it).
+    the artifacts directory (only once packaging is done reading it),
+    unless the destination directory is nested inside it, in which case
+    removal is skipped to avoid deleting the packages just built.
     Disabled entirely via config.clean_build=False (--no-clean-build), to
     keep both directories around for debugging a failed packaging run.
 
@@ -410,7 +412,15 @@ def cleanup_packaging_environment(config: PackageConfig, clean_artifacts: bool =
     remove_dir(Path(config.dest_dir) / config.pkg_type)
 
     if clean_artifacts:
-        remove_dir(Path(config.artifacts_dir))
+        artifacts_dir = Path(config.artifacts_dir).resolve()
+        dest_dir = Path(config.dest_dir).resolve()
+        if dest_dir.is_relative_to(artifacts_dir):
+            logger.warning(
+                f"Not removing artifacts directory {artifacts_dir}: "
+                f"destination directory {dest_dir} is inside it."
+            )
+        else:
+            remove_dir(artifacts_dir)
 
 
 def parse_input_package_list(pkg_name, artifact_dir):
