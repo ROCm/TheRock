@@ -28,6 +28,8 @@ if(THEROCK_ENABLE_RUNTIME_FORTRAN)
   # ROCTx is host-only: no HIP compiler, device code or GPU targets.
   if(NOT THEROCK_SANITIZER AND EXISTS "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/bindings/fortran/roctx/CMakeLists.txt")
     therock_cmake_subproject_declare(roctx-fortran
+      DISABLE_AMDGPU_TARGETS
+      COMPILER_TOOLCHAIN amd-llvm
       EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/bindings/fortran/roctx"
       BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/roctx-fortran"
       CMAKE_ARGS
