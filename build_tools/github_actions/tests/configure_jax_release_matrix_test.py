@@ -51,7 +51,8 @@ FAKE_JAX_REF_CONFIGS = {
         "gfx_arch": "fake-device-all",
         "jax_label": "fake-tip-label",
         "wheel_type": "nightly",
-        "publish": False,
+        "publish_release_types": ["dev", "nightly"],
+        "run_tests": False,
         "exclude_python_versions": ["3.11", "3.12"],
     },
 }
@@ -99,6 +100,8 @@ class ConfigureJaxReleaseMatrixTest(unittest.TestCase):
                 "gfx_arch",
                 "wheel_type",
                 "publish",
+                "run_tests",
+                "trigger_xla_tests",
             },
         )
 
@@ -117,6 +120,7 @@ class ConfigureJaxReleaseMatrixTest(unittest.TestCase):
 
     def test_generate_jax_matrix_uses_requested_refs_only(self):
         matrix = m.generate_jax_matrix(
+            release_type="dev",
             jax_refs=["rocm-jaxlib-vFAKE-old"],
             python_versions=["3.12"],
         )
@@ -160,6 +164,7 @@ class ConfigureJaxReleaseMatrixTest(unittest.TestCase):
         # Upstream main has no rocm-jax ref of the same name, so the tip config
         # pins the rocm-jax checkout separately and names its own label.
         matrix = m.generate_jax_matrix(
+            release_type="dev",
             jax_refs=["fake-tip"],
             python_versions=["3.11", "3.13"],
         )
@@ -172,15 +177,38 @@ class ConfigureJaxReleaseMatrixTest(unittest.TestCase):
         self.assertEqual(matrix[0]["rocm_jax_ref"], "fake-infra")
         self.assertEqual(matrix[0]["wheel_type"], "nightly")
 
-    def test_tip_builds_without_publishing(self):
-        # Honor publish=False without changing the default for other refs.
-        matrix = m.generate_jax_matrix_for_release_type(
-            release_type="nightly", platform="linux"
-        )
-        published = {row["jax_ref"]: row["publish"] for row in matrix}
-        self.assertIs(published.pop("fake-upstream-main"), False)
-        self.assertTrue(published)
-        self.assertTrue(all(published.values()))
+    def test_tip_publishes_on_dev_and_nightly_without_testing(self):
+        # Tip publishes to rocm/jax/whl-next before the aggregate whl-next
+        # routes its jax and jaxlib, which its tests install from. Every pinned
+        # ref publishes and tests.
+        for release_type in ("dev", "nightly"):
+            with self.subTest(release_type=release_type):
+                matrix = m.generate_jax_matrix_for_release_type(
+                    release_type=release_type, platform="linux"
+                )
+                rows = {row["jax_ref"]: row for row in matrix}
+                tip = rows.pop("fake-upstream-main")
+                self.assertIs(tip["publish"], True)
+                self.assertIs(tip["run_tests"], False)
+                self.assertTrue(rows)
+                for row in rows.values():
+                    self.assertIs(row["publish"], True)
+                    self.assertIs(row["run_tests"], True)
+
+    def test_tip_publishes_only_on_its_release_types(self):
+        # Outside dev and nightly, a row that lists publish_release_types builds
+        # only. bkc release runs build no JAX today, but publishing there fails,
+        # so the tip must stay off bkc if that changes.
+        for release_type in set(m.RELEASE_TYPES) - {"dev", "nightly"}:
+            with self.subTest(release_type=release_type):
+                tip = m.generate_jax_matrix(
+                    release_type=release_type,
+                    jax_refs=["fake-tip"],
+                    python_versions=["3.13"],
+                )
+                self.assertEqual(len(tip), 1)
+                self.assertIs(tip[0]["publish"], False)
+                self.assertIs(tip[0]["run_tests"], False)
 
     def test_release_types_select_default_refs(self):
         cases = {
@@ -325,6 +353,7 @@ class ConfigureJaxReleaseMatrixTest(unittest.TestCase):
         # row key except jax_label, which only names the calling job, is an
         # input on each build workflow; the callers forward what they need.
         matrix = m.generate_jax_matrix(
+            release_type="dev",
             jax_refs=["rocm-jaxlib-vFAKE-new", "fake-tip"],
             python_versions=["3.13"],
         )
@@ -412,6 +441,37 @@ class ConfiguredJaxReleaseMatrixTest(unittest.TestCase):
                         (row["python_version"], row["jax_ref"]) for row in matrix
                     }
                     self.assertEqual(len(matrix), len(combinations))
+
+    def test_exactly_one_row_triggers_xla_tests(self):
+        # test_xla rides along on exactly one representative cell
+        # (XLA_TEST_PYTHON_VERSION, XLA_TEST_JAX_REF) per release type, so a
+        # release run pays for the XLA bazel suite once rather than once per
+        # (python_version, jax_ref) combination.
+        for release_type in set(m.RELEASE_TYPES) - {"ci", "dev-bkc", "nightly-bkc"}:
+            with self.subTest(release_type=release_type):
+                matrix = m.generate_jax_matrix_for_release_type(
+                    release_type=release_type,
+                    platform="linux",
+                )
+                flagged = [row for row in matrix if row["trigger_xla_tests"]]
+                self.assertEqual(len(flagged), 1)
+                self.assertEqual(
+                    (flagged[0]["python_version"], flagged[0]["jax_ref"]),
+                    (m.XLA_TEST_PYTHON_VERSION, m.XLA_TEST_JAX_REF),
+                )
+
+    def test_trigger_xla_tests_false_when_representative_cell_is_excluded(self):
+        # A caller that narrows the matrix away from the representative cell
+        # gets no XLA signal at all, rather than a KeyError or a wrong row.
+        other_ref = next(ref for ref in m.JAX_REF_CONFIGS if ref != m.XLA_TEST_JAX_REF)
+        matrix = m.generate_jax_matrix(
+            release_type="dev",
+            jax_refs=[other_ref],
+            python_versions=[m.XLA_TEST_PYTHON_VERSION],
+        )
+
+        self.assertGreater(len(matrix), 0)
+        self.assertFalse(any(row["trigger_xla_tests"] for row in matrix))
 
 
 if __name__ == "__main__":
