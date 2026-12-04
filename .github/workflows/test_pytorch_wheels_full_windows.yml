@@ -52,6 +52,10 @@ on:
           Windows GPU runners are single-GPU, so "distributed" is rejected.
         type: string
         default: "default"
+      num_shards:
+        description: Shards per test config. Keep each shard under the runner job limit (about 2h15m).
+        type: string
+        default: "12"
       tests_to_include:
         description: Space-separated list of test modules to run (passed as TESTS_TO_INCLUDE to run_test.py). Leave empty to run all tests.
         type: string
@@ -92,6 +96,9 @@ on:
       test_configs:
         type: string
         default: "default"
+      num_shards:
+        type: string
+        default: "12"
       tests_to_include:
         type: string
         default: ""
@@ -115,6 +122,7 @@ jobs:
     env:
       INPUT_TEST_CONFIGS: ${{ inputs.test_configs }}
       TEST_RUNS_ON: ${{ inputs.test_runs_on }}
+      NUM_SHARDS: ${{ inputs.num_shards }}
     steps:
       - name: Checkout
         timeout-minutes: 10
@@ -133,13 +141,16 @@ jobs:
           python external-builds/pytorch/generate_test_sharding_matrix.py \
             --test-configs "${INPUT_TEST_CONFIGS}" \
             --default-runner "${TEST_RUNS_ON}" \
-            --multi-gpu-runner "${TEST_RUNS_ON}"
+            --multi-gpu-runner "${TEST_RUNS_ON}" \
+            --num-shards "${NUM_SHARDS}"
 
   test_wheels:
     needs: prepare_matrix
     name: Test PyTorch Full Windows | ${{ inputs.amdgpu_family }} / ${{ matrix.test_config }} (shard ${{ matrix.shard }}/${{ matrix.num_shards }})
     runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 360
+    # The Azure Windows GPU runners drop jobs about 135 minutes in, losing
+    # all logs and reports, so time out first and let the reports upload.
+    timeout-minutes: 130
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare_matrix.outputs.matrix) }}
@@ -228,6 +239,9 @@ jobs:
           echo "ROCM_HOME=${ROCM_HOME}" >> "${GITHUB_ENV}"
           echo "ROCM_PATH=${ROCM_HOME}" >> "${GITHUB_ENV}"
           echo "HIP_PATH=${ROCM_HOME}" >> "${GITHUB_ENV}"
+          # hipcc can't locate device libs in the SDK layout without these.
+          echo "HIP_DEVICE_LIB_PATH=${ROCM_HOME}/lib/llvm/amdgcn/bitcode" >> "${GITHUB_ENV}"
+          echo "ROCM_DEVICE_LIB_PATH=${ROCM_HOME}/lib/llvm/amdgcn/bitcode" >> "${GITHUB_ENV}"
           echo "USE_MSLK=0" >> "${GITHUB_ENV}"
 
       - name: Set up MSVC for cpp_extension tests
@@ -267,7 +281,7 @@ jobs:
       # Upstream run_test.py applies its Windows blocklist here, matching
       # upstream Windows CI coverage.
       - name: Run PyTorch full test suite
-        timeout-minutes: 300
+        timeout-minutes: 100
         run: |
           python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config "${MATRIX_TEST_CONFIG}" \
