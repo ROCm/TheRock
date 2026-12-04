@@ -106,14 +106,10 @@ For example, with `pull_request_opt_in_label: "ci:asan"`, a pull request
 without the `ci:asan` label is skipped even if it has `ci:gfx...` or
 `ci:run-all-archs` labels.
 
-TheRock's own workflows set the inputs as follows:
-
-- [`multi_arch_ci.yml`](../../.github/workflows/multi_arch_ci.yml) passes empty
-  values for both, so only the common skip checks apply.
-- [`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml)
-  passes `pull_request_opt_in_label: "ci:asan"` and an empty opt-out label.
-  Because the opt-in check runs before the `asan` variant check, a pull request
-  with only `ci:host-asan` is skipped by this workflow. Add `ci:asan` to run it.
+TheRock's own workflows pass empty values for both, so only the common skip
+checks apply. That leaves check 6 as the opt-in for
+[`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml),
+which unlike a single opt-in label accepts either `ci:asan` or `ci:host-asan`.
 
 #### Build/Test-specific architecture labels
 
@@ -169,6 +165,41 @@ Only the architecture selection is narrowed. Package builds, `test:...`,
 also works on `workflow_dispatch` through the `pr_labels` input, where it drops
 the caller-supplied `linux_amdgpu_families` / `windows_amdgpu_families`.
 
+#### Per-variant build/test schedules (`variant_triggers`)
+
+A family's `builds_on_trigger` and `tests_on_trigger` lists in
+[`amdgpu_family_matrix.py`](../../build_tools/github_actions/amdgpu_family_matrix.py)
+describe its default schedule. Sanitizer variants often want a different one,
+and the optional `variant_triggers` key overrides either list per variant:
+
+```python
+"gfx90a": {
+    "linux": {
+        "build_variants": ["release", "asan-debug", "host-asan"],
+        "builds_on_trigger": ["postsubmit", "submodule_bump", "nightly"],
+        "tests_on_trigger": ["nightly"],
+        "variant_triggers": {
+            "host-asan": {
+                "builds_on_trigger": ["presubmit", "postsubmit", "submodule_bump", "nightly"],
+                "tests_on_trigger": ["presubmit", "nightly"],
+            },
+        },
+    },
+},
+```
+
+Lookup is an exact match on the variant label, so `asan` and `asan-debug` are
+configured separately; add an entry per sanitizer as `tsan` and `lsan` land. A
+field a variant does not override falls back to the list above it, and variants
+with no entry behave as if the key were absent. `amdgpu_family_matrix_test.py`
+enforces that the variant is in `build_variants` and that its resolved
+`tests_on_trigger` is a subset of its resolved `builds_on_trigger`.
+
+Overrides are matched against the *resolved* variant, which for the ASAN
+workflow is `host-asan` on pull requests and pushes unless `ci:asan` is set —
+see
+[`resolve_build_variant`](../../build_tools/github_actions/configure_multi_arch_ci.py).
+
 #### Disabling ROCm tests (`run_rocm_tests`)
 
 Callers of `setup_multi_arch.yml` can set the boolean input `run_rocm_tests`
@@ -188,14 +219,11 @@ With the default (`true`):
 - `tests_on_trigger`, `ci:test:gfx...`, `ci:build:gfx...`, `ci:cpu-test-only`
   and `run-full-tests-only` behave as described elsewhere in this document.
 
-Callers that want build-only runs on pull requests can pass an expression, as
-[`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml) does:
-
-```yaml
-with:
-  build_variant: "asan"
-  run_rocm_tests: ${{ github.event_name != 'pull_request' }}
-```
+Callers that want build-only runs on pull requests can pass an expression such
+as `run_rocm_tests: ${{ github.event_name != 'pull_request' }}`.
+[`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml) used
+to, and now passes `true`: `variant_triggers` gates sanitizer tests per family,
+so a `ci:host-asan` pull request tests gfx90a with gfx94x left on nightly.
 
 > [!IMPORTANT]
 > Behavior change: asan-family workflows previously had tests disabled whenever

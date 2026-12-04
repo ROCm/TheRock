@@ -24,6 +24,7 @@ import configure_pytorch_release_matrix as pytorch_release_matrix
 from amdgpu_family_matrix import (
     MULTI_GPU_RUNNER_KEYS,
     get_all_families_for_trigger_types,
+    triggers_for_variant,
 )
 from configure_multi_arch_ci_summary import format_summary
 from workflow_utils import WORKFLOWS_DIR
@@ -740,8 +741,11 @@ class TestShouldSkipCI(unittest.TestCase):
             ("asan", "ci:host-asan", "", [], True),
             ("asan", "ci:host-asan", "", ["ci:host-asan"], False),
             # The asan variant label check applies when no opt-in input is set.
+            # This is what multi_arch_ci_asan.yml relies on: it passes no opt-in
+            # label so that either asan label admits the pull request.
             ("asan", "", "", [], True),
             ("asan", "", "", ["ci:asan"], False),
+            ("asan", "", "", ["ci:host-asan"], False),
             # Opt-out wins over opt-in.
             ("host-asan", "ci:a", "ci:b", ["ci:a", "ci:b"], True),
             ("host-asan", "", "ci:b", ["ci:b", "ci:asan"], True),
@@ -4102,7 +4106,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
         },
     }
 
-    def _mock_get_all_families(self, trigger_types):
+    def _mock_get_all_families(self, trigger_types, build_variant=""):
         """Return mock families filtered by builds_on_trigger."""
         if not trigger_types:
             return dict(self.MOCK_FAMILIES)
@@ -4110,7 +4114,8 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
         return {
             name: config
             for name, config in self.MOCK_FAMILIES.items()
-            if set(config["linux"].get("builds_on_trigger", [])) & trigger_set
+            if triggers_for_variant(config["linux"], "builds_on_trigger", build_variant)
+            & trigger_set
         }
 
     def _find_family_info(self, outputs, family_name):
@@ -4461,6 +4466,87 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+class TestVariantTriggers(unittest.TestCase):
+    """Variant-scoped build/test scheduling, end to end on the real matrix."""
+
+    def _pr_inputs(self, build_variant: str, pr_labels: list[str]) -> cm.CIInputs:
+        return cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="main",
+            build_variant=build_variant,
+            built_rocm_version="10.2.0.dev0+abcdef",
+            pr_labels=pr_labels,
+        )
+
+    def test_resolve_build_variant(self):
+        cases = [
+            # (requested variant, pr labels, resolved variant)
+            ("release", [], "release"),
+            ("asan", ["ci:asan"], "asan"),
+            ("asan", ["ci:host-asan"], "host-asan"),
+            ("asan", ["ci:asan", "ci:host-asan"], "asan"),  # ci:asan wins
+            ("asan", [], "host-asan"),  # the ASAN workflow's PR default
+        ]
+        for requested, labels, expected in cases:
+            with self.subTest(requested=requested, labels=labels):
+                resolved, _ = cm.resolve_build_variant(
+                    self._pr_inputs(requested, labels)
+                )
+                self.assertEqual(resolved, expected)
+
+    def test_pull_request_build_and_test_matrix(self):
+        """Each variant's families, and which of them get a test runner.
+
+        Covers the enablement from ROCm/TheRock#10441: a ci:host-asan pull
+        request builds broadly but tests gfx90a only, since gfx94x keeps its
+        sanitizer tests on nightly to stay off the contended gfx942 pool.
+        """
+        cases = [
+            # (requested variant, pr labels, resolved, built, tested)
+            (
+                "asan",
+                ["ci:host-asan"],
+                "host-asan",
+                {"gfx94X-dcgpu", "gfx125X-dcgpu", "gfx90a"},
+                {"gfx90a"},
+            ),
+            # gfx90a builds asan-debug, not asan, so it drops out entirely.
+            ("asan", ["ci:asan"], "asan", {"gfx94X-dcgpu"}, set()),
+            # Release is untouched by either family's overrides.
+            (
+                "release",
+                [],
+                "release",
+                {
+                    "gfx94X-dcgpu",
+                    "gfx110X-all",
+                    "gfx1151",
+                    "gfx120X-all",
+                    "gfx125X-dcgpu",
+                },
+                {"gfx94X-dcgpu"},
+            ),
+        ]
+        for requested, labels, resolved, built, tested in cases:
+            with self.subTest(requested=requested, labels=labels):
+                ci_inputs = self._pr_inputs(requested, labels)
+                linux = cm.expand_build_configs(
+                    ci_inputs=ci_inputs,
+                    git_context=cm.GitContext.empty(),
+                    targets=cm.select_targets(ci_inputs),
+                    jobs=_jobs(),
+                ).linux
+                self.assertEqual(linux.build_variant_label, resolved)
+                runners = {
+                    info["amdgpu_family"]: info["test-runs-on"]
+                    for info in linux.per_family_info
+                }
+                self.assertEqual(set(runners), built)
+                self.assertEqual({f for f, r in runners.items() if r}, tested)
+
+
 class TestTriggerHelpers(unittest.TestCase):
     """Unit tests for _get_current_triggers and _should_run_tests_for_family."""
 
@@ -4541,6 +4627,36 @@ class TestTriggerHelpers(unittest.TestCase):
                     {"tests_on_trigger": tests_on_trigger},
                     ci_inputs,
                     cm.GitContext.empty(),
+                )
+                self.assertEqual(should_run, expected_run)
+
+    def test_should_run_tests_uses_variant_triggers(self):
+        """A family's variant_triggers override gates that variant only."""
+        platform_info = {
+            "tests_on_trigger": ["nightly"],
+            "variant_triggers": {
+                "host-asan": {"tests_on_trigger": ["presubmit", "nightly"]},
+            },
+        }
+        ci_inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="main",
+            build_variant="asan",
+        )
+        for variant, expected_run in [
+            ("host-asan", True),
+            ("asan", False),
+            ("release", False),
+            ("", False),
+        ]:
+            with self.subTest(variant=variant):
+                should_run, _ = cm._should_run_tests_for_family(
+                    platform_info,
+                    ci_inputs,
+                    cm.GitContext.empty(),
+                    variant,
                 )
                 self.assertEqual(should_run, expected_run)
 

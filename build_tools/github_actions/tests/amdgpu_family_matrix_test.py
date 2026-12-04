@@ -23,11 +23,14 @@ import amdgpu_family_matrix
 from amdgpu_family_matrix import (
     VALID_DISABLED_FRAMEWORK_TESTS,
     VALID_TRIGGERS,
+    VARIANT_TRIGGER_FIELDS,
+    VARIANT_TRIGGERS_KEY,
     get_all_families_for_trigger_types,
     get_build_runner_labels,
     is_framework_test_disabled_for_family,
     load_external_runner_config,
     select_build_runner,
+    triggers_for_variant,
 )
 
 
@@ -48,6 +51,22 @@ def _get_all_families_local_only():
 
 # Load families using local definitions only for invariant tests
 ALL_FAMILIES = _get_all_families_local_only()
+
+
+def _trigger_schedules():
+    """Yield (label, platform_info, variant) for every schedule the matrix declares.
+
+    An empty variant is the family's top-level schedule; each variant_triggers
+    key adds the resolved schedule for that build variant.
+    """
+    for target_name, entry in ALL_FAMILIES.items():
+        for platform in ("linux", "windows"):
+            if platform not in entry:
+                continue
+            platform_info = entry[platform]
+            for variant in ("", *platform_info.get(VARIANT_TRIGGERS_KEY, {})):
+                label = f"{target_name}/{platform}" + (f"/{variant}" if variant else "")
+                yield label, platform_info, variant
 
 
 class TestFamilyMatrixInvariants(unittest.TestCase):
@@ -137,53 +156,115 @@ class TestFamilyMatrixInvariants(unittest.TestCase):
                     self.fail(f"{target_name}/{platform} has empty builds_on_trigger")
 
     def test_trigger_values_are_valid(self):
-        """builds_on_trigger and tests_on_trigger must contain only valid trigger names."""
-        for target_name, entry in ALL_FAMILIES.items():
-            for platform in ("linux", "windows"):
-                if platform not in entry:
-                    continue
-                platform_info = entry[platform]
-
-                build_triggers = set(platform_info.get("builds_on_trigger", []))
-                invalid_build = build_triggers - VALID_TRIGGERS
-                if invalid_build:
+        """Every schedule, per variant, uses only valid trigger names."""
+        for label, platform_info, variant in _trigger_schedules():
+            for field in ("builds_on_trigger", "tests_on_trigger"):
+                invalid = (
+                    triggers_for_variant(platform_info, field, variant) - VALID_TRIGGERS
+                )
+                if invalid:
                     self.fail(
-                        f"{target_name}/{platform} has invalid builds_on_trigger: "
-                        f"{invalid_build}. Valid: {VALID_TRIGGERS}"
-                    )
-
-                test_triggers = set(platform_info.get("tests_on_trigger", []))
-                invalid_test = test_triggers - VALID_TRIGGERS
-                if invalid_test:
-                    self.fail(
-                        f"{target_name}/{platform} has invalid tests_on_trigger: "
-                        f"{invalid_test}. Valid: {VALID_TRIGGERS}"
+                        f"{label} has invalid {field}: {invalid}. "
+                        f"Valid: {VALID_TRIGGERS}"
                     )
 
     def test_tests_on_trigger_subset_of_builds(self):
-        """tests_on_trigger should be a subset of builds_on_trigger.
+        """No schedule may test on a trigger it does not build on."""
+        for label, platform_info, variant in _trigger_schedules():
+            extra = triggers_for_variant(
+                platform_info, "tests_on_trigger", variant
+            ) - triggers_for_variant(platform_info, "builds_on_trigger", variant)
+            if extra:
+                self.fail(f"{label} tests on triggers it does not build on: {extra}")
 
-        It doesn't make sense to run tests on triggers where we don't build.
-        """
+    def test_variant_triggers_schema(self):
+        """An override must name a built variant and only the two trigger fields."""
         for target_name, entry in ALL_FAMILIES.items():
             for platform in ("linux", "windows"):
                 if platform not in entry:
                     continue
                 platform_info = entry[platform]
-                build_triggers = set(platform_info.get("builds_on_trigger", []))
-                test_triggers = set(platform_info.get("tests_on_trigger", []))
-
-                # tests_on_trigger should be subset of builds_on_trigger
-                extra_test_triggers = test_triggers - build_triggers
-                if extra_test_triggers:
-                    self.fail(
-                        f"{target_name}/{platform} has tests_on_trigger values not in "
-                        f"builds_on_trigger: {extra_test_triggers}"
+                for variant, overrides in platform_info.get(
+                    VARIANT_TRIGGERS_KEY, {}
+                ).items():
+                    label = f"{target_name}/{platform}/{variant}"
+                    self.assertIn(
+                        variant,
+                        platform_info["build_variants"],
+                        f"{label} overrides a variant the family never builds",
                     )
+                    unknown = overrides.keys() - VARIANT_TRIGGER_FIELDS
+                    self.assertFalse(
+                        unknown,
+                        f"{label} has unknown fields {unknown}. "
+                        f"Valid: {sorted(VARIANT_TRIGGER_FIELDS)}",
+                    )
+
+
+class TestTriggersForVariant(unittest.TestCase):
+    """The accessor resolves a variant's schedule, falling back per field."""
+
+    PLATFORM_INFO = {
+        "builds_on_trigger": ["postsubmit", "nightly"],
+        "tests_on_trigger": ["nightly"],
+        VARIANT_TRIGGERS_KEY: {
+            "host-asan": {
+                "builds_on_trigger": ["presubmit", "postsubmit", "nightly"],
+                "tests_on_trigger": ["presubmit", "nightly"],
+            },
+            "tsan": {"builds_on_trigger": ["nightly"]},
+        },
+    }
+
+    def test_resolution(self):
+        cases = [
+            # (variant, field, expected)
+            # No variant and unlisted variants use the top-level lists.
+            ("", "builds_on_trigger", {"postsubmit", "nightly"}),
+            ("", "tests_on_trigger", {"nightly"}),
+            ("release", "tests_on_trigger", {"nightly"}),
+            # A listed variant overrides them.
+            ("host-asan", "builds_on_trigger", {"presubmit", "postsubmit", "nightly"}),
+            ("host-asan", "tests_on_trigger", {"presubmit", "nightly"}),
+            # tsan overrides only builds, so its tests fall back.
+            ("tsan", "builds_on_trigger", {"nightly"}),
+            ("tsan", "tests_on_trigger", {"nightly"}),
+        ]
+        for variant, field, expected in cases:
+            with self.subTest(variant=variant, field=field):
+                self.assertEqual(
+                    triggers_for_variant(self.PLATFORM_INFO, field, variant), expected
+                )
+
+    def test_family_without_overrides_ignores_variant(self):
+        """The no-impact guarantee for families that don't opt in."""
+        info = {"builds_on_trigger": ["presubmit"], "tests_on_trigger": []}
+        self.assertEqual(
+            triggers_for_variant(info, "builds_on_trigger", "host-asan"), {"presubmit"}
+        )
+        self.assertEqual(
+            triggers_for_variant(info, "tests_on_trigger", "host-asan"), set()
+        )
+
+    def test_invalid_field_raises(self):
+        with self.assertRaises(ValueError):
+            triggers_for_variant(self.PLATFORM_INFO, "runs_on_trigger")
 
 
 class TestTriggerFiltering(unittest.TestCase):
     """Tests for trigger-based family filtering."""
+
+    def test_only_gfx90a_host_asan_varies_by_variant(self):
+        """gfx90a is the sole family whose presubmit set depends on the variant."""
+        presubmit = get_all_families_for_trigger_types(["presubmit"]).keys()
+        for variant in ("release", "asan", "asan-debug"):
+            with self.subTest(variant=variant):
+                self.assertEqual(
+                    get_all_families_for_trigger_types(["presubmit"], variant).keys(),
+                    presubmit,
+                )
+        host_asan = get_all_families_for_trigger_types(["presubmit"], "host-asan")
+        self.assertEqual(host_asan.keys() - presubmit, {"gfx90a"})
 
     def test_presubmit_returns_presubmit_families(self):
         """get_all_families_for_trigger_types(['presubmit']) returns presubmit families."""
