@@ -59,9 +59,9 @@ WHEELS = {
     "nightly": ("jax", "jaxlib", "jax-rocm-plugin", "jax-rocm-pjrt"),
 }
 
-# The ROCm toolchain pinned by the JAX release branches has no asan feature, so
-# --config=asan_shared alone does not instrument. The device opt-out must follow
-# -fsanitize=address; -fno-gpu-sanitize breaks HIP compiles on ROCm 10.0 Clang.
+# Refs before rocm-jaxlib-v0.12.1 lack the toolchain's asan feature, so asan_shared
+# alone does not instrument them. The device opt-out must follow -fsanitize=address;
+# -fno-gpu-sanitize breaks HIP compiles on ROCm 10.0 Clang.
 HOST_ASAN_BAZEL_OPTIONS = (
     "--bazel_options=--config=asan_shared"
     " --bazel_options=--copt=-fsanitize=address"
