@@ -1,0 +1,90 @@
+From 365b94a00d1a6e54568739518442d7d81d17ca8a Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Fri, 4 Dec 2026 15:19:45 +0000
+Subject: [PATCH] rocjitsu: ppc64le build fixes for mfma tests and GCC 14
+
+Two ppc64le / GCC-14 build breaks surfaced by a rocm-systems bump:
+
+1. _Float16 in mfma tests. mfma_floating_test.cpp and
+   tests/simd_correctness/mfma_register_paths_test.cpp encode fp16 via
+   _Float16(value), which ppc64le GCC rejects ("_Float16 is not supported on
+   this target"). Guard with #if defined(__FLT16_MANT_DIG__) -- as the source
+   already does in fp_mode.h -- and use the portable fallback on other targets:
+   half_bits() (already in scope via half_reference.h) and util::f32_to_f16()
+   respectively. x86_64 keeps native _Float16.
+
+2. GCC 14 array-bounds. The -Wno-error=maybe-uninitialized / (ppc64)
+   -Wno-error=array-bounds suppression in rj_configure_target.cmake was gated on
+   GCC >= 15, but GCC 14 trips the same libstdc++ std::uninitialized_* SIMD
+   false positive. Extend the gate to GCC >= 14.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ emulation/rocjitsu/cmake/rj_configure_target.cmake           | 4 ++--
+ .../rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp     | 4 ++++
+ .../tests/simd_correctness/mfma_register_paths_test.cpp      | 5 +++++
+ 3 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/emulation/rocjitsu/cmake/rj_configure_target.cmake b/emulation/rocjitsu/cmake/rj_configure_target.cmake
+index e25f961a595..3af513ca2cb 100644
+--- a/emulation/rocjitsu/cmake/rj_configure_target.cmake
++++ b/emulation/rocjitsu/cmake/rj_configure_target.cmake
+@@ -86,13 +86,13 @@ function(rj_configure_target target)
+             )
+             if(
+                 CMAKE_CXX_COMPILER_ID MATCHES "GNU"
+-                AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15
++                AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14
+             )
+                 target_compile_options(
+                     ${target}
+                     PRIVATE -Wno-error=maybe-uninitialized
+                 )
+-                # ppc64le only: GCC 15's array-bounds analysis trips a
++                # ppc64le only: GCC 14/15 array-bounds analysis trips a
+                 # false positive in libstdc++ std::uninitialized_* inlining
+                 # of rocjitsu's SIMD/vector code (util::native<T>), which
+                 # x86_64 does not hit. Demote from error on ppc64 targets
+diff --git a/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp b/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp
+index c77d2fe9853..387037d2b21 100644
+--- a/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp
++++ b/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp
+@@ -860,7 +860,11 @@ TEST(MfmaBroadcast, F32HardwareCapture) {
+ 
+ TEST(MfmaBroadcast, F16HardwareCapture) {
+   const auto encode = [](int value) {
++#if defined(__FLT16_MANT_DIG__)
+     return uint32_t(std::bit_cast<uint16_t>(_Float16(value))) * 0x10001u;
++#else
++    return uint32_t(half_bits(double(value))) * 0x10001u;
++#endif
+   };
+   expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64, encode);
+   expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950, encode);
+diff --git a/emulation/rocjitsu/tests/simd_correctness/mfma_register_paths_test.cpp b/emulation/rocjitsu/tests/simd_correctness/mfma_register_paths_test.cpp
+index 1f4362665ec..289f1d7f9b4 100644
+--- a/emulation/rocjitsu/tests/simd_correctness/mfma_register_paths_test.cpp
++++ b/emulation/rocjitsu/tests/simd_correctness/mfma_register_paths_test.cpp
+@@ -10,6 +10,7 @@
+ #include "mfma_half_test_dispatch.h"
+ #include "mfma_integer_test_dispatch.h"
+ #include "mma_exact_test_support.h"
++#include "util/data_types.h"
+ #include "rocjitsu/isa/isa_family.h"
+ #include "simdojo/components/register_file.h"
+ #include "simdojo/components/vector_reg.h"
+@@ -391,7 +392,11 @@ template <uint32_t M> void expect_batched_broadcast_paths() {
+           if (format == Fmt::F32)
+             return std::bit_cast<uint32_t>(float(value));
+           if (format == Fmt::F16)
++#if defined(__FLT16_MANT_DIG__)
+             return uint32_t(std::bit_cast<uint16_t>(_Float16(value))) * 0x10001u;
++#else
++            return uint32_t(util::f32_to_f16(float(value))) * 0x10001u;
++#endif
+           if (format == Fmt::BF16)
+             return (std::bit_cast<uint32_t>(float(value)) >> 16) * 0x10001u;
+           return value * 0x01010101u;
+-- 
+2.52.1
+
