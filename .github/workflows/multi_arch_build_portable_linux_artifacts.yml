@@ -101,6 +101,8 @@ jobs:
       RELEASE_TYPE: ${{ inputs.release_type }}
       REBUILD_ARTIFACTS: ${{ inputs.rebuild_artifacts }}
       STAGE_NAME: ${{ inputs.stage_name }}
+      # Prolense turns TELEMETRY_CUSTOM_LABEL_<name> into a metric label: job_name
+      TELEMETRY_CUSTOM_LABEL_JOB_NAME: ${{ inputs.stage_display_name }}
       CCACHE_CONFIGPATH: ${{ github.workspace }}/.ccache/ccache.conf
       TEATIME_FORCE_INTERACTIVE: 0
       EXTERNAL_REPO_CONFIG: ${{ inputs.external_repo_config }}
