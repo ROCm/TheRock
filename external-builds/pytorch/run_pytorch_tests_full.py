@@ -520,6 +520,7 @@ def _run_inductor(
     Matches upstream ``test_inductor_shard()`` in ``.ci/pytorch/test.sh``.
     Returns the worst (non-zero) return code from either invocation.
     """
+    worst_rc = 0
     # Upstream runs verify_dynamo.py first as a quick smoke test.
     verify_script = args.pytorch_dir / "tools" / "dynamo" / "verify_dynamo.py"
     if verify_script.exists():
@@ -529,7 +530,9 @@ def _run_inductor(
         )
         if vr.returncode != 0:
             print(f"verify_dynamo.py failed with return code {vr.returncode}")
-            return vr.returncode
+            if not os.environ.get("PYTORCH_ASAN_PRELOAD"):
+                return vr.returncode
+            worst_rc = vr.returncode if vr.returncode > 0 else 1
     else:
         print(f"verify_dynamo.py not found at {verify_script}, skipping")
 
@@ -539,7 +542,6 @@ def _run_inductor(
         "inductor unit tests (no --inductor)",
     ]
 
-    worst_rc = 0
     for label, cmd in zip(labels, cmds):
         print(f"\n{'=' * 60}")
         print(f"Inductor phase: {label}")

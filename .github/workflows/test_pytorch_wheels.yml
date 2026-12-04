@@ -252,7 +252,6 @@ jobs:
             --activate-in-future-github-actions-steps
 
       - name: Install pinned PyTorch and ROCm ASan wheels
-        id: asan_setup
         if: ${{ contains(inputs.torch_version, '.asandebug') }}
         timeout-minutes: 20
         uses: ./.github/actions/setup_pytorch_asan_tests
@@ -291,6 +290,7 @@ jobs:
             'triton==3.9.0+git0a6e13e6.rocm10.3.0a20261203'
 
       - name: Install test requirements
+        id: test_requirements
         run: |
           # Some pinned test requirements have no cp314 wheel and build from
           # source. The container ships clang but not gcc, and setuptools
@@ -327,6 +327,7 @@ jobs:
       # more. The list of included test suites is limited here compared to in
       # test_pytorch_wheels_full.yml.
       - name: Run PyTorch tests
+        if: ${{ success() || (!cancelled() && contains(inputs.torch_version, '.asandebug') && steps.test_requirements.outcome == 'success') }}
         timeout-minutes: 120
         run: |
           LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_tests_full.py \
@@ -346,7 +347,7 @@ jobs:
       # Keep this separate from the core invocation because bypassing upstream's
       # Windows blocklist would also re-enable blocklisted core modules.
       - name: Run PyTorch transformer tests
-        if: ${{ !cancelled() && (!contains(inputs.torch_version, '.asandebug') || steps.asan_setup.outcome == 'success') }}
+        if: ${{ !cancelled() && (!contains(inputs.torch_version, '.asandebug') || steps.test_requirements.outcome == 'success') }}
         timeout-minutes: 60
         env:
           # Opt Navi into AOTriton kernels that are disabled by default so the

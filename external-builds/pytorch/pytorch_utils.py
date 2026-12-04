@@ -95,9 +95,18 @@ except Exception as e:
     sys.exit(1)
 """
 
+    query_env = os.environ.copy()
+    if query_env.get("PYTORCH_ASAN_PRELOAD"):
+        # This probe only enumerates GPUs. Keep LeakSanitizer enabled in the
+        # test processes so shutdown leaks cannot prevent suite execution.
+        query_env["ASAN_OPTIONS"] = (
+            f"{query_env.get('ASAN_OPTIONS', '')}:detect_leaks=0"
+        ).lstrip(":")
+
     try:
         result = subprocess.run(
             [sys.executable, "-c", query_script],
+            env=query_env,
             capture_output=True,
             text=True,
             check=True,

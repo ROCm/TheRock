@@ -369,6 +369,7 @@ jobs:
             'triton==3.9.0+git0a6e13e6.rocm10.3.0a20261203'
 
       - name: Install test requirements
+        id: test_requirements
         run: |
           python -m pip install -r external-builds/pytorch/requirements-test.txt
           python -m pip install -r external-builds/pytorch/pytorch/.ci/docker/requirements-ci.txt
@@ -396,7 +397,7 @@ jobs:
             -v
 
       - name: (Linux) Run PyTorch full test suite
-        if: ${{ runner.os == 'Linux' }}
+        if: ${{ runner.os == 'Linux' && (success() || (!cancelled() && contains(inputs.torch_version, '.asandebug') && steps.test_requirements.outcome == 'success')) }}
         run: |
           LD_PRELOAD="${PYTORCH_ASAN_PRELOAD:-${LD_PRELOAD:-}}" python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config "${MATRIX_TEST_CONFIG}" \
