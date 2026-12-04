@@ -8,6 +8,7 @@ CI runs are simulated with the local directory backend, which reads the same
 layout as S3: {staging}/{run_id}-{platform}/{artifact files}.
 """
 
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
@@ -794,12 +795,14 @@ class PopulateTest(CacheTestCase):
         self.plan_path = self.root / "plan.json"
         self.result_path = self.root / "result.json"
 
-    def make_plan(self, fingerprints: dict[str, str | None], *extra: str) -> dict:
+    def make_plan(
+        self, fingerprints: dict[str, str | None], *extra: str
+    ) -> dict[str, object]:
         """Runs lookup against local fingerprints and returns the plan."""
         _, plan = self.lookup(self.local_fingerprints(fingerprints), *extra)
         return plan
 
-    def populate(self, *extra: str):
+    def populate(self, *extra: str) -> tuple[int, str, str, dict[str, object] | None]:
         code, out, err = self.run_cli(
             "populate", "--index", self.index_path, "--plan", self.plan_path,
             "--output", self.result_path, "--run-id", self.DEST_RUN, *extra,
@@ -811,12 +814,12 @@ class PopulateTest(CacheTestCase):
         )
         return code, out, err, result
 
-    def edit_plan(self, edit) -> None:
+    def edit_plan(self, edit: Callable[[dict[str, object]], None]) -> None:
         plan = json.loads(self.plan_path.read_text())
         edit(plan)
         self.plan_path.write_text(json.dumps(plan))
 
-    def group_results(self, result: dict) -> dict[str, tuple[str, str]]:
+    def group_results(self, result: dict[str, object]) -> dict[str, tuple[str, str]]:
         return {
             f"{g['name']}_{g['target']}": (g["status"], g["reason"])
             for g in result["groups"]
@@ -1095,12 +1098,14 @@ class PopulateTest(CacheTestCase):
             sorted([RUN_ID, other_run]),
         )
 
-    def flaky_downloads(self, failures_allowed: int):
+    def flaky_downloads(
+        self, failures_allowed: int
+    ) -> tuple[Callable[[LocalDirectoryBackend, str, Path], None], list[str]]:
         """Makes downloads of checksum files fail with OSError a number of times."""
         real = LocalDirectoryBackend.download_artifact
         failures: list[str] = []
 
-        def download(backend, key, dest_path):
+        def download(backend: LocalDirectoryBackend, key: str, dest_path: Path) -> None:
             if key.endswith(".sha256sum") and len(failures) < failures_allowed:
                 failures.append(key)
                 raise OSError("temporary failure")
@@ -1171,11 +1176,13 @@ class PopulateTest(CacheTestCase):
                 self.assertEqual(code, 2)
                 self.assertIn("must not overwrite the plan or the index", err)
 
-    def copy_then_change(self, key: str, change):
+    def copy_then_change(
+        self, key: str, change: Callable[[Path], None]
+    ) -> Callable[[artifact_manager.CopyRequest], bool]:
         """Returns a copy function that changes one destination file after copying."""
         original = artifact_cache.copy_single_artifact
 
-        def copy(request):
+        def copy(request: artifact_manager.CopyRequest) -> bool:
             copied = original(request)
             if request.artifact_key == key:
                 change(self.dest_dir / key)

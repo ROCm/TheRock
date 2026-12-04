@@ -94,8 +94,8 @@ try:
     from botocore.exceptions import BotoCoreError, ClientError
 
     # Errors a transfer can raise: file system errors for a local backend, and
-    # for S3 botocore errors plus boto3's own, such as S3UploadFailedError, which
-    # S3 uploads raise instead of ClientError.
+    # for S3 `botocore` errors plus `boto3`'s own, such as `S3UploadFailedError`,
+    # which S3 uploads raise instead of `ClientError`.
     TRANSFER_ERRORS: tuple[type[Exception], ...] = (
         OSError,
         BotoCoreError,
@@ -289,7 +289,7 @@ def name_part(value: object, name: str) -> str:
     """Check a name, component, or target.
 
     It becomes part of a file name, so it must not contain underscores, path
-    separators, or a colon, and must not be "." or "..".
+    separators, or a colon, and must not be `.` or `..`.
     """
     text = text_field(value, name)
     require(
@@ -319,7 +319,7 @@ def artifact_id_from_name(parsed: ArtifactName) -> ArtifactId:
 
 
 def fingerprint_key(artifact: ArtifactId) -> str:
-    """Return the name of an artifact's .fprint file."""
+    """Return the name of an artifact's `.fprint` file."""
     return artifact.stem + ".fprint"
 
 
@@ -586,7 +586,7 @@ def archive_uri(backend: ArtifactBackend, archive: str) -> str:
 
 
 def parse_checksum(text: str, label: str, archive: str) -> str:
-    """Read the SHA-256 from .sha256sum content: "<hash>" or "<hash> [*]<name>"."""
+    """Read the SHA-256 from `.sha256sum` content: `<hash>` or `<hash> [*]<name>`."""
     fields = text.strip().split()
     require(bool(fields), f"Empty checksum file: {label}")
     checksum, *filenames = fields
@@ -600,7 +600,7 @@ def parse_checksum(text: str, label: str, archive: str) -> str:
 
 
 def read_checksum(path: Path, archive: str) -> str:
-    """Read the SHA-256 from a .sha256sum file."""
+    """Read the SHA-256 from a `.sha256sum` file."""
     return parse_checksum(path.read_text(encoding="utf-8"), path.name, archive)
 
 
@@ -786,7 +786,7 @@ def load_plan(path: Path) -> LookupPlan:
 
 
 def download_file(backend: ArtifactBackend, key: str, directory: Path) -> Path:
-    """Download one file with artifact_manager's retries; raise OSError if it fails."""
+    """Download one file with `artifact_manager` retries; raise `OSError` on failure."""
     downloaded = download_artifact(
         DownloadRequest(artifact_key=key, dest_path=directory / key, backend=backend)
     )
@@ -805,8 +805,8 @@ def find_archive_problem(entry: CacheEntry, backend: ArtifactBackend) -> str | N
     """Check an entry's archives and checksum files in a backend.
 
     Only the small checksum files are read, never the archives. Return
-    "unavailable", "checksum_mismatch", or None when every archive and checksum
-    file exists and the checksums match the index.
+    `"unavailable"`, `"checksum_mismatch"`, or `None` when every archive and
+    checksum file exists and the checksums match the index.
     """
     try:
         for output in entry.outputs:
@@ -830,8 +830,8 @@ def find_archive_problem(entry: CacheEntry, backend: ArtifactBackend) -> str | N
 def find_fingerprint_problem(entry: CacheEntry, backend: ArtifactBackend) -> str | None:
     """Check an entry's fingerprint file in a backend.
 
-    Return "unavailable", "fingerprint_mismatch", or None when the file exists
-    and equals the indexed fingerprint.
+    Return `"unavailable"`, `"fingerprint_mismatch"`, or `None` when the file
+    exists and equals the indexed fingerprint.
     """
     key = fingerprint_key(entry.artifact)
     try:
@@ -853,7 +853,7 @@ def find_archive_hash_problem(
     """Hash each archive in a backend and compare it with the index.
 
     This reads every archive in full, which is slow for large archives.
-    Return "unavailable", "archive_mismatch", or None.
+    Return `"unavailable"`, `"archive_mismatch"`, or `None`.
     """
     for output in entry.outputs:
         try:
@@ -909,7 +909,7 @@ def source_backend_for(
 def copy_fingerprint(
     source: ArtifactBackend, destination: ArtifactBackend, key: str
 ) -> None:
-    """Copy one .fprint file, which ArtifactBackend.copy_artifact does not copy."""
+    """Copy one `.fprint` file, which `ArtifactBackend.copy_artifact` does not copy."""
     with tempfile.TemporaryDirectory(prefix="therock-cache-populate-") as temp_dir:
         path = download_file(source, key, Path(temp_dir))
         destination.upload_artifact(path, key)
@@ -1288,7 +1288,7 @@ def run_populate(args: argparse.Namespace) -> None:
         "Result output must not overwrite the plan or the index",
     )
     # Remove an old result first: a failed populate must not leave an earlier
-    # "reused" in place for another step to consume.
+    # `"reused"` in place for another step to consume.
     args.output.unlink(missing_ok=True)
     plan = load_plan(args.plan)
     index = load_index(args.index)
