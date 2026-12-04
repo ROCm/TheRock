@@ -53,8 +53,9 @@ is inherited from the Core SDK via RFC0009 and RFC0012.
   Core's schedule, promotion flow, or GA date. New features and
   components ship with the next Core `<X.Y>`.
 
-- **Streams.** `dev`, `nightly`, `rc`, `stable`. `weekly` is deferred
-  until Core publishes it, per Core maintainers.
+- **Streams.** The same streams as Core (`dev`, `nightly`, `rc`, `stable`)
+  with Core's retention rules. `weekly` is deferred until Core publishes
+  it, per Core maintainers.
 
 - **Versioning.** CV artifacts carry the version of the Core build they
   are built against, in Core's per-stream wheel and native formats
