@@ -1356,13 +1356,11 @@ class GetArtifactsConsumingTest(unittest.TestCase):
         self.assertIn("rdc", self.topology.get_artifacts_consuming(["rdc"]))
 
     def test_a_leaf_artifact_reaches_only_itself(self):
-        """Nothing declares rdc as a dependency, so changing it breaks nothing
-        downstream."""
+        """Nothing declares rdc as a dependency."""
         self.assertEqual(self.topology.get_artifacts_consuming(["rdc"]), {"rdc"})
 
     def test_a_dependency_reaches_its_consumers(self):
-        """core-hip is depended on widely, so its consumer set is large and
-        includes artifacts from stages core-hip does not itself build into."""
+        """core-hip is depended on widely, so its consumer set is large."""
         reached = self.topology.get_artifacts_consuming(["core-hip"])
         self.assertIn("core-hip", reached)
         self.assertGreater(len(reached), 1)
@@ -1393,25 +1391,21 @@ class GetStagesRequiredForSubprojectsTest(unittest.TestCase):
         self.topology = get_topology()
 
     def test_a_leaf_subproject_requires_itself_and_its_dependencies(self):
-        """RDC compiles into dctools-core and is built on compiler-runtime.
-        Nothing consumes it, so the scope stops there."""
+        """Nothing consumes rdc, so the scope stops at its own dependencies."""
         self.assertEqual(
             self.topology.get_stages_required_for_subprojects(["projects/rdc"]).stages,
             {"compiler-runtime", "dctools-core"},
         )
 
     def test_a_fan_out_subproject_requires_its_consumers(self):
-        """The reason this method exists. A HIP change obliges a caller to build
-        every stage that consumes it -- here, all of them."""
+        """Why this method exists: core-hip's consumers are every stage."""
         self.assertEqual(
             self.topology.get_stages_required_for_subprojects(["projects/hip"]).stages,
             self.topology.get_all_stage_names(),
         )
 
     def test_a_narrower_fan_out_does_not_require_every_stage(self):
-        """Fan-out is not all-or-nothing. amdsmi reaches more than a leaf but
-        fewer than everything, which is the scope a hand-maintained
-        "build everything" list cannot express."""
+        """Fan-out is not all-or-nothing, which a hardcoded list cannot express."""
         scope = self.topology.get_stages_required_for_subprojects(
             ["projects/amdsmi"]
         ).stages
@@ -1422,8 +1416,7 @@ class GetStagesRequiredForSubprojectsTest(unittest.TestCase):
         self.assertLess(len(scope), len(self.topology.get_all_stage_names()))
 
     def test_unresolvable_subprojects_are_reported_not_dropped(self):
-        """A caller cannot distinguish "narrow scope" from "we did not
-        understand half the diff" unless the misses are reported."""
+        """Else a narrow scope is indistinguishable from a misread diff."""
         scope = self.topology.get_stages_required_for_subprojects(
             ["projects/rdc", "projects/nope"]
         )
@@ -1481,8 +1474,7 @@ class IsAnySubprojectEnabledOnPlatformTest(unittest.TestCase):
         )
 
     def test_an_unresolvable_subproject_keeps_the_platform(self):
-        """Skipping a platform on a guess trades coverage for build time, so an
-        unknown project is never read as evidence the platform is unneeded."""
+        """An unknown project is not evidence a platform is unneeded."""
         self.assertTrue(
             self.topology.is_any_subproject_enabled_on_platform(
                 ["projects/nope"], "windows"

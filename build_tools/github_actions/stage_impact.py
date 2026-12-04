@@ -18,10 +18,9 @@ artifacts (e.g., "blas", "fft") that are impacted by changes, allowing
 unaffected artifacts within the same stage to be reused from a baseline run.
 
 stages_affected_by_subprojects() reports what a change *invalidates*, for a
-caller with a baseline deciding which stages it may still copy. Its companion,
-BuildTopology.get_stages_required_for_subprojects(), reports what a change
-*obliges you to build*, for a caller choosing which stages to run at all; it
-includes the consumers of the change, which the invalidation scope omits.
+caller with a baseline deciding which stages it may still copy. For what a
+change obliges you to *build*, see
+BuildTopology.get_stages_required_for_subprojects().
 
 """
 

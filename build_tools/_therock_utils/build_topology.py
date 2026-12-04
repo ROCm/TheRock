@@ -143,10 +143,9 @@ class SubprojectBuildScope:
     Fields:
         stages: Stages to build. Empty only when nothing resolved.
         artifacts: Artifacts in scope -- the changed ones and their consumers.
-        unresolved: Project names that mapped to no artifact. A caller that
-            cannot afford to under-build should treat a non-empty value as
-            "scope unknown" and build everything, because the stages field
-            describes only the projects that did resolve.
+        unresolved: Project names that mapped to no artifact. `stages` covers
+            only the projects that did resolve, so a caller that cannot
+            under-build should treat this as "scope unknown" and build all.
     """
 
     stages: FrozenSet[str]
@@ -1365,9 +1364,7 @@ class BuildTopology:
     def get_artifacts_consuming(self, artifact_names: List[str]) -> Set[str]:
         """Artifacts that transitively consume the given ones, including them.
 
-        The reverse of ``artifact_deps``. Where the dependency direction answers
-        "what must exist before I can build this", this answers "what might break
-        if I change this" -- the two halves of a change's blast radius.
+        The reverse of ``artifact_deps``: what might break if I change this.
         """
         consumers: Dict[str, Set[str]] = {}
         for name, artifact in self.artifacts.items():
@@ -1388,21 +1385,9 @@ class BuildTopology:
     ) -> SubprojectBuildScope:
         """Stages a caller must build to validate a change to these subprojects.
 
-        get_stages_for_artifacts() walks artifact_deps upstream, so it answers
-        "what must exist before I can build this" -- the right scope for a caller
-        with a baseline deciding what it may still copy. A caller choosing which
-        stages to run outright has no copy to suppress; it must build the changed
-        subproject, everything that consumes it, and everything all of those are
-        built on top of. Narrowing on the upstream closure alone would skip every
-        consumer, so a change to a widely depended-on artifact would build and
-        test none of what it could break.
-
-        Composed from both directions of the artifact graph: consumers via
-        get_artifacts_consuming(), then dependencies via
-        get_stages_for_artifacts(). The result is an allowlist, so over-inclusion
-        costs build time while under-inclusion costs coverage, and
-        get_stages_for_artifacts() resolves dependencies per stage rather than
-        per artifact, which errs toward the former.
+        Unlike get_stages_for_artifacts(), which walks artifact_deps upstream
+        only, this also includes the consumers of the change. Omitting them
+        would skip everything a widely depended-on artifact could break.
         """
         alias_map = self.get_alias_to_artifact_map()
         seeds: Set[str] = set()
@@ -1434,9 +1419,8 @@ class BuildTopology:
     ) -> bool:
         """Whether any of these subprojects builds on the given platform.
 
-        False means a caller can skip that platform's build entirely. Unresolvable
-        projects return True: an unknown project is not evidence that a platform is
-        unnecessary, and skipping a platform is not a decision to make on a guess.
+        False means a caller can skip that platform entirely. Unresolvable
+        projects return True rather than skip a platform on a guess.
         """
         alias_map = self.get_alias_to_artifact_map()
         for project in changed_projects:

@@ -890,9 +890,7 @@ class StagesAffectedBySubprojectsTest(unittest.TestCase):
         )
 
     def test_dependencies_are_excluded_unlike_the_build_scope(self):
-        """The distinction from BuildTopology.get_stages_required_for_subprojects():
-        RPP does not invalidate compiler-runtime, but it cannot be built
-        without it."""
+        """RPP does not invalidate compiler-runtime, but needs it to build."""
         self.assertNotIn("compiler-runtime", stages_affected_by_subprojects(["rpp"]))
         self.assertIn(
             "compiler-runtime",
@@ -900,9 +898,7 @@ class StagesAffectedBySubprojectsTest(unittest.TestCase):
         )
 
     def test_consumers_are_excluded_unlike_the_build_scope(self):
-        """Why the two scopes are not interchangeable. A HIP change invalidates
-        only the stage that compiles it, but obliges a caller to build every
-        stage that consumes it -- here, all of them."""
+        """A HIP change invalidates one stage but obliges you to build all."""
         self.assertEqual(len(stages_affected_by_subprojects(["projects/hip"])), 1)
         topology = get_topology()
         self.assertEqual(
