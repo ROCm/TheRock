@@ -64,6 +64,9 @@ categories.
 Within a job, `run_under_rocjitsu.py` gives each batch the time left in the job,
 less a reserve for each wave of batches still waiting after it. A batch that runs
 out of time is stopped with its emulator and reported, and the rest still run.
+An empty gtest shard exits 0, so the job also fails if its batches' gtest
+summaries add up to 0 tests (a filter that matches nothing). A test script that
+prints no gtest summary gets a warning instead.
 
 ### Memory and batches
 
