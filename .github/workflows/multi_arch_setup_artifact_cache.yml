@@ -4,37 +4,35 @@
 # Experimental: fingerprint-based artifact cache
 # (https://github.com/ROCm/TheRock/issues/8651).
 #
-# Configures one build stage so CMake writes artifact fingerprints
-# (build/artifacts/*.fprint), looks them up in the artifact cache index, checks
-# every hit in the CI run that produced it, and optionally copies the hits into
-# this run. Hits may come from different runs; each is copied from its own run.
-# Results go to the job summary.
+# For each build stage, configures the stage so CMake writes artifact
+# fingerprints (build/artifacts/*.fprint), looks them up in the artifact cache
+# index, and checks every hit in the CI run that produced it. A stage whose
+# artifacts all hit is copied into this run (with copy_hits) and returned in
+# `cached_stages`, so the caller can skip building it. Hits may come from
+# different runs; each is copied from its own run. Results go to the job
+# summary.
 #
-# This workflow is standalone on purpose: it is not called by the multi-arch CI
-# workflows yet. Once it is useful, those workflows can call it with `uses:`.
+# This workflow is standalone on purpose: the multi-arch CI workflows on `main`
+# do not call it. Once it is useful, they can call it with `uses:`.
 
 name: Setup Artifact Cache (experimental)
 
 on:
   workflow_dispatch:
     inputs:
-      stage_name:
+      stages:
         type: string
-        description: "Build stage to configure and look up"
-        default: compiler-runtime
+        description: "Space-separated build stages to look up"
+        default: compiler-runtime emulation
       dist_amdgpu_families:
         type: string
         description: >-
           Semicolon-separated GPU families for dist targets. Use what the cached
           CI runs used, or fingerprints may not match.
-        default: gfx94X-dcgpu
-      include:
-        type: string
-        description: "Space-separated artifact patterns to look up ('.' for all)"
-        default: amd-llvm
+        default: gfx94X-dcgpu;gfx110X-all;gfx1151;gfx120X-all;gfx125X-dcgpu;gfx90a;gfx950-dcgpu
       copy_hits:
         type: boolean
-        description: "Copy checked hits into this run (otherwise only report)"
+        description: "Copy fully cached stages into this run (otherwise only report)"
         default: false
       verbose_configure:
         type: boolean
@@ -46,15 +44,12 @@ on:
         default: az-linux-scale-rocm-default-prod
   workflow_call:
     inputs:
-      stage_name:
+      stages:
         type: string
-        default: compiler-runtime
+        default: compiler-runtime emulation
       dist_amdgpu_families:
         type: string
-        default: gfx94X-dcgpu
-      include:
-        type: string
-        default: amd-llvm
+        required: true
       copy_hits:
         type: boolean
         default: false
@@ -64,22 +59,18 @@ on:
       runs_on:
         type: string
         default: az-linux-scale-rocm-default-prod
-  # A new workflow can only be dispatched once it exists on the default branch.
-  # Until then, run it by pushing to this branch, with the default inputs.
-  push:
-    branches:
-      - users/ammallya/artifact-reuse-integration
-    paths:
-      - .github/workflows/multi_arch_setup_artifact_cache.yml
-      - build_tools/artifact_cache/**
+    outputs:
+      cached_stages:
+        description: "Comma-separated stages whose artifacts were all copied"
+        value: ${{ jobs.setup_artifact_cache.outputs.cached_stages }}
 
 permissions:
   contents: read
 
 jobs:
   setup_artifact_cache:
-    name: Setup Artifact Cache (${{ inputs.stage_name || 'compiler-runtime' }})
-    runs-on: ${{ inputs.runs_on || 'az-linux-scale-rocm-default-prod' }}
+    name: Setup Artifact Cache
+    runs-on: ${{ inputs.runs_on }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -88,12 +79,13 @@ jobs:
       image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
     env:
       BUILD_DIR: build
-      STAGE_NAME: ${{ inputs.stage_name || 'compiler-runtime' }}
-      DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families || 'gfx94X-dcgpu' }}
-      INCLUDE: ${{ inputs.include || 'amd-llvm' }}
+      STAGES: ${{ inputs.stages }}
+      DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
       # Empty means report only.
       COPY_TO_RUN_ID: ${{ inputs.copy_hits && github.run_id || '' }}
       THEROCK_VERBOSE: ${{ inputs.verbose_configure && 'ON' || 'OFF' }}
+    outputs:
+      cached_stages: ${{ steps.lookup.outputs.cached_stages }}
     steps:
       - name: Checkout TheRock
         timeout-minutes: 10
@@ -118,42 +110,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh auth setup-git --hostname github.com
-          ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 12 --depth 1
-
-      - name: Get stage configuration
-        id: stage_config
-        run: |
-          python build_tools/configure_stage.py \
-            --stage="${STAGE_NAME}" \
-            --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
-            --manylinux \
-            --gha-output
-
-      - name: Install stage python deps
-        if: ${{ steps.stage_config.outputs.pip_install_cmd }}
-        # configure_stage.py emits argument fragments from repository build
-        # configuration; multiple arguments are intentional.
-        run: | # zizmor: ignore[template-injection]
-          pip install ${{ steps.stage_config.outputs.pip_install_cmd }}
-
-      - name: Configure (writes the .fprint files)
-        # Keep these arguments in sync with the Configure step of
-        # multi_arch_build_portable_linux_artifacts.yml: the compiler launchers
-        # are part of the generated toolchain files, so they affect fingerprints.
-        run: | # zizmor: ignore[template-injection]
-          cmake -B "${BUILD_DIR}" -S . -GNinja \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
-            -DTHEROCK_VERBOSE="${THEROCK_VERBOSE}" \
-            ${{ steps.stage_config.outputs.cmake_args }}
-
-      - name: List artifacts with fingerprints
-        if: ${{ env.THEROCK_VERBOSE == 'ON' }}
-        # THEROCK_VERBOSE logs why a fingerprint is invalid under each
-        # "Including subproject" line. Artifacts missing here have none.
-        run: |
-          ls "${BUILD_DIR}/artifacts" | sed -n 's/\.fprint$//p' | sort
+          for stage in ${STAGES}; do
+            ./build_tools/fetch_sources.py --stage "${stage}" --jobs 12 --depth 1
+          done
 
       - name: Configure AWS credentials for artifact uploads
         if: ${{ env.COPY_TO_RUN_ID != '' }}
@@ -161,20 +120,54 @@ jobs:
         with:
           release_type: ci
 
-      - name: Look up and copy cached artifacts
-        # INCLUDE is a space-separated list of patterns, so it is not quoted.
+      - name: Configure each stage, look up and copy cached artifacts
+        id: lookup
+        # Each stage is configured into the same build directory as in the stage
+        # build jobs (paths end up in toolchain files), then looked up, and the
+        # directory is removed before the next stage.
+        #
+        # Keep the cmake arguments in sync with the Configure step of
+        # multi_arch_build_portable_linux_artifacts.yml: the compiler launchers
+        # are part of the generated toolchain files, so they affect fingerprints.
+        # configure_stage.py prints shell-quoted arguments, hence the eval.
+        # TODO(#8651): Install the stage's python_requires first, as the stage
+        # build does, once a looked-up stage has any.
         run: |
-          python build_tools/artifact_cache/setup_artifact_cache.py \
-            --fingerprints-dir "${BUILD_DIR}/artifacts" \
-            --platform linux \
-            --plan "${BUILD_DIR}/artifact-cache-plan.json" \
-            --copy-to-run-id "${COPY_TO_RUN_ID}" \
-            ${INCLUDE}
+          mkdir -p plans
+          for stage in ${STAGES}; do
+            echo "::group::Configure ${stage}"
+            rm -rf "${BUILD_DIR}"
+            cmake_args="$(python build_tools/configure_stage.py \
+              --stage="${stage}" \
+              --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
+              --manylinux --oneline)"
+            eval cmake -B "\"${BUILD_DIR}\"" -S . -GNinja \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
+              -DTHEROCK_VERBOSE="${THEROCK_VERBOSE}" \
+              "${cmake_args}"
+            if [ "${THEROCK_VERBOSE}" = ON ]; then
+              echo "Artifacts with fingerprints:"
+              ls "${BUILD_DIR}/artifacts" | sed -n 's/\.fprint$//p' | sort
+            fi
+            echo "::endgroup::"
+            python build_tools/artifact_cache/setup_artifact_cache.py \
+              --fingerprints-dir "${BUILD_DIR}/artifacts" \
+              --platform linux \
+              --stage "${stage}" \
+              --plan "plans/${stage}.json" \
+              --copy-to-run-id "${COPY_TO_RUN_ID}" \
+              --cached-stages-file cached_stages.txt
+          done
+          touch cached_stages.txt
+          echo "cached_stages=$(paste -sd, cached_stages.txt)" >> "${GITHUB_OUTPUT}"
+          echo "Cached stages: $(paste -sd, cached_stages.txt)"
 
-      - name: Upload the plan
+      - name: Upload the plans
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: artifact-cache-plan
-          path: ${{ env.BUILD_DIR }}/artifact-cache-plan.json
+          name: artifact-cache-plans
+          path: plans/
           if-no-files-found: ignore
