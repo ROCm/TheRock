@@ -58,7 +58,8 @@ python external-builds/jax/run_jax_e2e.py --jax-lab-dir jax-lab \
 - The test workflow checks out jax-lab at a pinned commit, so a jax-lab change
   reaches these runs through a PR here.
 - Each workload gets 60 minutes, as in jax-lab's CI, and the step's budget is
-  their sum.
+  their sum plus room for the summary, both from `run_jax_e2e.py`'s
+  `WORKLOAD_TIMEOUT_MINUTES`.
 - They share the job's venv, where jax-lab's CI gives each a fresh container,
   so `USE_TF=0` keeps `transformers` off the TensorFlow `flax_release`
   installs.

@@ -36,16 +36,19 @@ import json
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 _BUILD_TOOLS_DIR = Path(__file__).resolve().parent.parent
 _THEROCK_DIR = _BUILD_TOOLS_DIR.parent
 sys.path.insert(0, str(_BUILD_TOOLS_DIR))
+sys.path.insert(0, str(_THEROCK_DIR / "external-builds" / "jax"))
 
 from github_actions.amdgpu_family_matrix import (
     get_all_families_for_trigger_types,
     is_framework_test_disabled_for_family,
 )
 from github_actions.github_actions_api import gha_set_output
+from run_jax_e2e import WORKLOAD_TIMEOUT_MINUTES, read_workload_list
 
 # Values of --test-size, as the module docstring above describes them. A size
 # decides whether the multi-GPU job runs, and what each job selects and how long
@@ -85,8 +88,6 @@ E2E_LISTS = {
 }
 # jax-lab runs and pins this Python alone, so the other rows skip the workloads.
 E2E_PYTHON_VERSION = "3.12"
-# What run_jax_e2e.py gives each workload, so the step's budget is their sum.
-E2E_MINUTES_PER_WORKLOAD = 60
 
 # A job's budget before its end-to-end step: room for the longest subset plus
 # its setup, where installing the ROCm packages alone has taken over an hour.
@@ -128,24 +129,31 @@ def wants_multi_gpu(size: str, today: date) -> bool:
     return size == TEST_SIZE_MEDIUM and today.weekday() == WEEKLY_MULTI_GPU_WEEKDAY
 
 
-def e2e_workloads(size: str, python_version: str) -> tuple[str, int]:
-    """The end-to-end list the multi-GPU job runs, and its budget in minutes.
+class E2EWorkloads(NamedTuple):
+    """The end-to-end list the multi-GPU job runs, and the step's budget.
 
-    An empty list runs none, which is every size without one and every Python
-    jax-lab does not run.
+    An empty list runs none, with no budget.
     """
+
+    workload_list: str
+    timeout_minutes: int
+
+
+def e2e_workloads(size: str, python_version: str) -> E2EWorkloads:
+    """The end-to-end workloads for a size, on the Python jax-lab runs only."""
     e2e_list = E2E_LISTS.get(size, "")
     if not e2e_list:
-        return "", 0
+        return E2EWorkloads("", 0)
     if python_version != E2E_PYTHON_VERSION:
         print(
             f"End-to-end workloads run on the Python {E2E_PYTHON_VERSION} job"
             f" alone, not {python_version}"
         )
-        return "", 0
-    lines = (_THEROCK_DIR / e2e_list).read_text().splitlines()
-    count = sum(1 for line in lines if line.partition("#")[0].strip())
-    return e2e_list, count * E2E_MINUTES_PER_WORKLOAD
+        return E2EWorkloads("", 0)
+    count = len(read_workload_list(_THEROCK_DIR / e2e_list))
+    # Every workload's own budget, plus room for the script to collect the
+    # results and print its summary after a run of timeouts.
+    return E2EWorkloads(e2e_list, count * WORKLOAD_TIMEOUT_MINUTES + 10)
 
 
 def build_test_matrix(
@@ -200,16 +208,16 @@ def build_test_matrix(
     if wants_multi_gpu(size, today):
         multi_runner = entry.get("test-runs-on-multi-gpu")
         if multi_runner:
-            e2e_list, e2e_minutes = e2e_workloads(size, python_version)
+            e2e = e2e_workloads(size, python_version)
             include.append(
                 {
                     "test_subset": TEST_SUBSET_MULTI,
                     "test_runs_on": multi_runner,
                     "test_timeout_minutes": TIMEOUT_MINUTES_MULTI,
                     "test_list": "",
-                    "e2e_list": e2e_list,
-                    "e2e_timeout_minutes": e2e_minutes,
-                    "job_timeout_minutes": TIMEOUT_MINUTES_JOB + e2e_minutes,
+                    "e2e_list": e2e.workload_list,
+                    "e2e_timeout_minutes": e2e.timeout_minutes,
+                    "job_timeout_minutes": TIMEOUT_MINUTES_JOB + e2e.timeout_minutes,
                 }
             )
         else:

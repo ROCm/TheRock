@@ -247,7 +247,7 @@ on:
           File of ROCm/jax-lab workloads to run after the tests, e.g.
           external-builds/jax/test_selection/e2e_medium.txt. Empty runs none.
           Needs a multi-GPU test_runs_on and Python 3.12. A dispatched run gives
-          the step 120 minutes and the job 360.
+          the step 120 minutes and the job 360, against 240 without workloads.
         type: string
         default: ""
       quartz_tracking_id:
@@ -266,8 +266,9 @@ jobs:
     runs-on: ${{ inputs.test_runs_on }}
     # configure_jax_test_matrix.py sizes it for the setup and this job's steps;
     # the test and end-to-end steps below each hold to their own budget.
-    # workflow_dispatch is at its 25-input limit, so a dispatched run falls back.
-    timeout-minutes: ${{ inputs.job_timeout_minutes || 360 }}
+    # workflow_dispatch is at its 25-input limit, so a dispatched run falls back,
+    # to more only when it runs workloads.
+    timeout-minutes: ${{ inputs.job_timeout_minutes || (inputs.e2e_list != '' && 360 || 240) }}
     outputs:
       summary: ${{ steps.summary.outputs.summary }}
 

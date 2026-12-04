@@ -173,19 +173,31 @@ class EndToEndTest(unittest.TestCase):
         )
         return job_for(matrix, "multi")
 
-    def test_medium_runs_its_two_workloads(self):
+    def assert_budget_covers_the_list(self, job: dict) -> None:
+        # The step must outlast every workload hitting run_jax_e2e.py's own
+        # timeout, or it is killed before the results are collected.
+        repo_root = Path(__file__).resolve().parents[3]
+        count = len(matrix_script.read_workload_list(repo_root / job["e2e_list"]))
+        self.assertGreaterEqual(
+            job["e2e_timeout_minutes"],
+            count * matrix_script.WORKLOAD_TIMEOUT_MINUTES,
+        )
+        self.assertEqual(
+            job["job_timeout_minutes"],
+            matrix_script.TIMEOUT_MINUTES_JOB + job["e2e_timeout_minutes"],
+        )
+
+    def test_medium_runs_the_medium_list(self):
         job = self.multi_job("medium")
 
         self.assertEqual(job["e2e_list"], matrix_script.E2E_LISTS["medium"])
-        self.assertEqual(job["e2e_timeout_minutes"], 2 * 60)
-        self.assertEqual(job["job_timeout_minutes"], 240 + 2 * 60)
+        self.assert_budget_covers_the_list(job)
 
     def test_large_runs_the_large_list(self):
         job = self.multi_job("large", today=TUESDAY)
 
         self.assertEqual(job["e2e_list"], matrix_script.E2E_LISTS["large"])
-        self.assertEqual(job["e2e_timeout_minutes"], 11 * 60)
-        self.assertEqual(job["job_timeout_minutes"], 240 + 11 * 60)
+        self.assert_budget_covers_the_list(job)
 
     def test_other_python_versions_run_none(self):
         # jax-lab runs and pins Python 3.12 alone.
@@ -240,30 +252,32 @@ class OutputsTest(unittest.TestCase):
         )
 
         self.assertEqual(outputs["enabled"], "true")
+        jobs = json.loads(outputs["matrix"])["include"]
+        # The end-to-end budget follows the list's length; EndToEndTest checks it.
+        e2e_minutes = jobs[1].pop("e2e_timeout_minutes")
+        job_minutes = jobs[1].pop("job_timeout_minutes")
+        self.assertGreater(e2e_minutes, 0)
+        self.assertEqual(job_minutes, matrix_script.TIMEOUT_MINUTES_JOB + e2e_minutes)
         self.assertEqual(
-            json.loads(outputs["matrix"]),
-            {
-                "include": [
-                    {
-                        "test_subset": "all",
-                        "test_runs_on": GFX94X_SINGLE_GPU,
-                        "test_timeout_minutes": 120,
-                        "test_list": "",
-                        "e2e_list": "",
-                        "e2e_timeout_minutes": 0,
-                        "job_timeout_minutes": 240,
-                    },
-                    {
-                        "test_subset": "multi",
-                        "test_runs_on": GFX94X_MULTI_GPU,
-                        "test_timeout_minutes": 90,
-                        "test_list": "",
-                        "e2e_list": matrix_script.E2E_LISTS["large"],
-                        "e2e_timeout_minutes": 660,
-                        "job_timeout_minutes": 900,
-                    },
-                ]
-            },
+            jobs,
+            [
+                {
+                    "test_subset": "all",
+                    "test_runs_on": GFX94X_SINGLE_GPU,
+                    "test_timeout_minutes": 120,
+                    "test_list": "",
+                    "e2e_list": "",
+                    "e2e_timeout_minutes": 0,
+                    "job_timeout_minutes": 240,
+                },
+                {
+                    "test_subset": "multi",
+                    "test_runs_on": GFX94X_MULTI_GPU,
+                    "test_timeout_minutes": 90,
+                    "test_list": "",
+                    "e2e_list": matrix_script.E2E_LISTS["large"],
+                },
+            ],
         )
 
     def test_a_pull_request_gets_one_job_on_the_single_gpu_runner(self):

@@ -42,18 +42,13 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
-# What jax-lab's own CI gives each workload.
+# What jax-lab's own CI gives each workload. configure_jax_test_matrix.py sizes
+# the workflow step from this.
 WORKLOAD_TIMEOUT_MINUTES = 60
 
-# The wheels under test, by normalized distribution name. The plugin and PJRT
-# names carry the ROCm major they were built for.
-JAX_STACK_PATTERNS = {
-    "jax": r"jax",
-    "jaxlib": r"jaxlib",
-    "plugin": r"jax-rocm\d+-plugin",
-    "pjrt": r"jax-rocm\d+-pjrt",
-}
+Outcome = Literal["passed", "failed", "timed out"]
 
 
 @dataclass(frozen=True)
@@ -88,22 +83,28 @@ def _normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def installed_jax_stack() -> dict[str, str]:
-    """Name to version for each installed wheel under test.
+def installed_jax_stack(path: list[str] | None = None) -> dict[str, str]:
+    """Name to version for each wheel under test installed on path (sys.path).
 
     Raises if jax, jaxlib or the plugin is missing, since jax-lab would then
     run whatever it found, or nothing.
     """
-    stack = {}
-    for dist in importlib.metadata.distributions():
-        name = _normalize(dist.metadata["Name"] or "")
-        if any(re.fullmatch(p, name) for p in JAX_STACK_PATTERNS.values()):
-            stack[name] = dist.version
-    found = {
-        role
-        for role, pattern in JAX_STACK_PATTERNS.items()
-        if any(re.fullmatch(pattern, name) for name in stack)
+    # By normalized distribution name. The plugin and PJRT names carry the
+    # ROCm major they were built for.
+    patterns = {
+        "jax": r"jax",
+        "jaxlib": r"jaxlib",
+        "plugin": r"jax-rocm\d+-plugin",
+        "pjrt": r"jax-rocm\d+-pjrt",
     }
+    stack: dict[str, str] = {}
+    found: set[str] = set()
+    for dist in importlib.metadata.distributions(path=path or sys.path):
+        name = _normalize(dist.metadata["Name"] or "")
+        for role, pattern in patterns.items():
+            if re.fullmatch(pattern, name):
+                stack[name] = dist.version
+                found.add(role)
     missing = sorted({"jax", "jaxlib", "plugin"} - found)
     if missing:
         raise RuntimeError(f"JAX wheels under test not installed: {missing}")
@@ -166,9 +167,9 @@ def workload_command(workload: Workload) -> list[str]:
 
 
 def run_workload(
-    jax_lab_dir: Path, workload: Workload, env: dict[str, str], timeout_minutes: int
-) -> str:
-    """Runs one workload and returns "passed", "failed" or "timed out"."""
+    jax_lab_dir: Path, workload: Workload, env: dict[str, str], timeout_minutes: float
+) -> Outcome:
+    """Runs one workload, killing its whole process group if it overruns."""
     proc = subprocess.Popen(
         workload_command(workload), cwd=jax_lab_dir, env=env, start_new_session=True
     )
@@ -192,6 +193,23 @@ def collect_result(jax_lab_dir: Path, workload: Workload, results_dir: Path) -> 
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(result, dest / "result.json")
     return True
+
+
+def print_dry_run(jax_lab_dir: Path, command: list[str], env: dict[str, str]) -> None:
+    print(f"++ Would exec in {jax_lab_dir}: {' '.join(command)}")
+    for key in ["COMBO", "HIP_VISIBLE_DEVICES", "JAXLIB_VERSION", "ROCM_TAG"]:
+        print(f"     {key}={env[key]}")
+
+
+def summarize(outcomes: dict[str, Outcome]) -> int:
+    """Prints each workload's outcome and returns 1 if any did not pass."""
+    for label, outcome in outcomes.items():
+        print(f"{outcome:>9}  {label}")
+    failed = [label for label, outcome in outcomes.items() if outcome != "passed"]
+    if failed:
+        print(f"::error::{len(failed)} of {len(outcomes)} workloads failed: {failed}")
+        return 1
+    return 0
 
 
 def cmd_arguments(argv: list[str]) -> argparse.Namespace:
@@ -233,6 +251,9 @@ def cmd_arguments(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str]) -> int:
+    if os.name == "nt":
+        # run_workload ends a hung workload with os.killpg, which is POSIX-only.
+        raise RuntimeError("jax-lab workloads run on Linux only")
     args = cmd_arguments(argv)
     jax_lab_dir = args.jax_lab_dir.resolve()
     workloads = read_workload_list(args.workload_list)
@@ -248,7 +269,7 @@ def main(argv: list[str]) -> int:
     constraint_file = results_dir / "constraints.txt"
     constraint_file.write_text(constraints(stack))
 
-    outcomes = {}
+    outcomes: dict[str, Outcome] = {}
     for workload in workloads:
         env = workload_env(
             dict(os.environ),
@@ -259,9 +280,7 @@ def main(argv: list[str]) -> int:
         )
         command = workload_command(workload)
         if args.dry_run:
-            print(f"++ Would exec in {jax_lab_dir}: {' '.join(command)}")
-            for key in ["COMBO", "HIP_VISIBLE_DEVICES", "JAXLIB_VERSION", "ROCM_TAG"]:
-                print(f"     {key}={env[key]}")
+            print_dry_run(jax_lab_dir, command, env)
             continue
 
         print(f"::group::{workload.label} on {workload.gpus} GPUs", flush=True)
@@ -274,20 +293,15 @@ def main(argv: list[str]) -> int:
             outcome = "failed"
             print(f"::error::{workload.label} passed but wrote no result.json")
         outcomes[workload.label] = outcome
-        if installed_jax_stack() != stack:
+        now = installed_jax_stack()
+        if now != stack:
             # Every later workload would test something else.
             raise RuntimeError(
                 f"{workload.label} replaced the JAX wheels under test:"
-                f" {stack} -> {installed_jax_stack()}"
+                f" {stack} -> {now}"
             )
 
-    for label, outcome in outcomes.items():
-        print(f"{outcome:>9}  {label}")
-    failed = [label for label, outcome in outcomes.items() if outcome != "passed"]
-    if failed:
-        print(f"::error::{len(failed)} of {len(outcomes)} workloads failed: {failed}")
-        return 1
-    return 0
+    return summarize(outcomes)
 
 
 if __name__ == "__main__":

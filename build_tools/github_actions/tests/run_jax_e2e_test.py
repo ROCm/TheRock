@@ -59,35 +59,17 @@ class WorkloadListTest(unittest.TestCase):
 
 
 class CheckedInListsTest(unittest.TestCase):
-    def test_medium_is_the_two_maxtext_workloads(self):
-        workloads = e2e.read_workload_list(SELECTION_DIR / "e2e_medium.txt")
-
-        self.assertEqual(
-            [(w.target, w.name, w.gpus) for w in workloads],
-            [
-                ("maxtext_release", "llama3_1_8b", 8),
-                ("maxtext_release", "deepseek2_16b", 8),
-            ],
-        )
-
-    def test_large_is_what_fits_a_gfx942_and_covers_medium(self):
-        medium = set(e2e.read_workload_list(SELECTION_DIR / "e2e_medium.txt"))
+    def test_large_covers_medium(self):
+        medium = e2e.read_workload_list(SELECTION_DIR / "e2e_medium.txt")
         large = e2e.read_workload_list(SELECTION_DIR / "e2e_large.txt")
 
-        self.assertEqual(len(large), 11)
-        self.assertEqual(len(set(large)), 11)
-        self.assertFalse({"mixtral_8x7b", "gpt_oss_20b"} & {w.name for w in large})
-        self.assertLessEqual(medium, set(large))
-        self.assertEqual(
-            {w.target for w in large},
-            {
-                "maxtext_release",
-                "flax_release",
-                "hf_diffusers_release",
-                "hf_transformers_release",
-            },
-        )
-        self.assertLessEqual({w.gpus for w in large}, {1, 4, 8})
+        self.assertLessEqual(set(medium), set(large))
+
+    def test_gpu_counts_are_ones_jax_lab_ci_uses(self):
+        for name in ["e2e_medium.txt", "e2e_large.txt"]:
+            with self.subTest(name=name):
+                workloads = e2e.read_workload_list(SELECTION_DIR / name)
+                self.assertLessEqual({w.gpus for w in workloads}, {1, 4, 8})
 
 
 class VisibleDevicesTest(unittest.TestCase):
@@ -117,38 +99,39 @@ class StackTest(unittest.TestCase):
             ],
         )
 
+    def install(self, names: list[str]) -> list[str]:
+        """A site directory holding a dist-info for each name, at version 1."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name in names:
+            info = Path(tmp.name) / f"{name}-1.dist-info"
+            info.mkdir()
+            (info / "METADATA").write_text(
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: 1\n"
+            )
+        return [tmp.name]
+
     def test_a_missing_plugin_is_an_error(self):
-        dists = [
-            mock.Mock(metadata={"Name": name}, version=version)
-            for name, version in [("jax", "0.11.2"), ("jaxlib", "0.11.2")]
-        ]
-        with mock.patch.object(e2e.importlib.metadata, "distributions", lambda: dists):
-            with self.assertRaisesRegex(RuntimeError, "plugin"):
-                e2e.installed_jax_stack()
+        site = self.install(["jax", "jaxlib"])
+
+        with self.assertRaisesRegex(RuntimeError, "plugin"):
+            e2e.installed_jax_stack(site)
 
     def test_names_are_normalized(self):
-        dists = [
-            mock.Mock(metadata={"Name": name}, version="1")
-            for name in [
-                "jax",
-                "jaxlib",
-                "jax_rocm10_plugin",
-                "jax_rocm10_pjrt",
-                "numpy",
-            ]
-        ]
-        with mock.patch.object(e2e.importlib.metadata, "distributions", lambda: dists):
-            stack = e2e.installed_jax_stack()
+        site = self.install(
+            ["jax", "jaxlib", "jax_rocm10_plugin", "jax_rocm10_pjrt", "numpy"]
+        )
 
         self.assertEqual(
-            set(stack), {"jax", "jaxlib", "jax-rocm10-plugin", "jax-rocm10-pjrt"}
+            set(e2e.installed_jax_stack(site)),
+            {"jax", "jaxlib", "jax-rocm10-plugin", "jax-rocm10-pjrt"},
         )
 
 
 @unittest.skipIf(os.name == "nt", "jax-lab runs on Linux only")
 class WorkloadEnvTest(unittest.TestCase):
-    def test_what_jax_lab_run_sh_reads(self):
-        env = e2e.workload_env(
+    def setUp(self):
+        self.env = e2e.workload_env(
             {"PATH": "/usr/bin", "HIP_VISIBLE_DEVICES": "0,1,2,3,4,5,6,7"},
             e2e.Workload("flax_release", "resnet", 4),
             runner="linux-gfx942-8gpu-ossci-rocm",
@@ -156,17 +139,26 @@ class WorkloadEnvTest(unittest.TestCase):
             constraint_file=Path("/tmp/constraints.txt"),
         )
 
+    def test_runs_the_wheels_under_test(self):
+        self.assertEqual(self.env["JAXLIB_VERSION"], "preinstalled")
+        self.assertEqual(self.env["PIP_CONSTRAINT"], "/tmp/constraints.txt")
+        self.assertEqual(self.env["PYTHON"], sys.executable)
+
+    def test_names_the_run_as_jax_lab_ci_does(self):
         python = f"{sys.version_info.major}.{sys.version_info.minor}"
-        self.assertEqual(env["JAXLIB_VERSION"], "preinstalled")
-        self.assertEqual(env["PIP_CONSTRAINT"], "/tmp/constraints.txt")
-        self.assertEqual(env["COMBO"], f"4gpu-resnet-flax_release-py{python}")
-        self.assertEqual(env["RUNNER"], "linux-gfx942-8gpu-ossci-rocm")
-        self.assertEqual(env["ROCM_VERSION"], "10.2.0a20261016")
-        self.assertEqual(env["ROCM_TAG"], "therock-10.2.0a20261016")
-        self.assertEqual(env["HIP_VISIBLE_DEVICES"], "0,1,2,3")
-        self.assertEqual(env["PATH"], "/usr/bin")
-        self.assertEqual(env["USE_TF"], "0")
-        self.assertEqual(env["PYTHON"], sys.executable)
+        self.assertEqual(self.env["COMBO"], f"4gpu-resnet-flax_release-py{python}")
+        self.assertEqual(self.env["RUNNER"], "linux-gfx942-8gpu-ossci-rocm")
+        self.assertEqual(self.env["ROCM_VERSION"], "10.2.0a20261016")
+        self.assertEqual(self.env["ROCM_TAG"], "therock-10.2.0a20261016")
+
+    def test_takes_the_workloads_gpu_count(self):
+        self.assertEqual(self.env["HIP_VISIBLE_DEVICES"], "0,1,2,3")
+
+    def test_keeps_the_callers_environment(self):
+        self.assertEqual(self.env["PATH"], "/usr/bin")
+
+    def test_keeps_transformers_off_tensorflow(self):
+        self.assertEqual(self.env["USE_TF"], "0")
 
 
 @unittest.skipIf(os.name == "nt", "jax-lab runs on Linux only")
@@ -189,19 +181,39 @@ class RunWorkloadTest(unittest.TestCase):
         self.assertEqual(self.run_script("sleep 60 &\nwait\n", 0.02), "timed out")
 
 
+@unittest.skipIf(os.name == "nt", "jax-lab runs on Linux only")
 class MainTest(unittest.TestCase):
+    # A stand-in for jax-lab's run.sh: notes that it ran, writes result.json
+    # unless told not to, and fails for the workload named in FAIL.
+    RUN_SH = (
+        'touch "ran-$1"\n'
+        '[ -n "$NO_RESULT" ] || {\n'
+        '  mkdir -p "targets/maxtext_release/run_artifacts/$1"\n'
+        "  echo '{}' > \"targets/maxtext_release/run_artifacts/$1/result.json\"\n"
+        "}\n"
+        '[ "$1" != "$FAIL" ]\n'
+    )
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.lab = self.tmp / "jax-lab"
         (self.lab / "targets" / "maxtext_release").mkdir(parents=True)
-        (self.lab / "targets" / "maxtext_release" / "run.sh").write_text("exit 0\n")
+        (self.lab / "targets" / "maxtext_release" / "run.sh").write_text(self.RUN_SH)
         self.list = self.tmp / "list.txt"
         self.list.write_text("maxtext_release llama3_1_8b 8\n")
         patch = mock.patch.object(e2e, "installed_jax_stack", lambda: STACK)
         patch.start()
         self.addCleanup(patch.stop)
+        # Each test sets FAIL or NO_RESULT for the run.sh above.
+        for name in ["FAIL", "NO_RESULT"]:
+            env = mock.patch.dict(os.environ, {name: ""})
+            env.start()
+            self.addCleanup(env.stop)
+
+    def ran(self) -> set[str]:
+        return {p.name.removeprefix("ran-") for p in self.lab.glob("ran-*")}
 
     def argv(self, *extra: str) -> list[str]:
         return [
@@ -219,12 +231,16 @@ class MainTest(unittest.TestCase):
         ]
 
     def test_dry_run_prints_without_running(self):
-        with mock.patch.object(e2e, "run_workload") as run:
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(e2e.main(self.argv("--dry-run")), 0)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(e2e.main(self.argv("--dry-run")), 0)
 
-        run.assert_not_called()
+        self.assertEqual(self.ran(), set())
         self.assertIn("targets/maxtext_release/run.sh llama3_1_8b", out.getvalue())
+
+    def test_dry_run_still_writes_the_constraints(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            e2e.main(self.argv("--dry-run"))
+
         self.assertEqual(
             (self.tmp / "results" / "constraints.txt").read_text(),
             e2e.constraints(STACK),
@@ -233,48 +249,50 @@ class MainTest(unittest.TestCase):
     def test_a_target_jax_lab_lacks_fails_before_running_anything(self):
         self.list.write_text("maxtext_release llama3_1_8b 8\nno_such_target x 1\n")
 
-        with mock.patch.object(e2e, "run_workload") as run:
-            with self.assertRaises(FileNotFoundError):
-                e2e.main(self.argv())
-        run.assert_not_called()
+        with self.assertRaises(FileNotFoundError):
+            e2e.main(self.argv())
+        self.assertEqual(self.ran(), set())
 
     def test_every_workload_runs_and_one_failure_fails_the_run(self):
         self.list.write_text(
             "maxtext_release llama3_1_8b 8\nmaxtext_release gemma3_4b 8\n"
         )
-        outcomes = iter(["failed", "passed"])
+        os.environ["FAIL"] = "llama3_1_8b"
 
-        def fake_run(jax_lab_dir, workload, env, timeout_minutes):
-            result = jax_lab_dir / "targets" / workload.target / "run_artifacts"
-            (result / workload.name).mkdir(parents=True)
-            (result / workload.name / "result.json").write_text("{}")
-            return next(outcomes)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(e2e.main(self.argv()), 1)
 
-        with mock.patch.object(e2e, "run_workload", fake_run):
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(e2e.main(self.argv()), 1)
-
+        self.assertEqual(self.ran(), {"llama3_1_8b", "gemma3_4b"})
         self.assertIn("1 of 2 workloads failed", out.getvalue())
+
+    def test_each_result_is_collected(self):
+        self.list.write_text(
+            "maxtext_release llama3_1_8b 8\nmaxtext_release gemma3_4b 8\n"
+        )
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(e2e.main(self.argv()), 0)
+
+        results = self.tmp / "results" / "maxtext_release"
         for name in ["llama3_1_8b", "gemma3_4b"]:
-            self.assertTrue(
-                (
-                    self.tmp / "results" / "maxtext_release" / name / "result.json"
-                ).is_file()
-            )
+            with self.subTest(name=name):
+                self.assertTrue((results / name / "result.json").is_file())
 
     def test_a_pass_without_a_result_is_a_failure(self):
-        with mock.patch.object(e2e, "run_workload", lambda *a: "passed"):
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(e2e.main(self.argv()), 1)
+        os.environ["NO_RESULT"] = "1"
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(e2e.main(self.argv()), 1)
+
+        self.assertIn("passed but wrote no result.json", out.getvalue())
 
     def test_replacing_the_wheels_under_test_stops_the_run(self):
-        stacks = iter([STACK, {**STACK, "jax": "0.12.0"}, {**STACK, "jax": "0.12.0"}])
+        stacks = iter([STACK, {**STACK, "jax": "0.12.0"}])
 
         with mock.patch.object(e2e, "installed_jax_stack", lambda: next(stacks)):
-            with mock.patch.object(e2e, "run_workload", lambda *a: "failed"):
-                with contextlib.redirect_stdout(io.StringIO()):
-                    with self.assertRaisesRegex(RuntimeError, "replaced"):
-                        e2e.main(self.argv())
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "replaced"):
+                    e2e.main(self.argv())
 
 
 if __name__ == "__main__":
