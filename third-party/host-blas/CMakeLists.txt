@@ -211,6 +211,35 @@ set_target_properties(openblas${_SUFFIX64_UNDERSCORE}_shared PROPERTIES
   INTERFACE_INCLUDE_DIRECTORIES $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/openblas${_SUFFIX64}>
 )
 
+# With USE_OPENMP, OpenBLAS links OpenMP::OpenMP_C publicly: that target carries
+# -fopenmp and libomp for OpenBLAS's own sources and test programs. Its installed
+# OpenBLASTargets.cmake would then name OpenMP::OpenMP_C too, a target that only a
+# project that finds OpenMP itself has. The library already lists libomp as a
+# NEEDED entry, so keep the target for this build only and leave it out of the
+# installed package.
+if(USE_OPENMP)
+  foreach(_openblas_target
+      openblas${_SUFFIX64_UNDERSCORE}_shared openblas${_SUFFIX64_UNDERSCORE}_static)
+    if(NOT TARGET ${_openblas_target})
+      continue()
+    endif()
+    get_target_property(_openblas_iface ${_openblas_target} INTERFACE_LINK_LIBRARIES)
+    if(NOT _openblas_iface)
+      continue()
+    endif()
+    set(_openblas_iface_new)
+    foreach(_lib IN LISTS _openblas_iface)
+      if(_lib MATCHES "^OpenMP::OpenMP_(C|Fortran)$")
+        list(APPEND _openblas_iface_new "$<BUILD_INTERFACE:${_lib}>")
+      else()
+        list(APPEND _openblas_iface_new "${_lib}")
+      endif()
+    endforeach()
+    set_target_properties(${_openblas_target} PROPERTIES
+      INTERFACE_LINK_LIBRARIES "${_openblas_iface_new}")
+  endforeach()
+endif()
+
 # Some of the test targets do not build with an altered library name on
 # Windows. Just uniformly exclude them from the build.
 set_target_properties(openblas_utest PROPERTIES EXCLUDE_FROM_ALL TRUE)
