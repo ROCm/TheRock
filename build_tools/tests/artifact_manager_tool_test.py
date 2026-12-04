@@ -901,6 +901,39 @@ class TestFetchStageAll(ArtifactManagerTestBase):
         self.assertIn("test-artifact_lib_generic.tar.zst", fetched_keys)
         self.assertNotIn("second-artifact_lib_generic.tar.zst", fetched_keys)
 
+    def test_fetch_named_artifacts_only(self) -> None:
+        """Test that --artifacts fetches exactly the named artifacts."""
+        self._create_staged_artifact("test-artifact", "lib", "generic")
+        self._create_staged_artifact("second-artifact", "lib", "generic")
+
+        extract_calls: list[artifact_manager.ExtractRequest] = []
+
+        def mock_extract(request: artifact_manager.ExtractRequest) -> Path:
+            extract_calls.append(request)
+            return request.output_dir
+
+        with mock.patch("artifact_manager.extract_artifact", mock_extract):
+            argv = [
+                "fetch",
+                "--output-dir",
+                str(self.output_dir),
+                "--topology",
+                str(self.topology_path),
+                "--local-staging-dir",
+                str(self.staging_dir),
+                "--platform",
+                TEST_PLATFORM,
+                "--run-id",
+                "local",
+                "--artifacts",
+                "second-artifact",
+            ]
+
+            artifact_manager.main(argv)
+
+        fetched_keys = [c.archive_path.name for c in extract_calls]
+        self.assertEqual(fetched_keys, ["second-artifact_lib_generic.tar.zst"])
+
     def test_fetch_exclude_artifacts_rejects_unknown_artifact(self) -> None:
         """Test that --exclude-artifacts validates artifact names."""
         argv = [

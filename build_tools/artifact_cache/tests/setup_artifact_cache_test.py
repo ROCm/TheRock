@@ -254,6 +254,58 @@ class SetupArtifactCacheTest(CacheTestCase):
         self.assertNotIn("amd-llvm_lib_generic", report)
         self.assertIn("`rocjitsu` (no_fingerprint)", report)
 
+    def reuse_artifacts(self, *extra: str, **kwargs):
+        """Run for a stage that is built, reusing artifacts one by one."""
+        reused_path = self.root / "reused.txt"
+        code, cached, report, err = self.setup_stage(
+            "toolchain",
+            "--reuse-artifacts",
+            "--reused-artifacts-file",
+            str(reused_path),
+            *extra,
+            **kwargs,
+        )
+        reused = reused_path.read_text().strip() if reused_path.exists() else None
+        return code, cached, reused, report, err
+
+    def test_reuse_copies_the_hits_of_a_partly_cached_stage(self):
+        """core-hip has no fingerprint, yet amd-llvm and base are reused."""
+        self.write_manifest("amd-llvm", "base", "core-hip")
+        code, cached, reused, report, _ = self.reuse_artifacts()
+        self.assertEqual(code, 0)
+        self.assertEqual(cached, [])
+        self.assertEqual(reused, "amd-llvm,base")
+        self.assertIn("amd-llvm_lib_generic.tar.zst", self.dest_files())
+        self.assertIn("base_lib_generic.tar.zst", self.dest_files())
+        self.assertIn(
+            "**toolchain:** 2 of 3 artifacts reused; built: `core-hip` "
+            "(no_fingerprint).",
+            report,
+        )
+
+    def test_reuse_leaves_out_artifacts_that_missed(self):
+        """A miss is built; the artifacts that hit are still reused."""
+        fingerprints = self.local_fingerprints(
+            {stem: sha("changed") for stem in LLVM}
+            | {stem: sha("fingerprint-" + stem[:3]) for stem in BASE}
+        )
+        code, _, reused, _, _ = self.reuse_artifacts(fingerprints=fingerprints)
+        self.assertEqual(code, 0)
+        self.assertEqual(reused, "base")
+        self.assertFalse(any(n.startswith("amd-llvm") for n in self.dest_files()))
+
+    def test_reuse_failed_copy_is_built_not_an_error(self):
+        """Without its archives an artifact is simply built."""
+        with mock.patch.object(
+            setup_artifact_cache, "copy_single_artifact", return_value=False
+        ):
+            code, cached, reused, report, err = self.reuse_artifacts()
+        self.assertEqual(code, 0)
+        self.assertEqual(cached, [])
+        self.assertEqual(reused, "")
+        self.assertIn("(copy_failed)", report)
+        self.assertIn("WARNING: failed to copy", err)
+
     def test_unknown_stage_is_an_error(self):
         code, cached, _, err = self.setup_stage("no-such-stage")
         self.assertEqual(code, 2)

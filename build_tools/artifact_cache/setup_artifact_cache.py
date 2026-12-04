@@ -27,6 +27,12 @@ directory). An artifact without a fingerprint, a miss, or a failed check means
 the stage is built, and then nothing is copied for it. A stage that can be
 skipped is appended to --cached-stages-file.
 
+With --stage and --reuse-artifacts, the stage is built anyway, inside its own
+job, and every artifact that hit is copied, even if others missed. The copied
+artifacts are written to --reused-artifacts-file, for the build to restore as
+prebuilt; the others are built. A failed copy then only means that artifact is
+built.
+
 Missing fingerprints and cache misses are normal results. Errors reading the
 index or the fingerprints, and failed copies, exit with an error.
 
@@ -102,6 +108,12 @@ class StageResult:
     name: str
     # Artifact name -> "copied", "hit", or why it cannot be reused.
     artifacts: dict[str, str]
+    # Artifacts are reused one by one, and the stage is built (--reuse-artifacts).
+    partial: bool = False
+
+    @property
+    def copied(self) -> list[str]:
+        return [name for name, state in self.artifacts.items() if state == "copied"]
 
     @property
     def unusable(self) -> dict[str, str]:
@@ -136,7 +148,11 @@ def stage_artifacts(stage: str, manifest_path: Path, topology_path: Path | None)
 
 
 def decide_stage(
-    stage: str, artifacts: set[str], results: list[Result], copy_requested: bool
+    stage: str,
+    artifacts: set[str],
+    results: list[Result],
+    copy_requested: bool,
+    partial: bool = False,
 ) -> StageResult:
     """Combine the per-archive results into one result per artifact."""
     states: dict[str, str] = {}
@@ -154,7 +170,7 @@ def decide_stage(
             states[name] = "copy_failed"
         else:
             states[name] = "hit"
-    return StageResult(stage, states)
+    return StageResult(stage, states, partial)
 
 
 def check_hit(match: ArtifactMatch, backend: ArtifactBackend) -> str | None:
@@ -231,6 +247,16 @@ def format_stage(stage: StageResult) -> str:
     total = len(stage.artifacts)
     if not total:
         return f"**{stage.name}:** the build provides none of its artifacts; built."
+    if stage.partial:
+        copied = len(stage.copied)
+        unusable = stage.unusable
+        line = f"**{stage.name}:** {copied} of {total} artifacts reused"
+        if unusable:
+            names = ", ".join(f"`{name}` ({state})" for name, state in unusable.items())
+            line += f"; built: {names}"
+        elif copied < total:
+            line += " (report only)"
+        return line + "."
     if stage.cached:
         return f"**{stage.name}:** all {total} artifacts copied; **skipped**."
     if stage.reusable:
@@ -263,6 +289,8 @@ def format_report(
     lines.append(f"{len(results)} archives: {totals}.")
     if not dest_run_id:
         lines.append("Report only: hits were checked but not copied.")
+    elif stage is not None and stage.partial:
+        lines.append(f"Reused artifacts are copied into run {dest_run_id}.")
     elif stage is not None and not stage.cached:
         if any(result.status == "copied" for result in results):
             lines.append(f"Some copies into run {dest_run_id} failed; built.")
@@ -347,6 +375,16 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="With --stage: append the stage name to this file if it can be skipped",
     )
     parser.add_argument(
+        "--reuse-artifacts",
+        action="store_true",
+        help="With --stage: copy every artifact that hit, even if the stage is built",
+    )
+    parser.add_argument(
+        "--reused-artifacts-file",
+        type=Path,
+        help="With --reuse-artifacts: write the copied artifacts here, comma-separated",
+    )
+    parser.add_argument(
         "--summary-file",
         type=Path,
         default=os.getenv("GITHUB_STEP_SUMMARY") or None,
@@ -386,18 +424,23 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
 
+    partial = bool(args.stage and args.reuse_artifacts)
     stage: StageResult | None = None
     if artifacts is not None:
-        # Only the stage's own artifacts count, and they are copied only if the
-        # whole stage can be skipped: a stage that is built uploads them itself.
+        # Only the stage's own artifacts count. Unless they are reused one by
+        # one, they are copied only if the whole stage can be skipped: a stage
+        # that is built uploads them itself.
         results = [r for r in results if r.match.name in artifacts]
-        stage = decide_stage(args.stage, artifacts, results, False)
+        stage = decide_stage(args.stage, artifacts, results, False, partial)
 
     failed: list[str] = []
-    if args.copy_to_run_id and (stage is None or stage.reusable):
+    if args.copy_to_run_id and (stage is None or stage.reusable or partial):
         failed = copy_hits(results, args.platform, args.copy_to_run_id)
         if stage is not None:
-            stage = decide_stage(args.stage, artifacts, results, True)
+            stage = decide_stage(args.stage, artifacts, results, True, partial)
+
+    if partial and args.reused_artifacts_file:
+        args.reused_artifacts_file.write_text(",".join(stage.copied) + "\n")
 
     if stage is not None and stage.cached and args.cached_stages_file:
         with open(args.cached_stages_file, "a", encoding="utf-8") as stages_file:
@@ -408,7 +451,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.summary_file:
         with open(args.summary_file, "a", encoding="utf-8") as summary_file:
             summary_file.write(summary)
-    if failed:
+    if failed and partial:
+        # Those artifacts are not reused, so the build makes them.
+        print(f"WARNING: failed to copy {', '.join(failed)}", file=sys.stderr)
+    elif failed:
         print(f"ERROR: failed to copy {', '.join(failed)}", file=sys.stderr)
         return 1
     return 0

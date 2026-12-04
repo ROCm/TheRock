@@ -14,6 +14,7 @@ matching artifacts and writes a reuse plan.
 | ------------------------------------- | ---------------------------------------------- |
 | `artifact_cache.py`                   | The `record` and `lookup` subcommands          |
 | `setup_artifact_cache.py`             | Lookup, check, and copy cache hits into a run  |
+| `restore_cached_artifacts.py`         | Restore cache hits into a stage build          |
 | `prototype_artifact_cache_index.json` | Prototype index of known CI artifacts          |
 | `artifact_cache_test.py`              | Unit tests (no network or AWS access required) |
 
@@ -597,3 +598,18 @@ python build_tools/artifact_cache/setup_artifact_cache.py \
 
 Without `--stage`, it looks up the artifacts selected by include patterns
 (default `amd-llvm`) and copies every checked hit.
+
+### Restoring artifacts inside a stage build (Option B)
+
+[`restore_cached_artifacts.py`](restore_cached_artifacts.py) reuses artifacts
+one by one inside a stage build job, after Configure and before the build:
+
+1. Run `setup_artifact_cache.py --stage --reuse-artifacts`, which copies every
+   artifact that hit into the current run, even if others missed.
+1. Fetch the copied artifacts into the build directory with
+   `artifact_manager.py fetch --artifacts ... --bootstrap`, which writes
+   `.prebuilt` markers.
+1. Configure again, so CMake skips building the restored subprojects.
+1. Require every fingerprint to be unchanged. If one changed, or restoring
+   failed, remove the markers it added and configure again, so the stage builds
+   from source.

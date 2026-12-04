@@ -13,8 +13,11 @@
 # summary.
 #
 # The multi-arch CI workflows on `main` do not call it. On the
-# users/ammallya/artifact-reuse-integration feature branch,
-# multi_arch_ci_linux.yml calls it and skips the stages it returns.
+# users/ammallya/artifact-reuse-integration feature branch (Option A),
+# multi_arch_ci_linux.yml calls it and skips the stages it returns. On the
+# shared/artifact-reuse-integration feature branch (Option B), the stage build
+# jobs restore cached artifacts themselves (restore_cached_artifacts.py), and
+# this workflow is only run by hand.
 
 name: Setup Artifact Cache (experimental)
 
