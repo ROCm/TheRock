@@ -74,7 +74,7 @@ function(_therock_post_process_rpath_target target)
   if(NOT _origin)
     if(target_type STREQUAL "EXECUTABLE")
       set(_origin "${THEROCK_INSTALL_RPATH_EXECUTABLE_DIR}")
-    elseif(target_type STREQUAL "SHARED_LIBRARY" OR target_type STREQUAL "MODULE_LIBRARY")
+    elseif(target_type STREQUAL "SHARED_LIBRARY")
       set(_origin "${THEROCK_INSTALL_RPATH_LIBRARY_DIR}")
     else()
       message(FATAL_ERROR "Unhandled target type ${target_type}")
@@ -92,12 +92,19 @@ function(_therock_post_process_rpath_target target)
 endfunction()
 
 
-# Iterate over all shared library, module, and executable targets and set default RPATH
+# Iterate over all shared library and executable targets and set default RPATH
 # (unless if globally disabled for the subproject).
 block(SCOPE_FOR VARIABLES)
   if(NOT THEROCK_NO_INSTALL_RPATH)
-    foreach(target ${THEROCK_EXECUTABLE_TARGETS} ${THEROCK_SHARED_LIBRARY_TARGETS} ${THEROCK_MODULE_TARGETS})
+    foreach(target ${THEROCK_EXECUTABLE_TARGETS} ${THEROCK_SHARED_LIBRARY_TARGETS})
       _therock_post_process_rpath_target(${target})
+    endforeach()
+    # Modules may install anywhere. Only manage those that declare their origin.
+    foreach(target ${THEROCK_MODULE_TARGETS})
+      get_target_property(_origin "${target}" THEROCK_INSTALL_RPATH_ORIGIN)
+      if(_origin)
+        _therock_post_process_rpath_target(${target})
+      endif()
     endforeach()
   endif()
 endblock()
