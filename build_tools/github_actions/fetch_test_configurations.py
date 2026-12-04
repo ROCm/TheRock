@@ -258,21 +258,32 @@ def _family_matches(
     )
 
 
-def _manual_test_runs_on(*, sanity: bool = False) -> str:
+def _manual_test_runs_on(
+    *,
+    event_name: str | None,
+    actor: str | None,
+    test_runs_on: str | None,
+    sanity: bool = False,
+) -> str:
     """The runner test_artifacts.yml forces on a GPU job of a manual run, or "".
 
     Mirrors its test_runs_on rules: a user's workflow_dispatch with test_runs_on
     set runs every GPU job there (the sanity job even for bot actors), whatever
     this script picked. Container options and whole-node routing must follow it.
+
+    `event_name` and `actor` are the GitHub Actions context (GITHUB_EVENT_NAME /
+    GITHUB_ACTOR), passed in rather than read here so that the result depends
+    only on arguments. A caller outside Actions leaves them None, which reads as
+    "not a manual dispatch".
     """
     # pull_request, push, schedule, workflow_call: not a manual dispatch.
-    if os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch":
+    if event_name != "workflow_dispatch":
         return ""
     # Bot dispatch (actor contains "github-actions", e.g. rockrel). A bot's
-    # sanity job skips this and still returns TEST_RUNS_ON below.
-    if not sanity and "github-actions" in os.getenv("GITHUB_ACTOR", ""):
+    # sanity job skips this and still returns test_runs_on below.
+    if not sanity and "github-actions" in (actor or ""):
         return ""
-    return os.getenv("TEST_RUNS_ON", "")
+    return test_runs_on or ""
 
 
 def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) -> str:
@@ -950,8 +961,7 @@ test_matrix = {
     # list from AMDGPU_FAMILIES, sparse-builds the pinned rocjitsu KMD, and runs StaticFDBSync once
     # per CU with a CU-corrected config. include_family restricts it to the arches rocjitsu has a
     # KMD config for: gfx942, whose FAMILY_MAP entry covers both CU variants -- MI300X (304 CU) and
-    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU, and
-    # MI250X GCD, 110 CU -- also in a single job; advisory, see expect_failure below).
+    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU).
     # linux_cpu_runner: no scarce GPU test runner needed; uses the default no_rocm Ubuntu container
     # (the runner sudo-apt-installs cmake/build-essential/libdrm-dev to build rocjitsu).
     "miopen-dbsync": {
@@ -972,10 +982,6 @@ test_matrix = {
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
         "include_family": {
             "linux": ["gfx942", "gfx950", "gfx90a"],
-        },
-        # gfx90a is advisory while dbsync under rocjitsu's cdna2 emulation is qualified.
-        "expect_failure": {
-            "linux": ["gfx90a"],
         },
         "total_shards_dict": {
             "linux": 1,
@@ -1415,6 +1421,10 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
         },
+        # rocjpeg requires FFmpeg dev libraries (libavcodec-dev, libavformat-dev,
+        # libavutil-dev) and pkg-config for its MD5 tests, which check the decoded
+        # images against reference digests and are left out when FFmpeg is not found.
+        "container_image": "ghcr.io/rocm/no_rocm_image_ubuntu24_04_media@sha256:7853bb7fc56e8ddd768e849b5594d0b7f2e89aad9618e29943888ee9d916c6d2",
     },
     "rpp": {
         "job_name": "rpp",
@@ -1492,27 +1502,42 @@ test_matrix = {
 }
 
 
-def run():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--platform",
-        type=str,
-        default=platform_module.system().lower(),
-        help=(
-            "Platform to configure tests for: linux, windows, or wsl (the Linux"
-            " build on a WSL-hosted runner, passed as TEST_RUNS_ON)"
-        ),
-    )
-    args, _ = parser.parse_known_args()
-    platform = args.platform
-    projects_to_test = os.getenv("PROJECTS_TO_TEST", "*")
-    amdgpu_families = os.getenv("AMDGPU_FAMILIES")
-    # configure_multi_arch_ci.py passes ",".join(fetch-gfx-targets): no spaces to strip.
-    amdgpu_targets = [t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t]
-    test_type = os.getenv("TEST_TYPE", "standard")
-    test_labels = _parse_test_labels(os.getenv("TEST_LABELS") or "[]")
-    build_variant = os.getenv("BUILD_VARIANT", "release")
-    skip_stages = os.getenv("SKIP_STAGES", "").split(",")
+def compute_test_configurations(
+    *,
+    platform: str,
+    amdgpu_families: str | None = None,
+    amdgpu_targets: list[str] | None = None,
+    test_type: str = "standard",
+    test_labels: list[str] | None = None,
+    projects_to_test: str = "*",
+    skip_stages: list[str] | None = None,
+    build_variant: str = "release",
+    test_runs_on: str | None = None,
+    test_runs_on_cpu: str | None = None,
+    event_name: str | None = None,
+    actor: str | None = None,
+) -> dict:
+    """Compute the test configurations for one GPU family on one platform.
+
+    This is the library entry point, taking everything it needs as arguments so
+    callers other than the CI step can reach it. run() wraps it for the
+    standalone script path used by test_artifacts.yml, reading each argument
+    from the environment there.
+
+    ``test_runs_on`` distinguishes None (not supplied, so fall back to the
+    static family matrix) from "" (supplied but gated, so GPU tests are
+    suppressed and only CPU-only components run).
+
+    ``event_name`` and ``actor`` are the GitHub Actions context
+    (GITHUB_EVENT_NAME / GITHUB_ACTOR), used only to detect the manual dispatch
+    that pins every GPU job to ``test_runs_on``. Omitting them reads as "not a
+    manual dispatch", which is what a caller outside Actions wants.
+
+    Returns a dict with "sanity_component", "components" and "platform".
+    """
+    amdgpu_targets = amdgpu_targets or []
+    test_labels = test_labels or []
+    skip_stages = skip_stages or []
 
     # Check for ci:run-multi-gpu label to force multi-GPU tests
     enable_multi_gpu_by_label = "ci:run-multi-gpu" in test_labels
@@ -1532,17 +1557,26 @@ def run():
     # every label in the family's Apptainer pools.
     apptainer_labels = set(_APPTAINER_RUNNER_LABELS)
 
-    # Check if GPU runner was passed from configure_multi_arch_ci.py via workflow.
-    # This carries the policy decision (e.g., trigger gating). When set to empty,
-    # GPU tests are gated but CPU-only tests (linux_cpu_runner: True) can still run.
-    test_runs_on_from_workflow = os.getenv("TEST_RUNS_ON")
-    # CPU runner: prefer workflow input, fall back to get_cpu_test_runner()
-    test_runs_on_cpu = os.getenv("TEST_RUNS_ON_CPU") or get_cpu_test_runner(platform)
+    # The caller's GPU runner carries the policy decision (e.g., trigger gating).
+    # When set to empty, GPU tests are gated but CPU-only tests
+    # (linux_cpu_runner: True) can still run.
+    test_runs_on_from_workflow = test_runs_on
+    # CPU runner: prefer the caller's value, fall back to get_cpu_test_runner()
+    test_runs_on_cpu = test_runs_on_cpu or get_cpu_test_runner(platform)
     gpu_tests_gated = test_runs_on_from_workflow == ""
     if gpu_tests_gated:
         logging.info(
             "GPU tests gated (TEST_RUNS_ON is empty), only CPU-only components will run"
         )
+
+    # Resolved once, since the dispatch context cannot change mid-run. The
+    # sanity job gets its own value because it honors a bot's dispatch too.
+    manual_runs_on = _manual_test_runs_on(
+        event_name=event_name, actor=actor, test_runs_on=test_runs_on
+    )
+    manual_runs_on_sanity = _manual_test_runs_on(
+        event_name=event_name, actor=actor, test_runs_on=test_runs_on, sanity=True
+    )
 
     if amdgpu_families:
         shortened_family = amdgpu_families.split("-")[0].lower()
@@ -1566,7 +1600,7 @@ def run():
                     # entry was chosen on purpose; spreading would ignore it.
                     if (
                         test_runs_on_from_workflow == platform_info.get("test-runs-on")
-                        and not _manual_test_runs_on()
+                        and not manual_runs_on
                     ):
                         test_runs_on_labels = pool_with_apptainer(
                             platform_info, "test-runs-on-labels"
@@ -1920,7 +1954,7 @@ def run():
         manual_runner = (
             ""
             if component.get("linux_cpu_runner")
-            else _manual_test_runs_on(sanity=job_name == "sanity")
+            else (manual_runs_on_sanity if job_name == "sanity" else manual_runs_on)
         )
         if manual_runner:
             # test_artifacts.yml will run the job on the label typed in the
@@ -1957,11 +1991,45 @@ def run():
     )
     output_matrix = [c for c in all_components if c.get("job_name") != "sanity"]
 
+    return {
+        "sanity_component": sanity_component,
+        "components": output_matrix,
+        "platform": platform,
+    }
+
+
+def run():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--platform",
+        type=str,
+        default=platform_module.system().lower(),
+        help=(
+            "Platform to configure tests for: linux, windows, or wsl (the Linux"
+            " build on a WSL-hosted runner, passed as TEST_RUNS_ON)"
+        ),
+    )
+    args, _ = parser.parse_known_args()
+    result = compute_test_configurations(
+        platform=args.platform,
+        amdgpu_families=os.getenv("AMDGPU_FAMILIES"),
+        # configure_multi_arch_ci.py passes ",".join(fetch-gfx-targets): no spaces to strip.
+        amdgpu_targets=[t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t],
+        test_type=os.getenv("TEST_TYPE", "standard"),
+        test_labels=_parse_test_labels(os.getenv("TEST_LABELS") or "[]"),
+        projects_to_test=os.getenv("PROJECTS_TO_TEST", "*"),
+        skip_stages=os.getenv("SKIP_STAGES", "").split(","),
+        build_variant=os.getenv("BUILD_VARIANT", "release"),
+        test_runs_on=os.getenv("TEST_RUNS_ON"),
+        test_runs_on_cpu=os.getenv("TEST_RUNS_ON_CPU"),
+        event_name=os.getenv("GITHUB_EVENT_NAME"),
+        actor=os.getenv("GITHUB_ACTOR"),
+    )
     gha_set_output(
         {
-            "sanity_component": json.dumps(sanity_component),
-            "components": json.dumps(output_matrix),
-            "platform": platform,
+            "sanity_component": json.dumps(result["sanity_component"]),
+            "components": json.dumps(result["components"]),
+            "platform": result["platform"],
         }
     )
 
