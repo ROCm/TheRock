@@ -118,8 +118,10 @@ jobs:
       }}
     uses: ./.github/workflows/multi_arch_setup_artifact_cache.yml
     with:
+      platform: linux
       stages: compiler-runtime emulation
       dist_amdgpu_families: ${{ fromJSON(inputs.build_config).dist_amdgpu_families }}
+      cmake_preset: ${{ fromJSON(inputs.build_config).build_variant_cmake_preset }}
       copy_hits: true
       release_type: ${{ inputs.release_type }}
     permissions:
