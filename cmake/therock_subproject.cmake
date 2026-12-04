@@ -304,8 +304,8 @@ endfunction()
 #
 # RPATH handling:
 # Each subproject has default logic injected which configures the INSTALL_RPATH
-# of any defined executable or shared library targets. This default behavior can
-# be disabled by setting NO_INSTALL_RPATH.
+# of any defined executable or shared library targets. Module libraries opt in
+# by setting THEROCK_INSTALL_RPATH_ORIGIN. Set NO_INSTALL_RPATH to disable this.
 # *IMPORTANT:* This *overrides* any project local install RPATH configuration.
 # While it may seem that this is heavy handed, in practice, almost no library
 # on its own does the right thing. If it does, opt it out.
