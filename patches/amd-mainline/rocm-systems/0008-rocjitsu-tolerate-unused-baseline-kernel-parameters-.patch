@@ -1,0 +1,44 @@
+From d087218c36a8f800398c1c7f1a5c5db31e18b070 Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Thu, 3 Dec 2026 11:14:01 -0500
+Subject: [PATCH] rocjitsu: tolerate unused baseline-kernel parameters on
+ aarch64
+
+On a baseline-only build (no x86-64 SIMD domains, e.g. aarch64), the
+reference template kernels in rj_arith are the sole implementation and are
+fully instantiated. Several take flags/control parameters that are consumed
+only by the SIMD domains, so -Wunused-parameter fires under -Werror. On x86
+the baseline instantiations are elided in favour of the SIMD variants, so the
+warning never triggers there.
+
+Downgrade -Wunused-parameter to a non-fatal warning for the baseline sources
+only, keeping the diagnostic visible without breaking the build.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ emulation/rocjitsu/lib/arith/src/CMakeLists.txt | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/emulation/rocjitsu/lib/arith/src/CMakeLists.txt b/emulation/rocjitsu/lib/arith/src/CMakeLists.txt
+index 25f2adb6c58..a49e39fabcb 100644
+--- a/emulation/rocjitsu/lib/arith/src/CMakeLists.txt
++++ b/emulation/rocjitsu/lib/arith/src/CMakeLists.txt
+@@ -184,6 +184,15 @@ set_source_files_properties(
+     ${rj_arith_baseline_sources}
+     PROPERTIES COMPILE_DEFINITIONS RJ_ARITH_IMPL_NAMESPACE=baseline
+ )
++# aarch64/baseline-only builds: these reference template kernels take
++# flags/control parameters that are consumed only by the x86-64 SIMD
++# domains. On x86 the baseline instantiations are elided in favour of the
++# SIMD variants, so -Wunused-parameter only fires when baseline is the sole
++# implementation. Downgrade it to a warning for the baseline sources.
++set_source_files_properties(
++    ${rj_arith_baseline_sources}
++    PROPERTIES COMPILE_OPTIONS -Wno-error=unused-parameter
++)
+ if(RJ_ARITH_ENABLE_X86_64)
+     target_compile_options(rj_arith PRIVATE -march=x86-64)
+     target_compile_definitions(rj_arith PRIVATE RJ_ARITH_X86_64_QUERY=1)
+-- 
+2.43.0
+

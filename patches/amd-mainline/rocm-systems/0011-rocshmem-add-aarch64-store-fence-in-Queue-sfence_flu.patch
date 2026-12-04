@@ -1,0 +1,35 @@
+From 4ebeee42e457e4bb04fe899c85f6afd72f628c23 Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Thu, 3 Dec 2026 13:13:46 -0500
+Subject: [PATCH] rocshmem: add aarch64 store fence in Queue::sfence_flush_hdp
+
+The reverse-offload queue issues an architecture-specific store fence before
+flushing the HDP so queue-buffer writes are visible to the GPU. aarch64 fell
+through to "#error Unsupported architecture: add a store fence for this
+platform". Add a system-wide store barrier (dmb st), the analogue of the x86
+sfence, ordering stores to the full system domain including the GPU/HDP.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ projects/rocshmem/src/reverse_offload/queue.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/projects/rocshmem/src/reverse_offload/queue.cpp b/projects/rocshmem/src/reverse_offload/queue.cpp
+index d9f0f8b7aeb..e5f9c8d4681 100644
+--- a/projects/rocshmem/src/reverse_offload/queue.cpp
++++ b/projects/rocshmem/src/reverse_offload/queue.cpp
+@@ -89,6 +89,11 @@ void Queue::sfence_flush_hdp() {
+     asm volatile("sfence" ::: "memory");
+ #elif defined(__powerpc__)
+     asm volatile("lwsync" ::: "memory");
++#elif defined(__aarch64__)
++    // System-wide store barrier (analogue of x86 sfence): queue-buffer
++    // writes must be visible before the HDP flush, including to the
++    // GPU/HDP which sits outside the CPU inner-shareable domain.
++    asm volatile("dmb st" ::: "memory");
+ #else
+ #error "Unsupported architecture: add a store fence for this platform"
+ #endif
+-- 
+2.43.0
+

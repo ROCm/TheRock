@@ -1,0 +1,37 @@
+From 1a7091a098f79be7a668818b94fd0fde95dc004f Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Thu, 3 Dec 2026 15:50:58 -0500
+Subject: [PATCH 12/13] rdc: support aarch64 in PerfTimer::MeasureTSCFreqHz
+
+rdc's RdcPerfTimer accumulates nanosecond ticks via CLOCK_MONOTONIC (the
+non-_AMD timing path), and MeasureTSCFreqHz reports the counter frequency in
+units of 100 MHz. aarch64 fell through to "#error Unsupported architecture".
+The aarch64 build uses the CLOCK_MONOTONIC path, whose nanosecond ticks
+correspond to a nominal 1 GHz counter, so report 10 (100 MHz units) by adding
+an aarch64 branch alongside the existing ones, matching the rocrtst PerfTimer
+fix.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ projects/rdc/rdc_libs/rdc/src/RdcPerfTimer.cc | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/projects/rdc/rdc_libs/rdc/src/RdcPerfTimer.cc b/projects/rdc/rdc_libs/rdc/src/RdcPerfTimer.cc
+index ecd9808c98a..7eda63c8c5e 100644
+--- a/projects/rdc/rdc_libs/rdc/src/RdcPerfTimer.cc
++++ b/projects/rdc/rdc_libs/rdc/src/RdcPerfTimer.cc
+@@ -166,6 +166,11 @@ uint64_t RdcPerfTimer::MeasureTSCFreqHz() {
+ #elif defined(__powerpc64__)
+   uint64_t freq = __ppc_get_timebase_freq();
+   return (freq * 10 + (kNanosecondsPerSecond / 2)) / kNanosecondsPerSecond;
++#elif defined(__aarch64__)
++  // StartTimer/StopTimer use CLOCK_MONOTONIC (the non-_AMD path), whose
++  // nanosecond ticks correspond to a nominal 1 GHz counter. Report that
++  // frequency in units of 100 MHz.
++  return 10;
+ #else
+ #error "Unsupported architecture"
+ #endif
+-- 
+2.43.0
+

@@ -1,0 +1,89 @@
+From 673ea6469d18657a8f5639d717b89c8e40ffe5e9 Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Tue, 6 Oct 2026 17:30:26 -0400
+Subject: [PATCH] kpack: add aarch64 ELF machine type support
+
+Add EM_AARCH64 (183) and R_AARCH64_RELATIVE (1027) constants, and
+register an ArchConfig with 4KB page size. This follows the same
+pattern used for ppc64le and riscv64 support.
+---
+ shared/kpack/python/rocm_kpack/elf/types.py |  5 +++++
+ shared/kpack/tests/elf/test_types.py        | 24 +++++++++++++++++++++
+ 2 files changed, 29 insertions(+)
+
+diff --git a/shared/kpack/python/rocm_kpack/elf/types.py b/shared/kpack/python/rocm_kpack/elf/types.py
+index 0703237dcd..922540cf29 100644
+--- a/shared/kpack/python/rocm_kpack/elf/types.py
++++ b/shared/kpack/python/rocm_kpack/elf/types.py
+@@ -23,6 +23,7 @@ ELF_MAGIC = b"\x7fELF"
+ EM_X86_64 = 62
+ EM_PPC64 = 21
+ EM_RISCV = 243
++EM_AARCH64 = 183
+ 
+ # ELF header offsets (for direct byte access)
+ E_IDENT_OFFSET = 0
+@@ -111,6 +112,9 @@ R_PPC64_RELATIVE = 22  # Used for PIE/shared library pointer adjustments
+ # Relocation types (riscv64)
+ R_RISCV_RELATIVE = 3  # Used for PIE/shared library pointer adjustments
+ 
++# Relocation types (aarch64)
++R_AARCH64_RELATIVE = 1027  # Used for PIE/shared library pointer adjustments
++
+ # Dynamic section tags (d_tag)
+ DT_NULL = 0
+ DT_NEEDED = 1
+@@ -587,6 +591,7 @@ _ARCH_CONFIGS: dict[int, ArchConfig] = {
+     EM_X86_64: ArchConfig(page_size=0x1000, r_relative=R_X86_64_RELATIVE),
+     EM_PPC64: ArchConfig(page_size=0x10000, r_relative=R_PPC64_RELATIVE),
+     EM_RISCV: ArchConfig(page_size=0x1000, r_relative=R_RISCV_RELATIVE),
++    EM_AARCH64: ArchConfig(page_size=0x1000, r_relative=R_AARCH64_RELATIVE),
+ }
+ 
+ 
+diff --git a/shared/kpack/tests/elf/test_types.py b/shared/kpack/tests/elf/test_types.py
+index f9cc138ebb..c9510e9fca 100644
+--- a/shared/kpack/tests/elf/test_types.py
++++ b/shared/kpack/tests/elf/test_types.py
+@@ -10,7 +10,9 @@ from rocm_kpack.elf.types import (
+     R_X86_64_64,
+     EM_X86_64,
+     EM_RISCV,
++    EM_AARCH64,
+     R_RISCV_RELATIVE,
++    R_AARCH64_RELATIVE,
+ )
+ 
+ 
+@@ -151,6 +153,28 @@ class TestArchConfig:
+         # The x86_64 default must not misclassify a riscv64 relocation.
+         assert rela.get_target_address() is None
+ 
++    def test_aarch64_config(self):
++        """get_arch_config returns correct values for aarch64."""
++        assert EM_AARCH64 == 183
++        assert R_AARCH64_RELATIVE == 1027
++        config = get_arch_config(EM_AARCH64)
++        assert isinstance(config, ArchConfig)
++        assert config.page_size == 0x1000
++        assert config.r_relative == R_AARCH64_RELATIVE
++
++    def test_aarch64_relative_relocation_target(self):
++        """An aarch64 RELATIVE reloc resolves via the aarch64 arch config."""
++        r_relative = get_arch_config(EM_AARCH64).r_relative
++        rela = RelaEntry(
++            r_offset=0x1000,
++            r_info=RelaEntry.make_info(sym=0, type_=R_AARCH64_RELATIVE),
++            r_addend=0x5000,
++        )
++        assert rela.get_target_address(r_relative=r_relative) == 0x5000
++        assert rela.targets_range(0x5000, 0x1000, r_relative=r_relative) is True
++        # The x86_64 default must not misclassify an aarch64 relocation.
++        assert rela.get_target_address() is None
++
+     def test_unknown_machine_raises(self):
+         """get_arch_config raises ValueError for unsupported machine types."""
+         UNKNOWN_MACHINE = 0xFFFF
+-- 
+2.43.0
+

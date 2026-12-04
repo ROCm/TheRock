@@ -1,0 +1,35 @@
+From 1c192eeee78c7982c07ca096850668a11ea00f59 Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Thu, 3 Dec 2026 12:28:58 -0500
+Subject: [PATCH] rocrtst: support aarch64 in PerfTimer::MeasureTSCFreqHz
+
+rocrtst's PerfTimer accumulates nanosecond ticks via CLOCK_MONOTONIC (the
+non-_AMD timing path), and MeasureTSCFreqHz reports the counter frequency in
+units of 100 MHz. aarch64 fell through to "#error Unsupported architecture".
+Like RISC-V, the aarch64 build uses the CLOCK_MONOTONIC path, whose nanosecond
+ticks correspond to a nominal 1 GHz counter, so report 10 (100 MHz units) by
+extending the RISC-V branch to aarch64.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ projects/rocr-runtime/rocrtst/common/hsatimer.cc | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/projects/rocr-runtime/rocrtst/common/hsatimer.cc b/projects/rocr-runtime/rocrtst/common/hsatimer.cc
+index 6f61a328c79..63163b4f941 100755
+--- a/projects/rocr-runtime/rocrtst/common/hsatimer.cc
++++ b/projects/rocr-runtime/rocrtst/common/hsatimer.cc
+@@ -191,8 +191,8 @@ uint64_t PerfTimer::MeasureTSCFreqHz() {
+ #elif defined(__powerpc64__) || defined(__PPC64__)
+   // Frequency in units of 100 MHz
+   return __ppc_get_timebase_freq() / 100000000;
+-#elif defined(__riscv)
+-  // RISC-V has no TSC; the timer path uses CLOCK_MONOTONIC, whose nanosecond
++#elif defined(__riscv) || defined(__aarch64__)
++  // RISC-V and AArch64 use the CLOCK_MONOTONIC timer path above, whose nanosecond
+   // ticks correspond to a nominal 1 GHz counter. Report that in the units of
+   // this field (100 MHz), as the aqlprofile timer does.
+   return 10;
+-- 
+2.43.0
+

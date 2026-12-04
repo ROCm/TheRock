@@ -1,0 +1,47 @@
+From fc4165a6e4924ad91b7dc54cb5db9375019a2373 Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Thu, 3 Dec 2026 11:20:34 -0500
+Subject: [PATCH] rocjitsu: implement dup2 interposer via dup3 on aarch64
+
+aarch64 (and other newer architectures using the generic syscall ABI) do not
+provide the legacy SYS_dup2 syscall, only SYS_dup/SYS_dup3, so the Linux KMD
+interposer failed to compile ("SYS_dup2 was not declared in this scope").
+
+Guard the raw dup2 passthrough: use SYS_dup2 where available, otherwise forward
+to SYS_dup3. dup3 returns EINVAL when oldfd == newfd whereas dup2 treats that as
+a no-op, so preserve dup2 semantics by validating oldfd via fcntl(F_GETFD) and
+returning newfd unchanged in that case.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ .../rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp  | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp b/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp
+index 1530bf0f3db..ecbec8ed371 100644
+--- a/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp
++++ b/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp
+@@ -6233,7 +6233,20 @@ RJ_INTERPOSER_EXPORT int dup2(int oldfd, int newfd) {
+     if (rj_child_refuses_fd(oldfd)) {
+       return -1;
+     }
++#ifdef SYS_dup2
+     return static_cast<int>(syscall(SYS_dup2, oldfd, newfd));
++#else
++    // aarch64 and other newer architectures provide only dup3. dup3 returns
++    // EINVAL when oldfd == newfd, whereas dup2 treats that as a no-op, so
++    // mirror dup2 semantics explicitly here.
++    if (oldfd == newfd) {
++      if (syscall(SYS_fcntl, oldfd, F_GETFD) == -1) {
++        return -1;
++      }
++      return newfd;
++    }
++    return static_cast<int>(syscall(SYS_dup3, oldfd, newfd, 0));
++#endif
+   }
+   // dup2(fd, fd) is a POSIX no-op that leaves the descriptor live; mutating
+   // tracking would drop a still-open ref. Forward without touching tracking.
+-- 
+2.43.0
+
