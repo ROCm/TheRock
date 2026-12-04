@@ -36,6 +36,10 @@ on:
         type: boolean
         description: "Copy checked hits into this run (otherwise only report)"
         default: false
+      verbose_configure:
+        type: boolean
+        description: "Configure with THEROCK_VERBOSE to log why fingerprints are invalid"
+        default: false
       runs_on:
         type: string
         description: "Runner label"
@@ -52,6 +56,9 @@ on:
         type: string
         default: amd-llvm
       copy_hits:
+        type: boolean
+        default: false
+      verbose_configure:
         type: boolean
         default: false
       runs_on:
@@ -86,6 +93,7 @@ jobs:
       INCLUDE: ${{ inputs.include || 'amd-llvm' }}
       # Empty means report only.
       COPY_TO_RUN_ID: ${{ inputs.copy_hits && github.run_id || '' }}
+      THEROCK_VERBOSE: ${{ inputs.verbose_configure && 'ON' || 'OFF' }}
     steps:
       - name: Checkout TheRock
         timeout-minutes: 10
@@ -137,7 +145,15 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
+            -DTHEROCK_VERBOSE="${THEROCK_VERBOSE}" \
             ${{ steps.stage_config.outputs.cmake_args }}
+
+      - name: List artifacts with fingerprints
+        if: ${{ env.THEROCK_VERBOSE == 'ON' }}
+        # THEROCK_VERBOSE logs why a fingerprint is invalid under each
+        # "Including subproject" line. Artifacts missing here have none.
+        run: |
+          ls "${BUILD_DIR}/artifacts" | sed -n 's/\.fprint$//p' | sort
 
       - name: Configure AWS credentials for artifact uploads
         if: ${{ env.COPY_TO_RUN_ID != '' }}
