@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.fspath(Path(__file__).parent))
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
@@ -24,6 +25,27 @@ import setup_artifact_cache
 
 OTHER_RUN_ID = "43936062481"
 DEST_RUN_ID = "50000000000"
+
+# Stage "toolchain" builds amd-llvm, base, and core-hip; "emulation" builds
+# rocjitsu.
+TOPOLOGY = """
+[build_stages.toolchain]
+artifact_groups = ["toolchain"]
+[build_stages.emulation]
+artifact_groups = ["emulation"]
+[artifact_groups.toolchain]
+type = "generic"
+[artifact_groups.emulation]
+type = "generic"
+[artifacts.amd-llvm]
+artifact_group = "toolchain"
+[artifacts.base]
+artifact_group = "toolchain"
+[artifacts.core-hip]
+artifact_group = "toolchain"
+[artifacts.rocjitsu]
+artifact_group = "emulation"
+"""
 
 
 class SetupArtifactCacheTest(CacheTestCase):
@@ -42,6 +64,11 @@ class SetupArtifactCacheTest(CacheTestCase):
             {stem: sha("fingerprint-" + stem[:3]) for stem in LLVM + BASE}
         )
         self.summary_path = self.root / "summary.md"
+        self.topology_path = self.root / "BUILD_TOPOLOGY.toml"
+        self.topology_path.write_text(TOPOLOGY)
+        self.cached_stages_path = self.root / "cached_stages.txt"
+        # The configured build provides amd-llvm and base, not core-hip.
+        self.write_manifest("amd-llvm", "base")
 
     def setup_cache(self, *extra: str, fingerprints: Path | None = None):
         """Run the script; return (exit code, plan, report, stderr)."""
@@ -56,6 +83,26 @@ class SetupArtifactCacheTest(CacheTestCase):
             code = setup_artifact_cache.main([str(a) for a in argv])
         plan = json.loads(plan_path.read_text()) if plan_path.exists() else None
         return code, plan, out.getvalue(), err.getvalue()
+
+    def write_manifest(self, *artifacts: str) -> None:
+        """Write artifact_subprojects.json, as configuring the build does."""
+        manifest = {name: [name] for name in artifacts}
+        (self.root / "artifact_subprojects.json").write_text(json.dumps(manifest))
+
+    def setup_stage(self, stage: str, *extra: str, copy: bool = True, **kwargs):
+        """Run the script for a whole stage; return its results and cached stages."""
+        copy_args = ["--copy-to-run-id", DEST_RUN_ID] if copy else []
+        code, plan, report, err = self.setup_cache(
+            "--stage", stage, "--topology", self.topology_path,
+            "--cached-stages-file", self.cached_stages_path, *copy_args, *extra,
+            **kwargs,
+        )  # fmt: skip
+        cached = (
+            self.cached_stages_path.read_text().split()
+            if self.cached_stages_path.exists()
+            else []
+        )
+        return code, cached, report, err
 
     def dest_files(self) -> set[str]:
         dest = self.staging / f"{DEST_RUN_ID}-linux"
@@ -137,6 +184,78 @@ class SetupArtifactCacheTest(CacheTestCase):
             "| `base_lib_generic` | copied | matching_index_entry | [", summary
         )
         self.assertIn(f"[{OTHER_RUN_ID}]({url})", summary)
+
+    def test_stage_is_skipped_when_every_artifact_is_copied(self):
+        """A stage whose artifacts all hit is copied and listed as cached.
+
+        core-hip is in the stage, but this build does not provide it, so it
+        does not count.
+        """
+        code, cached, report, _ = self.setup_stage("toolchain")
+        self.assertEqual(code, 0)
+        self.assertEqual(cached, ["toolchain"])
+        self.assertIn("amd-llvm_lib_generic.tar.zst", self.dest_files())
+        self.assertIn("base_lib_generic.tar.zst", self.dest_files())
+        self.assertIn("**toolchain:** all 2 artifacts copied; **skipped**.", report)
+
+    def test_artifact_without_fingerprint_means_the_stage_is_built(self):
+        """core-hip is provided but has no .fprint: nothing is copied."""
+        self.write_manifest("amd-llvm", "base", "core-hip")
+        code, cached, report, _ = self.setup_stage("toolchain")
+        self.assertEqual(code, 0)
+        self.assertEqual(cached, [])
+        self.assertEqual(self.dest_files(), set())
+        self.assertIn("2 of 3 artifacts can be reused", report)
+        self.assertIn("`core-hip` (no_fingerprint)", report)
+        self.assertIn("| `core-hip_*` | miss | no_fingerprint | |", report)
+
+    def test_miss_means_the_stage_is_built(self):
+        """One changed fingerprint is enough to build the stage."""
+        fingerprints = self.local_fingerprints(
+            {stem: sha("changed") for stem in LLVM}
+            | {stem: sha("fingerprint-" + stem[:3]) for stem in BASE}
+        )
+        code, cached, report, _ = self.setup_stage(
+            "toolchain", fingerprints=fingerprints
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(cached, [])
+        self.assertEqual(self.dest_files(), set())
+        self.assertIn("`amd-llvm` (miss: no_matching_index_entry)", report)
+
+    def test_report_only_never_skips_a_stage(self):
+        """Without a destination run, a stage that would hit is still built."""
+        code, cached, report, _ = self.setup_stage("toolchain", copy=False)
+        self.assertEqual(code, 0)
+        self.assertEqual(cached, [])
+        self.assertIn("all 2 artifacts hit, but report only; built.", report)
+
+    def test_failed_copy_means_the_stage_is_built(self):
+        """A stage is skipped only if its artifacts really were copied."""
+        with mock.patch.object(
+            setup_artifact_cache, "copy_single_artifact", return_value=False
+        ):
+            code, cached, report, err = self.setup_stage("toolchain")
+        self.assertEqual(code, 1)
+        self.assertEqual(cached, [])
+        self.assertIn("(copy_failed)", report)
+        self.assertIn("failed to copy", err)
+
+    def test_only_the_stage_artifacts_are_considered(self):
+        """Other stages' artifacts in the build are neither reported nor copied."""
+        self.write_manifest("amd-llvm", "base", "rocjitsu")
+        code, cached, report, _ = self.setup_stage("emulation")
+        self.assertEqual(code, 0)
+        self.assertEqual(cached, [])
+        self.assertEqual(self.dest_files(), set())
+        self.assertNotIn("amd-llvm_lib_generic", report)
+        self.assertIn("`rocjitsu` (no_fingerprint)", report)
+
+    def test_unknown_stage_is_an_error(self):
+        code, cached, _, err = self.setup_stage("no-such-stage")
+        self.assertEqual(code, 2)
+        self.assertEqual(cached, [])
+        self.assertIn("Unknown build stage", err)
 
 
 if __name__ == "__main__":

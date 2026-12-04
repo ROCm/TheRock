@@ -566,22 +566,34 @@ downloads are performed.
 ## Experimental CI workflow
 
 [`multi_arch_setup_artifact_cache.yml`](/.github/workflows/multi_arch_setup_artifact_cache.yml)
-tries the cache in CI without changing the multi-arch CI workflows. It fetches
-the sources of one build stage (default `compiler-runtime`), configures it so
-CMake writes the `.fprint` files, and runs `setup_artifact_cache.py`:
+tries the cache in CI without changing the multi-arch CI workflows on `main`.
+For each build stage in its `stages` input, it fetches the stage's sources,
+configures it so CMake writes the `.fprint` files, and runs
+`setup_artifact_cache.py --stage`:
 
 1. Look up the fingerprints in the index, as `artifact_cache.py lookup` does.
 1. Check every hit in the CI run that produced it: the archive must exist and its
    `.sha256sum` must match the index. A group with a failed check is not reused.
-1. With `--copy-to-run-id`, copy the checked hits into that run. Hits may come
-   from different runs; each is copied from its own run.
-1. Write every artifact's result to the job summary.
+1. Decide for the whole stage. The stage's artifacts are those
+   `BUILD_TOPOLOGY.toml` assigns to it that the configured build provides
+   (`artifact_subprojects.json`). The stage can be skipped only if every one of
+   them hit; an artifact without a fingerprint, a miss, or a failed check means
+   the stage is built.
+1. With `--copy-to-run-id`, copy a stage that can be skipped into that run. Hits
+   may come from different runs; each is copied from its own run. Nothing is
+   copied for a stage that is built.
+1. Write one line per stage and every artifact's result to the job summary. The
+   workflow returns the copied stages in its `cached_stages` output.
 
-Run it locally after configuring `build/`:
+Run it locally after configuring `build/` for a stage:
 
 ```bash
 python build_tools/artifact_cache/setup_artifact_cache.py \
   --fingerprints-dir build/artifacts \
   --platform linux \
+  --stage emulation \
   --plan build/artifact-cache-plan.json
 ```
+
+Without `--stage`, it looks up the artifacts selected by include patterns
+(default `amd-llvm`) and copies every checked hit.

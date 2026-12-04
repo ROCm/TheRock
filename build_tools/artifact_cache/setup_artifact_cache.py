@@ -5,8 +5,8 @@
 r"""Look up a build's artifacts in the artifact cache and copy the hits into a run.
 
 Experimental (https://github.com/ROCm/TheRock/issues/8651). This is the logic of
-.github/workflows/multi_arch_setup_artifact_cache.yml, which configures one
-build stage and then runs this script.
+.github/workflows/multi_arch_setup_artifact_cache.yml, which configures each
+build stage and then runs this script for it.
 
 1. Compare the configured build's fingerprints (build/artifacts/*.fprint) with
    the cache index, as `artifact_cache.py lookup` does, and write the plan.
@@ -19,6 +19,14 @@ build stage and then runs this script.
 4. Report every artifact (copied, hit, miss, or unverified) on stdout and in
    the GitHub step summary.
 
+With --stage, the script decides for a whole build stage instead: the stage
+can be skipped only if every artifact it builds was found, checked, and copied.
+The stage's artifacts are the ones BUILD_TOPOLOGY.toml assigns to it that the
+configured build provides (artifact_subprojects.json next to the fingerprints
+directory). An artifact without a fingerprint, a miss, or a failed check means
+the stage is built, and then nothing is copied for it. A stage that can be
+skipped is appended to --cached-stages-file.
+
 Missing fingerprints and cache misses are normal results. Errors reading the
 index or the fingerprints, and failed copies, exit with an error.
 
@@ -28,6 +36,16 @@ Example (from the repository root, after configuring build/):
         --fingerprints-dir build/artifacts \
         --platform linux \
         --plan build/artifact-cache-plan.json
+
+For a stage (after configuring build/ for it):
+
+    python build_tools/artifact_cache/setup_artifact_cache.py \
+        --fingerprints-dir build/artifacts \
+        --platform linux \
+        --plan build/artifact-cache-plan.json \
+        --stage emulation \
+        --copy-to-run-id "${GITHUB_RUN_ID}" \
+        --cached-stages-file cached_stages.txt
 
 Set THEROCK_LOCAL_STAGING_DIR to read and write runs in a local directory
 instead of S3, as for artifact_cache.py and artifact_manager.py.
@@ -60,6 +78,7 @@ from artifact_cache import (
 )
 from artifact_manager import CopyRequest, copy_single_artifact
 from _therock_utils.artifact_backend import ArtifactBackend, create_backend_from_env
+from _therock_utils.build_topology import get_topology
 
 
 @dataclass
@@ -74,6 +93,68 @@ class Result:
     def stem(self) -> str:
         m = self.match
         return ArtifactId(name=m.name, component=m.component, target=m.target).stem
+
+
+@dataclass
+class StageResult:
+    """Whether a build stage can be skipped, and why not."""
+
+    name: str
+    # Artifact name -> "copied", "hit", or why it cannot be reused.
+    artifacts: dict[str, str]
+
+    @property
+    def unusable(self) -> dict[str, str]:
+        return {
+            name: state
+            for name, state in self.artifacts.items()
+            if state not in ("copied", "hit")
+        }
+
+    @property
+    def reusable(self) -> bool:
+        """Every artifact of the stage was found and checked."""
+        return bool(self.artifacts) and not self.unusable
+
+    @property
+    def cached(self) -> bool:
+        """Every artifact of the stage was copied: the stage can be skipped."""
+        return bool(self.artifacts) and all(
+            state == "copied" for state in self.artifacts.values()
+        )
+
+
+def stage_artifacts(stage: str, manifest_path: Path, topology_path: Path | None):
+    """Return the stage's artifacts that the configured build provides."""
+    topology = get_topology(topology_path)
+    if stage not in topology.build_stages:
+        raise CacheError(f"Unknown build stage {stage!r}")
+    if not manifest_path.is_file():
+        raise CacheError(f"No {manifest_path}; configure the build first")
+    provided = set(json.loads(manifest_path.read_text(encoding="utf-8")))
+    return topology.get_produced_artifacts(stage) & provided
+
+
+def decide_stage(
+    stage: str, artifacts: set[str], results: list[Result], copy_requested: bool
+) -> StageResult:
+    """Combine the per-archive results into one result per artifact."""
+    states: dict[str, str] = {}
+    for name in sorted(artifacts):
+        matches = [r for r in results if r.match.name == name]
+        if not matches:
+            states[name] = "no_fingerprint"
+            continue
+        problems = [r for r in matches if r.status not in ("hit", "copied")]
+        if problems:
+            states[name] = f"{problems[0].status}: {problems[0].reason}"
+        elif all(r.status == "copied" for r in matches):
+            states[name] = "copied"
+        elif copy_requested:
+            states[name] = "copy_failed"
+        else:
+            states[name] = "hit"
+    return StageResult(stage, states)
 
 
 def check_hit(match: ArtifactMatch, backend: ArtifactBackend) -> str | None:
@@ -145,14 +226,36 @@ def copy_hits(results: list[Result], platform: str, dest_run_id: str) -> list[st
     return failed
 
 
+def format_stage(stage: StageResult) -> str:
+    """One line saying whether the stage is skipped, and why not."""
+    total = len(stage.artifacts)
+    if not total:
+        return f"**{stage.name}:** the build provides none of its artifacts; built."
+    if stage.cached:
+        return f"**{stage.name}:** all {total} artifacts copied; **skipped**."
+    if stage.reusable:
+        return f"**{stage.name}:** all {total} artifacts hit, but report only; built."
+    unusable = stage.unusable
+    names = ", ".join(f"`{name}` ({state})" for name, state in unusable.items())
+    return (
+        f"**{stage.name}:** {total - len(unusable)} of {total} artifacts can be "
+        f"reused; built because of {names}."
+    )
+
+
 def format_report(
-    plan: LookupPlan, results: list[Result], dest_run_id: str | None
+    plan: LookupPlan,
+    results: list[Result],
+    dest_run_id: str | None,
+    stage: StageResult | None = None,
 ) -> str:
     """Render the results as GitHub-flavored Markdown."""
     counts: dict[str, int] = {}
     for result in results:
         counts[result.status] = counts.get(result.status, 0) + 1
     lines = ["## Artifact cache (experimental)", ""]
+    if stage is not None:
+        lines += [format_stage(stage), ""]
     if not results:
         lines.append(f"No artifacts to look up ({plan.reason}).")
         return "\n".join(lines) + "\n"
@@ -162,8 +265,10 @@ def format_report(
         lines.append("Report only: hits were checked but not copied.")
     else:
         lines.append(f"Hits are copied into run {dest_run_id}.")
+    lines.append("")
+    if stage is not None:
+        lines += ["<details><summary>Artifacts</summary>", ""]
     lines += [
-        "",
         "| Artifact | Result | Reason | Source run |",
         "| --- | --- | --- | --- |",
     ]
@@ -179,6 +284,11 @@ def format_report(
         lines.append(
             f"| `{result.stem}` | {result.status} | {result.reason} | {source} |"
         )
+    if stage is not None:
+        for name, state in stage.artifacts.items():
+            if state == "no_fingerprint":
+                lines.append(f"| `{name}_*` | miss | no_fingerprint | |")
+        lines += ["", "</details>"]
     return "\n".join(lines) + "\n"
 
 
@@ -218,6 +328,20 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="Copy the checked hits into this CI run; if empty or omitted, only report",
     )
     parser.add_argument(
+        "--stage",
+        help="Decide for this whole build stage; include patterns are then ignored",
+    )
+    parser.add_argument(
+        "--topology",
+        type=Path,
+        help="BUILD_TOPOLOGY.toml to use (default: the one in the repository)",
+    )
+    parser.add_argument(
+        "--cached-stages-file",
+        type=Path,
+        help="With --stage: append the stage name to this file if it can be skipped",
+    )
+    parser.add_argument(
         "--summary-file",
         type=Path,
         default=os.getenv("GITHUB_STEP_SUMMARY") or None,
@@ -235,11 +359,20 @@ def main(argv: list[str] | None = None) -> int:
                 "configure the build first"
             )
         args.plan.unlink(missing_ok=True)
+        artifacts: set[str] | None = None
+        includes = args.include or list(DEFAULT_INCLUDES)
+        if args.stage:
+            artifacts = stage_artifacts(
+                args.stage,
+                args.fingerprints_dir.parent / "artifact_subprojects.json",
+                args.topology,
+            )
+            includes = ["."]
         plan = lookup_artifacts_by_fingerprint(
             index=load_index(args.index),
             fingerprints_dir=args.fingerprints_dir,
             platform=args.platform,
-            includes=args.include or list(DEFAULT_INCLUDES),
+            includes=includes,
             excludes=args.exclude or [],
         )
         write_json(args.plan, plan)
@@ -248,11 +381,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
 
-    failed: list[str] = []
-    if args.copy_to_run_id:
-        failed = copy_hits(results, args.platform, args.copy_to_run_id)
+    stage: StageResult | None = None
+    if artifacts is not None:
+        # Only the stage's own artifacts count, and they are copied only if the
+        # whole stage can be skipped: a stage that is built uploads them itself.
+        results = [r for r in results if r.match.name in artifacts]
+        stage = decide_stage(args.stage, artifacts, results, False)
 
-    summary = format_report(plan, results, args.copy_to_run_id)
+    failed: list[str] = []
+    if args.copy_to_run_id and (stage is None or stage.reusable):
+        failed = copy_hits(results, args.platform, args.copy_to_run_id)
+        if stage is not None:
+            stage = decide_stage(args.stage, artifacts, results, True)
+
+    if stage is not None and stage.cached and args.cached_stages_file:
+        with open(args.cached_stages_file, "a", encoding="utf-8") as stages_file:
+            stages_file.write(f"{stage.name}\n")
+
+    summary = format_report(plan, results, args.copy_to_run_id, stage)
     print(summary)
     if args.summary_file:
         with open(args.summary_file, "a", encoding="utf-8") as summary_file:
