@@ -16,10 +16,15 @@ sub-shards k, k+T, ..., k+(N-1)T of N*T, passed to the script through
 SHARD_INDEX and TOTAL_SHARDS. Every batch runs; the exit status is nonzero if
 any batch failed.
 
+Each batch's output is captured and printed whole when it ends. An empty gtest
+shard exits 0, so a filter that matches nothing would otherwise pass: the shard
+fails if the batches' gtest summaries add up to 0 tests. A script that prints no
+gtest summary gets a warning instead.
+
 One emulator keeps only a few host cores busy most of the time, so --parallel N
-runs up to N batches at once, each with its own emulator. Their output is
-captured and printed whole as each batch ends. At the end, the container's CPU
-use (from its cgroup) is reported, to show how busy the runner was.
+runs up to N batches at once, each with its own emulator. At the end, the
+container's CPU use (from its cgroup) is reported, to show how busy the runner
+was.
 
 Tests take many times longer on the emulator than on a GPU. --timeout-multiplier
 is exported as ROCM_TEST_TIMEOUT_MULTIPLIER, which test runners and tests use to
@@ -48,6 +53,7 @@ import argparse
 import dataclasses
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -57,6 +63,12 @@ from pathlib import Path
 from typing import IO
 
 THEROCK_DIR = Path(__file__).resolve().parents[3]
+
+# gtest's end-of-run summary, e.g. "[==========] 10 tests from 3 test suites ran."
+# ctest -V prefixes it with the ctest test number.
+GTEST_SUMMARY_RE = re.compile(
+    rb"\[==========\] (\d+) tests? from \d+ test (?:suites?|cases?) ran"
+)
 
 # Most time held back for each batch still waiting when a batch starts.
 BATCH_RESERVE_SECONDS = 60
@@ -99,6 +111,12 @@ def emulator_env(base: dict[str, str], timeout_multiplier: int = 1) -> dict[str,
     return env
 
 
+def gtest_tests_run(output: bytes) -> int | None:
+    """Tests run according to gtest's summaries in output, or None if it has none."""
+    counts = [int(n) for n in GTEST_SUMMARY_RE.findall(output)]
+    return sum(counts) if counts else None
+
+
 def kill_session(process: subprocess.Popen) -> None:
     """Kill a batch's whole session: launcher, emulator daemon, and tests."""
     try:
@@ -133,7 +151,7 @@ class Batch:
     process: subprocess.Popen
     started: float
     kill_at: float | None
-    log: IO[bytes] | None
+    log: IO[bytes]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -222,8 +240,7 @@ def main(argv: list[str] | None = None) -> int:
 
     pending = list(enumerate(batches, start=1))
     running: list[Batch] = []
-    # Concurrent batches write to their own files, printed whole when each ends.
-    capture = args.parallel > 1
+    tests_run: list[int] = []
 
     def on_terminate(signum, _frame):
         for batch in running:
@@ -246,29 +263,29 @@ def main(argv: list[str] | None = None) -> int:
         env["SHARD_INDEX"] = str(index)
         env["TOTAL_SHARDS"] = str(total)
         header = f"::group::rj batch {number}/{len(batches)}: shard {index} of {total}"
-        log = None
-        if capture:
-            log = tempfile.TemporaryFile()
-            log.write(f"{header}\n".encode())
-        else:
-            print(header, flush=True)
+        log = tempfile.TemporaryFile()
+        log.write(f"{header}\n".encode())
+        log.flush()
         process = subprocess.Popen(
             command,
             env=env,
             start_new_session=True,
             stdout=log,
-            stderr=subprocess.STDOUT if log else None,
+            stderr=subprocess.STDOUT,
         )
         running.append(Batch(number, label, process, time.monotonic(), kill_at, log))
 
     def finish_batch(batch: Batch, returncode: int | None) -> None:
         running.remove(batch)
         elapsed = time.monotonic() - batch.started
-        if batch.log:
-            batch.log.seek(0)
-            sys.stdout.write(batch.log.read().decode(errors="replace"))
-            batch.log.close()
+        batch.log.seek(0)
+        output = batch.log.read()
+        batch.log.close()
+        sys.stdout.write(output.decode(errors="replace"))
         print("::endgroup::", flush=True)
+        ran = gtest_tests_run(output)
+        if ran is not None:
+            tests_run.append(ran)
         if returncode is None:
             print(f"error: {batch.label} timed out after {elapsed:.0f} s", flush=True)
             timed_out.append(batch.number)
@@ -276,7 +293,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {batch.label} exited with {returncode}", flush=True)
             failed.append(batch.number)
         else:
-            print(f"{batch.label} passed in {elapsed:.0f} s", flush=True)
+            ran_text = "" if ran is None else f", {ran} tests"
+            print(f"{batch.label} passed in {elapsed:.0f} s{ran_text}", flush=True)
 
     # The runner sends SIGINT, then SIGTERM, to a cancelled or timed-out step.
     previous_handlers = {
@@ -328,7 +346,14 @@ def main(argv: list[str] | None = None) -> int:
                 f"{numbers}",
                 flush=True,
             )
-    return 1 if failed or timed_out or not_run else 0
+    no_tests = bool(tests_run) and sum(tests_run) == 0
+    if no_tests:
+        print("error: the rj batches ran 0 tests in total", flush=True)
+    elif tests_run:
+        print(f"rj tests run: {sum(tests_run)} (from gtest summaries)", flush=True)
+    else:
+        print("warning: no gtest summary found; cannot confirm tests ran", flush=True)
+    return 1 if failed or timed_out or not_run or no_tests else 0
 
 
 if __name__ == "__main__":

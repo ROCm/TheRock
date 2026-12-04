@@ -25,6 +25,18 @@ _STUB_LAUNCHER = (
 )
 
 
+class GtestTestsRunTest(unittest.TestCase):
+    def test_sums_every_summary(self):
+        output = (
+            b"1: [==========] 10 tests from 3 test suites ran. (12 ms total)\n"
+            b"2: [==========] 1 test from 1 test case ran. (1 ms total)\n"
+        )
+        self.assertEqual(run_under_rocjitsu.gtest_tests_run(output), 11)
+
+    def test_none_without_a_summary(self):
+        self.assertIsNone(run_under_rocjitsu.gtest_tests_run(b"100% tests passed\n"))
+
+
 class SubShardsTest(unittest.TestCase):
     def test_one_batch_keeps_the_shard(self):
         self.assertEqual(run_under_rocjitsu.sub_shards(3, 10, 1), [(3, 10)])
@@ -210,6 +222,32 @@ class MainTest(unittest.TestCase):
         for shard in ("1", "2", "3"):
             begin = lines.index(f"begin {shard}")
             self.assertEqual(lines[begin + 1], f"end {shard}")
+
+    def test_shard_whose_gtest_batches_ran_no_tests_fails(self):
+        rc, _ = self.run_main(
+            'echo "1: [==========] 0 tests from 0 test suites ran. (0 ms total)"',
+            batches=3,
+            parallel=2,
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("ran 0 tests in total", self.messages.getvalue())
+
+    def test_empty_batches_pass_when_others_ran_tests(self):
+        script = (
+            "n=0; [[ $SHARD_INDEX == 2 ]] && n=7; "
+            'echo "1: [==========] $n tests from 2 test suites ran. (5 ms total)"'
+        )
+        rc, _ = self.run_main(script, batches=3, parallel=3)
+        self.assertEqual(rc, 0)
+        messages = self.messages.getvalue()
+        self.assertIn("rj tests run: 7", messages)
+        self.assertIn("rj batch 2 (shard 2 of 3) passed in", messages)
+        self.assertIn(", 7 tests", messages)
+
+    def test_script_without_gtest_summary_only_warns(self):
+        rc, _ = self.run_main(f"touch {self.out}", batches=2)
+        self.assertEqual(rc, 0)
+        self.assertIn("no gtest summary found", self.messages.getvalue())
 
     def test_parallel_failure_and_timeout_are_reported(self):
         script = (
