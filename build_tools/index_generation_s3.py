@@ -228,7 +228,7 @@ class FileIndexGenerator(_S3IndexGenerator):
         bucket_name: str,
         file_suffixes: tuple[str, ...],
         show_filter: bool,
-        base_title: str = "Artifact index",
+        base_title: str = "File index",
     ) -> None:
         """
         Args:
@@ -270,7 +270,7 @@ class FileIndexGenerator(_S3IndexGenerator):
         upload: bool = False,
         allow_empty: bool = False,
         page_title: str | None = None,
-        empty_message: str = "No artifacts available.",
+        empty_message: str = "No files available.",
     ) -> str:
         """Generate index.html for direct-child files at s3://bucket_name/prefix.
 
