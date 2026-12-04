@@ -381,6 +381,47 @@ class ControlFieldVerifyTest(unittest.TestCase):
 class PackageJsonFidelityTest(unittest.TestCase):
     """Claim Version / Depends vs package.json packaging helpers."""
 
+    def test_match_gfx_name_without_live_artifacts_dir(self) -> None:
+        """Gfx Package names resolve via package.json probe, not a build tree."""
+        with tempfile.TemporaryDirectory(prefix="gfx_probe_ut_") as tmp:
+            probe = Path(tmp)
+            raw = verify.read_package_json_file()
+            entries = [e for e in raw if isinstance(e, dict)]
+            verify._populate_gfx_probe_tree(probe, entries, claim_gfx_arch="gfx1100")
+            base, cfg = verify.match_claim_name_to_package_json(
+                "amdrocm-fft7.15-gfx1100",
+                pkg_type="deb",
+                rocm_version="7.15.0",
+                version_suffix="1",
+                claim_gfx_arch="gfx1100",
+                artifacts_dir=probe,
+                package_json_entries=entries,
+            )
+        self.assertEqual(base, "amdrocm-fft")
+        self.assertIsNotNone(cfg)
+        assert cfg is not None
+        self.assertEqual(cfg.gfx_arch, "gfx1100")
+        self.assertTrue(cfg.versioned_pkg)
+
+    def test_match_host_name_without_live_artifacts_dir(self) -> None:
+        """Non-Gfxarch packages still match without a live artifacts tree."""
+        with tempfile.TemporaryDirectory(prefix="gfx_probe_ut_") as tmp:
+            probe = Path(tmp)
+            raw = verify.read_package_json_file()
+            entries = [e for e in raw if isinstance(e, dict)]
+            verify._populate_gfx_probe_tree(probe, entries, claim_gfx_arch="gfx1100")
+            base, cfg = verify.match_claim_name_to_package_json(
+                "amdrocm-amdsmi7.15",
+                pkg_type="deb",
+                rocm_version="7.15.0",
+                version_suffix="1",
+                claim_gfx_arch="gfx1100",
+                artifacts_dir=probe,
+                package_json_entries=entries,
+            )
+        self.assertEqual(base, "amdrocm-amdsmi")
+        self.assertIsNotNone(cfg)
+
     def test_expected_control_version_deb_and_rpm(self) -> None:
         """DEB uses rocm-suffix; RPM Version is rocm only."""
         self.assertEqual(

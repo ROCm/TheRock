@@ -4,33 +4,36 @@
 
 """Verify built native Linux packages before upload.
 
-After ``packaging_summary.write_build_manifest``:
+After `packaging_summary.write_build_manifest`:
 
-1. **Presence** — each Created ``.deb`` / ``.rpm`` in ``built_packages.txt``
-   exists under ``--packages-dir`` (path-safe).
+1. **Presence** — each Created `.deb` / `.rpm` in `built_packages.txt`
+   exists under `--packages-dir` (path-safe).
 2. **Control fields** — for each present package, re-read control/tags from the
-   artifact and compare to the claim in ``built_packages.json`` (Version,
+   artifact and compare to the claim in `built_packages.json` (Version,
    Depends/Requires, and related fields written at build time).
 3. **package.json fidelity** — claim Version / Package|Name / Depends|Requires
-   match what packaging helpers derive from ``package.json`` (same
-   ``update_package_name`` / ``process_*_dependencies`` used at build time).
+   match what packaging helpers derive from `package.json` (same
+   `update_package_name` / `process_*_dependencies` used at build time).
+   Does **not** require the live `--artifacts-dir` tree after packaging
+   (compatible with post-build artifact cleanup): gfx probes are synthesized
+   from `package.json` `Gfxarch` / Artifactory metadata.
 
 Example::
 
     ./build_tools/packaging/linux/native_linux_package_pre_upload_test.py \\
         --packages-dir output/packages \\
-        --pkg-type deb \\
-        --artifacts-dir output/artifacts
+        --pkg-type deb
 """
 
 import argparse
 import json
 import re
 import sys
-from dataclasses import dataclass, field, replace
+import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
-# Allow ``python build_tools/packaging/linux/native_linux_package_pre_upload_test.py`` from repo root.
+# Allow `python build_tools/packaging/linux/native_linux_package_pre_upload_test.py` from repo root.
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _BUILD_TOOLS_DIR = _SCRIPT_DIR.parent.parent
 for _path in (_BUILD_TOOLS_DIR, _SCRIPT_DIR):
@@ -39,12 +42,14 @@ for _path in (_BUILD_TOOLS_DIR, _SCRIPT_DIR):
         sys.path.insert(0, path_str)
 
 from _therock_utils.log_utils import TheRockLogger, configure_logging
+from _therock_utils.sdk_targets import package_owner
 import packaging_summary as summary
 from packaging_utils import (
     GFX_HOST,
     GFX_META,
     PackageConfig,
     get_package_info,
+    is_key_defined,
     process_nonversioned_dependencies,
     process_versioned_dependencies,
     read_package_json_file,
@@ -55,6 +60,8 @@ logger = TheRockLogger(__name__)
 
 # Bare package name from a Depends/Requires token (drop version constraints).
 _DEP_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9+.\-]*)")
+# Strip family suffixes the same way `update_package_name` does for gfx owners.
+_GFX_OWNER_SUFFIX_RE = re.compile(r"-(?:all|dcgpu|dgpu|igpu)$")
 
 # Same filenames as packaging_summary.write_build_manifest output.
 MANIFEST_NAME = summary.MANIFEST_TXT_NAME
@@ -358,6 +365,7 @@ def parse_dependency_names(dep_string: str) -> set[str]:
 
 
 def _candidate_gfx_archs(claim_gfx_arch: str) -> list[str]:
+    """Return claim gfx first, then `GFX_META` and `GFX_HOST` for name matching."""
     archs: list[str] = []
     if claim_gfx_arch and claim_gfx_arch not in archs:
         archs.append(claim_gfx_arch)
@@ -367,6 +375,78 @@ def _candidate_gfx_archs(claim_gfx_arch: str) -> list[str]:
     return archs
 
 
+def _probe_artifact_suffixes(claim_gfx_arch: str) -> list[str]:
+    """Suffixes to stub so `has_artifact_for_arch` accepts claim arches."""
+    suffixes: list[str] = ["generic"]
+    for arch in _candidate_gfx_archs(claim_gfx_arch):
+        if arch in (GFX_HOST, GFX_META, ""):
+            continue
+        for candidate in (
+            arch,
+            _GFX_OWNER_SUFFIX_RE.sub("", package_owner(arch).lower()),
+        ):
+            if candidate and candidate not in suffixes:
+                suffixes.append(candidate)
+    return suffixes
+
+
+def _populate_gfx_probe_tree(
+    root: Path,
+    entries: list[dict[str, object]],
+    *,
+    claim_gfx_arch: str,
+) -> None:
+    """Synthesize minimal artifact dirs from `package.json` (no live build tree).
+
+    `is_gfxarch_package` for non-meta packages probes the disk. Every current
+    non-meta entry sets `Gfxarch` explicitly; stub `*_gfx*` / arch dirs only
+    for `Gfxarch=True` so helpers match package.json intent without
+    `--artifacts-dir` (and without conflicting with post-build cleanup).
+    """
+    suffixes = _probe_artifact_suffixes(claim_gfx_arch)
+    for entry in entries:
+        if not is_key_defined(entry, "Gfxarch"):
+            continue
+        artifactory = entry.get("Artifactory") or []
+        if not isinstance(artifactory, list):
+            continue
+        for artifact in artifactory:
+            if not isinstance(artifact, dict):
+                continue
+            prefix = artifact.get("Artifact")
+            if not isinstance(prefix, str) or not prefix:
+                continue
+            # Honor per-artifact override: generic-only artifacts stay generic.
+            if "Artifact_Gfxarch" in artifact:
+                artifact_is_gfx = str(artifact["Artifact_Gfxarch"]).lower() == "true"
+                arch_suffixes = suffixes if artifact_is_gfx else ["generic"]
+            else:
+                arch_suffixes = suffixes
+            for subdir in artifact.get("Artifact_Subdir") or []:
+                if not isinstance(subdir, dict):
+                    continue
+                subdir_name = subdir.get("Name") or ""
+                if not isinstance(subdir_name, str):
+                    subdir_name = ""
+                components = subdir.get("Components") or []
+                if not isinstance(components, list):
+                    continue
+                for component in components:
+                    if not isinstance(component, str) or not component:
+                        continue
+                    for arch_suffix in arch_suffixes:
+                        art_dir = root / f"{prefix}_{component}_{arch_suffix}"
+                        art_dir.mkdir(parents=True, exist_ok=True)
+                        manifest = art_dir / "artifact_manifest.txt"
+                        line = f"{subdir_name}/\n" if subdir_name else "lib/\n"
+                        if manifest.exists():
+                            existing = manifest.read_text(encoding="utf-8")
+                            if line not in existing:
+                                manifest.write_text(existing + line, encoding="utf-8")
+                        else:
+                            manifest.write_text(line, encoding="utf-8")
+
+
 def match_claim_name_to_package_json(
     installed_name: str,
     *,
@@ -374,36 +454,39 @@ def match_claim_name_to_package_json(
     rocm_version: str,
     version_suffix: str,
     claim_gfx_arch: str,
-    artifacts_dir: Path | None,
+    artifacts_dir: Path,
+    package_json_entries: list[dict[str, object]] | None = None,
 ) -> tuple[str, PackageConfig] | tuple[None, None]:
-    """Find ``package.json`` base + ``PackageConfig`` that yields ``installed_name``.
+    """Find `package.json` base + `PackageConfig` that yields `installed_name`.
 
     Tries versioned/non-versioned × claim gfx arch / GFX_META / GFX_HOST using
-    the same ``update_package_name`` as packaging.
+    the same `update_package_name` as packaging. `artifacts_dir` may be a
+    synthesized probe tree (see `_populate_gfx_probe_tree`).
     """
-    try:
-        entries = read_package_json_file()
-    except OSError as exc:
-        raise ValueError(f"unable to read package.json: {exc}") from exc
+    if package_json_entries is None:
+        try:
+            raw_entries = read_package_json_file()
+        except OSError as exc:
+            raise ValueError(f"unable to read package.json: {exc}") from exc
+        if not isinstance(raw_entries, list):
+            raise ValueError("package.json root must be a list")
+        package_json_entries = [e for e in raw_entries if isinstance(e, dict)]
 
-    artifacts = artifacts_dir if artifacts_dir is not None else Path(".")
     gfx_list = tuple(
         a
         for a in _candidate_gfx_archs(claim_gfx_arch)
         if a not in (GFX_HOST, GFX_META, "")
     )
 
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
+    for entry in package_json_entries:
         base = entry.get("Package")
         if not isinstance(base, str) or not base:
             continue
         for versioned in (True, False):
             for gfx_arch in _candidate_gfx_archs(claim_gfx_arch):
                 config = PackageConfig(
-                    artifacts_dir=artifacts,
-                    dest_dir=artifacts,
+                    artifacts_dir=artifacts_dir,
+                    dest_dir=artifacts_dir,
                     pkg_type=pkg_type,
                     rocm_version=rocm_version,
                     version_suffix=version_suffix or "",
@@ -420,7 +503,7 @@ def match_claim_name_to_package_json(
     return None, None
 
 
-def _expected_depends_string(pkg_info: dict, config: PackageConfig) -> str:
+def _expected_depends_string(pkg_info: dict[str, object], config: PackageConfig) -> str:
     """Reuse build-time dependency helpers for the matched variant."""
     if config.versioned_pkg:
         field_key = (
@@ -436,20 +519,23 @@ def verify_claim_against_package_json(
     claim_doc: dict[str, object],
     *,
     pkg_type: str,
-    artifacts_dir: Path | None = None,
 ) -> PackageJsonVerifyResult:
-    """Compare claim control fields to ``package.json``-derived expectations.
+    """Compare claim control fields to `package.json`-derived expectations.
 
     For each present package with a control claim:
-    - Version must match ``rocm_version`` / ``version_suffix`` from the claim doc
-      (same construction as ``deb_package`` / ``rpm_package``).
-    - Package/Name must match ``update_package_name`` for some ``package.json``
+    - Version must match `rocm_version` / `version_suffix` from the claim doc
+      (same construction as `deb_package` / `rpm_package`).
+    - Package/Name must match `update_package_name` for some `package.json`
       entry under claim gfx settings.
     - Depends/Requires name-set must include every name expected from
-      ``process_versioned_dependencies`` / ``process_nonversioned_dependencies``
-      (claim may list extra system deps such as ``libc6``).
+      `process_versioned_dependencies` / `process_nonversioned_dependencies`
+      (claim may list extra system deps such as `libc6`).
 
-    RPM Release is checked against ``version_suffix`` when present.
+    RPM Release is checked against `version_suffix` when present.
+
+    Does not read a live build `artifacts` tree: a temporary probe tree is
+    built from `package.json` so gfx helpers keep working after packaging
+    deletes `--artifacts-dir`.
     """
     result = PackageJsonVerifyResult()
     rocm_version = str(claim_doc.get("rocm_version") or "")
@@ -464,88 +550,96 @@ def verify_claim_against_package_json(
     dep_field = "Depends" if pkg_type == "deb" else "Requires"
     name_field = "Package" if pkg_type == "deb" else "Name"
 
-    for filename in package_names:
-        claim = claims_by_filename.get(filename)
-        if claim is None or claim.get("error"):
-            continue
-        control_obj = claim.get("control")
-        if not isinstance(control_obj, dict):
-            continue
+    try:
+        raw_entries = read_package_json_file()
+    except OSError as exc:
+        raise ValueError(f"unable to read package.json: {exc}") from exc
+    if not isinstance(raw_entries, list):
+        raise ValueError("package.json root must be a list")
+    entries = [e for e in raw_entries if isinstance(e, dict)]
 
-        claimed_version = _normalize_field_value(control_obj.get("Version", ""))
-        if claimed_version != expected_version:
-            result.mismatches.append(
-                PackageJsonMismatch(
-                    filename=filename,
-                    field="Version",
-                    claimed=claimed_version,
-                    expected=expected_version,
-                )
-            )
+    with tempfile.TemporaryDirectory(prefix="pre_upload_gfx_probe_") as tmp:
+        probe_root = Path(tmp)
+        _populate_gfx_probe_tree(probe_root, entries, claim_gfx_arch=claim_gfx_arch)
 
-        if pkg_type == "rpm" and version_suffix:
-            claimed_release = _normalize_field_value(control_obj.get("Release", ""))
-            if claimed_release != version_suffix:
+        for filename in package_names:
+            claim = claims_by_filename.get(filename)
+            if claim is None or claim.get("error"):
+                continue
+            control_obj = claim.get("control")
+            if not isinstance(control_obj, dict):
+                continue
+
+            claimed_version = _normalize_field_value(control_obj.get("Version", ""))
+            if claimed_version != expected_version:
                 result.mismatches.append(
                     PackageJsonMismatch(
                         filename=filename,
-                        field="Release",
-                        claimed=claimed_release,
-                        expected=version_suffix,
+                        field="Version",
+                        claimed=claimed_version,
+                        expected=expected_version,
                     )
                 )
 
-        installed_name = _normalize_field_value(control_obj.get(name_field, ""))
-        if not installed_name:
-            result.unresolved.append(f"{filename}: claim missing {name_field}")
-            result.checked.append(filename)
-            continue
+            if pkg_type == "rpm" and version_suffix:
+                claimed_release = _normalize_field_value(control_obj.get("Release", ""))
+                if claimed_release != version_suffix:
+                    result.mismatches.append(
+                        PackageJsonMismatch(
+                            filename=filename,
+                            field="Release",
+                            claimed=claimed_release,
+                            expected=version_suffix,
+                        )
+                    )
 
-        base, matched_config = match_claim_name_to_package_json(
-            installed_name,
-            pkg_type=pkg_type,
-            rocm_version=rocm_version,
-            version_suffix=version_suffix,
-            claim_gfx_arch=claim_gfx_arch,
-            artifacts_dir=artifacts_dir,
-        )
-        if base is None or matched_config is None:
-            result.unresolved.append(
-                f"{filename}: {name_field}={installed_name!r} "
-                "not produced by package.json + update_package_name"
+            installed_name = _normalize_field_value(control_obj.get(name_field, ""))
+            if not installed_name:
+                result.unresolved.append(f"{filename}: claim missing {name_field}")
+                result.checked.append(filename)
+                continue
+
+            base, matched_config = match_claim_name_to_package_json(
+                installed_name,
+                pkg_type=pkg_type,
+                rocm_version=rocm_version,
+                version_suffix=version_suffix,
+                claim_gfx_arch=claim_gfx_arch,
+                artifacts_dir=probe_root,
+                package_json_entries=entries,
             )
-            result.checked.append(filename)
-            continue
-
-        pkg_info = get_package_info(base, raise_if_missing=False)
-        if pkg_info is None:
-            result.unresolved.append(
-                f"{filename}: package.json entry missing for {base!r}"
-            )
-            result.checked.append(filename)
-            continue
-
-        # Prefer claim gfx for dependency expansion when artifacts are available.
-        dep_config = matched_config
-        if artifacts_dir is not None:
-            dep_config = replace(matched_config, artifacts_dir=artifacts_dir)
-
-        expected_deps = _expected_depends_string(pkg_info, dep_config)
-        expected_names = parse_dependency_names(expected_deps)
-        claimed_deps = _normalize_field_value(control_obj.get(dep_field, ""))
-        claimed_names = parse_dependency_names(claimed_deps)
-        missing = sorted(expected_names - claimed_names)
-        if missing:
-            result.mismatches.append(
-                PackageJsonMismatch(
-                    filename=filename,
-                    field=dep_field,
-                    claimed=claimed_deps,
-                    expected=f"missing names: {', '.join(missing)}",
+            if base is None or matched_config is None:
+                result.unresolved.append(
+                    f"{filename}: {name_field}={installed_name!r} "
+                    "not produced by package.json + update_package_name"
                 )
-            )
+                result.checked.append(filename)
+                continue
 
-        result.checked.append(filename)
+            pkg_info = get_package_info(base, raise_if_missing=False)
+            if pkg_info is None:
+                result.unresolved.append(
+                    f"{filename}: package.json entry missing for {base!r}"
+                )
+                result.checked.append(filename)
+                continue
+
+            expected_deps = _expected_depends_string(pkg_info, matched_config)
+            expected_names = parse_dependency_names(expected_deps)
+            claimed_deps = _normalize_field_value(control_obj.get(dep_field, ""))
+            claimed_names = parse_dependency_names(claimed_deps)
+            missing = sorted(expected_names - claimed_names)
+            if missing:
+                result.mismatches.append(
+                    PackageJsonMismatch(
+                        filename=filename,
+                        field=dep_field,
+                        claimed=claimed_deps,
+                        expected=f"missing names: {', '.join(missing)}",
+                    )
+                )
+
+            result.checked.append(filename)
     return result
 
 
@@ -776,15 +870,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "(e.g. amdrocm-core-sdk for a smoke subset)"
         ),
     )
-    parser.add_argument(
-        "--artifacts-dir",
-        type=Path,
-        default=None,
-        help=(
-            "Artifact tree used by packaging gfx-arch helpers when matching "
-            "claim Package/Name and Depends to package.json (recommended in CI)"
-        ),
-    )
     return parser.parse_args(argv)
 
 
@@ -817,11 +902,6 @@ def run(args: argparse.Namespace) -> int:
         args.claim_json.expanduser().resolve()
         if args.claim_json is not None
         else packages_dir / CLAIM_JSON_NAME
-    )
-    artifacts_dir = (
-        args.artifacts_dir.expanduser().resolve()
-        if args.artifacts_dir is not None
-        else None
     )
 
     pkg_type = (args.pkg_type or "").strip().lower()
@@ -885,7 +965,6 @@ def run(args: argparse.Namespace) -> int:
                 claims,
                 claim_doc,
                 pkg_type=pkg_type,
-                artifacts_dir=artifacts_dir,
             )
         except ValueError as exc:
             logger.error(f"{exc}")

@@ -268,8 +268,7 @@ jobs:
         run: |
           python ./build_tools/packaging/linux/native_linux_package_pre_upload_test.py \
             --packages-dir "${{ env.PACKAGE_DIST_DIR }}" \
-            --pkg-type "${NATIVE_PACKAGE_TYPE}" \
-            --artifacts-dir "${{ env.ARTIFACTS_DIR }}"
+            --pkg-type "${NATIVE_PACKAGE_TYPE}"
 
       - name: Simulated install Test
         id: test-packages
