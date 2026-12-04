@@ -17,20 +17,19 @@ artifact-level impact analysis. When enabled, it can identify specific
 artifacts (e.g., "blas", "fft") that are impacted by changes, allowing
 unaffected artifacts within the same stage to be reused from a baseline run.
 
-Two scopes, for two kinds of caller:
-- stages_affected_by_subprojects() reports what a change *invalidates*, for a
-  caller with a baseline deciding which stages it may still copy.
-- stages_required_for_subprojects() reports what a change *obliges you to
-  build*, for a caller choosing which stages to run at all. It includes the
-  consumers of the change, which the invalidation scope deliberately omits.
+stages_affected_by_subprojects() reports what a change *invalidates*, for a
+caller with a baseline deciding which stages it may still copy. Its companion,
+BuildTopology.get_stages_required_for_subprojects(), reports what a change
+*obliges you to build*, for a caller choosing which stages to run at all; it
+includes the consumers of the change, which the invalidation scope omits.
 
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from _therock_utils.build_topology import BuildTopology, SourceSet, get_topology
 
@@ -480,132 +479,3 @@ def stages_affected_by_subprojects(
         )
         if stage
     }
-
-
-# ---------------------------------------------------------------------------
-# Forward scope: which stages a change obliges a caller to build
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class SubprojectBuildScope:
-    """The stages a change to a set of subprojects obliges a caller to build.
-
-    Fields:
-        stages: Stages to build. Empty only when nothing resolved.
-        artifacts: Artifacts in scope -- the changed ones and their consumers.
-        unresolved: Project names that mapped to no artifact. A caller that
-            cannot afford to under-build should treat a non-empty value as
-            "scope unknown" and build everything, because the stages field
-            describes only the projects that did resolve.
-    """
-
-    stages: FrozenSet[str]
-    artifacts: FrozenSet[str]
-    unresolved: Tuple[str, ...]
-
-
-def artifacts_consuming(
-    artifact_names: Sequence[str],
-    topology: Optional[BuildTopology] = None,
-) -> Set[str]:
-    """Artifacts that transitively consume the given ones, including them.
-
-    The reverse of ``artifact_deps``. Where the dependency direction answers
-    "what must exist before I can build this", this answers "what might break
-    if I change this" -- the two halves of a change's blast radius.
-    """
-    if topology is None:
-        topology = get_topology()
-
-    consumers: Dict[str, Set[str]] = {}
-    for name, artifact in topology.artifacts.items():
-        for dependency in artifact.artifact_deps:
-            consumers.setdefault(dependency, set()).add(name)
-
-    reached: Set[str] = set(artifact_names)
-    pending: List[str] = list(reached)
-    while pending:
-        for consumer in consumers.get(pending.pop(), ()):
-            if consumer not in reached:
-                reached.add(consumer)
-                pending.append(consumer)
-    return reached
-
-
-def stages_required_for_subprojects(
-    changed_projects: Sequence[str],
-    topology: Optional[BuildTopology] = None,
-) -> SubprojectBuildScope:
-    """Stages a caller must build to validate a change to these subprojects.
-
-    The companion to stages_affected_by_subprojects(), answering the question a
-    caller without a baseline has to ask. That function reports the stages a
-    change *invalidates*, which is what you need in order to decide what not to
-    copy from a baseline run. A caller choosing which stages to run outright has
-    no copy to suppress; it must build the changed subproject, everything that
-    consumes it, and everything all of those are built on top of. Reporting only
-    the producing stage would skip every consumer, so a change to a widely
-    depended-on artifact would build and test none of what it could break.
-
-    Composed from both directions of the artifact graph: consumers via
-    artifacts_consuming(), then dependencies via
-    BuildTopology.get_stages_for_artifacts(). The result is an allowlist, so
-    over-inclusion costs build time while under-inclusion costs coverage, and
-    get_stages_for_artifacts() resolves dependencies per stage rather than per
-    artifact, which errs toward the former.
-    """
-    if topology is None:
-        topology = get_topology()
-
-    alias_map = topology.get_alias_to_artifact_map()
-    seeds: Set[str] = set()
-    unresolved: List[str] = []
-    for project in changed_projects:
-        normalized = project.split("/")[-1].lower()
-        artifact = alias_map.get(normalized)
-        if artifact:
-            seeds.add(artifact)
-        else:
-            unresolved.append(project)
-
-    if not seeds:
-        return SubprojectBuildScope(
-            stages=frozenset(),
-            artifacts=frozenset(),
-            unresolved=tuple(unresolved),
-        )
-
-    in_scope = artifacts_consuming(sorted(seeds), topology)
-    return SubprojectBuildScope(
-        stages=frozenset(topology.get_stages_for_artifacts(sorted(in_scope))),
-        artifacts=frozenset(in_scope),
-        unresolved=tuple(unresolved),
-    )
-
-
-def subprojects_enabled_on_platform(
-    changed_projects: Sequence[str],
-    platform: str,
-    topology: Optional[BuildTopology] = None,
-) -> bool:
-    """Whether any of these subprojects builds on the given platform.
-
-    False means a caller can skip that platform's build entirely. Unresolvable
-    projects return True: an unknown project is not evidence that a platform is
-    unnecessary, and skipping a platform is not a decision to make on a guess.
-    """
-    if topology is None:
-        topology = get_topology()
-
-    alias_map = topology.get_alias_to_artifact_map()
-    for project in changed_projects:
-        artifact_name = alias_map.get(project.split("/")[-1].lower())
-        if artifact_name is None:
-            return True
-        artifact = topology.artifacts.get(artifact_name)
-        if artifact is None or not topology.is_artifact_disabled_on_platform(
-            artifact, platform
-        ):
-            return True
-    return False

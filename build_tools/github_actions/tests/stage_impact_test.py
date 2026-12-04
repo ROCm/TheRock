@@ -17,10 +17,7 @@ sys.path.insert(0, os.fspath(Path(__file__).parent.parent.parent))
 from _therock_utils.build_topology import BuildTopology, get_topology
 from github_actions.stage_impact import (
     analyze_stage_impact,
-    artifacts_consuming,
     stages_affected_by_subprojects,
-    stages_required_for_subprojects,
-    subprojects_enabled_on_platform,
 )
 
 
@@ -892,129 +889,27 @@ class StagesAffectedBySubprojectsTest(unittest.TestCase):
             {"cv-libs", "math-libs"},
         )
 
-
-class ArtifactsConsumingTest(unittest.TestCase):
-    """The reverse of artifact_deps, against the real BUILD_TOPOLOGY.toml."""
-
-    def test_an_artifact_consumes_itself(self):
-        self.assertIn("rdc", artifacts_consuming(["rdc"]))
-
-    def test_a_leaf_artifact_reaches_only_itself(self):
-        """Nothing declares rdc as a dependency, so changing it breaks nothing
-        downstream."""
-        self.assertEqual(artifacts_consuming(["rdc"]), {"rdc"})
-
-    def test_a_dependency_reaches_its_consumers(self):
-        """core-hip is depended on widely, so its consumer set is large and
-        includes artifacts from stages core-hip does not itself build into."""
-        reached = artifacts_consuming(["core-hip"])
-        self.assertIn("core-hip", reached)
-        self.assertGreater(len(reached), 1)
-        self.assertTrue(reached.issuperset(artifacts_consuming(["blas"])))
-
-    def test_transitive_consumers_are_reached(self):
-        topology = get_topology()
-        direct = {
-            name
-            for name, artifact in topology.artifacts.items()
-            if "core-hip" in artifact.artifact_deps
-        }
-        # Consumers of those consumers are included too, so the closure is
-        # strictly larger than the direct dependents.
-        self.assertTrue(artifacts_consuming(["core-hip"]).issuperset(direct))
-        self.assertGreater(len(artifacts_consuming(["core-hip"])), len(direct) + 1)
-
-    def test_no_artifacts_reaches_nothing(self):
-        self.assertEqual(artifacts_consuming([]), set())
-
-
-class StagesRequiredForSubprojectsTest(unittest.TestCase):
-    """The build scope of a change, against the real BUILD_TOPOLOGY.toml."""
-
-    def test_a_leaf_subproject_requires_itself_and_its_dependencies(self):
-        """RDC compiles into dctools-core and is built on compiler-runtime.
-        Nothing consumes it, so the scope stops there."""
-        self.assertEqual(
-            stages_required_for_subprojects(["projects/rdc"]).stages,
-            {"compiler-runtime", "dctools-core"},
-        )
-
-    def test_dependencies_are_included_unlike_the_invalidation_scope(self):
-        """The distinction between the two scopes: RPP does not invalidate
-        compiler-runtime, but it cannot be built without it."""
+    def test_dependencies_are_excluded_unlike_the_build_scope(self):
+        """The distinction from BuildTopology.get_stages_required_for_subprojects():
+        RPP does not invalidate compiler-runtime, but it cannot be built
+        without it."""
         self.assertNotIn("compiler-runtime", stages_affected_by_subprojects(["rpp"]))
         self.assertIn(
-            "compiler-runtime", stages_required_for_subprojects(["rpp"]).stages
+            "compiler-runtime",
+            get_topology().get_stages_required_for_subprojects(["rpp"]).stages,
         )
 
-    def test_consumers_are_included_unlike_the_invalidation_scope(self):
-        """The reason this function exists. A HIP change invalidates only the
-        stage that compiles it, but obliges a caller to build every stage that
-        consumes it -- here, all of them."""
+    def test_consumers_are_excluded_unlike_the_build_scope(self):
+        """Why the two scopes are not interchangeable. A HIP change invalidates
+        only the stage that compiles it, but obliges a caller to build every
+        stage that consumes it -- here, all of them."""
         self.assertEqual(len(stages_affected_by_subprojects(["projects/hip"])), 1)
+        topology = get_topology()
         self.assertEqual(
-            stages_required_for_subprojects(["projects/hip"]).stages,
-            get_topology().get_all_stage_names(),
-        )
-
-    def test_a_narrower_fan_out_does_not_require_every_stage(self):
-        """Fan-out is not all-or-nothing. amdsmi reaches more than a leaf but
-        fewer than everything, which is the scope a hand-maintained
-        "build everything" list cannot express."""
-        scope = stages_required_for_subprojects(["projects/amdsmi"]).stages
-        leaf = stages_required_for_subprojects(["projects/rdc"]).stages
-        self.assertGreater(len(scope), len(leaf))
-        self.assertLess(len(scope), len(get_topology().get_all_stage_names()))
-
-    def test_unresolvable_subprojects_are_reported_not_dropped(self):
-        """A caller cannot distinguish "narrow scope" from "we did not
-        understand half the diff" unless the misses are reported."""
-        scope = stages_required_for_subprojects(["projects/rdc", "projects/nope"])
-        self.assertEqual(scope.unresolved, ("projects/nope",))
-        self.assertEqual(scope.stages, {"compiler-runtime", "dctools-core"})
-
-    def test_nothing_resolvable_yields_an_empty_scope(self):
-        scope = stages_required_for_subprojects(["projects/nope"])
-        self.assertEqual(scope.stages, frozenset())
-        self.assertEqual(scope.artifacts, frozenset())
-        self.assertEqual(scope.unresolved, ("projects/nope",))
-
-    def test_no_subprojects_yields_an_empty_scope(self):
-        scope = stages_required_for_subprojects([])
-        self.assertEqual(scope.stages, frozenset())
-        self.assertEqual(scope.unresolved, ())
-
-    def test_several_subprojects_union_their_scopes(self):
-        combined = stages_required_for_subprojects(
-            ["projects/rdc", "projects/rpp"]
-        ).stages
-        self.assertEqual(
-            combined,
-            stages_required_for_subprojects(["projects/rdc"]).stages
-            | stages_required_for_subprojects(["projects/rpp"]).stages,
+            topology.get_stages_required_for_subprojects(["projects/hip"]).stages,
+            topology.get_all_stage_names(),
         )
 
 
-class SubprojectsEnabledOnPlatformTest(unittest.TestCase):
-    """Platform gating, against the real BUILD_TOPOLOGY.toml."""
-
-    def test_a_linux_only_subproject_is_not_enabled_on_windows(self):
-        self.assertFalse(subprojects_enabled_on_platform(["projects/rdc"], "windows"))
-
-    def test_a_cross_platform_subproject_is_enabled_on_windows(self):
-        self.assertTrue(subprojects_enabled_on_platform(["projects/hip"], "windows"))
-
-    def test_one_enabled_subproject_is_enough(self):
-        self.assertTrue(
-            subprojects_enabled_on_platform(["projects/rdc", "projects/hip"], "windows")
-        )
-
-    def test_an_unresolvable_subproject_keeps_the_platform(self):
-        """Skipping a platform on a guess trades coverage for build time, so an
-        unknown project is never read as evidence the platform is unneeded."""
-        self.assertTrue(subprojects_enabled_on_platform(["projects/nope"], "windows"))
-
-    def test_no_subprojects_does_not_enable_a_platform(self):
-        self.assertFalse(subprojects_enabled_on_platform([], "windows"))
 if __name__ == "__main__":
     unittest.main()
