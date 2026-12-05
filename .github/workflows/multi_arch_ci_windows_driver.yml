@@ -1,0 +1,93 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+name: Multi-Arch CI Windows Driver
+
+on:
+  pull_request:
+    types: [labeled, opened, synchronize, ready_for_review, converted_to_draft]
+  workflow_dispatch:
+    inputs:
+      windows_amdgpu_families:
+        description: "Comma-separated Windows GPU families (empty = skip on manual runs)."
+        type: string
+        default: ""
+      comgr_dll_name:
+        description: "Comgr DLL filename for the Windows driver variant."
+        type: string
+        default: "amd_comgr.dll"
+      llvm_sha:
+        description: "Optional Windows driver compiler gitlink override; supply all three SHAs together."
+        type: string
+        default: ""
+      hipify_sha:
+        type: string
+        default: ""
+      spirv_sha:
+        type: string
+        default: ""
+      release_type:
+        description: "Release type used for package versioning and ccache."
+        type: string
+        default: ci
+      rocm_package_version:
+        description: "Optional package version override."
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      windows_amdgpu_families:
+        description: "Comma-separated Windows GPU families (empty = skip on manual runs)."
+        type: string
+        default: ""
+      comgr_dll_name:
+        description: "Comgr DLL filename for the Windows driver variant."
+        type: string
+        default: "amd_comgr.dll"
+      llvm_sha:
+        description: "Optional Windows driver compiler gitlink override; supply all three SHAs together."
+        type: string
+        default: ""
+      hipify_sha:
+        type: string
+        default: ""
+      spirv_sha:
+        type: string
+        default: ""
+      release_type:
+        description: "Release type used for package versioning and ccache."
+        type: string
+        default: ci
+      rocm_package_version:
+        description: "Optional package version override."
+        type: string
+        default: ""
+    outputs:
+      comgr_artifact_url:
+        description: "Driver Comgr download."
+        value: ${{ jobs.ci.outputs.comgr_artifact_url }}
+      runtime_artifact_url:
+        description: "Driver HIP/OpenCL runtime download."
+        value: ${{ jobs.ci.outputs.runtime_artifact_url }}
+      logs_artifact_url:
+        description: "Driver build logs."
+        value: ${{ jobs.ci.outputs.logs_artifact_url }}
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+# The called workflow owns concurrency, including the build variant.
+jobs:
+  ci:
+    uses: ./.github/workflows/multi_arch_ci.yml
+    with:
+      build_variant: windows-driver
+      windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || '' }}
+      release_type: ${{ inputs.release_type || 'ci' }}
+      rocm_package_version: ${{ inputs.rocm_package_version || '' }}
+      comgr_dll_name: ${{ inputs.comgr_dll_name || 'amd_comgr.dll' }}
+      llvm_sha: ${{ inputs.llvm_sha || '' }}
+      hipify_sha: ${{ inputs.hipify_sha || '' }}
+      spirv_sha: ${{ inputs.spirv_sha || '' }}

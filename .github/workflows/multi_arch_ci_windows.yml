@@ -17,6 +17,20 @@ on:
           build_rocm, rocm_package_find_links_url, rocm_package_index_url,
           pytorch_build_matrix,
           prebuilt_stages, baseline_run_id.
+      comgr_dll_name:
+        description: "Comgr DLL filename for the Windows driver variant."
+        type: string
+        default: "amd_comgr.dll"
+      llvm_sha:
+        description: "Optional Windows driver compiler gitlink override; supply all three SHAs together."
+        type: string
+        default: ""
+      hipify_sha:
+        type: string
+        default: ""
+      spirv_sha:
+        type: string
+        default: ""
       test_labels:
         type: string
       rocm_package_version:
@@ -45,6 +59,17 @@ on:
         description: "Branch, tag, or SHA to checkout. Defaults to the triggering ref."
         type: string
         default: ""
+
+    outputs:
+      comgr_artifact_url:
+        description: "Driver Comgr download."
+        value: ${{ jobs.build_multi_arch_stages.outputs.comgr_artifact_url }}
+      runtime_artifact_url:
+        description: "Driver HIP/OpenCL runtime download."
+        value: ${{ jobs.build_multi_arch_stages.outputs.runtime_artifact_url }}
+      logs_artifact_url:
+        description: "Driver build logs."
+        value: ${{ jobs.build_multi_arch_stages.outputs.logs_artifact_url }}
 
 permissions:
   contents: read
@@ -119,6 +144,10 @@ jobs:
       }}
     uses: ./.github/workflows/multi_arch_build_windows.yml
     with:
+      comgr_dll_name: ${{ inputs.comgr_dll_name }}
+      llvm_sha: ${{ inputs.llvm_sha }}
+      hipify_sha: ${{ inputs.hipify_sha }}
+      spirv_sha: ${{ inputs.spirv_sha }}
       matrix_per_family_json: ${{ toJSON(fromJSON(inputs.build_config).per_family_info) }}
       dist_amdgpu_families: ${{ fromJSON(inputs.build_config).dist_amdgpu_families }}
       artifact_group: ${{ fromJSON(inputs.build_config).artifact_group }}
@@ -148,7 +177,8 @@ jobs:
         !failure() &&
         !cancelled() &&
         !contains(needs.*.result, 'cancelled') &&
-        fromJSON(inputs.build_config).build_rocm == true
+        fromJSON(inputs.build_config).build_rocm == true &&
+        fromJSON(inputs.build_config).build_variant_cmake_preset != 'windows-release-driver'
       }}
     uses: ./.github/workflows/test_artifacts_structure.yml
     with:

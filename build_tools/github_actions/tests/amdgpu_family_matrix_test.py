@@ -115,6 +115,17 @@ class TestFamilyMatrixInvariants(unittest.TestCase):
                         variant, defined, f"{target_name}/{platform}: {variant}"
                     )
 
+    def test_windows_driver_is_supported_only_by_windows_families(self):
+        for name, family in ALL_FAMILIES.items():
+            for platform in ("linux", "windows"):
+                if platform not in family:
+                    continue
+                with self.subTest(family=name, platform=platform):
+                    self.assertEqual(
+                        "windows-driver" in family[platform]["build_variants"],
+                        platform == "windows",
+                    )
+
     def test_build_variant_presets_exist(self):
         """Every build variant's CMake preset must exist in CMakePresets.json."""
         presets_path = Path(__file__).parents[3] / "CMakePresets.json"

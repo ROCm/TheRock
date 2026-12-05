@@ -19,6 +19,20 @@ name: Build Stage Artifacts
 on:
   workflow_call:
     inputs:
+      comgr_dll_name:
+        description: "Comgr DLL filename for the Windows driver variant."
+        type: string
+        default: "amd_comgr.dll"
+      llvm_sha:
+        description: "Optional Windows driver compiler gitlink override; supply all three SHAs together."
+        type: string
+        default: ""
+      hipify_sha:
+        type: string
+        default: ""
+      spirv_sha:
+        type: string
+        default: ""
       stage_name:
         type: string
         required: true
@@ -74,6 +88,17 @@ on:
         type: string
         default: ""
 
+    outputs:
+      comgr_artifact_url:
+        description: "Driver Comgr download."
+        value: ${{ jobs.build_stage.outputs.comgr_artifact_url }}
+      runtime_artifact_url:
+        description: "Driver HIP/OpenCL runtime download."
+        value: ${{ jobs.build_stage.outputs.runtime_artifact_url }}
+      logs_artifact_url:
+        description: "Driver build logs."
+        value: ${{ jobs.build_stage.outputs.logs_artifact_url }}
+
 permissions:
   contents: read
 
@@ -84,6 +109,9 @@ jobs:
     timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
       summary: ${{ steps.summary.outputs.summary }}
+      comgr_artifact_url: ${{ steps.upload-comgr.outputs.artifact-url }}
+      runtime_artifact_url: ${{ steps.upload-runtime.outputs.artifact-url }}
+      logs_artifact_url: ${{ steps.upload-logs.outputs.artifact-url }}
     permissions:
       contents: read
       id-token: write
@@ -95,6 +123,7 @@ jobs:
       QUARTZ_WORKFLOW_POSTFIX: "- build ROCm artifacts"
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
       AMDGPU_FAMILIES: ${{ inputs.amdgpu_family }}
+      COMGR_DLL_NAME: ${{ inputs.comgr_dll_name }}
       ROCM_PACKAGE_VERSION: ${{ inputs.rocm_package_version }}
       RELEASE_TYPE: ${{ inputs.release_type }}
       REBUILD_ARTIFACTS: ${{ inputs.rebuild_artifacts }}
@@ -179,6 +208,7 @@ jobs:
       # Note: no AWS credentials should be needed here since our CI buckets
       # all currently have public read access.
       - name: Fetch inbound artifacts
+        if: ${{ inputs.build_variant_cmake_preset != 'windows-release-driver' }}
         run: |
           python build_tools/artifact_manager.py fetch \
             --run-id="${{ github.run_id }}" \
@@ -186,6 +216,18 @@ jobs:
             --amdgpu-families="${AMDGPU_FAMILIES}" \
             --output-dir="${BUILD_DIR}" \
             --bootstrap
+
+      # Compiler overrides change only gitlinks, preserving the checked-out scripts.
+      - name: Apply compiler revisions
+        if: ${{ inputs.llvm_sha != '' || inputs.hipify_sha != '' || inputs.spirv_sha != '' }}
+        env:
+          LLVM_SHA: ${{ inputs.llvm_sha }}
+          HIPIFY_SHA: ${{ inputs.hipify_sha }}
+          SPIRV_SHA: ${{ inputs.spirv_sha }}
+        run: |
+          git update-index --cacheinfo "160000,${LLVM_SHA},compiler/amd-llvm"
+          git update-index --cacheinfo "160000,${HIPIFY_SHA},compiler/hipify"
+          git update-index --cacheinfo "160000,${SPIRV_SHA},compiler/spirv-llvm-translator"
 
       - name: Fetch submodules with fetch_sources.py
         timeout-minutes: 30
@@ -196,6 +238,7 @@ jobs:
           python build_tools/fetch_sources.py --stage ${STAGE_NAME} --jobs 12 --depth 1
 
       - name: Get stage configuration
+        if: ${{ inputs.build_variant_cmake_preset != 'windows-release-driver' }}
         id: stage_config
         run: |
           python build_tools/configure_stage.py \
@@ -213,6 +256,7 @@ jobs:
           pip install ${{ steps.stage_config.outputs.pip_install_cmd }}
 
       - name: Configure
+        if: ${{ inputs.build_variant_cmake_preset != 'windows-release-driver' }}
         # configure_stage.py emits argument fragments from repository build configuration.
         # Trust that configuration and the caller-provided preset/external repo options
         # as executable build inputs; their shell quoting and multiple arguments are intentional.
@@ -226,12 +270,30 @@ jobs:
             ${{ inputs.external_repo_config != '' && fromJSON(inputs.external_repo_config).extra_cmake_options || '' }} \
             ${{ steps.stage_config.outputs.cmake_args }}
 
+      # Kpack links the driver's static zstd, so its preset uses the same CRT.
+      - name: Configure Windows driver build
+        if: ${{ inputs.build_variant_cmake_preset == 'windows-release-driver' }}
+        run: |
+          cmake -B "${BUILD_DIR}" -S . --preset windows-release-driver \
+            -DTHEROCK_DIST_AMDGPU_FAMILIES="${DIST_AMDGPU_FAMILIES}" \
+            -DTHEROCK_PACKAGE_VERSION="${ROCM_PACKAGE_VERSION}" \
+            -DTHEROCK_COMGR_DLL_NAME="${COMGR_DLL_NAME}" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_HIP_COMPILER_LAUNCHER=ccache
+
+      - name: Build and validate Windows driver artifacts
+        if: ${{ inputs.build_variant_cmake_preset == 'windows-release-driver' }}
+        run: |
+          cmake --build "${BUILD_DIR}" --target therock-validate-windows-driver -- -k 0
+
       - name: Build stage
+        if: ${{ inputs.build_variant_cmake_preset != 'windows-release-driver' }}
         run: |
           cmake --build "${BUILD_DIR}" --target stage-${STAGE_NAME} therock-artifacts -- -k 0
 
       - name: Run build tests (Comgr, blocking)
-        if: ${{ !cancelled() && inputs.stage_name == 'compiler-runtime' }}
+        if: ${{ !cancelled() && inputs.stage_name == 'compiler-runtime' && inputs.build_variant_cmake_preset != 'windows-release-driver' }}
         env:
           TEATIME_FORCE_INTERACTIVE: 1
         run: |
@@ -246,11 +308,12 @@ jobs:
           ls -lh "${BUILD_DIR}"/artifacts/*.tar.xz 2>/dev/null || echo "No artifacts found"
 
       - name: Test Packaging
+        if: ${{ inputs.build_variant_cmake_preset != 'windows-release-driver' }}
         run: |
           ctest --test-dir ${BUILD_DIR} --output-on-failure
 
       - name: Configure AWS credentials for artifact uploads
-        if: ${{ always() }}
+        if: ${{ always() && inputs.build_variant_cmake_preset != 'windows-release-driver' }}
         uses: ./.github/actions/configure_aws_artifacts_credentials
         with:
           release_type: ${{ inputs.release_type }}
@@ -261,6 +324,7 @@ jobs:
       #     if the build succeeded but did not produce artifacts. That's _not_ useful
       #     if the workflow failed or was cancelled before the build even started though.
       - name: Push stage artifacts
+        if: ${{ inputs.build_variant_cmake_preset != 'windows-release-driver' }}
         run: |
           python build_tools/artifact_manager.py push \
             --run-id ${{ github.run_id }} \
@@ -268,13 +332,48 @@ jobs:
             --build-dir="${BUILD_DIR}"
 
       - name: Upload stage logs
-        if: ${{ always() }}
+        if: ${{ always() && inputs.build_variant_cmake_preset != 'windows-release-driver' }}
         run: |
           python build_tools/github_actions/post_stage_upload.py \
             --run-id=${{ github.run_id }} \
             --stage="${STAGE_NAME}" \
             --build-dir="${BUILD_DIR}" \
             --amdgpu-family="${AMDGPU_FAMILIES}"
+
+      - name: Upload driver Comgr
+        if: ${{ inputs.build_variant_cmake_preset == 'windows-release-driver' }}
+        id: upload-comgr
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-driver-comgr
+          path: ${{ env.BUILD_DIR }}/compiler/amd-comgr/stage/
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Upload driver runtimes
+        if: ${{ inputs.build_variant_cmake_preset == 'windows-release-driver' }}
+        id: upload-runtime
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-driver-runtime
+          path: |
+            ${{ env.BUILD_DIR }}/core/clr/stage/
+            ${{ env.BUILD_DIR }}/core/ocl-clr/stage/
+            ${{ env.BUILD_DIR }}/core/ocl-icd/stage/
+            ${{ env.BUILD_DIR }}/core/rocm-kpack/stage/
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Upload driver build logs
+        id: upload-logs
+        if: ${{ always() && inputs.build_variant_cmake_preset == 'windows-release-driver' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-driver-logs
+          path: |
+            ${{ env.BUILD_DIR }}/logs/
+            ${{ env.BUILD_DIR }}/CMakeCache.txt
+            ${{ env.BUILD_DIR }}/flag_settings.json
 
       - name: Capture job summary
         id: summary
