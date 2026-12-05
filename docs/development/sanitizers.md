@@ -1,5 +1,7 @@
 # Building ROCm with Sanitizers
 
+TheRock supports sanitizer builds on Linux only.
+
 ## Basic Usage
 
 Sanitizers can be enabled via the `THEROCK_SANITIZER` variable. We will be extending this to support all sanitizers. Presently supported sanitizers are:
@@ -180,6 +182,14 @@ export LD_PRELOAD="${ASAN_LIB_PATH%/*}/$ASAN_LIB_NAME:${ROCM_ASAN_PATH}/lib/liba
 > not a full path — that is why `ASAN_LIB_PATH` (derived from the host variant
 > in Step 2) is used to supply the directory. Add or remove libraries from
 > `LD_PRELOAD` depending on which ROCm components you need to instrument.
+
+## ThreadSanitizer builds on GitHub Actions
+
+Run [Multi-Arch CI TSAN](../../.github/workflows/multi_arch_ci_tsan.yml) with a
+Linux GPU family such as `gfx94X` or `gfx950`. Download `tsan-linux-tarballs`
+from the run's **Artifacts** section. It contains the SDK and matching test
+archives and is retained for 14 days. The workflow builds from source and
+validates the artifact structure. Run the component tests separately.
 
 ## Troubleshooting
 
