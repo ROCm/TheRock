@@ -4,54 +4,257 @@
 # Experimental: fingerprint-based artifact cache
 # (https://github.com/ROCm/TheRock/issues/8651).
 #
-# Placeholder so this workflow can be dispatched. GitHub only allows
-# `workflow_dispatch` for workflows that exist on the default branch, and then
-# runs the version from the branch selected with `--ref`. The implementation is
-# developed on the users/ammallya/artifact-reuse-integration feature branch;
-# run it with:
+# For each build stage, on Linux or Windows, configures the stage so CMake writes artifact
+# fingerprints (build/artifacts/*.fprint), looks them up in the artifact cache
+# index, and checks every hit in the CI run that produced it. A stage whose
+# artifacts all hit is copied into this run (with copy_hits) and returned in
+# `cached_stages`, so the caller can skip building it. Hits may come from
+# different runs; each is copied from its own run. Results go to the job
+# summary.
 #
-#   gh workflow run multi_arch_setup_artifact_cache.yml \
-#     --ref users/ammallya/artifact-reuse-integration
-#
-# This file is not called by any other workflow.
+# The multi-arch CI workflows on `main` do not call it. On the
+# users/ammallya/artifact-reuse-integration feature branch (Option A),
+# multi_arch_ci_linux.yml calls it and skips the stages it returns. On the
+# shared/artifact-reuse-integration feature branch (Option B), the stage build
+# jobs restore cached artifacts themselves (restore_cached_artifacts.py), and
+# this workflow is only run by hand.
 
 name: Setup Artifact Cache (experimental)
 
 on:
   workflow_dispatch:
     inputs:
-      stage_name:
+      platform:
+        type: choice
+        description: "Platform; fingerprints and cached artifacts are per platform"
+        options:
+          - linux
+          - windows
+        default: linux
+      stages:
         type: string
-        description: "Build stage to configure and look up"
-        default: compiler-runtime
+        description: "Space-separated build stages to look up"
+        default: compiler-runtime emulation
       dist_amdgpu_families:
         type: string
         description: >-
           Semicolon-separated GPU families for dist targets. Use what the cached
           CI runs used, or fingerprints may not match.
-        default: gfx94X-dcgpu
-      include:
-        type: string
-        description: "Space-separated artifact patterns to look up ('.' for all)"
-        default: amd-llvm
+        default: gfx94X-dcgpu;gfx110X-all;gfx1151;gfx120X-all;gfx125X-dcgpu;gfx90a;gfx950-dcgpu
       copy_hits:
         type: boolean
-        description: "Copy checked hits into this run (otherwise only report)"
+        description: "Copy fully cached stages into this run (otherwise only report)"
+        default: false
+      cmake_preset:
+        type: string
+        description: >-
+          CMake preset of the cached CI runs (windows-release on Windows). It
+          sets build flags, so it affects fingerprints.
+        default: ""
+      verbose_configure:
+        type: boolean
+        description: "Configure with THEROCK_VERBOSE to log why fingerprints are invalid"
         default: false
       runs_on:
         type: string
-        description: "Runner label"
-        default: az-linux-scale-rocm-default-prod
+        description: "Runner label (default: the platform's default build runner)"
+        default: ""
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        default: linux
+      stages:
+        type: string
+        default: compiler-runtime emulation
+      dist_amdgpu_families:
+        type: string
+        required: true
+      copy_hits:
+        type: boolean
+        default: false
+      cmake_preset:
+        type: string
+        default: ""
+      verbose_configure:
+        type: boolean
+        default: false
+      runs_on:
+        type: string
+        default: ""
+      release_type:
+        type: string
+        description: "Release type of the calling run, for artifact storage"
+        default: ci
+    outputs:
+      cached_stages:
+        description: "Comma-separated stages whose artifacts were all copied"
+        value: ${{ jobs.setup_artifact_cache.outputs.cached_stages }}
 
 permissions:
   contents: read
 
 jobs:
   setup_artifact_cache:
-    name: Setup Artifact Cache (placeholder)
-    runs-on: ubuntu-26.04
+    name: Setup Artifact Cache (${{ inputs.platform }})
+    runs-on: >-
+      ${{ inputs.runs_on || (inputs.platform == 'windows'
+          && 'az-windows-scale-rocm-default-prod'
+          || 'az-linux-scale-rocm-default-prod') }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write # Write copied artifacts to this run's bucket.
+    # Like the stage build jobs: the manylinux container (2026-10-30) on Linux,
+    # none on Windows (an empty image runs the job on the runner itself).
+    container:
+      image: >-
+        ${{ inputs.platform != 'windows'
+            && 'ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce'
+            || '' }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Not PLATFORM: on Windows, environment names ignore case, and the MSVC
+      # environment sets Platform=x64.
+      CACHE_PLATFORM: ${{ inputs.platform }}
+      # Same build directories as multi_arch_build_portable_linux_artifacts.yml
+      # and multi_arch_build_windows_artifacts.yml: paths end up in toolchain
+      # files, so they affect fingerprints.
+      BUILD_DIR: ${{ inputs.platform == 'windows' && 'B:\build' || 'build' }}
+      CMAKE_PRESET: ${{ inputs.cmake_preset }}
+      STAGES: ${{ inputs.stages }}
+      DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
+      # Empty means report only.
+      COPY_TO_RUN_ID: ${{ inputs.copy_hits && github.run_id || '' }}
+      THEROCK_VERBOSE: ${{ inputs.verbose_configure && 'ON' || 'OFF' }}
+    outputs:
+      cached_stages: ${{ steps.lookup.outputs.cached_stages }}
     steps:
-      - name: Explain where the implementation is
+      - name: Checkout TheRock
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Windows steps below match multi_arch_build_windows_artifacts.yml.
+      - name: Set up Python (Windows)
+        if: ${{ inputs.platform == 'windows' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install python deps
+        run: pip install -r requirements.txt
+
+      - name: Install requirements (Windows)
+        if: ${{ inputs.platform == 'windows' }}
         run: |
-          echo "::notice::This is a placeholder. Dispatch the workflow with" \
-            "--ref users/ammallya/artifact-reuse-integration to run it."
+          choco source disable -n=chocolatey
+          choco source add -n=internal -s http://nexus-service.nexus-ns.svc.cluster.local:8081/repository/choco-group/ --priority=1
+          choco install --no-progress -y ccache
+          choco install --no-progress -y ninja --version 1.13.2
+          choco install --no-progress -y strawberryperl
+          echo "$PATH;C:\Strawberry\c\bin" >> $GITHUB_PATH
+
+      - name: Set up DVC (Windows)
+        if: ${{ inputs.platform == 'windows' }}
+        uses: iterative/setup-dvc@6c05772f52d19792ed73aedb6c2bf65ec92adebb # v3.0.0
+        with:
+          version: '3.62.0'
+
+      # After other installs, so MSVC gets priority in the PATH.
+      - name: Configure MSVC (Windows)
+        if: ${{ inputs.platform == 'windows' }}
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: Adjust git config
+        run: |
+          if [ "${CACHE_PLATFORM}" = windows ]; then
+            git config --global core.symlinks true
+            git config --global core.longpaths true
+          else
+            git config --global --add safe.directory "$PWD"
+          fi
+          git config fetch.parallel 10
+
+      # TODO(#8651): Fetching sources dominates this job. It needs to get much
+      # faster (runner git mirrors, fetch_sources.py changes, smaller
+      # repositories) before cache lookups are worth running on every build.
+      - name: Fetch submodules with fetch_sources.py
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git --hostname github.com
+          for stage in ${STAGES}; do
+            python build_tools/fetch_sources.py --stage "${stage}" --jobs 12 --depth 1
+          done
+
+      - name: Configure AWS credentials for artifact uploads
+        if: ${{ env.COPY_TO_RUN_ID != '' }}
+        uses: ./.github/actions/configure_aws_artifacts_credentials
+        with:
+          release_type: ${{ inputs.release_type || 'ci' }}
+
+      - name: Configure each stage, look up and copy cached artifacts
+        id: lookup
+        # Each stage is configured into the same build directory as in the stage
+        # build jobs, then looked up, and the directory is removed before the
+        # next stage.
+        #
+        # Keep the cmake arguments in sync with the Configure step of
+        # multi_arch_build_portable_linux_artifacts.yml and
+        # multi_arch_build_windows_artifacts.yml: the preset sets build flags and
+        # the compiler launchers end up in toolchain files, so both affect
+        # fingerprints. configure_stage.py prints shell-quoted arguments, hence
+        # the eval.
+        # TODO(#8651): Install the stage's python_requires first, as the stage
+        # build does, once a looked-up stage has any.
+        run: |
+          configure_stage_args=""
+          if [ "${CACHE_PLATFORM}" = linux ]; then
+            configure_stage_args="--manylinux"
+          fi
+          mkdir -p plans
+          for stage in ${STAGES}; do
+            echo "::group::Configure ${stage}"
+            python -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "${BUILD_DIR}"
+            cmake_args="$(python build_tools/configure_stage.py \
+              --stage="${stage}" \
+              --platform="${CACHE_PLATFORM}" \
+              --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
+              ${configure_stage_args} --oneline)"
+            eval cmake -B "\"\${BUILD_DIR}\"" -S . -GNinja \
+              ${CMAKE_PRESET:+"--preset=\"\${CMAKE_PRESET}\""} \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
+              -DTHEROCK_VERBOSE="${THEROCK_VERBOSE}" \
+              "${cmake_args}"
+            if [ "${THEROCK_VERBOSE}" = ON ]; then
+              echo "Artifacts with fingerprints:"
+              ls "${BUILD_DIR}/artifacts" | sed -n 's/\.fprint$//p' | sort
+            fi
+            echo "::endgroup::"
+            python build_tools/artifact_cache/setup_artifact_cache.py \
+              --fingerprints-dir "${BUILD_DIR}/artifacts" \
+              --platform "${CACHE_PLATFORM}" \
+              --stage "${stage}" \
+              --plan "plans/${stage}.json" \
+              --copy-to-run-id "${COPY_TO_RUN_ID}" \
+              --cached-stages-file cached_stages.txt
+          done
+          touch cached_stages.txt
+          cached_stages="$(paste -sd, cached_stages.txt)"
+          echo "cached_stages=${cached_stages}" >> "${GITHUB_OUTPUT}"
+          echo "Cached stages: ${cached_stages}"
+
+      - name: Upload the plans
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifact-cache-plans-${{ inputs.platform }}
+          path: plans/
+          if-no-files-found: ignore
