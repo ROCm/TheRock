@@ -42,6 +42,35 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       set(_enable_dynamicArch "ON")
     endif()
 
+    # Threading. On Linux, both builds (LP64 and ILP64) use amdclang + libomp
+    # (USE_OPENMP=ON). OpenBLAS's default pthreads pool runs beside the
+    # OpenMP pool of its callers (e.g. PyTorch's), and with both at one thread
+    # per CPU, CPU-side work between BLAS calls slows down 10x or more.
+    # OpenMP builds (with libomp or with GCC's libgomp) don't.
+    # Windows keeps the default toolchain without OpenMP: there, amdclang +
+    # libomp broke the cblas symbol exports of OpenBLAS's ctest programs
+    # (found in #2875). OpenBLAS builds ctest and utest whenever CBLAS is on,
+    # even with BUILD_TESTING=OFF, which only drops LAPACK's own test suite.
+    if(NOT WIN32)
+      set(_host_blas_compiler_toolchain COMPILER_TOOLCHAIN amd-llvm)
+      # librocm-openblas.so is built with amdclang and USE_OPENMP=ON, so it
+      # has a runtime dependency on libomp.so from therock-amd-llvm. Declaring
+      # that here propagates therock-amd-llvm's INTERFACE_LINK_DIRS (lib/llvm/lib)
+      # transitively to all consumers, providing the correct -rpath-link at
+      # their link time so the linker can resolve libomp.so transitively.
+      set(_host_blas_runtime_deps RUNTIME_DEPS amd-llvm)
+      # libomp.so (from amdclang) lives in lib/llvm/lib. TheRock's RPATH
+      # infrastructure will compute the correct $ORIGIN-relative path from
+      # lib/host-math/lib (i.e. $ORIGIN/../../llvm/lib).
+      set(_host_blas_rpath_dirs INSTALL_RPATH_DIRS "lib/llvm/lib")
+      set(_host_blas_openmp_cmake_args -DUSE_OPENMP=ON -DNOFORTRAN=1)
+    else()
+      set(_host_blas_compiler_toolchain)
+      set(_host_blas_runtime_deps)
+      set(_host_blas_rpath_dirs)
+      set(_host_blas_openmp_cmake_args)
+    endif()
+
     ##############################################################################
     # LP64 OpenBLAS
     ##############################################################################
@@ -60,6 +89,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       INSTALL_RPATH_EXECUTABLE_DIR "lib/host-math/bin"
       INSTALL_RPATH_LIBRARY_DIR "lib/host-math/lib"
       INTERFACE_INSTALL_RPATH_DIRS "lib/host-math/lib"
+      ${_host_blas_rpath_dirs}
       CMAKE_ARGS
         "-DSOURCE_DIR=${_source_dir}"
         -DBUILD_SHARED_LIBS=ON
@@ -71,6 +101,9 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         -DTARGET=HASWELL
         -DDYNAMIC_ARCH=${_enable_dynamicArch}
         -DBUILD_TESTING=OFF
+        ${_host_blas_openmp_cmake_args}
+      ${_host_blas_compiler_toolchain}
+      ${_host_blas_runtime_deps}
       EXTRA_DEPENDS
         "${_download_stamp}"
     )
@@ -102,6 +135,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       INSTALL_RPATH_EXECUTABLE_DIR "lib/host-math/bin"
       INSTALL_RPATH_LIBRARY_DIR "lib/host-math/lib"
       INTERFACE_INSTALL_RPATH_DIRS "lib/host-math/lib"
+      ${_host_blas_rpath_dirs}
       CMAKE_ARGS
         "-DSOURCE_DIR=${_source_dir}"
         -DBUILD_SHARED_LIBS=ON
@@ -114,6 +148,9 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         -DDYNAMIC_ARCH=${_enable_dynamicArch}
         -DBUILD_TESTING=OFF
         -DINTERFACE64=1
+        ${_host_blas_openmp_cmake_args}
+      ${_host_blas_compiler_toolchain}
+      ${_host_blas_runtime_deps}
       EXTRA_DEPENDS
         "${_download_stamp}"
     )
@@ -175,6 +212,35 @@ set_target_properties(openblas${_SUFFIX64_UNDERSCORE}_shared PROPERTIES
   # Install location in the library is hard-coded to include in the install root.
   INTERFACE_INCLUDE_DIRECTORIES $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/openblas${_SUFFIX64}>
 )
+
+# With USE_OPENMP, OpenBLAS links OpenMP::OpenMP_C publicly: that target carries
+# -fopenmp and libomp for OpenBLAS's own sources and test programs. Its installed
+# OpenBLASTargets.cmake would then name OpenMP::OpenMP_C too, a target that only a
+# project that finds OpenMP itself has. The library already lists libomp as a
+# NEEDED entry, so keep the target for this build only and leave it out of the
+# installed package.
+if(USE_OPENMP)
+  foreach(_openblas_target
+      openblas${_SUFFIX64_UNDERSCORE}_shared openblas${_SUFFIX64_UNDERSCORE}_static)
+    if(NOT TARGET ${_openblas_target})
+      continue()
+    endif()
+    get_target_property(_openblas_iface ${_openblas_target} INTERFACE_LINK_LIBRARIES)
+    if(NOT _openblas_iface)
+      continue()
+    endif()
+    set(_openblas_iface_new)
+    foreach(_lib IN LISTS _openblas_iface)
+      if(_lib MATCHES "^OpenMP::OpenMP_(C|Fortran)$")
+        list(APPEND _openblas_iface_new "$<BUILD_INTERFACE:${_lib}>")
+      else()
+        list(APPEND _openblas_iface_new "${_lib}")
+      endif()
+    endforeach()
+    set_target_properties(${_openblas_target} PROPERTIES
+      INTERFACE_LINK_LIBRARIES "${_openblas_iface_new}")
+  endforeach()
+endif()
 
 # Some of the test targets do not build with an altered library name on
 # Windows. Just uniformly exclude them from the build.
