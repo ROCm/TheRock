@@ -36,19 +36,19 @@ class TorchWheelPlanTest(unittest.TestCase):
         self.assertEqual(plan.companion_args, "")
         self.assertEqual(plan.versions_args, "")
 
-    def test_asan_variants_build_torch_torchaudio_and_torchvision(self):
+    def test_asan_variants_build_torch_and_the_supported_companions(self):
         for variant in ("asan", "asan-debug", "host-asan", "host-asan-debug"):
             with self.subTest(variant=variant):
                 plan = plan_for(variant)
 
-                self.assertEqual(plan.companions, {"torchaudio", "torchvision"})
+                self.assertEqual(plan.companions, {"torchaudio", "torchvision", "apex"})
                 self.assertEqual(plan.build_variant_arg, f"--build-variant={variant}")
                 self.assertEqual(
                     plan.companion_args,
-                    "--build-pytorch-audio --build-pytorch-vision",
+                    "--build-pytorch-audio --build-pytorch-vision --build-apex",
                 )
                 self.assertTrue(plan.split_torchvision)
-                self.assertEqual(plan.versions_args, "--skip-wheels triton apex")
+                self.assertEqual(plan.versions_args, "--skip-wheels triton")
 
     def test_a_variant_with_no_companions_is_torch_only(self):
         plan = pytorch_wheel_variant.TorchWheelPlan(
@@ -99,15 +99,15 @@ class TorchWheelPlanTest(unittest.TestCase):
 
         self.assertIn("PYTORCH_BUILD_VARIANT_ARG=--build-variant=host-asan\n", text)
         self.assertIn(
-            "PYTORCH_COMPANION_ARGS=--build-pytorch-audio --build-pytorch-vision\n",
+            "PYTORCH_COMPANION_ARGS="
+            "--build-pytorch-audio --build-pytorch-vision --build-apex\n",
             text,
         )
         self.assertIn("PYTORCH_SPLIT_TORCHVISION=true\n", text)
-        self.assertIn("PYTORCH_VERSIONS_ARGS=--skip-wheels triton apex\n", text)
-        for built in ("TORCHAUDIO", "TORCHVISION"):
+        self.assertIn("PYTORCH_VERSIONS_ARGS=--skip-wheels triton\n", text)
+        for built in ("TORCHAUDIO", "TORCHVISION", "APEX"):
             self.assertIn(f"PYTORCH_BUILD_{built}=true\n", text)
-        for skipped in ("TRITON", "APEX"):
-            self.assertIn(f"PYTORCH_BUILD_{skipped}=false\n", text)
+        self.assertIn("PYTORCH_BUILD_TRITON=false\n", text)
 
     def test_github_env_records_a_release_plan(self):
         plan = plan_for("release")

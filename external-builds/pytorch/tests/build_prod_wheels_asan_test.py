@@ -13,6 +13,7 @@ sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent))
 from build_prod_wheels import validate_build_args
 from setup_pytorch_sanitizer import (
     SANITIZERS,
+    enable_apex_asan,
     enable_torchaudio_asan,
     enable_torchvision_asan,
     import_sanity_env,
@@ -124,17 +125,28 @@ class AsanBuildSelectionTest(unittest.TestCase):
         self.assertFalse(args.build_pytorch_vision)
         self.assertFalse(args.build_apex)
 
-    def test_asan_allows_explicit_audio_and_vision_builds(self):
+    def test_asan_allows_explicit_audio_vision_and_apex_builds(self):
         parser = argparse.ArgumentParser()
         args = self._args(
-            build_variant="asan", build_pytorch_audio=True, build_pytorch_vision=True
+            build_variant="asan",
+            build_pytorch_audio=True,
+            build_pytorch_vision=True,
+            build_apex=True,
         )
 
         validate_build_args(parser, args)
 
         self.assertTrue(args.build_pytorch_audio)
         self.assertTrue(args.build_pytorch_vision)
+        self.assertTrue(args.build_apex)
         self.assertFalse(args.build_triton)
+
+    def test_asan_leaves_apex_off_unless_requested(self):
+        parser = argparse.ArgumentParser()
+        args = self._args(build_variant="asan", build_pytorch_audio=True)
+
+        validate_build_args(parser, args)
+
         self.assertFalse(args.build_apex)
 
     def test_asan_leaves_vision_off_unless_requested(self):
@@ -154,15 +166,13 @@ class AsanBuildSelectionTest(unittest.TestCase):
         self.assertFalse(args.build_pytorch_audio)
 
     def test_asan_rejects_a_companion_it_does_not_build(self):
-        for option in ("build_triton", "build_apex"):
-            with self.subTest(option=option):
-                parser = argparse.ArgumentParser()
-                args = self._args(build_variant="asan", **{option: True})
+        parser = argparse.ArgumentParser()
+        args = self._args(build_variant="asan", build_triton=True)
 
-                with self.assertRaises(SystemExit):
-                    validate_build_args(parser, args)
+        with self.assertRaises(SystemExit):
+            validate_build_args(parser, args)
 
-    def test_every_asan_variant_allows_audio_and_vision(self):
+    def test_every_asan_variant_allows_the_supported_companions(self):
         for variant in ("asan", "asan-debug", "host-asan", "host-asan-debug"):
             with self.subTest(variant=variant):
                 parser = argparse.ArgumentParser()
@@ -170,12 +180,14 @@ class AsanBuildSelectionTest(unittest.TestCase):
                     build_variant=variant,
                     build_pytorch_audio=True,
                     build_pytorch_vision=True,
+                    build_apex=True,
                 )
 
                 validate_build_args(parser, args)
 
                 self.assertTrue(args.build_pytorch_audio)
                 self.assertTrue(args.build_pytorch_vision)
+                self.assertTrue(args.build_apex)
 
 
 class SanitizerRuntimePreloadTest(unittest.TestCase):
@@ -256,6 +268,106 @@ class TorchvisionPatchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(RuntimeError, "did not find"):
                 enable_torchvision_asan(Path(tmp))
+
+
+_APEX_SETUP = """\
+import os
+import torch
+if not torch.cuda.is_available() and not IS_ROCM_PYTORCH:
+    pass
+elif not torch.cuda.is_available() and IS_ROCM_PYTORCH:
+    pass
+"""
+
+_APEX_BUILDER = """\
+WARNING = f"{YELLOW} [WARNING] {END}"
+
+def jit_load(self):
+        nvcc_args = self.strip_empty_entries(self.nvcc_args())
+        cxx_args = self.strip_empty_entries(self.cxx_args())
+        op_module = load(name=self.name,
+                         extra_ldflags=self.strip_empty_entries(self.extra_ldflags()),
+                         )
+
+def builder(self):
+        return CppExtension(name=self.absolute_name(),
+                            extra_compile_args={'cxx': self.strip_empty_entries(self.cxx_args())},
+                            extra_link_args=self.strip_empty_entries(self.extra_ldflags()))
+
+        cuda_ext = ExtensionBuilder(name=self.absolute_name(),
+                                    sources=self.strip_empty_entries(self.sources()),
+                                    include_dirs=include_dirs,
+                                    libraries=self.strip_empty_entries(self.libraries_args()),
+                                    extra_compile_args=compile_args,
+                                    extra_link_args=self.strip_empty_entries(self.extra_ldflags()))
+"""
+
+
+class ApexPatchTest(unittest.TestCase):
+    def _tree(self, root: Path, setup: str, builder: str) -> tuple[Path, Path]:
+        setup_path = root / "setup.py"
+        setup_path.write_text(setup)
+        builder_path = root / "op_builder" / "builder.py"
+        builder_path.parent.mkdir(parents=True)
+        builder_path.write_text(builder)
+        return setup_path, builder_path
+
+    def test_asan_patches_apex_extensions_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            setup_path, builder_path = self._tree(root, _APEX_SETUP, _APEX_BUILDER)
+
+            enable_apex_asan(root)
+            setup_patched = setup_path.read_text()
+            builder_patched = builder_path.read_text()
+            enable_apex_asan(root)
+            self.assertEqual(setup_patched, setup_path.read_text())
+            self.assertEqual(builder_patched, builder_path.read_text())
+
+        compile(builder_patched, "builder.py", "exec")
+        self.assertIn("-shared-libasan", builder_patched)
+        self.assertIn(
+            "cxx_args = self.strip_empty_entries(self.cxx_args()) + _asan_flags()",
+            builder_patched,
+        )
+        self.assertIn(
+            "extra_ldflags=self.strip_empty_entries(self.extra_ldflags()) + _asan_flags()",
+            builder_patched,
+        )
+        self.assertEqual(builder_patched.count("def _asan_flags():"), 1)
+        self.assertIn('os.environ.pop("LD_PRELOAD", None)', setup_patched)
+
+    def test_the_cuda_probes_are_skipped_under_asan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            setup_path, _ = self._tree(root, _APEX_SETUP, _APEX_BUILDER)
+
+            enable_apex_asan(root)
+            setup_patched = setup_path.read_text()
+
+        self.assertIn(
+            'os.environ.get("USE_ASAN") != "1" and not torch.cuda.is_available()',
+            setup_patched,
+        )
+        self.assertNotIn(
+            "if not torch.cuda.is_available() and not IS_ROCM_PYTORCH:", setup_patched
+        )
+        self.assertNotIn(
+            "elif not torch.cuda.is_available() and IS_ROCM_PYTORCH:", setup_patched
+        )
+
+    def test_an_unrecognized_builder_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._tree(root, _APEX_SETUP, "def builder():\n    pass\n")
+
+            with self.assertRaisesRegex(RuntimeError, "does not recognize"):
+                enable_apex_asan(root)
+
+    def test_a_missing_source_tree_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "did not find"):
+                enable_apex_asan(Path(tmp))
 
 
 class TorchaudioPatchTest(unittest.TestCase):
