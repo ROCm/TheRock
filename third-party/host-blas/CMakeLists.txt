@@ -47,8 +47,10 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # OpenMP pool of its callers (e.g. PyTorch's), and with both at one thread
     # per CPU, CPU-side work between BLAS calls slows down 10x or more.
     # OpenMP builds (with libomp or with GCC's libgomp) don't.
-    # On Windows, using amdclang + libomp causes cblas symbol export failures in
-    # the OpenBLAS ctest executables; use the default toolchain without OpenMP.
+    # Windows keeps the default toolchain without OpenMP: there, amdclang +
+    # libomp broke the cblas symbol exports of OpenBLAS's ctest programs
+    # (found in #2875). OpenBLAS builds ctest and utest whenever CBLAS is on,
+    # even with BUILD_TESTING=OFF, which only drops LAPACK's own test suite.
     if(NOT WIN32)
       set(_host_blas_compiler_toolchain COMPILER_TOOLCHAIN amd-llvm)
       # librocm-openblas.so is built with amdclang and USE_OPENMP=ON, so it
