@@ -52,11 +52,11 @@ on:
       test_configs:
         description: Space-separated test configs to run (e.g. "default", "default distributed", "default distributed inductor")
         type: string
-        default: "default"
+        default: "default distributed inductor"
       tests_to_include:
         description: Space-separated list of test modules to run (passed as TESTS_TO_INCLUDE to run_test.py). Leave empty to run all tests.
         type: string
-        default: "inductor/test_max_autotune inductor/test_torchinductor_opinfo_properties inductor/test_compiled_autograd"
+        default: ""
       device_query:
         description: >-
           GPU candidate-set selection (--device-query, stage 1). "unique": one
@@ -137,11 +137,11 @@ on:
         type: string
       test_configs:
         type: string
-        default: "default"
+        default: "default distributed inductor"
       tests_to_include:
         description: Space-separated list of test modules to run (passed as TESTS_TO_INCLUDE to run_test.py). Leave empty to run all tests.
         type: string
-        default: "inductor/test_max_autotune inductor/test_torchinductor_opinfo_properties inductor/test_compiled_autograd"
+        default: ""
       device_query:
         description: >-
           --device-query. "unique": one device per architecture; "all": every
