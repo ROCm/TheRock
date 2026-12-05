@@ -83,6 +83,7 @@ from amdgpu_family_matrix import (
     get_cpu_test_runner,
     get_wsl_test_runner,
     select_build_runner,
+    triggers_for_variant,
 )
 from configure_ci_path_filters import (
     EXTERNAL_REPO_CONFIG_DIR,
@@ -1174,6 +1175,31 @@ def should_skip_ci(
 # ---------------------------------------------------------------------------
 
 
+def resolve_build_variant(ci_inputs: CIInputs) -> tuple[str, str]:
+    """The variant this run actually builds, plus why, for logging.
+
+    The ASAN workflow asks for "asan"; which flavor that becomes depends on
+    labels and event:
+    1. ci:asan label -> asan (explicit full ASAN, highest priority)
+    2. ci:host-asan label -> host-asan (explicit)
+    3. push/pull_request events -> host-asan (default for pre/postsubmit)
+    4. schedule/workflow_dispatch -> asan (nightly/manual get full ASAN)
+
+    Target selection and build-config expansion both key off the result, since
+    families schedule per variant via "variant_triggers". The reason is empty
+    when the requested variant was used as-is.
+    """
+    if ci_inputs.build_variant != "asan":
+        return ci_inputs.build_variant, ""
+    if "ci:asan" in ci_inputs.pr_labels:
+        return "asan", "ci:asan label"
+    if "ci:host-asan" in ci_inputs.pr_labels:
+        return "host-asan", "ci:host-asan label"
+    if ci_inputs.is_push or ci_inputs.is_pull_request:
+        return "host-asan", "push/pull_request default"
+    return "asan", ""
+
+
 def _validate_family_names(
     names: list[str],
     known: dict[str, dict],
@@ -1345,9 +1371,14 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
       caller-supplied families take precedence over trigger defaults. PR labels
       can still extend this caller-selected set.
 
+    The pull_request and push defaults are resolved for this run's build
+    variant, so a family can opt a sanitizer variant into an earlier trigger
+    than its release builds ("variant_triggers" in amdgpu_family_matrix).
+
     Returns per-platform family lists, filtered to only include families
     that have a platform entry in amdgpu_family_matrix.py.
     """
+    build_variant, _ = resolve_build_variant(ci_inputs)
     # All families for validation and "all" keyword expansion.
     # Empty trigger list returns all families (workflow_dispatch/schedule case).
     all_families = get_all_families_for_trigger_types([])
@@ -1399,7 +1430,9 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
         # Smallest default set for fast PR feedback. PR labels can extend
         # the set below (ci:gfx* for individual families, ci:run-all-archs
         # for everything).
-        defaults = list(get_all_families_for_trigger_types(["presubmit"]).keys())
+        defaults = list(
+            get_all_families_for_trigger_types(["presubmit"], build_variant).keys()
+        )
         linux_names = list(defaults)
         windows_names = list(defaults)
     elif ci_inputs.is_push:
@@ -1407,7 +1440,9 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
         # we validate on more targets (e.g. gfx950) without paying full
         # nightly cost.
         defaults = list(
-            get_all_families_for_trigger_types(["presubmit", "postsubmit"]).keys()
+            get_all_families_for_trigger_types(
+                ["presubmit", "postsubmit"], build_variant
+            ).keys()
         )
         linux_names = list(defaults)
         windows_names = list(defaults)
@@ -1953,6 +1988,7 @@ def _should_run_tests_for_family(
     platform_info: dict,
     ci_inputs: CIInputs,
     git_context: GitContext,
+    build_variant: str = "",
 ) -> tuple[bool, str]:
     """Determine if tests should run based on tests_on_trigger field.
 
@@ -1963,6 +1999,9 @@ def _should_run_tests_for_family(
     workflow_dispatch (on_demand) and ci:run-all-archs label implicitly allow
     all families to run tests, since both represent explicit user intent to
     run the full matrix.
+
+    `build_variant` selects the family's "variant_triggers" override when it
+    declares one; the default uses the family's top-level list.
 
     Returns:
         Tuple of (should_run, reason_string) for logging.
@@ -1980,7 +2019,9 @@ def _should_run_tests_for_family(
             return False, f"ci:run-all-archs excludes tests for {family}"
         return True, "ci:run-all-archs label"
 
-    tests_on_trigger = set(platform_info.get("tests_on_trigger", []))
+    tests_on_trigger = triggers_for_variant(
+        platform_info, "tests_on_trigger", build_variant
+    )
 
     # If no test triggers configured, tests should not run
     if not tests_on_trigger:
@@ -2129,7 +2170,7 @@ def _expand_build_config_for_platform(
         # explicitly request tests regardless of trigger type.
         elif test_runs_on and family_name not in test_only_families:
             should_run, reason = _should_run_tests_for_family(
-                platform_info, ci_inputs, git_context
+                platform_info, ci_inputs, git_context, build_variant
             )
             if not should_run:
                 test_runs_on = ""
@@ -2461,21 +2502,9 @@ def expand_build_configs(
     #            env var in setup_multi_arch.yml
     # =========================================================================
     all_families = _apply_external_family_overrides(all_families)
-    build_variant = ci_inputs.build_variant
-    # ASAN variant selection:
-    # 1. ci:asan label -> asan (explicit full ASAN, highest priority)
-    # 2. ci:host-asan label -> host-asan (explicit)
-    # 3. push/pull_request events -> host-asan (default for pre/postsubmit)
-    # 4. schedule/workflow_dispatch -> asan (nightly/manual get full ASAN)
-    if build_variant == "asan":
-        if "ci:asan" in ci_inputs.pr_labels:
-            print("  Using full asan variant (ci:asan label)")
-        elif "ci:host-asan" in ci_inputs.pr_labels:
-            build_variant = "host-asan"
-            print("  Using host-asan variant (ci:host-asan label)")
-        elif ci_inputs.is_push or ci_inputs.is_pull_request:
-            build_variant = "host-asan"
-            print("  Using host-asan variant (push/pull_request default)")
+    build_variant, variant_reason = resolve_build_variant(ci_inputs)
+    if variant_reason:
+        print(f"  Using {build_variant} variant ({variant_reason})")
 
     linux_config: BuildConfig | None = None
     windows_config: BuildConfig | None = None

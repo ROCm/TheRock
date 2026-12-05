@@ -20,6 +20,8 @@ Trigger-based build and test selection:
 - workflow_dispatch (on_demand) implicitly allows all families
 - Families are included in builds when any active trigger is in builds_on_trigger
 - Tests run when any active trigger is in tests_on_trigger
+- A family may override either list per build variant via `variant_triggers`,
+  so e.g. host-asan can run on presubmit where release does not
 
 TODO(#2200): clarify AMD GPU family selection
 """
@@ -34,6 +36,13 @@ from pathlib import Path
 # Note: "on_demand" (workflow_dispatch) is implicit - all families are allowed
 # when manually triggered, so it's not included in the explicit trigger lists.
 VALID_TRIGGERS = frozenset(["presubmit", "postsubmit", "submodule_bump", "nightly"])
+
+# Optional per-platform key holding build-variant-specific trigger overrides,
+# keyed by the variant's "build_variant_label" (see all_build_variants below).
+VARIANT_TRIGGERS_KEY = "variant_triggers"
+
+# The fields a "variant_triggers" entry may override.
+VARIANT_TRIGGER_FIELDS = frozenset(["builds_on_trigger", "tests_on_trigger"])
 
 # Pool names a component may request via "multi_gpu_pool" in
 # fetch_test_configurations.py. Omitting the field requests the default 8-GPU
@@ -307,6 +316,12 @@ amdgpu_family_info_matrix dictionary fields:
     Valid triggers: presubmit, postsubmit, submodule_bump, nightly
     Empty list means no tests run for this family.
     Note: workflow_dispatch (on_demand) implicitly allows all families.
+- variant_triggers: (optional) {variant label: {builds_on_trigger and/or tests_on_trigger}}.
+    The two lists above are the family's default schedule; a sanitizer variant often wants
+    a different one (see gfx90a and gfx94x below). Lookup is an exact match on the label,
+    so "asan" and "asan-debug" are configured separately, and any field a variant does not
+    override falls back to the list above. Variants and families without the key are
+    unaffected. A listed variant must also appear in build_variants.
 - bypass_tests_for_releases: (optional) if enabled, bypass tests for release builds (e.g. by skipping test steps in the workflow, or by not running tests on release builds in test scripts)
 - sanity_check_only_for_family: (optional) if enabled, only run sanity check tests for this architecture
 - run-full-tests-only: (optional) if enabled, only run full tests for this architecture
@@ -371,6 +386,16 @@ amdgpu_family_info_matrix = {
                 "submodule_bump",
                 "nightly",
             ],
+            # Sanitizer builds still run on every trigger, but their tests are
+            # nightly-only: outside rocm-systems pull requests the sandbox runner
+            # is blanked and they fall back to the contended linux-gfx942-1gpu
+            # pool. gfx90a carries the presubmit signal instead (TheRock#10441).
+            "variant_triggers": {
+                "asan": {"tests_on_trigger": ["nightly"]},
+                "asan-debug": {"tests_on_trigger": ["nightly"]},
+                "host-asan": {"tests_on_trigger": ["nightly"]},
+                "host-asan-debug": {"tests_on_trigger": ["nightly"]},
+            },
         }
     },
     # Builds on presubmit, tests only on nightly
@@ -519,6 +544,20 @@ amdgpu_family_info_matrix = {
                 "nightly",
             ],
             "tests_on_trigger": ["nightly"],
+            # gfx90a is the sanitizer presubmit target: its runners are not
+            # contended the way gfx94x/gfx950 are, so host-asan gets presubmit
+            # health signal while release stays postsubmit-only (TheRock#10441).
+            "variant_triggers": {
+                "host-asan": {
+                    "builds_on_trigger": [
+                        "presubmit",
+                        "postsubmit",
+                        "submodule_bump",
+                        "nightly",
+                    ],
+                    "tests_on_trigger": ["presubmit", "nightly"],
+                },
+            },
             # Only run tests when gfx90a label is present on PR
             "trigger_test_label_only": True,
         },
@@ -791,11 +830,33 @@ amdgpu_family_info_matrix_explicit_only = {
 }
 
 
-def _get_local_families_for_trigger_types(trigger_types: list[str]) -> dict:
+def triggers_for_variant(
+    platform_info: dict, field: str, build_variant: str = ""
+) -> set[str]:
+    """The "builds_on_trigger" or "tests_on_trigger" set for `build_variant`.
+
+    A variant listed in the family's "variant_triggers" may override either
+    field; anything it does not override, and any variant not listed (including
+    an empty one), falls back to the family's top-level list.
+    """
+    if field not in VARIANT_TRIGGER_FIELDS:
+        raise ValueError(
+            f"Invalid trigger field {field!r}. "
+            f"Valid fields: {sorted(VARIANT_TRIGGER_FIELDS)}"
+        )
+    overrides = platform_info.get(VARIANT_TRIGGERS_KEY, {}).get(build_variant, {})
+    return set(overrides.get(field, platform_info.get(field, [])))
+
+
+def _get_local_families_for_trigger_types(
+    trigger_types: list[str], build_variant: str = ""
+) -> dict:
     """Returns family matrix filtered by builds_on_trigger field.
 
     A family is included if any of the requested trigger_types appears
-    in its builds_on_trigger list for any platform.
+    in its builds_on_trigger list for any platform. When `build_variant` is
+    given, that variant's "variant_triggers" override is used in place of the
+    family's top-level builds_on_trigger where one exists.
 
     Pass an empty list to get ALL families (used for workflow_dispatch where
     all families are implicitly allowed).
@@ -813,7 +874,9 @@ def _get_local_families_for_trigger_types(trigger_types: list[str]) -> dict:
             if platform not in family_config:
                 continue
             platform_info = family_config[platform]
-            builds_on_trigger = set(platform_info.get("builds_on_trigger", []))
+            builds_on_trigger = triggers_for_variant(
+                platform_info, "builds_on_trigger", build_variant
+            )
             if builds_on_trigger & trigger_set:
                 # Include the entire family (all platforms)
                 result[family_name] = family_config
@@ -908,7 +971,9 @@ def _overlay_runner_config(families: dict, external_config: dict) -> dict:
     return result
 
 
-def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
+def get_all_families_for_trigger_types(
+    trigger_types: list[str], build_variant: str = ""
+) -> dict:
     """Returns combined family matrix for the specified trigger types.
 
     Local definitions (this file) are the source of truth for build architecture
@@ -916,11 +981,15 @@ def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
     are overlaid onto local definitions when available.
 
     Families are included if any of the trigger_types appears in their
-    builds_on_trigger list. Pass an empty list to get ALL families (used for
-    workflow_dispatch where all families are implicitly allowed).
+    builds_on_trigger list, or in the "variant_triggers" override for
+    `build_variant` when the family declares one. Pass an empty list to get ALL
+    families (used for workflow_dispatch where all families are implicitly
+    allowed).
     """
     # Always start with local definitions - source of truth for build support
-    result = copy.deepcopy(_get_local_families_for_trigger_types(trigger_types))
+    result = copy.deepcopy(
+        _get_local_families_for_trigger_types(trigger_types, build_variant)
+    )
 
     # Overlay external runner config if available
     external_config = load_external_runner_config()
