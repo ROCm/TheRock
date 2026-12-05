@@ -11,7 +11,13 @@ from pathlib import Path
 sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent))
 
 from build_prod_wheels import validate_build_args
-from setup_pytorch_sanitizer import SANITIZERS, import_sanity_env, selected_sanitizer
+from setup_pytorch_sanitizer import (
+    SANITIZERS,
+    enable_torchaudio_asan,
+    import_sanity_env,
+    sanitizer_runtime_preload,
+    selected_sanitizer,
+)
 
 
 class SelectedSanitizerTest(unittest.TestCase):
@@ -117,12 +123,109 @@ class AsanBuildSelectionTest(unittest.TestCase):
         self.assertFalse(args.build_pytorch_vision)
         self.assertFalse(args.build_apex)
 
-    def test_asan_rejects_an_explicit_companion_build(self):
+    def test_asan_allows_an_explicit_audio_build(self):
         parser = argparse.ArgumentParser()
         args = self._args(build_variant="asan", build_pytorch_audio=True)
 
-        with self.assertRaises(SystemExit):
-            validate_build_args(parser, args)
+        validate_build_args(parser, args)
+
+        self.assertTrue(args.build_pytorch_audio)
+        self.assertFalse(args.build_triton)
+        self.assertFalse(args.build_pytorch_vision)
+        self.assertFalse(args.build_apex)
+
+    def test_asan_keeps_an_explicit_audio_opt_out(self):
+        parser = argparse.ArgumentParser()
+        args = self._args(build_variant="asan", build_pytorch_audio=False)
+
+        validate_build_args(parser, args)
+
+        self.assertFalse(args.build_pytorch_audio)
+
+    def test_asan_rejects_a_companion_it_does_not_build(self):
+        for option in ("build_triton", "build_pytorch_vision", "build_apex"):
+            with self.subTest(option=option):
+                parser = argparse.ArgumentParser()
+                args = self._args(build_variant="asan", **{option: True})
+
+                with self.assertRaises(SystemExit):
+                    validate_build_args(parser, args)
+
+    def test_every_asan_variant_allows_audio(self):
+        for variant in ("asan", "asan-debug", "host-asan", "host-asan-debug"):
+            with self.subTest(variant=variant):
+                parser = argparse.ArgumentParser()
+                args = self._args(build_variant=variant, build_pytorch_audio=True)
+
+                validate_build_args(parser, args)
+
+                self.assertTrue(args.build_pytorch_audio)
+
+
+class SanitizerRuntimePreloadTest(unittest.TestCase):
+    def test_returns_the_runtime_for_a_companion_setup(self):
+        env = {"ASAN_RUNTIME_PATH": "/rocm/lib/clang/libclang_rt.asan.so"}
+
+        self.assertEqual(
+            sanitizer_runtime_preload(env, SANITIZERS["asan"], "torchaudio"),
+            "/rocm/lib/clang/libclang_rt.asan.so",
+        )
+
+    def test_missing_runtime_names_the_project(self):
+        with self.assertRaisesRegex(RuntimeError, "torchaudio.*ASAN_RUNTIME_PATH"):
+            sanitizer_runtime_preload({}, SANITIZERS["asan"], "torchaudio")
+
+
+class TorchaudioPatchTest(unittest.TestCase):
+    def test_asan_patches_torchaudio_extensions_once(self):
+        helper = """\
+import os
+
+def get_ext_modules():
+    extra_compile_args = {"cxx": []}
+    modules = [
+        extension(
+            extra_compile_args=extra_compile_args,
+        ),
+    ]
+    return modules
+"""
+        setup = "import os\nimport torch\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "tools" / "setup_helpers" / "extension.py"
+            path.parent.mkdir(parents=True)
+            path.write_text(helper)
+            setup_path = root / "setup.py"
+            setup_path.write_text(setup)
+
+            enable_torchaudio_asan(root)
+            patched = path.read_text()
+            setup_patched = setup_path.read_text()
+            enable_torchaudio_asan(root)
+            self.assertEqual(patched, path.read_text())
+            self.assertEqual(setup_patched, setup_path.read_text())
+
+        self.assertIn("-shared-libasan", patched)
+        self.assertIn("extra_link_args=extra_link_args", patched)
+        self.assertEqual(patched.count("extra_link_args=extra_link_args"), 1)
+        self.assertIn('os.environ.pop("LD_PRELOAD", None)', setup_patched)
+
+    def test_an_unrecognized_extension_helper_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "tools" / "setup_helpers" / "extension.py"
+            path.parent.mkdir(parents=True)
+            path.write_text("def get_ext_modules():\n    return []\n")
+            (root / "setup.py").write_text("import torch\n")
+
+            with self.assertRaisesRegex(RuntimeError, "does not recognize"):
+                enable_torchaudio_asan(root)
+
+    def test_a_missing_source_tree_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "did not find"):
+                enable_torchaudio_asan(Path(tmp))
 
 
 if __name__ == "__main__":

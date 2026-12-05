@@ -35,6 +35,9 @@ class SanitizerSpec:
     default_options: str
     runtime_env: str
     preload_hsa: bool
+    # ``--build-*`` attribute names of the companion projects this sanitizer
+    # has been brought up on. Any other explicit companion build is rejected.
+    companions: frozenset[str]
 
     def runtime_candidates(self) -> tuple[str, ...]:
         machine = platform.machine().lower()
@@ -64,6 +67,7 @@ SANITIZERS = {
         default_options="detect_leaks=0:abort_on_error=1:print_stacktrace=1",
         runtime_env="ASAN_RUNTIME_PATH",
         preload_hsa=True,
+        companions=frozenset({"build_pytorch_audio"}),
     ),
 }
 
@@ -88,11 +92,12 @@ def selected_sanitizer(args) -> SanitizerSpec | None:
 
 
 def apply_sanitizer_companion_policy(parser, args) -> None:
-    """Build torch only.
+    """Build torch, plus the companions this sanitizer supports when requested.
 
-    An explicit companion ``--build-*`` flag is rejected. An unset flag is
-    forced off before the checkout-directory default can turn it on.
-    ``--no-build-*`` is left as false.
+    An explicit ``--build-*`` for a companion outside ``spec.companions`` is
+    rejected. An unset flag is forced off before the checkout-directory
+    default can turn it on, so a supported companion is built only when its
+    ``--build-*`` flag is passed. ``--no-build-*`` is left as false.
 
     An argparse mutually exclusive group cannot express this. The group sees
     that an option was present, and ``BooleanOptionalAction`` registers both
@@ -103,12 +108,14 @@ def apply_sanitizer_companion_policy(parser, args) -> None:
     if spec is None:
         return
     requested = [
-        flag for attr, flag in _COMPANION_BUILDS if getattr(args, attr) is True
+        flag
+        for attr, flag in _COMPANION_BUILDS
+        if getattr(args, attr) is True and attr not in spec.companions
     ]
     if requested:
         parser.error(
-            f"--build-variant={spec.name} builds torch only and cannot be "
-            "combined with " + ", ".join(requested)
+            f"--build-variant={spec.name} cannot be combined with "
+            + ", ".join(requested)
         )
     for attr, _flag in _COMPANION_BUILDS:
         if getattr(args, attr) is None:
@@ -143,6 +150,100 @@ def import_sanity_env(env: dict[str, str], spec: SanitizerSpec) -> dict[str, str
         spec.options_var: env.get(spec.options_var, spec.default_options),
         "LD_LIBRARY_PATH": env.get("LD_LIBRARY_PATH", ""),
     }
+
+
+def sanitizer_runtime_preload(
+    env: dict[str, str], spec: SanitizerSpec, project: str
+) -> str:
+    """Return the runtime a companion's ``setup.py`` needs on ``LD_PRELOAD``.
+
+    ``setup.py`` imports torch, and the instrumented torch needs the shared
+    sanitizer runtime loaded first. The patched ``setup.py`` removes the
+    preload again before it spawns ninja and hipcc.
+    """
+    runtime = env.get(spec.runtime_env, "")
+    if not runtime:
+        raise RuntimeError(
+            f"--build-variant={spec.name} {project} build requires "
+            f"{spec.runtime_env} from apply_sanitizer_build_env"
+        )
+    return runtime
+
+
+_AUDIO_EXTENSION_MODULES = "    modules = [\n"
+_AUDIO_EXTENSION_COMPILE_ARGS = "            extra_compile_args=extra_compile_args,\n"
+_AUDIO_ASAN_FLAGS = """\
+    if os.environ.get("USE_ASAN") == "1":
+        _asan_flags = [
+            "-fsanitize=address",
+            "-fno-omit-frame-pointer",
+            "-shared-libasan",
+        ]
+        extra_compile_args["cxx"].extend(_asan_flags)
+        extra_compile_args.setdefault("nvcc", []).extend(_asan_flags)
+        extra_link_args = _asan_flags
+    else:
+        extra_link_args = []
+
+"""
+
+_AUDIO_SETUP_IMPORT = "import torch\n"
+_AUDIO_SETUP_DROP_PRELOAD = """\
+import torch
+# LD_PRELOAD lets this import load libclang_rt.asan.so first. Drop it before
+# setuptools spawns ninja and hipcc.
+os.environ.pop("LD_PRELOAD", None)
+"""
+
+
+def enable_torchaudio_asan(pytorch_audio_dir: Path) -> None:
+    """Instrument torchaudio's extensions with the shared ASan runtime.
+
+    ``torch.utils.cpp_extension`` honors ``CXX`` but does not forward
+    ``CFLAGS``, ``CXXFLAGS``, or ``LDFLAGS`` into its ninja build. Without
+    these flags the extension is not instrumented and the link does not
+    select ``libclang_rt.asan.so``. ``setup.py`` also imports torch, so the
+    build process is started with ``LD_PRELOAD`` and then removes it before
+    the compiler runs.
+    """
+    extension_path = pytorch_audio_dir / "tools" / "setup_helpers" / "extension.py"
+    setup_path = pytorch_audio_dir / "setup.py"
+    if not extension_path.is_file():
+        raise RuntimeError(f"ASAN torchaudio build did not find {extension_path}")
+    if not setup_path.is_file():
+        raise RuntimeError(f"ASAN torchaudio build did not find {setup_path}")
+
+    extension_text = extension_path.read_text()
+    if "-shared-libasan" not in extension_text:
+        if (
+            _AUDIO_EXTENSION_MODULES not in extension_text
+            or _AUDIO_EXTENSION_COMPILE_ARGS not in extension_text
+        ):
+            raise RuntimeError(
+                f"ASAN torchaudio build does not recognize {extension_path}; "
+                "the extension helper has no modules list to instrument"
+            )
+        extension_text = extension_text.replace(
+            _AUDIO_EXTENSION_MODULES,
+            _AUDIO_ASAN_FLAGS + _AUDIO_EXTENSION_MODULES,
+            1,
+        )
+        extension_text = extension_text.replace(
+            _AUDIO_EXTENSION_COMPILE_ARGS,
+            _AUDIO_EXTENSION_COMPILE_ARGS
+            + "            extra_link_args=extra_link_args,\n",
+        )
+        extension_path.write_text(extension_text)
+        print(f"  Patched {extension_path} to build torchaudio with ASAN")
+
+    setup_text = setup_path.read_text()
+    if 'os.environ.pop("LD_PRELOAD"' not in setup_text:
+        if _AUDIO_SETUP_IMPORT not in setup_text:
+            raise RuntimeError(f"ASAN torchaudio build does not recognize {setup_path}")
+        setup_path.write_text(
+            setup_text.replace(_AUDIO_SETUP_IMPORT, _AUDIO_SETUP_DROP_PRELOAD, 1)
+        )
+        print(f"  Patched {setup_path} to drop LD_PRELOAD after importing torch")
 
 
 def append_env_text(env: dict[str, str], name: str, addition: str) -> None:
