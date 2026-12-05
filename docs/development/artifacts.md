@@ -36,7 +36,7 @@ Here we see directories following the artifact naming convention of `{name}_{com
 
 - `name`: Project-wide unique name of the artifact.
 - `component`: The component sub-division of the artifact, defining the role of files contained (see below).
-- `target`: Either "generic", indicating that it is not confined to any specific GPU target or a target-family as defined by the `therock_amdgpu_targets.cmake`. Note that each build tree is only relevant to a single *host* target, so the host platform is not encoded in the artifact name.
+- `target`: Either "generic", indicating that it is not confined to any specific GPU target or a target-family as defined by [`cmake/therock_amdgpu_targets.cmake`](/cmake/therock_amdgpu_targets.cmake). Note that each build tree is only relevant to a single *host* target, so the host platform is not encoded in the artifact name.
 
 If everything is set up correctly in the build, all relevant files in a sub-project's `stage/` directory will be included in one of its constituent artifact components, differentiated by the role it plays. Note that there can be many sub-projects that go into making a single artifact (i.e. sub-projects that are logically grouped together are grouped into the same artifact).
 
@@ -117,7 +117,7 @@ These commands always ensure that the `artifact_manifest.txt` is written to the 
 
 ## Building Artifacts
 
-Artifacts are constructed by adding a `therock_provide_artifact()` command to a CMake file. Working forward on our sysdeps example, here is the directive to create its artifact:
+Artifacts are constructed by adding a `therock_provide_artifact()` command to a CMake file. The function is defined and documented in [`cmake/therock_artifacts.cmake`](/cmake/therock_artifacts.cmake). Working forward on our sysdeps example, here is the directive to create its artifact:
 
 ```cmake
 therock_provide_artifact(sysdeps
@@ -181,7 +181,7 @@ All path patterns follow a subset of the [ant path pattern language](https://ant
 
 ## Component Types
 
-While artifacts can be defined with any component type mnemonic, the following are standardized across the build and have default patterns that match the majority of situations:
+While artifacts can be defined with any component type mnemonic, the following are standardized across the build and have default patterns that match the majority of situations. These types and their defaults are defined by the `ComponentDefaults` registrations in [`build_tools/_therock_utils/artifact_builder.py`](/build_tools/_therock_utils/artifact_builder.py):
 
 - `lib`: Files needed in order to depend on the artifact's contents as a library at runtime. This typically includes shared libraries, DLLs, dylibs, etc. It also includes any file level dependencies that the shared-libraries require in order to function (i.e. for HIP, this can include headers, compiler resources, etc).
 - `run`: Files needed in order to use the artifact's contents as a tool. This includes CLI tools (not required at build time), etc.
@@ -193,7 +193,7 @@ While artifacts can be defined with any component type mnemonic, the following a
 
 ### Component Extends Chain
 
-Components are processed in a defined order via an *extends chain*. Each component extends its predecessor, meaning it will not include files already claimed by an earlier component:
+Components are processed in a defined order via an *extends chain*, declared by the `ComponentDefaults` registrations in [`artifact_builder.py`](/build_tools/_therock_utils/artifact_builder.py). Each component extends its predecessor, meaning it will not include files already claimed by an earlier component:
 
 ```
 lib → run → dbg → dev → sys → doc → test
@@ -203,7 +203,7 @@ This ordering ensures that components are **disjoint** — each file in a stage 
 
 ### Default Patterns
 
-Each component has default include patterns that determine what it matches (defined in `artifact_builder.py`):
+Each component has default include patterns that determine what it matches (defined in [`artifact_builder.py`](/build_tools/_therock_utils/artifact_builder.py)):
 
 | Component | Default includes                                                                                   | Notes                                                                                                 |
 | --------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
