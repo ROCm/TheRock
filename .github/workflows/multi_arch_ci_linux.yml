@@ -442,6 +442,11 @@ jobs:
       build_runs_on: ${{ fromJSON(inputs.build_config).build_runs_on_large }}
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
+      # Opt-in via ci:test-pytorch. configure_multi_arch_ci.py owns the coverage
+      # policy and resolves it against the built families; forward it verbatim.
+      run_pytorch_tests: ${{ fromJSON(inputs.build_config).test_pytorch }}
+      test_amdgpu_families: ${{ fromJSON(inputs.build_config).pytorch_test_amdgpu_families }}
+      pytorch_test_suite: ${{ fromJSON(inputs.build_config).pytorch_test_suite }}
     permissions:
       contents: read
       id-token: write

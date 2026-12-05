@@ -78,6 +78,7 @@ def _jobs(
     prebuilt_stages: list[str] | None = None,
     baseline_run_id: str = "",
     build_pytorch: bool = True,
+    test_pytorch: bool = False,
     build_jax: bool = False,
     test_rocm_action: cm.JobAction = cm.JobAction.RUN,
 ) -> cm.JobDecisions:
@@ -98,7 +99,7 @@ def _jobs(
             action=cm.JobAction.RUN if build_pytorch else cm.JobAction.SKIP
         ),
         test_pytorch=cm.JobGroupDecision(
-            action=cm.JobAction.RUN if build_pytorch else cm.JobAction.SKIP
+            action=cm.JobAction.RUN if test_pytorch else cm.JobAction.SKIP
         ),
         build_jax=cm.JobGroupDecision(
             action=cm.JobAction.RUN if build_jax else cm.JobAction.SKIP
@@ -826,7 +827,8 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(result.test_rocm.action, cm.JobAction.RUN)
         self.assertEqual(result.build_rocm_python.action, cm.JobAction.RUN)
         self.assertEqual(result.build_pytorch.action, cm.JobAction.RUN)
-        self.assertEqual(result.test_pytorch.action, cm.JobAction.RUN)
+        # Wheels build by default; the tests stay off without ci:test-pytorch.
+        self.assertEqual(result.test_pytorch.action, cm.JobAction.SKIP)
         self.assertEqual(result.build_jax.action, cm.JobAction.SKIP)
 
     def test_run_rocm_tests_true_runs_test_rocm(self):
@@ -862,7 +864,7 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(jobs.test_rocm.action, cm.JobAction.SKIP)
         self.assertEqual(jobs.build_rocm_python.action, cm.JobAction.PREBUILT)
         self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.SKIP)
         self.assertEqual(jobs.build_jax.action, cm.JobAction.RUN)
         self.assertEqual(jobs.build_rocm.stage_decisions, {})
         self.assertEqual(jobs.build_rocm.baseline_run_id, "")
@@ -892,7 +894,8 @@ class TestDecideJobs(unittest.TestCase):
                     jobs.build_pytorch.action,
                     cm.JobAction.RUN if "pytorch" in frameworks else cm.JobAction.SKIP,
                 )
-                self.assertEqual(jobs.test_pytorch.action, jobs.build_pytorch.action)
+                # Path selection never turns the tests on by itself.
+                self.assertEqual(jobs.test_pytorch.action, cm.JobAction.SKIP)
                 self.assertEqual(
                     jobs.build_jax.action,
                     cm.JobAction.RUN if "jax" in frameworks else cm.JobAction.SKIP,
@@ -928,6 +931,49 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(jobs.build_rocm.action, cm.JobAction.SKIP)
         self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
         self.assertEqual(jobs.build_jax.action, cm.JobAction.SKIP)
+
+    def test_test_pytorch_label_runs_tests(self):
+        jobs = cm.decide_jobs(
+            self._inputs(pr_labels=[cm.TEST_PYTORCH_LABEL]),
+            cm.GitContext(),
+            cm.TargetSelection(),
+        )
+        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
+
+    def test_test_pytorch_label_implies_the_build(self):
+        """The tests install this run's wheels, so the build must happen."""
+        jobs = cm.decide_jobs(
+            self._inputs(build_pytorch=False, pr_labels=[cm.TEST_PYTORCH_LABEL]),
+            cm.GitContext(),
+            cm.TargetSelection(),
+        )
+        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
+
+    def test_test_pytorch_label_runs_tests_with_published_rocm(self):
+        """ci:skip-rocm takes an early return; the label must survive it."""
+        jobs = cm.decide_jobs(
+            self._inputs(pr_labels=["ci:skip-rocm", cm.TEST_PYTORCH_LABEL]),
+            cm.GitContext(),
+            cm.TargetSelection(linux_families=["gfx94x"]),
+        )
+        self.assertEqual(jobs.build_rocm.action, cm.JobAction.SKIP)
+        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
+
+    def test_test_pytorch_conflicts_with_skip_pytorch(self):
+        with self.assertRaisesRegex(ValueError, "conflicts with ci:skip-pytorch"):
+            self._inputs(
+                pr_labels=[cm.TEST_PYTORCH_LABEL, "ci:skip-pytorch"]
+            ).validate()
+
+    def test_widening_labels_require_test_pytorch(self):
+        """On their own they would widen nothing, so reject rather than no-op."""
+        for label in (cm.TEST_PYTORCH_ALL_LABEL, cm.TEST_PYTORCH_STANDARD_LABEL):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, "requires ci:test-pytorch"):
+                    self._inputs(pr_labels=[label]).validate()
 
     @patch(
         "configure_multi_arch_ci.get_jobs_for_changes", return_value={"pytorch", "rocm"}
@@ -3315,6 +3361,70 @@ class TestExpandBuildConfigs(unittest.TestCase):
                 self.assertIsNotNone(result.windows)
                 self.assertEqual(result.windows.build_native_windows, expected)
 
+    def test_test_pytorch_reaches_the_build_config(self):
+        targets = cm.select_targets(self._inputs(event_name="pull_request"))
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(event_name="pull_request"),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_pytorch=True, test_pytorch=True),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertTrue(result.linux.build_pytorch)
+        self.assertTrue(result.linux.test_pytorch)
+        # Narrower than the wheel's target set, which is what dist_amdgpu_families holds.
+        self.assertEqual(result.linux.pytorch_test_amdgpu_families, "gfx94X-dcgpu")
+        self.assertEqual(result.linux.pytorch_test_suite, "reduced")
+
+    def test_test_pytorch_standard_label_selects_the_nightly_suite(self):
+        inputs = self._inputs(
+            event_name="pull_request",
+            pr_labels=[cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_STANDARD_LABEL],
+        )
+        result = cm.expand_build_configs(
+            ci_inputs=inputs,
+            git_context=cm.GitContext(),
+            targets=cm.select_targets(inputs),
+            jobs=_jobs(build_pytorch=True, test_pytorch=True),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertEqual(result.linux.pytorch_test_suite, "standard")
+        # Depth and breadth are independent knobs.
+        self.assertEqual(result.linux.pytorch_test_amdgpu_families, "gfx94X-dcgpu")
+
+    def test_test_pytorch_all_label_widens_to_every_built_family(self):
+        inputs = self._inputs(
+            event_name="pull_request",
+            pr_labels=[cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_ALL_LABEL],
+        )
+        targets = cm.select_targets(inputs)
+        result = cm.expand_build_configs(
+            ci_inputs=inputs,
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_pytorch=True, test_pytorch=True),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertEqual(
+            result.linux.pytorch_test_amdgpu_families,
+            result.linux.dist_amdgpu_families,
+        )
+
+    def test_test_pytorch_is_false_without_a_pytorch_build(self):
+        """Nothing to test when no wheels are produced."""
+        targets = cm.select_targets(self._inputs(event_name="pull_request"))
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(event_name="pull_request"),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_pytorch=False, test_pytorch=True),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertFalse(result.linux.build_pytorch)
+        self.assertFalse(result.linux.test_pytorch)
+        self.assertEqual(result.linux.pytorch_test_amdgpu_families, "")
+        self.assertEqual(result.linux.pytorch_test_suite, "")
+
     def test_pytorch_forces_python_packages_even_with_skip_label(self):
         """PyTorch/JAX depend on python packages, so skip label is ignored."""
         targets = cm.select_targets(self._inputs(event_name="pull_request"))
@@ -3951,6 +4061,81 @@ class TestConfigurePipeline(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+class TestResolvePytorchTestSuite(unittest.TestCase):
+    """Depth policy for ci:test-pytorch."""
+
+    def test_defaults_to_the_reduced_suite(self):
+        self.assertEqual(
+            cm.resolve_pytorch_test_suite([cm.TEST_PYTORCH_LABEL]), "reduced"
+        )
+
+    def test_standard_label_selects_the_nightly_suite(self):
+        self.assertEqual(
+            cm.resolve_pytorch_test_suite(
+                [cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_STANDARD_LABEL]
+            ),
+            "standard",
+        )
+
+    def test_suite_names_exist_in_the_test_runner(self):
+        """A typo here would only surface after burning a GPU runner."""
+        repo_root = WORKFLOWS_DIR.parents[1]
+        sys.path.insert(0, str(repo_root / "external-builds" / "pytorch"))
+        try:
+            import run_pytorch_tests_full
+        finally:
+            sys.path.pop(0)
+
+        self.assertIn(
+            cm.DEFAULT_PYTORCH_TEST_SUITE, run_pytorch_tests_full.WHEEL_TEST_SUITES
+        )
+        self.assertIn(
+            cm.STANDARD_PYTORCH_TEST_SUITE, run_pytorch_tests_full.WHEEL_TEST_SUITES
+        )
+
+
+class TestResolvePytorchTestFamilies(unittest.TestCase):
+    """Coverage policy for ci:test-pytorch, independent of the build matrix."""
+
+    def test_defaults_to_the_reference_family(self):
+        self.assertEqual(
+            cm.resolve_pytorch_test_families(
+                built_families=["gfx110X-dgpu", "gfx94X-dcgpu", "gfx1151"],
+                pr_labels=[cm.TEST_PYTORCH_LABEL],
+            ),
+            ["gfx94X-dcgpu"],
+        )
+
+    def test_all_label_keeps_every_built_family(self):
+        built = ["gfx110X-dgpu", "gfx94X-dcgpu"]
+        self.assertEqual(
+            cm.resolve_pytorch_test_families(
+                built_families=built,
+                pr_labels=[cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_ALL_LABEL],
+            ),
+            built,
+        )
+
+    def test_falls_back_when_no_default_family_is_built(self):
+        """The label is an explicit opt-in, so it must not resolve to nothing."""
+        built = ["gfx110X-dgpu", "gfx1151"]
+        self.assertEqual(
+            cm.resolve_pytorch_test_families(
+                built_families=built, pr_labels=[cm.TEST_PYTORCH_LABEL]
+            ),
+            built,
+        )
+
+    def test_returns_the_built_spelling_of_the_family(self):
+        """Matching is case-insensitive; the result feeds a workflow input."""
+        self.assertEqual(
+            cm.resolve_pytorch_test_families(
+                built_families=["GFX94X-DCGPU"], pr_labels=[cm.TEST_PYTORCH_LABEL]
+            ),
+            ["GFX94X-DCGPU"],
+        )
+
+
 class TestBuildConfigWorkflowContract(unittest.TestCase):
     """Verify that workflow YAML references to fromJSON(inputs.build_config).FIELD
     only use fields that exist in BuildConfig.to_dict().
@@ -4009,7 +4194,9 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
         # build_native_linux is Linux-only. JAX builds are release-only and
         # Linux-only for now, so Windows CI workflows do not consume them.
         # WSL tests the Linux build, so wsl_per_family_info is Linux-only too.
-        # Tarballs are release-only.
+        # Tarballs are release-only. ci:test-pytorch only wires up the Linux
+        # PyTorch build so far; see multi_arch_build_windows_pytorch_wheels.yml
+        # for the Windows equivalent that still needs a test job.
         unused_fields = {
             "build_native_linux",
             "build_jax",
@@ -4017,6 +4204,9 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
             "wsl_per_family_info",
             "build_runs_on_tarballs",
             "build_runs_on_native_package",
+            "test_pytorch",
+            "pytorch_test_amdgpu_families",
+            "pytorch_test_suite",
         }
         self.assertEqual(
             yaml_fields,

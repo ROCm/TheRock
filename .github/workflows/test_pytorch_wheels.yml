@@ -64,6 +64,16 @@ on:
           - "single"
           - "all"
         default: "single"
+      test_suite:
+        description: >-
+          Module set to run, from WHEEL_TEST_SUITES in
+          run_pytorch_tests_full.py. "standard" is the nightly/release set;
+          "reduced" is the smaller pull request set and skips transformers.
+        type: choice
+        options:
+          - "standard"
+          - "reduced"
+        default: "standard"
       quartz_tracking_id:
         description: >-
           Leave empty. Internal Quartz tracking id, set automatically by the
@@ -125,6 +135,13 @@ on:
       ref:
         description: "Branch, tag or SHA to checkout. Defaults to the reference or SHA that triggered the workflow."
         type: string
+      test_suite:
+        description: >-
+          Module set to run, from WHEEL_TEST_SUITES in
+          run_pytorch_tests_full.py. "standard" is the nightly/release set;
+          "reduced" is the smaller pull request set and skips transformers.
+        type: string
+        default: "standard"
       quartz_tracking_id:
         type: string
         default: ""
@@ -172,6 +189,7 @@ jobs:
       QUARTZ_WORKFLOW_POSTFIX: "- test PyTorch wheels"
       VENV_DIR: ${{ github.workspace }}/.venv
       AMDGPU_FAMILY: ${{ inputs.amdgpu_family }}
+      TEST_SUITE: ${{ inputs.test_suite }}
       # Pin OpenBLAS threads to 1 for deterministic reductions; otherwise
       # OpenBLAS defaults to the CPU core count, producing non-deterministic
       # results in tests like test_entropy_monte_carlo.
@@ -299,8 +317,8 @@ jobs:
       # Rather than calling pytest or PyTorch's run_test.py directly, we use a
       # test runner script that invokes run_test.py after first handling our
       # custom skip-list integration, serialized execution, GPU selection, and
-      # more. The list of included test suites is limited here compared to in
-      # test_pytorch_wheels_full.yml.
+      # more. The module list comes from WHEEL_TEST_SUITES and is limited here
+      # compared to in test_pytorch_wheels_full.yml.
       - name: Run PyTorch tests
         timeout-minutes: 120
         run: |
@@ -308,20 +326,15 @@ jobs:
             --test-config default \
             --device-query "${DEVICE_QUERY}" \
             --gpu-policy "${GPU_POLICY}" \
-            --include \
-              test_nn \
-              test_torch \
-              test_cuda \
-              test_unary_ufuncs \
-              test_binary_ufuncs \
-              test_autograd \
+            --suite "${TEST_SUITE}" \
             -- \
             --continue-on-collection-errors
 
       # Keep this separate from the core invocation because bypassing upstream's
       # Windows blocklist would also re-enable blocklisted core modules.
+      # Standard-only; see WHEEL_TEST_SUITE_TRANSFORMERS.
       - name: Run PyTorch transformer tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.test_suite == 'standard' }}
         timeout-minutes: 60
         env:
           # Opt Navi into AOTriton kernels that are disabled by default so the
@@ -341,7 +354,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-reports-${{ inputs.amdgpu_family }}
+          # Qualified by everything the caller varies: one run may test the
+          # same family across several torch and Python versions, and a family
+          # name alone would collide between those jobs.
+          name: test-reports-${{ runner.os }}-${{ inputs.amdgpu_family }}-torch${{ inputs.torch_version }}-py${{ inputs.python_version }}
           path: external-builds/pytorch/pytorch/test/test-reports/
           if-no-files-found: ignore
           retention-days: 30
