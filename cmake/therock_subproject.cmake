@@ -1881,6 +1881,9 @@ function(_therock_cmake_subproject_setup_toolchain
     # simply forward flags from the system compiler to the toolchain compiler.
     string(APPEND _toolchain_contents "set(CMAKE_C_FLAGS_INIT \"@CMAKE_C_FLAGS@\")\n")
     string(APPEND _toolchain_contents "set(CMAKE_CXX_FLAGS_INIT \"@CMAKE_CXX_FLAGS@\")\n")
+    if(CMAKE_HIP_FLAGS)
+      string(APPEND _toolchain_contents "set(CMAKE_HIP_FLAGS_INIT \"@CMAKE_HIP_FLAGS@\")\n")
+    endif()
     string(APPEND _toolchain_contents "set(CMAKE_EXE_LINKER_FLAGS_INIT \"@CMAKE_EXE_LINKER_FLAGS@\")\n")
     string(APPEND _toolchain_contents "set(CMAKE_SHARED_LINKER_FLAGS_INIT \"@CMAKE_SHARED_LINKER_FLAGS@\")\n")
 
