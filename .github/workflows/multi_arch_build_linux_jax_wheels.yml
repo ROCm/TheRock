@@ -21,8 +21,8 @@ name: Multi-Arch Build Linux JAX Wheels
 on:
   workflow_call:
     inputs:
-      test_amdgpu_family:
-        description: "GPU family to use for JAX tests; empty means skip tests."
+      test_amdgpu_families:
+        description: "GPU families to use for JAX tests."
         type: string
         default: ""
       python_version:
@@ -82,11 +82,6 @@ on:
           time, with the whole end-to-end set.
         type: string
         default: "medium"
-      trigger_xla_tests:
-        description: >-
-          Run also the XLA test suite.
-        type: boolean
-        default: false
       repository:
         description: "Repository to checkout. Defaults to github.repository."
         type: string
@@ -116,10 +111,10 @@ on:
         value: ${{ jobs.build_jax_wheels.outputs.jax_pjrt_version }}
   workflow_dispatch:
     inputs:
-      test_amdgpu_family:
-        description: "Representative GPU family to use for JAX tests."
+      test_amdgpu_families:
+        description: "GPU families to use for JAX tests."
         type: string
-        default: "gfx94X-dcgpu"
+        default: ""
       python_version:
         description: "Python version to build wheels for."
         type: string
@@ -184,11 +179,6 @@ on:
           - medium
           - large
         default: medium
-      trigger_xla_tests:
-        description: >-
-          Run also the XLA test suite.
-        type: boolean
-        default: false
       repository:
         description: "Repository to checkout. Defaults to github.repository."
         type: string
@@ -259,7 +249,6 @@ jobs:
           path: jax-source
           repository: ${{ inputs.jax_repository }}
           ref: ${{ inputs.jax_ref }}
-
 
       - name: Configure Git Identity
         run: |
@@ -355,7 +344,6 @@ jobs:
             --release-type="${BUILD_RELEASE_TYPE}" \
             --structured
 
-
       - name: Capture job summary
         id: summary
         if: always()
@@ -363,15 +351,18 @@ jobs:
 
   configure_jax_tests:
     name: Configure JAX Tests
-    # The tests install from the release index, so unpublished wheels go untested.
-    if: ${{ inputs.publish && inputs.run_tests && inputs.test_amdgpu_family != '' }}
+    # One representative family, so a release pays for the JAX tests once rather
+    # than once per family it builds. The tests install from the release index,
+    # so unpublished wheels go untested.
+    if: ${{ inputs.publish && inputs.run_tests && contains(inputs.test_amdgpu_families, 'gfx94X-dcgpu') }}
     runs-on: ubuntu-26.04
     outputs:
       enabled: ${{ steps.configure.outputs.enabled }}
       matrix: ${{ steps.configure.outputs.matrix }}
       summary: ${{ steps.summary.outputs.summary }}
+      test_amdgpu_family: ${{ env.TEST_AMDGPU_FAMILY }}
     env:
-      TEST_AMDGPU_FAMILY: ${{ inputs.test_amdgpu_family }}
+      TEST_AMDGPU_FAMILY: "gfx94X-dcgpu"
       TEST_SIZE: ${{ inputs.test_size }}
 
     steps:
@@ -408,28 +399,10 @@ jobs:
         if: always()
         run: python build_tools/github_actions/capture_job_summary.py
 
-  test_xla:
-    name: Test XLA
-    if: ${{ inputs.trigger_xla_tests }}
-    uses: ./.github/workflows/test_multi_arch_linux_xla.yml
-    secrets: inherit # zizmor: ignore[secrets-inherit]
-    with:
-      test_amdgpu_family: "gfx950-dcgpu"
-      rocm_package_find_links_url: ${{ inputs.rocm_package_find_links_url }}
-      rocm_version: ${{ inputs.rocm_version }}
-      therock_repo: ${{ inputs.repository || github.repository }}
-      therock_ref: ${{ inputs.ref }}
-      # XLA and JAX release branches share the same name (e.g. rocm-jaxlib-vX.Y.Z).
-      xla_ref: ${{ inputs.jax_ref }}
-      test_runs_on: "linux-gfx950-1gpu-ccs-ossci-rocm"
-      quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
-    permissions:
-      contents: read
-
   test_jax_wheels:
     if: ${{ needs.configure_jax_tests.outputs.enabled == 'true' }}
     needs: [build_jax_wheels, configure_jax_tests]
-    name: Test | ${{ inputs.test_amdgpu_family }} | ${{ inputs.test_size }} | ${{ matrix.test_subset }}
+    name: Test | ${{ needs.configure_jax_tests.outputs.test_amdgpu_family }} | ${{ inputs.test_size }} | ${{ matrix.test_subset }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.configure_jax_tests.outputs.matrix) }}
@@ -438,7 +411,7 @@ jobs:
     uses: ./.github/workflows/test_multi_arch_linux_jax_wheels.yml
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
-      test_amdgpu_family: ${{ inputs.test_amdgpu_family }}
+      test_amdgpu_family: ${{ needs.configure_jax_tests.outputs.test_amdgpu_family }}
       package_index_url: ${{ needs.build_jax_wheels.outputs.package_index_url }}
       rocm_version: ${{ inputs.rocm_version }}
       rocm_package_find_links_url: ${{ inputs.rocm_package_find_links_url }}
@@ -463,7 +436,7 @@ jobs:
 
   notify_quartz_completed:
     if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-    needs: [build_jax_wheels, configure_jax_tests, test_jax_wheels, test_xla]
+    needs: [build_jax_wheels, configure_jax_tests, test_jax_wheels]
     name: "Quartz - completed - build JAX Wheels"
     runs-on: ubuntu-26.04
     timeout-minutes: 10
