@@ -160,7 +160,7 @@ jobs:
             --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
             --platform="${PLATFORM}" \
             --package-version="${PACKAGE_VERSION}" \
-            --output-dir="${{ github.workspace }}/tarballs" \
+            --output-dir="${PWD}/tarballs" \
             "${EXTRA_ARGS[@]}"
 
       - name: Attach tarballs to the Actions run
@@ -168,7 +168,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.actions_artifact_name }}
-          path: ${{ github.workspace }}/tarballs/*.tar.gz
+          path: tarballs/*.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -184,7 +184,7 @@ jobs:
         if: ${{ inputs.actions_artifact_name == '' }}
         run: |
           python build_tools/github_actions/upload_tarballs.py \
-            --input-tarballs-dir="${{ github.workspace }}/tarballs" \
+            --input-tarballs-dir="${PWD}/tarballs" \
             --run-id="${{ github.run_id }}" \
             --platform="${PLATFORM}" \
             --release-type="${RELEASE_TYPE}"
