@@ -746,6 +746,63 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         rocshmem = next(j for j in components if j["job_name"] == "rocshmem")
         self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
 
+    def test_multi_gpu_sandbox_runner_selection(self):
+        """ASan routes a pooled multi-GPU job to its tier's sandbox runner.
+
+        Driven end to end because the family's sandbox key has to survive
+        MULTI_GPU_RUNNER_KEYS forwarding to be selectable at all, which a unit
+        test on the resolver cannot catch. rccl asks for the "2gpu" pool;
+        rocshmem uses the default pool and must never be diverted.
+
+        A None value in the family patch drops that key; a None expectation
+        means rccl is excluded entirely.
+        """
+        sandbox = "linux-mi300-2gpu-sandbox"
+        regular = "linux-mi300-2gpu"
+        weighted = [{"label": "lbl-weighted", "count": 2}]
+        cases = [
+            # (why, build_variant, family patch, expected rccl runner)
+            ("asan takes the sandbox", "asan", {"2gpu-sandbox": sandbox}, sandbox),
+            ("asan-debug too", "asan-debug", {"2gpu-sandbox": sandbox}, sandbox),
+            ("release stays off it", "release", {"2gpu-sandbox": sandbox}, regular),
+            ("none configured", "asan", {}, regular),
+            # Withheld pools are blanked, not removed, by the family matrix.
+            ("blank label means none", "asan", {"2gpu-sandbox": ""}, regular),
+            # "-labels" otherwise outranks the plain key.
+            (
+                "sandbox beats weighted labels",
+                "asan",
+                {"2gpu-sandbox": sandbox, "2gpu-labels": weighted},
+                sandbox,
+            ),
+            # Falling back to the 8-GPU pool would eat a whole node.
+            ("no tier to fall back to", "asan", {"2gpu": None}, None),
+        ]
+        for why, build_variant, patch_keys, expected in cases:
+            with self.subTest(why=why, build_variant=build_variant):
+                os.environ["BUILD_VARIANT"] = build_variant
+                families = _families(
+                    **{f"test-runs-on-{k}": v for k, v in patch_keys.items()}
+                )
+                linux = families["gfx94x"]["linux"]
+                for key in [k for k, v in linux.items() if v is None]:
+                    del linux[key]
+                fetch_test_configurations.get_all_families_for_trigger_types = (
+                    lambda _, f=families: f
+                )
+
+                fetch_test_configurations.run()
+                components = self._get_components()
+
+                rccl = next(
+                    (j for j in components if j["job_name"] == "rccl"),
+                    None,
+                )
+                self.assertEqual(rccl and rccl["multi_gpu_runner"], expected)
+                # The default pool is not opt-in, so rocshmem never moves.
+                rocshmem = next(j for j in components if j["job_name"] == "rocshmem")
+                self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
+
     def test_multi_gpu_job_uses_count_labels_when_available(self):
         """When test-runs-on-multi-gpu-labels is present, select_weighted_label is used."""
 
@@ -2054,6 +2111,20 @@ class SelectMultiGpuRunnerTest(unittest.TestCase):
         empty = {"test-runs-on-2gpu-labels": []}
         self.assertEqual(self._select("2gpu", {**empty, "test-runs-on-2gpu": "p"}), "p")
         self.assertEqual(self._select("2gpu", empty), "")
+
+    def test_every_pool_has_a_forwarded_sandbox_key(self):
+        """MULTI_GPU_RUNNER_KEYS is hand-maintained, so a new pool can be forgotten.
+
+        A missing key is silent: the family's label never reaches the test matrix
+        and ASan jobs quietly keep using the shared pool. Only "2gpu" has a
+        component today, so the end-to-end test cannot cover the other tiers.
+        """
+        for name in fetch_test_configurations.MULTI_GPU_POOL_NAMES:
+            with self.subTest(pool=name):
+                self.assertIn(
+                    f"test-runs-on-{name}-sandbox",
+                    fetch_test_configurations.MULTI_GPU_RUNNER_KEYS,
+                )
 
     def test_unknown_pool_raises(self):
         """Typos fail loudly instead of silently dropping the component.
