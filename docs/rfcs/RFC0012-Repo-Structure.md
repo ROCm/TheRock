@@ -1,7 +1,7 @@
 ---
 author: Saad Rahim (saadrahim)
 created: 2026-04-08
-modified: 2026-06-09
+modified: 2026-09-22
 status: Approved
 ---
 
@@ -270,11 +270,14 @@ retention) are captured in *Per-stream specializations* further down.
 
     - tarball — Linux archive format, **primarily `.tar.gz`**.
 
-    - zip — **Windows only**; the `.zip` archive is the Windows
-      equivalent of the Linux tarball and is not produced for Linux
-      distros. A single Windows OS variant agnostic `.zip` is published in
-      `zip/` as one build covers all supported Windows
-      versions.
+    - zip — **Windows SDK archives only**; the `.zip` archive is
+      the Windows equivalent of the Linux tarball and is not produced
+      for Linux distros. A single Windows OS variant agnostic `.zip`
+      is published in `zip/` as one build covers all supported Windows
+      versions. macOS signed bundle archives share the `.zip`
+      extension but are a different artifact class — not
+      unpack-anywhere SDK archives — and live under
+      `macos-installers/`.
 
     - windows-installers — Windows installer artifacts (`.exe`,
       `.msi`) for setups that don't unpack the `zip` archive.
@@ -294,6 +297,41 @@ retention) are captured in *Per-stream specializations* further down.
       etc.) follow the same `<os>-<variant>/` sibling-folder rule
       used for Linux distros (e.g. `win11-debug/`) if and when they
       ship.
+
+    - macos-installers — macOS installer artifacts (`.pkg`, `.dmg`)
+      and signed bundle archives (`.zip`). The folder is named for
+      symmetry with `windows-installers/` and holds both classes.
+      Organized into **one subfolder per supported CPU
+      architecture**, using Apple's arch names:
+
+      - `arm64/` — Apple Silicon. The only supported macOS
+        architecture.
+
+      Intel (`x86_64`) is **not** supported and has no folder.
+      `x86_64/` and `universal2/` are reserved names should that
+      change. `universal2` is a fat binary rather than a CPU
+      architecture, so a `universal2/` folder is **mutually exclusive**
+      with the per-arch folders: if a universal artifact is published
+      it replaces them rather than sitting beside them, so that a
+      consumer resolving a path from `uname -m` never has two valid
+      candidates.
+
+      macOS artifacts are **not** partitioned by OS version. The
+      minimum supported macOS version is carried inside the artifact
+      (`LSMinimumSystemVersion` in the bundle `Info.plist`, and the
+      `pkg` distribution's `allowed-os-versions`), so one build covers
+      every supported release and a per-OS folder would carry no
+      information — same reasoning as the OS-agnostic Windows `zip/`.
+      Architecture, not OS version, is the discriminator that changes
+      the bits.
+
+      Layout for per-arch build variants (debug, asan, etc.) is
+      **TBD**. The native Linux packages diverged from the
+      `<name>/<variant>` nesting rule and ship as `packages/` and
+      `packages-asan/` siblings instead, and the equivalent layout for
+      Linux debug packages is not specified yet either. Variant layout
+      is settled once across all platforms rather than fixed here for
+      macOS alone.
 
     - linux-installers — Linux installer artifacts, including the
       runfile installer (`.run` self-extracting installer for
@@ -353,9 +391,10 @@ retention) are captured in *Per-stream specializations* further down.
         the aggregated index is an equally acceptable realization. The
         example is not prescriptive.
 
-  - *(no separate top-level `windows/` folder — Windows artifacts
-    live alongside their Linux siblings inside each component, e.g.
-    `core/zip`, `core/windows-installers`.)*
+  - *(no separate top-level `windows/` or `macos/` folder — Windows
+    and macOS artifacts live alongside their Linux siblings inside
+    each component, e.g. `core/zip`, `core/windows-installers`,
+    `core/macos-installers`.)*
 
   - **pytorch/** — `whl/` + `whl-next/` (same rule as `core/`).
 
@@ -383,7 +422,8 @@ retention) are captured in *Per-stream specializations* further down.
       `core/` — `tarball`, `zip` (with per-OS subfolders mirroring
       `core/zip/` when needed), `windows-installers/` (with per-OS
       subfolders `win11/`, `server2022/`, `server2025/`, same rule
-      as `core/windows-installers/`),
+      as `core/windows-installers/`), `macos-installers/` (with
+      per-arch subfolders, same rule as `core/macos-installers/`),
       `linux-installers`, `whl/` + `whl-next/` (per the central
       indices; internal layout implementation-defined), and
       `packages/` (same implementation-defined layout as
@@ -407,7 +447,8 @@ retention) are captured in *Per-stream specializations* further down.
 
     - **rvs/** — tarball, packages
 
-    - **rocoptiq/** — tarball, whl, whl-next, packages
+    - **rocoptiq/** — tarball, whl, whl-next, packages,
+      windows-installers, macos-installers
 
     - **omnistat/** — whl, whl-next
 
@@ -461,6 +502,29 @@ retention) are captured in *Per-stream specializations* further down.
         `pip install "rocm-rvs==1.2.0+rocm7"` or a constraints file.
 
       The exclusion fallback in option (b) is unnecessary.
+
+#### macOS artifact requirements
+
+Every macOS artifact published to the `weekly`, `rc`, and `stable`
+streams must be **signed with an AMD Developer ID certificate,
+notarized by Apple, and stapled** (`xcrun stapler staple`) before
+upload. Gatekeeper rejects unstapled artifacts on a default-configured
+Mac, so on those streams an unstapled upload is a broken download
+rather than a degraded one.
+
+- `dev` and `nightly` builds may be unsigned and un-notarized. Those
+  streams target developers who can run an unsigned build, and the
+  stream index page states that a Gatekeeper override is required.
+- Stapling is required on the signed streams so that first-launch
+  validation succeeds offline.
+- Where signing happens is out of scope. The signed, stapled artifact
+  is the publishable unit — the publish pipeline uploads, it never
+  signs.
+
+**No macOS repository package.** Homebrew taps, MacPorts portfiles,
+and similar third-party channels are out of scope; macOS consumers
+download directly from the stream subdomain or install the wheel from
+`whl/` / `whl-next/`. See *Repository Package* for the rule itself.
 
 #### Per-stream specializations
 
@@ -710,6 +774,9 @@ placement-related and already covered elsewhere in this document:
   packages coexist because each Core SDK build lands in a
   stream-distinct, version-scoped path under `/opt/rocm/` — see
   *Install Locations (ROCm Core SDK)* in `RFC00XX-Repository-Package.md`.
+- **Native packages only.** The tier packages are rpm/deb. There is
+  no Windows or macOS repo-setup package; those platforms download
+  artifacts directly from the stream subdomain.
 
 All other repo-package mechanics (filename scheme, deb822 stanza
 shape, default enablement table, rpath sibling, driver-pin churn
