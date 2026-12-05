@@ -136,6 +136,23 @@ class Artifact:
     )  # Monorepo source paths for granular CI reuse (e.g., ["rocblas", "hipblas", "origami"])
 
 
+@dataclass(frozen=True)
+class SubprojectBuildScope:
+    """The stages a change to a set of subprojects obliges a caller to build.
+
+    Fields:
+        stages: Stages to build. Empty only when nothing resolved.
+        artifacts: Artifacts in scope -- the changed ones and their consumers.
+        unresolved: Project names that mapped to no artifact. `stages` covers
+            only the projects that did resolve, so a caller that cannot
+            under-build should treat this as "scope unknown" and build all.
+    """
+
+    stages: FrozenSet[str]
+    artifacts: FrozenSet[str]
+    unresolved: Tuple[str, ...]
+
+
 class BuildTopology:
     """
     Parses and provides operations on BUILD_TOPOLOGY.toml.
@@ -1343,6 +1360,79 @@ class BuildTopology:
                             stages_to_check.append(dep_stage)
 
         return required_stages
+
+    def get_artifacts_consuming(self, artifact_names: List[str]) -> Set[str]:
+        """Artifacts that transitively consume the given ones, including them.
+
+        The reverse of ``artifact_deps``: what might break if I change this.
+        """
+        consumers: Dict[str, Set[str]] = {}
+        for name, artifact in self.artifacts.items():
+            for dependency in artifact.artifact_deps:
+                consumers.setdefault(dependency, set()).add(name)
+
+        reached: Set[str] = set(artifact_names)
+        pending: List[str] = list(reached)
+        while pending:
+            for consumer in consumers.get(pending.pop(), ()):
+                if consumer not in reached:
+                    reached.add(consumer)
+                    pending.append(consumer)
+        return reached
+
+    def get_stages_required_for_subprojects(
+        self, changed_projects: List[str]
+    ) -> SubprojectBuildScope:
+        """Stages a caller must build to validate a change to these subprojects.
+
+        Unlike get_stages_for_artifacts(), which walks artifact_deps upstream
+        only, this also includes the consumers of the change. Omitting them
+        would skip everything a widely depended-on artifact could break.
+        """
+        alias_map = self.get_alias_to_artifact_map()
+        seeds: Set[str] = set()
+        unresolved: List[str] = []
+        for project in changed_projects:
+            normalized = project.split("/")[-1].lower()
+            artifact = alias_map.get(normalized)
+            if artifact:
+                seeds.add(artifact)
+            else:
+                unresolved.append(project)
+
+        if not seeds:
+            return SubprojectBuildScope(
+                stages=frozenset(),
+                artifacts=frozenset(),
+                unresolved=tuple(unresolved),
+            )
+
+        in_scope = self.get_artifacts_consuming(sorted(seeds))
+        return SubprojectBuildScope(
+            stages=frozenset(self.get_stages_for_artifacts(sorted(in_scope))),
+            artifacts=frozenset(in_scope),
+            unresolved=tuple(unresolved),
+        )
+
+    def is_any_subproject_enabled_on_platform(
+        self, changed_projects: List[str], platform_name: str
+    ) -> bool:
+        """Whether any of these subprojects builds on the given platform.
+
+        False means a caller can skip that platform entirely. Unresolvable
+        projects return True rather than skip a platform on a guess.
+        """
+        alias_map = self.get_alias_to_artifact_map()
+        for project in changed_projects:
+            artifact_name = alias_map.get(project.split("/")[-1].lower())
+            if artifact_name is None:
+                return True
+            artifact = self.artifacts.get(artifact_name)
+            if artifact is None or not self.is_artifact_disabled_on_platform(
+                artifact, platform_name
+            ):
+                return True
+        return False
 
     def get_all_stage_names(self) -> Set[str]:
         """Get all build stage names."""
