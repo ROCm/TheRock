@@ -1174,6 +1174,43 @@ def copy_libuv_to_torch_lib(pytorch_dir: Path):
     shutil.copy2(uv_dll, target_lib)
 
 
+def find_libgomp_so() -> Path:
+    # Resolves libgomp.so.1 from hardcoded path, fallback to ldconfig
+
+    libgomp_path = Path("/usr/lib64/libgomp.so.1")
+    if libgomp_path.exists():
+        return libgomp_path
+
+    ldconfig = shutil.which("ldconfig")
+    if not ldconfig:  # should not happen
+        raise RuntimeError(
+            f"libgomp not found at '{libgomp_path}' and ldconfig not available"
+        )
+
+    output = capture([ldconfig, "-p"], cwd=Path.cwd())
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("libgomp.so.1") and "=>" in line:
+            candidate = Path(line.split("=>", 1)[1].strip())
+            if candidate.exists():
+                return candidate.resolve()
+    raise RuntimeError(
+        f"libgomp not found at '{libgomp_path} and could not locate it via 'ldconfig -p'"
+    )
+
+
+def copy_libgomp_to_torch_lib(pytorch_dir: Path):
+    # torch_cpu links against the system libgomp (OpenMP runtime), which isn't
+    # guaranteed present on the machine running the wheel. Bundle it the same
+    # way upstream PyTorch's repair_wheel.py bundles it by soname, and
+    # the way this script already bundles libomp140 for Windows in
+    # copy_msvc_libomp_to_torch_lib.
+    libgomp_path = find_libgomp_so()
+    target_lib = pytorch_dir / "torch" / "lib"
+    print(f"Copying libgomp from '{libgomp_path}' to '{target_lib}'")
+    shutil.copy2(libgomp_path, target_lib / "libgomp.so.1")
+
+
 def should_build_ck_sdpa_gfx11(
     pytorch_version: str,
     pytorch_rocm_arch: str,
@@ -1316,6 +1353,7 @@ def do_build_pytorch(
         )
     else:
         # Apply Linux-specific settings.
+        copy_libgomp_to_torch_lib(pytorch_dir)
 
         # Prepend the ROCm sysdeps dir so that we use bundled libraries.
         # While a decent thing to be doing, this is presently required because:
