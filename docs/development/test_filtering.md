@@ -63,3 +63,17 @@ https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/test_execut
 
 - Each test filter should build on top of each other, to bring confidence to ROCm at each stage of development
 - These test execution times will be enforced with GitHub Actions step timeouts, and going over the timeout will cause a CI failure
+
+## Slow runners: `ROCM_TEST_TIMEOUT_MULTIPLIER`
+
+Some runners run the same tests many times slower than a GPU, such as the
+rocjitsu emulator in `ci:rj:gfx...` jobs (see
+[Emulated (rj) Test Lanes](./rocjitsu_test_lanes.md)).
+Their jobs set `ROCM_TEST_TIMEOUT_MULTIPLIER` to a positive integer, the factor
+by which test timeouts should stretch. Unset means 1.
+
+- `test_runner.py` multiplies its default ctest `--timeout`, and
+  `pytest_runner.py` multiplies the category's pytest timeout, by it.
+- A test with its own deadline (a wait loop, a tuning time budget) should
+  multiply that deadline by it too, so it passes on a slow runner the same way it
+  does on a GPU.

@@ -41,6 +41,7 @@ COLOR_CI_GENERAL = "FFFF00"  # Yellow - general CI behavior labels
 COLOR_CI_GFX = "5A4D41"  # Brown - GPU architecture opt-in labels (build + test)
 COLOR_CI_BUILD_GFX = "8B4513"  # Saddle brown - GPU architecture build-only labels
 COLOR_CI_TEST_GFX = "2E8B57"  # Sea green - GPU architecture test-only labels
+COLOR_CI_RJ_GFX = "6A5ACD"  # Slate blue - GPU architecture emulated (rj) tests
 COLOR_CI_PACKAGING = "F28D35"  # Orange - packaging/build opt-in labels
 COLOR_CI_PLATFORM = "FF6B35"  # Orange - Platform selection labels
 COLOR_TEST = "3FA7D6"  # Blue - project-specific test labels
@@ -127,6 +128,13 @@ CI_LABELS: list[Label] = [
     Label("ci:test:gfx103x", COLOR_CI_TEST_GFX, "Opt-in to gfx103x tests only (requires build)"),
     Label("ci:test:gfx1150", COLOR_CI_TEST_GFX, "Opt-in to gfx1150 tests only (requires build)"),
     Label("ci:test:gfx1153", COLOR_CI_TEST_GFX, "Opt-in to gfx1153 tests only (requires build)"),
+    # ci:rj:gfx labels (also test the Linux build under the rocjitsu GPU emulator)
+    # Independent of the real-hardware test labels above. Only families with a
+    # rocjitsu-config in amdgpu_family_matrix.py accept them.
+    Label("ci:rj:gfx94x", COLOR_CI_RJ_GFX, "Opt-in to gfx94x tests under rocjitsu emulation on CPU runners (adds build)"),
+    Label("ci:rj:gfx950", COLOR_CI_RJ_GFX, "Opt-in to gfx950 tests under rocjitsu emulation on CPU runners (adds build)"),
+    Label("ci:rj:gfx125x", COLOR_CI_RJ_GFX, "Opt-in to gfx125x tests under rocjitsu emulation on CPU runners (adds build)"),
+    Label("ci:rj:gfx90a", COLOR_CI_RJ_GFX, "Opt-in to gfx90a tests under rocjitsu emulation on CPU runners (adds build)"),
     # test: labels (project-specific test opt-in)
     Label("test:hipblaslt", COLOR_TEST, "Run full tests for hipblaslt"),
     Label("test:hipcub", COLOR_TEST, "Run full tests for hipcub"),

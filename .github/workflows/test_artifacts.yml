@@ -38,10 +38,17 @@ on:
         description: >-
           GitHub Actions runner label for GPU tests. When empty, GPU tests
           are skipped. A WSL runner (label containing "wsl") tests the Linux
-          build under WSL.
+          build under WSL. With test_platform "rocjitsu", a CPU runner.
         type: string
       test_runs_on_cpu:
         description: "CPU test runner label (for components that don't need GPU)"
+        type: string
+        default: ""
+      test_platform:
+        description: >-
+          Test platform, overriding the one inferred from the runner labels.
+          "rocjitsu" tests the Linux build under the rocjitsu GPU emulator on
+          the CPU runner given as test_runs_on. Leave empty to infer.
         type: string
         default: ""
       tests_enabled:
@@ -131,6 +138,9 @@ on:
       test_runs_on_cpu:
         type: string
         default: ""
+      test_platform:
+        type: string
+        default: ""
       tests_enabled:
         type: boolean
         default: true
@@ -175,7 +185,7 @@ run-name: Test Artifacts (${{ inputs.amdgpu_families }}, ${{ inputs.release_type
 
 jobs:
   configure_test_matrix:
-    name: "Configure test matrix (${{ inputs.amdgpu_families }}${{ contains(inputs.test_runs_on, 'wsl') && ', WSL' || '' }})"
+    name: "Configure test matrix (${{ inputs.amdgpu_families }}${{ inputs.test_platform == 'rocjitsu' && ', rj' || contains(inputs.test_runs_on, 'wsl') && ', WSL' || '' }})"
     if: ${{ inputs.tests_enabled }}
     runs-on: ubuntu-26.04
     outputs:
@@ -247,9 +257,10 @@ jobs:
           # but CPU-only tests (linux_cpu_runner: True) can still run.
           TEST_RUNS_ON: ${{ inputs.test_runs_on }}
           TEST_RUNS_ON_CPU: ${{ inputs.test_runs_on_cpu }}
+          TEST_PLATFORM: ${{ inputs.test_platform || (contains(inputs.test_runs_on, 'windows') || contains(inputs.test_runs_on_cpu, 'windows')) && 'windows' || contains(inputs.test_runs_on, 'wsl') && 'wsl' || 'linux' }}
         run: |
           python ./build_tools/github_actions/fetch_test_configurations.py \
-            --platform=${{ (contains(inputs.test_runs_on, 'windows') || contains(inputs.test_runs_on_cpu, 'windows')) && 'windows' || contains(inputs.test_runs_on, 'wsl') && 'wsl' || 'linux' }}
+            --platform="${TEST_PLATFORM}"
 
   test_sanity_check:
     name: 'Test Sanity Check'

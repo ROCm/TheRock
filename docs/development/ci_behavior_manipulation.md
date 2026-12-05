@@ -39,6 +39,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:gfx...`                | Opt-in to building and testing the specified gfx family (e.g. `ci:gfx120X-all`, `ci:gfx950-dcgpu`)                                                                                                |
 | `ci:build:gfx...`          | Opt-in to building only (no tests) for the specified gfx family (e.g. `ci:build:gfx94x`, `ci:build:gfx950`). See [Build/Test-specific labels](#buildtest-specific-architecture-labels).           |
 | `ci:test:gfx...`           | Opt-in to testing only for the specified gfx family (e.g. `ci:test:gfx94x`). Requires a corresponding build label. See [Build/Test-specific labels](#buildtest-specific-architecture-labels).     |
+| `ci:rj:gfx...`             | Also test the family's Linux build under the rocjitsu GPU emulator on a CPU runner (e.g. `ci:rj:gfx125x`). Adds the family's build. See [Emulated (rj) test lanes](#emulated-rj-test-lanes).      |
 | `test:...`                 | Run tests only for the specified projects (e.g. `test:rocthrust`, `test:hipblaslt`). Multiple `test:` labels can be combined.                                                                     |
 | `test_runner:...`          | Run tests on only custom test machines (e.g. `test_runner:oem`). Single-arch CI only.                                                                                                             |
 | `test_filter:...`          | Override the test level (e.g. `test_filter:comprehensive`, `test_filter:quick`). Takes priority over all other test level logic. See [test_filtering.md](./test_filtering.md) for allowed values. |
@@ -163,11 +164,56 @@ and `ci:test:gfx...` labels the complete architecture selection.
 | `ci:exactly` (alone)                               | **Error**: no architecture would build |
 | `ci:exactly` + `ci:test:gfx950`                    | **Error**: no build label              |
 | `ci:exactly` + `ci:gfx94x` + `ci:platform:windows` | **Error**: gfx94x has no Windows build |
+| `ci:exactly` + `ci:rj:gfx125x`                     | gfx125x only, emulated (rj) tests only |
 
 Only the architecture selection is narrowed. Package builds, `test:...`,
 `test_filter:...`, and `ci:platform:...` keep their usual meaning. `ci:exactly`
 also works on `workflow_dispatch` through the `pr_labels` input, where it drops
 the caller-supplied `linux_amdgpu_families` / `windows_amdgpu_families`.
+
+#### Emulated (rj) test lanes
+
+A `ci:rj:gfx...` label tests a family's Linux build a second way: under the
+[rocjitsu](https://github.com/ROCm/rocm-systems/tree/develop/emulation/rocjitsu) GPU emulator, on a
+CPU runner, as `Test <family> (rj)` jobs. The test binaries and scripts are the
+same ones the GPU runners use. rocjitsu stands in for the kernel driver, so the
+binaries see an emulated GPU of that family. rj tests supplement the tests on
+real GPUs, and run on CPU-only runners, which are more flexible to schedule.
+
+Each family has two independent test switches over one build:
+
+- **Real hardware tests** follow the usual rules: trigger gating plus the
+  `ci:gfx...`, `ci:build:gfx...`, `ci:test:gfx...` and `ci:exactly` labels.
+- **rj tests** run whenever the family's `ci:rj:gfx...` label is present. The
+  label adds the family to the build (rj tests need its artifacts) but not to
+  the real-hardware tests.
+
+| Labels                                            | Result                                                         |
+| ------------------------------------------------- | -------------------------------------------------------------- |
+| `ci:gfx950` + `ci:rj:gfx125x`                     | Presubmit families plus real gfx950 tests and rj gfx1250 tests |
+| `ci:exactly` + `ci:gfx950` + `ci:rj:gfx125x`      | Builds gfx950 and gfx125x; real gfx950 tests, rj gfx1250 tests |
+| `ci:gfx125x` + `ci:rj:gfx125x`                    | Real and rj gfx1250 tests side by side, from the same build    |
+| `ci:exactly` + `ci:rj:gfx125x`                    | Builds gfx125x; rj tests only                                  |
+| `ci:exactly` + `ci:build:gfx94x` + `ci:rj:gfx94x` | gfx942 emulated only, without using the GPU runners            |
+| `ci:rj:gfx1151`                                   | **Error**: gfx1151 has no rocjitsu emulation config            |
+
+Notes:
+
+- Only families with a `rocjitsu-config` in
+  [`amdgpu_family_matrix.py`](../../build_tools/github_actions/amdgpu_family_matrix.py)
+  accept the label.
+- rj jobs are Linux only and skip ASAN variants. They run the run's test tier
+  (for example from a `test_filter:` label), capped per component: most
+  components run only `quick` under emulation, which is far slower than
+  hardware.
+- Only components that list `"rocjitsu"` in their `platform` in
+  [`fetch_test_configurations.py`](../../build_tools/github_actions/fetch_test_configurations.py)
+  run in rj jobs. rj jobs are advisory by default, so a failing rj test does not
+  fail the run.
+- The label also works on `workflow_dispatch` through the `pr_labels` input.
+
+How rj lanes work, and how to add an architecture or a component, is in
+[Emulated (rj) Test Lanes](rocjitsu_test_lanes.md).
 
 #### Disabling ROCm tests (`run_rocm_tests`)
 

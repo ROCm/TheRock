@@ -94,6 +94,21 @@ def get_env_int_override(name):
     return value
 
 
+def resolve_timeout(exec_settings: dict, test_type: str) -> int | None:
+    """The pytest-timeout per-test limit in seconds, or None for no limit.
+
+    PYTEST_TEST_TIMEOUT overrides the category's timeout from test_categories.yaml.
+    Slow runners (such as the rocjitsu emulator) then stretch it by
+    ROCM_TEST_TIMEOUT_MULTIPLIER.
+    """
+    timeout = get_env_int_override("PYTEST_TEST_TIMEOUT") or exec_settings.get(
+        "category_timeouts", {}
+    ).get(test_type)
+    if not timeout:
+        return None
+    return timeout * (get_env_int_override("ROCM_TEST_TIMEOUT_MULTIPLIER") or 1)
+
+
 def resolve_test_category():
     """Return the category to run: TEST_CATEGORY if set, else TEST_TYPE."""
     return os.getenv("TEST_CATEGORY") or os.getenv("TEST_TYPE", "quick")
@@ -395,9 +410,7 @@ if __name__ == "__main__":
     # overrides let CI steps / reproduce_test_failure.py tune them without a
     # rebuild. PYTEST_TEST_TIMEOUT is the per-test timeout in seconds (passed to
     # pytest-timeout); PYTEST_NUM_WORKERS is the pytest-xdist worker count.
-    timeout = get_env_int_override("PYTEST_TEST_TIMEOUT") or exec_settings.get(
-        "category_timeouts", {}
-    ).get(TEST_TYPE)
+    timeout = resolve_timeout(exec_settings, TEST_TYPE)
     # parallel_workers may be overridden per category (e.g. GPU GEMM tests want
     # more xdist workers than the default), falling back to the global setting.
     num_workers = get_env_int_override("PYTEST_NUM_WORKERS") or category_config.get(

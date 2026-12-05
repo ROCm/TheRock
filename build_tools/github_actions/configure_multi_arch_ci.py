@@ -76,12 +76,15 @@ from _therock_utils.external_repo_config import (
 from _therock_utils.workflow_outputs import WorkflowOutputRoot
 
 from amdgpu_family_matrix import (
-    CI_LABEL_REQUIRED_ARTIFACTS,
     MULTI_GPU_RUNNER_KEYS,
+    RJ_LABEL_PREFIX,
     all_build_variants,
     get_all_families_for_trigger_types,
+    get_ci_label_required_artifacts,
     get_cpu_test_runner,
+    get_rocjitsu_test_runner,
     get_wsl_test_runner,
+    parse_rj_label,
     select_build_runner,
 )
 from configure_ci_path_filters import (
@@ -231,9 +234,7 @@ def _resolve_effective_build_stages(
     """
     if not requested_stages:
         return []
-    required_artifacts = sorted(
-        {a for label in labels for a in CI_LABEL_REQUIRED_ARTIFACTS.get(label, [])}
-    )
+    required_artifacts = get_ci_label_required_artifacts(labels)
     if not required_artifacts:
         return list(requested_stages)
     required_stages = get_topology().get_stages_for_artifacts(required_artifacts)
@@ -410,12 +411,14 @@ class CIInputs:
         # a green run that did no work.
         if self.contains_ci_exactly_label and not any(
             label.lower().startswith(("ci:gfx", "ci:build:gfx"))
+            or parse_rj_label(label)
             or label == "ci:run-all-archs"
             for label in self.pr_labels
         ):
             raise ValueError(
                 f"{EXACTLY_LABEL} requires at least one arch label "
-                f"(ci:gfx* or ci:build:gfx*), otherwise nothing would build. "
+                f"(ci:gfx*, ci:build:gfx* or {RJ_LABEL_PREFIX}gfx*), otherwise "
+                f"nothing would build. "
                 f"Add an arch label or remove {EXACTLY_LABEL}."
             )
 
@@ -719,6 +722,8 @@ class TargetSelection:
       is available (useful for verifying compilation without running tests)
     - test_only_families: families where tests should be force-enabled
       (requires the family to be in the build list)
+    - linux_rj_families: families whose Linux build is also tested under the
+      rocjitsu emulator (ci:rj:* labels), independently of real-hardware tests
     """
 
     linux_families: list[str] = field(default_factory=list)
@@ -729,6 +734,8 @@ class TargetSelection:
     # Test-only families: force-enable tests (requires family in build list)
     linux_test_only_families: list[str] = field(default_factory=list)
     windows_test_only_families: list[str] = field(default_factory=list)
+    # rj families: also test under rocjitsu emulation (Linux only)
+    linux_rj_families: list[str] = field(default_factory=list)
 
     def log(self) -> None:
         """Log selected targets for CI diagnostics."""
@@ -741,6 +748,8 @@ class TargetSelection:
         if self.linux_test_only_families or self.windows_test_only_families:
             print(f"  linux_test_only: {self.linux_test_only_families}")
             print(f"  windows_test_only: {self.windows_test_only_families}")
+        if self.linux_rj_families:
+            print(f"  linux_rj: {self.linux_rj_families}")
 
 
 # ---------------------------------------------------------------------------
@@ -954,6 +963,10 @@ class BuildConfig:
     # Families whose Linux build is also tested on WSL (ci:run-wsl). Same shape
     # as per_family_info, with the WSL runner as test-runs-on.
     wsl_per_family_info: list[dict] = field(default_factory=list)
+    # Families whose Linux build is also tested under the rocjitsu emulator
+    # (ci:rj:* labels). Same shape as per_family_info, with the CPU runner as
+    # test-runs-on.
+    rocjitsu_per_family_info: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -1289,6 +1302,53 @@ def _apply_arch_labels(
     return linux_build_only, windows_build_only, linux_test_only, windows_test_only
 
 
+def _apply_rj_labels(
+    ci_inputs: CIInputs,
+    all_families: dict,
+    linux_names: list[str],
+) -> list[str]:
+    """Apply ci:rj:gfx* labels: test a family's Linux build under rocjitsu.
+
+    Each labeled family is added to the Linux build list, since the emulated
+    tests need its artifacts, and returned as an rj family. It is not added to
+    the real-hardware test list: rj tests and real tests are independent
+    switches over the same build. Mutates linux_names in place.
+
+    Raises ValueError for an unknown family or one with no rocjitsu emulation
+    config.
+    """
+    rj_families: list[str] = []
+    # Like the other arch labels, these come from the PR payload or the
+    # workflow_dispatch pr_labels input; push/schedule have none.
+    if not (ci_inputs.is_pull_request or ci_inputs.is_workflow_dispatch):
+        return rj_families
+
+    for label in ci_inputs.pr_labels:
+        target = parse_rj_label(label)
+        if target is None:
+            continue
+        capable = sorted(
+            name
+            for name, family in all_families.items()
+            if family.get("linux", {}).get("rocjitsu-config")
+        )
+        if target not in all_families:
+            raise ValueError(
+                f"Label '{label}': unknown family '{target}'. rj-capable "
+                f"families: {capable}"
+            )
+        if not all_families[target].get("linux", {}).get("rocjitsu-config"):
+            raise ValueError(
+                f"Label '{label}': family '{target}' has no rocjitsu emulation "
+                f"config, so it cannot be tested under rj. rj-capable "
+                f"families: {capable}"
+            )
+        linux_names.append(target)
+        rj_families.append(target)
+        print(f"  Label '{label}' -> adding target {target} (build + rj tests)")
+    return rj_families
+
+
 def _apply_platform_labels(
     ci_inputs: CIInputs,
     linux_names: list[str],
@@ -1446,6 +1506,7 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
             windows_names,
         )
     )
+    linux_rj = _apply_rj_labels(ci_inputs, all_families, linux_names)
 
     # Platform-specific labels: if any ci:platform:* label is set, clear all
     # lists for platforms NOT requested. This includes families, build_only,
@@ -1466,6 +1527,9 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
         linux_test_only,
         windows_test_only,
     )
+    # rj tests use the Linux build, so they go wherever the Linux build goes.
+    if not linux_names:
+        linux_rj = []
 
     # De-dup, validate, then filter by platform availability.
     linux_names = list(dict.fromkeys(linux_names))
@@ -1474,6 +1538,7 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
     windows_build_only = list(dict.fromkeys(windows_build_only))
     linux_test_only = list(dict.fromkeys(linux_test_only))
     windows_test_only = list(dict.fromkeys(windows_test_only))
+    linux_rj = list(dict.fromkeys(linux_rj))
 
     _validate_family_names(linux_names, all_families)
     _validate_family_names(windows_names, all_families)
@@ -1530,6 +1595,7 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
         windows_build_only_families=windows_build_only,
         linux_test_only_families=linux_test_only,
         windows_test_only_families=windows_test_only,
+        linux_rj_families=linux_rj,
     )
 
 
@@ -2016,6 +2082,7 @@ def _expand_build_config_for_platform(
     git_context: GitContext,
     build_only_families: list[str] | None = None,
     test_only_families: list[str] | None = None,
+    rj_families: list[str] | None = None,
 ) -> BuildConfig | None:
     """Build a BuildConfig for one platform, or None if no families match.
 
@@ -2029,17 +2096,22 @@ def _expand_build_config_for_platform(
     - sanity_check_only_for_family: whether to limit test scope
 
     Families with a WSL runner (ci:run-wsl) are also listed in wsl_per_family_info.
+    rj families (ci:rj:* labels) are also listed in rocjitsu_per_family_info.
 
     Args:
         build_only_families: Families where tests should be skipped even if
             hardware is available (from ci:build:gfx* labels).
         test_only_families: Families where tests should be force-enabled
             (from ci:test:gfx* labels).
+        rj_families: Families to also test under the rocjitsu emulator (from
+            ci:rj:gfx* labels), regardless of their real-hardware test decision.
     """
     if build_only_families is None:
         build_only_families = []
     if test_only_families is None:
         test_only_families = []
+    if rj_families is None:
+        rj_families = []
     build_variant = variant_config["build_variant_label"]
 
     # Extract kernel type from test_runner:<kernel> PR label (e.g. "oem").
@@ -2052,6 +2124,7 @@ def _expand_build_config_for_platform(
 
     per_family_info: list[dict] = []
     wsl_per_family_info: list[dict] = []
+    rocjitsu_per_family_info: list[dict] = []
     for family_name in families:
         # select_targets already validates family names and filters by
         # platform availability. Family name uniqueness is validated by
@@ -2208,6 +2281,29 @@ def _expand_build_config_for_platform(
             }
             wsl_family_info["test-runs-on"] = test_runs_on_wsl
             wsl_per_family_info.append(wsl_family_info)
+
+        # rj tests ignore the real-hardware decision above (trigger gating,
+        # ci:build:gfx*, ci:cpu-test-only): the label asked for emulation. They
+        # take the run's tier, not test_type_for_family, which reflects scarce
+        # hardware; each component caps it (rocjitsu_test_types).
+        test_runs_on_rj = (
+            ""
+            if family_name not in rj_families or jobs.test_rocm.action == JobAction.SKIP
+            else get_rocjitsu_test_runner(platform_info, build_variant=build_variant)
+        )
+        if test_runs_on_rj:
+            rocjitsu_per_family_info.append(
+                {
+                    "amdgpu_family": platform_info["family"],
+                    "amdgpu_targets": family_info["amdgpu_targets"],
+                    "test-runs-on": test_runs_on_rj,
+                    "tests_enabled": True,
+                    "test_type": jobs.test_rocm.test_type,
+                    "sanity_check_only_for_family": False,
+                }
+            )
+        elif family_name in rj_families:
+            print(f"  {family_name}: no rj tests for variant {build_variant}")
 
     if not per_family_info:
         return None
@@ -2368,6 +2464,7 @@ def _expand_build_config_for_platform(
     return BuildConfig(
         per_family_info=per_family_info,
         wsl_per_family_info=wsl_per_family_info,
+        rocjitsu_per_family_info=rocjitsu_per_family_info,
         dist_amdgpu_families=dist_amdgpu_families,
         artifact_group=f"multi-arch-{suffix or 'release'}",
         build_variant_label=variant_config["build_variant_label"],
@@ -2489,18 +2586,20 @@ def expand_build_configs(
         for name in topology.get_produced_artifacts(stage.name)
     ]
 
-    for platform, families, build_only, test_only in [
+    for platform, families, build_only, test_only, rj in [
         (
             "linux",
             targets.linux_families,
             targets.linux_build_only_families,
             targets.linux_test_only_families,
+            targets.linux_rj_families,
         ),
         (
             "windows",
             targets.windows_families,
             targets.windows_build_only_families,
             targets.windows_test_only_families,
+            [],
         ),
     ]:
         if not any(
@@ -2527,6 +2626,7 @@ def expand_build_configs(
             git_context=git_context,
             build_only_families=build_only,
             test_only_families=test_only,
+            rj_families=rj,
         )
         if platform == "linux":
             linux_config = config

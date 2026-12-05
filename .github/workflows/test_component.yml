@@ -51,7 +51,7 @@ jobs:
     name: >-
       Test ${{ fromJSON(inputs.component).job_name }}
       (shard ${{ matrix.shard }}/${{ fromJSON(inputs.component).total_shards }})
-      (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || '' }})
+      (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || inputs.platform == 'rocjitsu' && ', rj' || '' }})
       ${{ fromJSON(inputs.component).expect_failure == true && '(xfail)' || '' }}
     runs-on: ${{ inputs.test_runs_on }}
     continue-on-error: ${{ fromJSON(inputs.component).expect_failure == true }}
@@ -173,8 +173,17 @@ jobs:
               --artifacts-dir "${{ env.OUTPUT_ARTIFACTS_DIR }}" \
               --hsa-xnack "${HSA_XNACK}"
 
+      - name: Emulated GPU sanity check (rj)
+        if: ${{ inputs.platform == 'rocjitsu' }}
+        timeout-minutes: 10
+        env:
+          ROCJITSU_CONFIG: ${{ fromJSON(inputs.component).rocjitsu_config }}
+        run: |
+          python ./build_tools/print_driver_gpu_info.py \
+            --rocjitsu-config "${ROCJITSU_CONFIG}"
+
       - name: Driver / GPU sanity check
-        if: ${{ !fromJSON(inputs.component).linux_cpu_runner }}
+        if: ${{ !fromJSON(inputs.component).linux_cpu_runner && inputs.platform != 'rocjitsu' }}
         timeout-minutes: 3
         env:
           # Preload ASAN runtime so Python can load ASAN-instrumented libraries
@@ -234,14 +243,16 @@ jobs:
           # Default unset components to the platform backend, mirroring the runtime fix
           # in ROCm/rocm-systems#8050 (Windows -> PAL, Linux -> ROCr).
           GPU_ENABLE_PAL: ${{ fromJSON(inputs.component).gpu_enable_pal || (inputs.platform == 'windows' && '1' || '0') }}
-          RETRY_THIS_STEP: "true"
+          # rj (emulated) jobs are not retried: their failures are not hardware
+          # flakes, and run_under_rocjitsu.py already spends the step's time budget.
+          RETRY_THIS_STEP: ${{ inputs.platform == 'rocjitsu' && 'false' || 'true' }}
           RETRY_COUNT: "1"
           RETRY_DELAY: "7"
           STEP_TIMEOUT_MINUTES: ${{ fromJSON(inputs.component).timeout_minutes }}
           STEP_NAME: >-
             Test ${{ fromJSON(inputs.component).job_name }}
             (shard ${{ matrix.shard }}/${{ fromJSON(inputs.component).total_shards }})
-            (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || '' }})
+            (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || inputs.platform == 'rocjitsu' && ', rj' || '' }})
             ${{ fromJSON(inputs.component).expect_failure == true && '(xfail)' || '' }}
         # This input is intentionally a shell program from fetch_test_configurations.py,
         # including command chains and per-command environment assignments. Callers

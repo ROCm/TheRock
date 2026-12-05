@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import platform as platform_module
+import shlex
 from collections.abc import Collection
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from amdgpu_family_matrix import (
     APPTAINER_POOL_KEYS,
     MULTI_GPU_POOL_NAMES,
     MULTI_GPU_RUNNER_KEYS,
+    RJ_DEFAULT_TIMEOUT_MULTIPLIER,
     get_all_families_for_trigger_types,
     get_cpu_test_runner,
     pool_with_apptainer,
@@ -116,6 +118,7 @@ _BASE_CONTAINER_OPTIONS = [
 #   -e ROCR_VISIBLE_DEVICES - Pass host's GPU isolation env var to container (used on ARC runners)
 # wsl: the GPU is only /dev/dxg (no /dev/kfd or /dev/dri), with its driver
 #   libraries in /usr/lib/wsl on the host.
+# rocjitsu: no GPU devices; the emulator interposes /dev/kfd in-process.
 _GPU_CONTAINER_OPTIONS = {
     "linux": [
         "--security-opt seccomp=unconfined",
@@ -134,7 +137,130 @@ _GPU_CONTAINER_OPTIONS = {
         "-v /usr/lib/wsl:/usr/lib/wsl",
         "-e LD_LIBRARY_PATH=/usr/lib/wsl/lib",
     ],
+    "rocjitsu": [],
 }
+
+# rj jobs (platform "rocjitsu") run the Linux build under the rocjitsu GPU
+# emulator on a CPU runner, many times slower than a GPU. Per-test timeouts
+# stretch by the family's timeout multiplier, but each job keeps the component's
+# step timeout so nothing runs forever: the work is split over more shards
+# instead (see _rocjitsu_total_shards).
+#
+# run_under_rocjitsu.py gets the step timeout less this margin, so it can stop a
+# slow batch and report the rest before the step itself times out.
+_RJ_BUDGET_MARGIN_MINUTES = 5
+
+
+_TEST_TIERS = ["quick", "standard", "comprehensive", "full"]
+
+
+def _rocjitsu_test_type(job_config: dict, run_test_type: str) -> str | None:
+    """The tier an rj job runs: the run's tier, capped by "rocjitsu_test_types".
+
+    Returns the deepest tier the component allows under emulation that is no
+    deeper than the run's tier, or None if the component allows none of them
+    (so no rj job is scheduled). Components that do not set the key run quick.
+    """
+    allowed = job_config.get("rocjitsu_test_types", ["quick"])
+    unknown = set(allowed) - set(_TEST_TIERS)
+    if unknown:
+        raise ValueError(
+            f"{job_config['job_name']}: unknown rocjitsu_test_types {sorted(unknown)}"
+        )
+    depth = _TEST_TIERS.index(run_test_type) if run_test_type in _TEST_TIERS else 0
+    eligible = [tier for tier in _TEST_TIERS[: depth + 1] if tier in allowed]
+    return eligible[-1] if eligible else None
+
+
+def _rocjitsu_total_shards(job_config: dict, test_type: str) -> int:
+    """Shards for an rj job: the component's "rocjitsu" entry in total_shards_dict.
+
+    The entry is a count, or a map from tier to count when deeper tiers need
+    more shards. There is no derived default: a test script that ignores
+    SHARD_INDEX and TOTAL_SHARDS would run its whole suite in every shard. See
+    "Opting in a component" in docs/development/rocjitsu_test_lanes.md.
+    """
+    shards = job_config.get("total_shards_dict", {}).get("rocjitsu")
+    if isinstance(shards, dict):
+        shards = shards.get(test_type)
+    if shards is None:
+        raise ValueError(
+            f"{job_config['job_name']} lists the rocjitsu platform but has no "
+            f'"rocjitsu" shard count for the {test_type} tier in total_shards_dict'
+        )
+    return shards
+
+
+def _get_rocjitsu_settings(amdgpu_families: str) -> tuple[str, int]:
+    """The rocjitsu config that emulates this family's GPU, and its timeout multiplier."""
+    family_key = amdgpu_families.split("-")[0].lower()
+    all_families = get_all_families_for_trigger_types(
+        ["presubmit", "postsubmit", "nightly"]
+    )
+    linux_info = all_families.get(family_key, {}).get("linux", {})
+    config = linux_info.get("rocjitsu-config")
+    if not config:
+        raise ValueError(f"{amdgpu_families} has no rocjitsu-config for rj tests")
+    multiplier = linux_info.get(
+        "rocjitsu-timeout-multiplier", RJ_DEFAULT_TIMEOUT_MULTIPLIER
+    )
+    return config, multiplier
+
+
+def _rocjitsu_test_script(
+    test_script: str,
+    rocjitsu_config: str,
+    batches: int = 1,
+    timeout_multiplier: int = 1,
+    time_budget_minutes: int | None = None,
+    parallel: int = 1,
+) -> str:
+    """Run test_script, and every process it starts, on the emulated GPU.
+
+    See run_under_rocjitsu.py, which also explains `batches`, `parallel`,
+    `timeout_multiplier`, and `time_budget_minutes`.
+    """
+    budget = (
+        f"--time-budget-minutes {time_budget_minutes} "
+        if time_budget_minutes is not None
+        else ""
+    )
+    parallel_arg = f"--parallel {parallel} " if parallel > 1 else ""
+    return (
+        f"python {_get_script_path('run_under_rocjitsu.py')} "
+        f"--config {shlex.quote(rocjitsu_config)} --batches {batches} "
+        f"{parallel_arg}--timeout-multiplier {timeout_multiplier} {budget}"
+        f"--script {shlex.quote(test_script)}"
+    )
+
+
+def _apply_rocjitsu(
+    job_config: dict, rocjitsu_config: str, timeout_multiplier: int
+) -> dict:
+    """Adapt a component's job config to run under the rocjitsu emulator."""
+    job_config = dict(job_config)
+    job_config["fetch_artifact_args"] = (
+        f"{job_config['fetch_artifact_args']} --rocjitsu"
+    )
+    job_config["test_script"] = _rocjitsu_test_script(
+        job_config["test_script"],
+        rocjitsu_config,
+        batches=job_config.get("rocjitsu_batches", 1),
+        parallel=job_config.get("rocjitsu_parallel", 1),
+        timeout_multiplier=timeout_multiplier,
+        time_budget_minutes=max(
+            job_config["timeout_minutes"] - _RJ_BUDGET_MARGIN_MINUTES, 1
+        ),
+    )
+    job_config["rocjitsu_config"] = rocjitsu_config
+    # Advisory unless the component trusts its rj results, so adding an rj family
+    # never turns a component's emulated tests into a blocking check. A trusted
+    # component can still list families under expect_failure["rocjitsu"].
+    job_config["expect_failure"] = bool(job_config.get("expect_failure")) or (
+        not job_config.get("rocjitsu_trusted", False)
+    )
+    return job_config
+
 
 # Options that Apptainer-backed runners do not support: they always run as the
 # invoking user and cannot grant capabilities, so requesting them fails the job.
@@ -227,9 +353,10 @@ def _build_container_options(
     runner = job_config.get("multi_gpu_runner") or job_config.get("test_runner")
 
     # Drop options the Apptainer runners for this family or label do not support.
-    # CPU-only jobs run on docker runners whatever the family, so keep theirs.
+    # CPU-only and rj jobs run on docker runners whatever the family, so keep theirs.
     if (
         not job_config.get("linux_cpu_runner", False)
+        and platform != "rocjitsu"
         and any(family in amdgpu_families for family in _APPTAINER_FAMILIES)
     ) or runner in apptainer_labels:
         options_parts = [
@@ -402,6 +529,20 @@ _rocgdb_common = {
 # A component's "skip_build_variant" lists BUILD_VARIANT values (exact match) on which
 # it is not scheduled, e.g. ["asan", "host-asan", "asan-debug", "host-asan-debug"] for a
 # test that cannot work under ASAN. Omit the field to run on every build variant.
+#
+# A component opts in to rj (rocjitsu-emulated) jobs by listing "rocjitsu" in its
+# "platform" and setting a "rocjitsu" entry in "total_shards_dict" (required): a count,
+# or a map from tier to count. rj jobs run the run's test tier, capped by the
+# component's "rocjitsu_test_types" (default ["quick"]), so a deeper tier runs under
+# emulation only once the component lists it and its shard count. rj jobs
+# are platform "rocjitsu", so only "rocjitsu" keys apply to them: the component's
+# "linux" include_family, exclude_family, and expect_failure lists do not. For
+# example, hipBLASLt excludes gfx1250 on Linux hardware but runs in the rj gfx1250
+# lane, which emulates the shipping revision. rj jobs are advisory until the
+# component sets "rocjitsu_trusted": True. "rocjitsu_batches" runs each rj shard as
+# that many fresh processes (emulated device memory is host RAM), and
+# "rocjitsu_parallel" runs that many of them at once, each with its own emulator.
+# See docs/development/rocjitsu_test_lanes.md.
 
 test_matrix = {
     # Sanity runs first when compiler-runtime artifacts are available.
@@ -615,11 +756,23 @@ test_matrix = {
         "fetch_artifact_args": "--blas --tests",
         "timeout_minutes": 180,
         "test_script": f"python {_get_script_path('test_runner.py')}",
-        "platform": ["linux", "windows"],
+        # "rocjitsu": under the GPU emulator on a CPU runner (ci:rj:gfx* labels).
+        "platform": ["linux", "windows", "rocjitsu"],
         "total_shards_dict": {
             "linux": 6,
             "windows": 1,
+            # With 8 batches at once, a tenth of the ~3900-case quick set took
+            # about 2 minutes on a 128-core CI runner under gfx1250 emulation,
+            # so 3 shards should take about 6 minutes each.
+            "rocjitsu": 3,
         },
+        # Under emulation each test holds ~1-1.5 GB of host RAM (more for large
+        # fp8 cases) until its process exits, so each rj shard runs as 130
+        # processes of ~10 cases. Batches of ~20 cases peaked above 30 GB.
+        "rocjitsu_batches": 130,
+        # One emulator keeps only a few cores busy, so run 8 batches at once
+        # (~17 GB peak each); that kept ~95 of 128 cores busy in CI.
+        "rocjitsu_parallel": 8,
         "exclude_family": {
             "linux": [
                 # hipBLASLt does not support gfx103X (see TheRock#1062)
@@ -1641,13 +1794,22 @@ def compute_test_configurations(
             # Enforce test_type_for_family if set in the family matrix.
             # This is a strict override - families with limited hardware (e.g., MI455)
             # should always run quick tests regardless of what's passed in TEST_TYPE.
+            # rj jobs are not limited by the family's hardware.
             test_type_for_family = platform_info.get("test_type_for_family")
-            if test_type_for_family and test_type_for_family != test_type:
+            if (
+                test_type_for_family
+                and test_type_for_family != test_type
+                and platform != "rocjitsu"
+            ):
                 logging.info(
                     f"Overriding test_type from '{test_type}' to '{test_type_for_family}' "
                     f"(test_type_for_family for {amdgpu_families})"
                 )
                 test_type = test_type_for_family
+
+    rj_config, rj_timeout_multiplier = (
+        _get_rocjitsu_settings(amdgpu_families) if platform == "rocjitsu" else (None, 1)
+    )
 
     logging.info(f"Selecting projects: {projects_to_test}")
 
@@ -1745,10 +1907,19 @@ def compute_test_configurations(
         # the list -- e.g. miopen-dbsync runs standard/comprehensive/full only, never
         # quick, and the hipfft/rocfft multi-GPU split jobs run comprehensive/full
         # only. Omit the field to run on every tier.
+        component_test_type = test_type
+        if platform == "rocjitsu" and platform in test_matrix[key]["platform"]:
+            component_test_type = _rocjitsu_test_type(test_matrix[key], test_type)
+            if component_test_type is None:
+                logging.info(
+                    f"Excluding job {job_name}: no rocjitsu_test_types tier at or "
+                    f"below {test_type}"
+                )
+                continue
         allowed_test_types = test_matrix[key].get("test_types")
-        if allowed_test_types and test_type not in allowed_test_types:
+        if allowed_test_types and component_test_type not in allowed_test_types:
             logging.info(
-                f"Excluding job {job_name}: test_type {test_type} not in {allowed_test_types}"
+                f"Excluding job {job_name}: test_type {component_test_type} not in {allowed_test_types}"
             )
             continue
 
@@ -1760,7 +1931,9 @@ def compute_test_configurations(
         if platform in test_matrix[key]["platform"] and (
             key == "sanity" or selection_key in project_array or "*" in project_array
         ):
-            logging.info(f"Requesting job {job_name} with test_type {test_type}")
+            logging.info(
+                f"Requesting job {job_name} with test_type {component_test_type}"
+            )
 
             # Hip-tests on Windows run with both PAL and ROCR backends.
             # See: https://github.com/ROCm/TheRock/issues/3587
@@ -1802,7 +1975,7 @@ def compute_test_configurations(
                 continue
 
             job_config_data = {**_common_settings, **test_matrix[key]}
-            job_config_data["test_type"] = test_type
+            job_config_data["test_type"] = component_test_type
 
             # A component declares the families it is advisory on via
             # "expect_failure" (see the key reference above). Resolve that
@@ -1841,14 +2014,19 @@ def compute_test_configurations(
             # For CI testing, we construct a shard array based on "total_shards" from "fetch_test_configurations.py"
             # This way, the test jobs will be split up into X shards. (ex: [1, 2, 3, 4] = 4 test shards)
             # For display purposes, we add "i + 1" for the job name (ex: 1 of 4). During the actual test sharding in the test executable, this array will become 0th index
-            total_shards = job_config_data.get("total_shards_dict", {}).get(platform, 1)
+            if platform == "rocjitsu":
+                total_shards = _rocjitsu_total_shards(
+                    job_config_data, job_config_data["test_type"]
+                )
+            else:
+                total_shards = job_config_data.get("total_shards_dict", {}).get(
+                    platform, 1
+                )
+                # If the test type is quick tests, we only need one shard for the test job
+                if test_type == "quick":
+                    total_shards = 1
             job_config_data["shard_arr"] = [i + 1 for i in range(total_shards)]
             job_config_data["total_shards"] = total_shards
-
-            # If the test type is quick tests, we only need one shard for the test job
-            if test_type == "quick":
-                job_config_data["total_shards"] = 1
-                job_config_data["shard_arr"] = [1]
 
             # If the test requires multi GPU testing, we use a multi-GPU test runner for this specific test
             # Inside the "multi_gpu" field, we have a mapping of amdgpu_family -> bool (if multi GPU testing is enabled for that family)
@@ -1979,6 +2157,12 @@ def compute_test_configurations(
             logging.info(f"  {job_name}: whole node, using runner: {whole_node_runner}")
         components_with_runners.append(component)
 
+    if platform == "rocjitsu":
+        components_with_runners = [
+            _apply_rocjitsu(c, rj_config, rj_timeout_multiplier)
+            for c in components_with_runners
+        ]
+
     # Build container options for all components (concatenates base, GPU, and job-specific options)
     all_components = [
         _build_container_options(c, platform, amdgpu_families, apptainer_labels)
@@ -2003,10 +2187,12 @@ def run():
     parser.add_argument(
         "--platform",
         type=str,
+        choices=["linux", "windows", "wsl", "rocjitsu"],
         default=platform_module.system().lower(),
         help=(
-            "Platform to configure tests for: linux, windows, or wsl (the Linux"
-            " build on a WSL-hosted runner, passed as TEST_RUNS_ON)"
+            "Platform to configure tests for: linux, windows, wsl (the Linux"
+            " build on a WSL-hosted runner, passed as TEST_RUNS_ON), or rocjitsu"
+            " (the Linux build under the rocjitsu GPU emulator on a CPU runner)"
         ),
     )
     args, _ = parser.parse_known_args()

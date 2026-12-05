@@ -721,5 +721,105 @@ class TestDisabledFrameworkTests(unittest.TestCase):
             )
 
 
+ROCJITSU_CONFIGS_DIR = (
+    Path(__file__).resolve().parents[3]
+    / "rocm-systems"
+    / "emulation"
+    / "rocjitsu"
+    / "configs"
+)
+
+
+def _json_values(node, key):
+    """Every value stored under `key` anywhere in a parsed JSON document."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == key:
+                yield v
+            else:
+                yield from _json_values(v, key)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _json_values(item, key)
+
+
+class TestRocjitsuLanes(unittest.TestCase):
+    """rj (rocjitsu-emulated) test lane helpers and per-family configs."""
+
+    def test_parse_rj_label(self):
+        cases = {
+            "ci:rj:gfx125x": "gfx125x",
+            "ci:rj:gfx125X-dcgpu": "gfx125x",
+            "ci:rj:gfx950": "gfx950",
+            "ci:gfx950": None,
+            "ci:test:gfx950": None,
+            "ci:rj:": None,
+            "test:rocblas": None,
+        }
+        for label, expected in cases.items():
+            with self.subTest(label=label):
+                self.assertEqual(amdgpu_family_matrix.parse_rj_label(label), expected)
+
+    def test_required_artifacts(self):
+        required = amdgpu_family_matrix.get_ci_label_required_artifacts
+        self.assertEqual(required([]), [])
+        self.assertEqual(required(["ci:gfx950"]), [])
+        self.assertEqual(required(["ci:rj:gfx125x"]), ["rocjitsu"])
+        self.assertEqual(
+            required(["ci:run-wsl", "ci:rj:gfx950", "ci:rj:gfx94x"]),
+            ["rocjitsu", "wsl-rocdxg"],
+        )
+
+    def test_rocjitsu_runner(self):
+        runner = amdgpu_family_matrix.get_rocjitsu_test_runner
+        with self.subTest("no rocjitsu-config"):
+            self.assertEqual(
+                runner({"test-runs-on": "gpu"}, build_variant="release"), ""
+            )
+        with self.subTest("ASAN is not tested under rj"):
+            info = {"rocjitsu-config": "x.json"}
+            self.assertEqual(runner(info, build_variant="host-asan"), "")
+        with self.subTest("configured pool"):
+            info = {"rocjitsu-config": "x.json", "test-runs-on-rocjitsu": "big-cpu"}
+            self.assertEqual(runner(info, build_variant="release"), "big-cpu")
+        with self.subTest("falls back to the large CPU build pool"):
+            info = {"rocjitsu-config": "x.json"}
+            self.assertEqual(
+                runner(info, build_variant="release"), "aws-linux-scale-rocm-large"
+            )
+
+    def test_rj_families_are_linux_only_and_not_explicit_only(self):
+        """rj tests use the Linux build; explicit-only families get no rj lane."""
+        for name, family in _get_all_families_local_only().items():
+            for platform, info in family.items():
+                if platform != "linux":
+                    self.assertNotIn("rocjitsu-config", info, f"{name}/{platform}")
+        for (
+            name,
+            family,
+        ) in amdgpu_family_matrix.amdgpu_family_info_matrix_explicit_only.items():
+            for platform, info in family.items():
+                self.assertNotIn("rocjitsu-config", info, f"{name}/{platform}")
+
+    def test_rocjitsu_configs_exist(self):
+        if not ROCJITSU_CONFIGS_DIR.is_dir():
+            self.skipTest("rocm-systems submodule not checked out")
+        for name, family in _get_all_families_local_only().items():
+            config = family.get("linux", {}).get("rocjitsu-config")
+            if config:
+                with self.subTest(family=name):
+                    self.assertTrue((ROCJITSU_CONFIGS_DIR / config).is_file(), config)
+
+    def test_emulated_gfx1250_matches_shipping_revision(self):
+        """The gfx125x rj config emulates the gfx1250 that ships (nonzero revision)."""
+        if not ROCJITSU_CONFIGS_DIR.is_dir():
+            self.skipTest("rocm-systems submodule not checked out")
+        config = _get_all_families_local_only()["gfx125x"]["linux"]["rocjitsu-config"]
+        document = json.loads((ROCJITSU_CONFIGS_DIR / config).read_text())
+        revisions = list(_json_values(document, "revision_id"))
+        self.assertTrue(revisions, f"{config} sets no revision_id")
+        self.assertNotIn(0, revisions, f"{config} emulates revision 0")
+
+
 if __name__ == "__main__":
     unittest.main()
