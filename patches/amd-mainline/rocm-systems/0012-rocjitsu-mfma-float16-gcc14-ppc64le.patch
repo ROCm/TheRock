@@ -1,4 +1,4 @@
-From 365b94a00d1a6e54568739518442d7d81d17ca8a Mon Sep 17 00:00:00 2001
+From 7a6d758317ae238718c728c13d0050c13e8fcc5f Mon Sep 17 00:00:00 2001
 From: benrichard-amd <ben.richard@amd.com>
 Date: Fri, 4 Dec 2026 15:19:45 +0000
 Subject: [PATCH] rocjitsu: ppc64le build fixes for mfma tests and GCC 14
@@ -46,10 +46,10 @@ index e25f961a595..3af513ca2cb 100644
                  # of rocjitsu's SIMD/vector code (util::native<T>), which
                  # x86_64 does not hit. Demote from error on ppc64 targets
 diff --git a/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp b/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp
-index c77d2fe9853..387037d2b21 100644
+index cc260ef696b..8c104c7c675 100644
 --- a/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp
 +++ b/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp
-@@ -860,7 +860,11 @@ TEST(MfmaBroadcast, F32HardwareCapture) {
+@@ -858,7 +858,11 @@ TEST(MfmaBroadcast, F32HardwareCapture) {
  
  TEST(MfmaBroadcast, F16HardwareCapture) {
    const auto encode = [](int value) {
@@ -62,17 +62,17 @@ index c77d2fe9853..387037d2b21 100644
    expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64, encode);
    expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950, encode);
 diff --git a/emulation/rocjitsu/tests/simd_correctness/mfma_register_paths_test.cpp b/emulation/rocjitsu/tests/simd_correctness/mfma_register_paths_test.cpp
-index 1f4362665ec..289f1d7f9b4 100644
+index 1f4362665ec..909376f71e0 100644
 --- a/emulation/rocjitsu/tests/simd_correctness/mfma_register_paths_test.cpp
 +++ b/emulation/rocjitsu/tests/simd_correctness/mfma_register_paths_test.cpp
-@@ -10,6 +10,7 @@
- #include "mfma_half_test_dispatch.h"
- #include "mfma_integer_test_dispatch.h"
- #include "mma_exact_test_support.h"
-+#include "util/data_types.h"
+@@ -13,6 +13,7 @@
  #include "rocjitsu/isa/isa_family.h"
  #include "simdojo/components/register_file.h"
  #include "simdojo/components/vector_reg.h"
++#include "util/data_types.h"
+ 
+ #include <gtest/gtest.h>
+ 
 @@ -391,7 +392,11 @@ template <uint32_t M> void expect_batched_broadcast_paths() {
            if (format == Fmt::F32)
              return std::bit_cast<uint32_t>(float(value));
