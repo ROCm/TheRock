@@ -38,6 +38,9 @@ on:
         description: "Also build -tests tarballs that include test artifacts"
         type: boolean
         default: true
+      actions_artifact_name:
+        type: string
+        default: ''
       quartz_tracking_id:
         description: >-
           Leave empty. Internal Quartz tracking id, set automatically by the
