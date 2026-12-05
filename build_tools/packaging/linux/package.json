@@ -2056,7 +2056,7 @@
     "Section": "devel",
     "Priority": "optional",
     "Group": "unknown",
-    "License": "MIT",
+    "License": "MIT AND GPL AND LGPL",
     "Vendor": "Advanced Micro Devices, Inc",
     "Homepage": "https://github.com/ROCm/rocm-systems",
     "Artifactory": [
@@ -2177,6 +2177,83 @@
               "dev",
               "doc",
               "run"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "sysdeps-userspace-rcu",
+        "Artifact_Subdir": [
+          {
+            "Name": "userspace-rcu",
+            "Components": [
+              "lib",
+              "dev",
+              "doc"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "sysdeps-lttng-ust",
+        "Artifact_Subdir": [
+          {
+            "Name": "lttng-ust",
+            "Components": [
+              "lib",
+              "dev",
+              "doc"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "sysdeps-popt",
+        "Artifact_Subdir": [
+          {
+            "Name": "popt",
+            "Components": [
+              "lib",
+              "dev",
+              "doc"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "sysdeps-libxml2",
+        "Artifact_Subdir": [
+          {
+            "Name": "libxml2",
+            "Components": [
+              "lib",
+              "dev",
+              "doc"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "sysdeps-lttng-tools",
+        "Artifact_Subdir": [
+          {
+            "Name": "lttng-tools",
+            "Components": [
+              "lib",
+              "dev",
+              "doc"
+            ]
+          }
+        ]
+      },
+      {
+        "Artifact": "tracelogging",
+        "Artifact_Subdir": [
+          {
+            "Name": "tracelogging",
+            "Components": [
+              "dev",
+              "doc"
             ]
           }
         ]

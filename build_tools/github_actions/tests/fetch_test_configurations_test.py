@@ -577,9 +577,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             config["include_family"]["linux"], ["gfx942", "gfx950", "gfx90a"]
         )
 
-    def test_miopen_dbsync_declares_only_gfx90a_advisory(self):
+    def test_miopen_dbsync_declares_no_advisory_families(self):
         config = fetch_test_configurations.test_matrix["miopen-dbsync"]
-        self.assertEqual(config["expect_failure"], {"linux": ["gfx90a"]})
+        self.assertNotIn("expect_failure", config)
 
     def test_miopen_dbsync_gfx90a_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
@@ -587,9 +587,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertTrue(job["linux_cpu_runner"])
         self.assertTrue(job["test_runner"])
 
-    def test_miopen_dbsync_gfx90a_is_advisory(self):
+    def test_miopen_dbsync_gfx90a_is_blocking(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
-        self.assertTrue(job["expect_failure"])
+        self.assertIsNotNone(job)
+        self.assertFalse(job.get("expect_failure"))
 
     def test_miopen_dbsync_gfx950_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx950-dcgpu", True, "gfx950")
@@ -1405,6 +1406,47 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             jobs["rocprim"]["test_runner"], "linux-gfx950-1gpu-crusoe-rocm"
         )
         self.assertNotIn("--user 0:0", jobs["rocprim"]["container_options"])
+
+    def test_library_entry_point_ignores_the_ambient_environment(self):
+        """compute_test_configurations() is a function of its arguments alone.
+
+        The dispatch context is the one thing the entry point does not take from
+        the caller's own inputs, so it is the one that can leak: an importing
+        caller must not be pinned to a runner just because CI happened to export
+        GITHUB_EVENT_NAME / GITHUB_ACTOR / TEST_RUNS_ON into its process.
+        """
+        kwargs = dict(
+            platform="linux",
+            amdgpu_families="gfx950-dcgpu",
+            test_type="full",
+            test_runs_on="linux-caller-supplied-runner",
+        )
+        clean = fetch_test_configurations.compute_test_configurations(**kwargs)
+
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        os.environ["GITHUB_ACTOR"] = "someone"
+        os.environ["TEST_RUNS_ON"] = "linux-ambient-runner"
+        self.assertEqual(
+            fetch_test_configurations.compute_test_configurations(**kwargs), clean
+        )
+
+    def test_explicit_dispatch_context_still_pins_every_gpu_job(self):
+        """The counterpart: passed in, the context must do what the env used to."""
+        kwargs = dict(
+            platform="linux",
+            amdgpu_families="gfx950-dcgpu",
+            test_type="full",
+            test_runs_on="linux-caller-supplied-runner",
+        )
+        pinned = fetch_test_configurations.compute_test_configurations(
+            **kwargs, event_name="workflow_dispatch", actor="someone"
+        )
+        multi_gpu = [c for c in pinned["components"] if "multi_gpu_runner" in c]
+        self.assertTrue(multi_gpu, "expected at least one multi-GPU job to pin")
+        for component in multi_gpu:
+            self.assertEqual(
+                component["multi_gpu_runner"], "linux-caller-supplied-runner"
+            )
 
     def test_excluded_job_is_drawn_without_the_apptainer_labels(self):
         self._run_gfx950_with_crusoe_in_pool(
