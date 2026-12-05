@@ -92,7 +92,13 @@ endforeach()
     # objects are still compiled with -fsanitize=, producing undefined
     # __asan_*/__tsan_* symbols at link time.
     # See https://github.com/ROCm/TheRock/issues/7979
-    string(APPEND _stanza "add_link_options($<$<LINK_LANGUAGE:C,CXX,HIP>:-fsanitize=${_sanitizer_string}>\n")
+    set(_link_option "-fsanitize=${_sanitizer_string}")
+    if(_sanitizer STREQUAL "TSAN")
+      # A CXX link can also perform a HIP device link (--hip-link). Only the
+      # host linker needs the TSAN runtime. Keep the driver arguments paired.
+      set(_link_option "SHELL:-Xarch_host ${_link_option}")
+    endif()
+    string(APPEND _stanza "add_link_options(\"$<$<LINK_LANGUAGE:C,CXX,HIP>:${_link_option}>\"\n")
     string(APPEND _stanza "  $<$<AND:$<LINK_LANGUAGE:C,CXX,HIP>,$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>>:-shared-libsan>)\n")
     # Fix FindThreads detection under ASAN. The threads probe is a try_compile
     # that inherits CMAKE_C/CXX_FLAGS_INIT (-fsanitize) but NOT the directory

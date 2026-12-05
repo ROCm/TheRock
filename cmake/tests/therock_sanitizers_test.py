@@ -39,6 +39,13 @@ def test_subproject_sanitizer_toolchain(tmp_path: Path, sanitizer: str) -> None:
         """
         cmake_minimum_required(VERSION 3.25)
         project(observe_flags NONE)
+        # Exercise CXX link options without needing the ROCm compiler.
+        set(CMAKE_CXX_COMPILER_ID Clang)
+        set(CMAKE_CXX_LINK_EXECUTABLE "echo <LINK_FLAGS>")
+        file(TOUCH "${CMAKE_BINARY_DIR}/probe.o")
+        add_executable(probe "${CMAKE_BINARY_DIR}/probe.o")
+        set_property(TARGET probe PROPERTY LINKER_LANGUAGE CXX)
+        target_link_options(probe PRIVATE --hip-link)
         foreach(lang C CXX HIP)
           file(WRITE "${CMAKE_BINARY_DIR}/${lang}-flags.txt" "${CMAKE_${lang}_FLAGS_INIT}")
         endforeach()
@@ -68,6 +75,13 @@ def test_subproject_sanitizer_toolchain(tmp_path: Path, sanitizer: str) -> None:
     assert (child / "launcher-env.txt").read_text() == (
         "1" if sanitizer == "TSAN" else ""
     )
+    if sanitizer == "TSAN":
+        link = subprocess.check_output(
+            ["ninja", "-C", child, "-t", "commands", "probe"], text=True
+        ).split()
+        assert link.count("-fsanitize=thread") == 1
+        assert link[link.index("-fsanitize=thread") - 1] == "-Xarch_host"
+        assert "-shared-libsan" in link
     for lang in ("C", "CXX", "HIP"):
         flags = (child / f"{lang}-flags.txt").read_text().split()
         assert f"-DKEEP_{lang}" in flags
