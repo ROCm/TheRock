@@ -35,6 +35,10 @@ Example usage:
     python manage_structured.py v5/rocm/core/whl --bucket my-python-bucket \
         --package numpy --upload
 
+    # Regenerate only the product root index from published package pages:
+    python manage_structured.py v5/rocm/core/whl --bucket my-python-bucket \
+        --root-only --upload
+
 The bucket may also be supplied via the `S3_BUCKET_PY` environment variable;
 an explicit `--bucket` takes precedence.
 """
@@ -59,7 +63,6 @@ from packaging.utils import (
     parse_wheel_filename,
 )
 
-
 # File extensions surfaced in the generated index. Anything else in a package
 # directory (logs, READMEs, PEP 658 .metadata sidecars) is ignored.
 ACCEPTED_FILE_EXTENSIONS = ("whl", "zip", "tar.gz")
@@ -70,6 +73,10 @@ _MULTIPART_CHECKSUM_RE = re.compile(r"^[A-Za-z0-9+/=]+=-[0-9]+$")
 
 # Metadata fetch concurrency for S3 HEAD requests.
 _METADATA_MAX_WORKERS = 6
+
+# A valid PEP 503-normalized project name: lowercase alphanumeric runs joined
+# by single dashes (e.g. "torch", "rocm-sdk-core", "amd-torch-device-gfx1170").
+_NORMALIZED_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
 def _package_name_from_filename(filename: str) -> str:
@@ -366,6 +373,112 @@ def list_keys(
     return keys
 
 
+def list_package_dirs(
+    client: botocore.client.BaseClient,
+    bucket_name: str,
+    root: str,
+) -> list[PackageDir]:
+    """List package directories directly below a product root.
+
+    S3's delimiter-based listing returns immediate child prefixes without
+    enumerating the objects inside each package directory. A directory is
+    listed whenever any object exists below it, so unlike `discover_packages`
+    this does not require the directory to contain an accepted artifact; use
+    `filter_published_packages` to keep only directories with a package page.
+    Objects directly under the root (e.g. the root index.html) are ignored.
+
+    Returns:
+        Package directories sorted by name, each with an empty file list.
+
+    Raises:
+        ValueError: if S3 returns a malformed prefix, or a directory name that
+            is not a valid PEP 503-normalized project name.
+    """
+    root = root.rstrip("/")
+    list_prefix = f"{root}/"
+    packages: list[PackageDir] = []
+    paginator = client.get_paginator("list_objects_v2")
+    for page in paginator.paginate(
+        Bucket=bucket_name, Prefix=list_prefix, Delimiter="/"
+    ):
+        for common_prefix in page.get("CommonPrefixes", []):
+            package_prefix = common_prefix["Prefix"]
+            if not package_prefix.startswith(
+                list_prefix
+            ) or not package_prefix.endswith("/"):
+                raise ValueError(
+                    f"Malformed package directory prefix: {package_prefix!r}"
+                )
+            package_name = package_prefix[len(list_prefix) : -1]
+            if not package_name or "/" in package_name:
+                raise ValueError(
+                    f"Malformed package directory prefix: {package_prefix!r}"
+                )
+            normalized = pep503_normalize(package_name)
+            if normalized != package_name:
+                raise ValueError(
+                    f"Package directory name is not normalized: {package_name!r} "
+                    f"(expected {normalized!r}) in prefix {package_prefix!r}"
+                )
+            # Without an artifact to parse, the name is rendered into the root
+            # page as-is and must be a safe, valid project name.
+            if not _NORMALIZED_NAME_RE.fullmatch(package_name):
+                raise ValueError(
+                    f"Invalid package directory name: {package_name!r} "
+                    f"in prefix {package_prefix!r}"
+                )
+            packages.append(PackageDir(name=package_name, files=[]))
+    return sorted(packages, key=lambda package: package.name)
+
+
+def filter_published_packages(
+    client: botocore.client.BaseClient,
+    bucket_name: str,
+    root: str,
+    packages: list[PackageDir],
+) -> list[PackageDir]:
+    """Keep only package directories whose `<package>/index.html` exists.
+
+    Returns:
+        The published package directories, in input order.
+
+    Raises:
+        botocore.exceptions.ClientError: for any HEAD failure other than the
+            package page not existing (e.g. AccessDenied, throttling).
+    """
+    root = root.rstrip("/")
+
+    def _is_published(package: PackageDir) -> bool:
+        try:
+            client.head_object(
+                Bucket=bucket_name, Key=f"{root}/{package.name}/index.html"
+            )
+            return True
+        except botocore.exceptions.ClientError as e:
+            if e.response.get("Error", {}).get("Code") in {
+                "404",
+                "NoSuchKey",
+                "NotFound",
+            }:
+                return False
+            raise
+
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=_METADATA_MAX_WORKERS
+    ) as executor:
+        published = list(executor.map(_is_published, packages))
+
+    for package, is_published in zip(packages, published):
+        if not is_published:
+            print(
+                f"INFO Skipping {root}/{package.name}/: "
+                "package index.html not published"
+            )
+    return [
+        package for package, is_published in zip(packages, published) if is_published
+    ]
+
+
 def fetch_metadata(
     client: botocore.client.BaseClient,
     bucket_name: str,
@@ -478,6 +591,7 @@ def generate_structured_index(
     package: str | None = None,
     upload: bool = True,
     skip_checksum: bool = True,
+    root_only: bool = False,
 ) -> int:
     """Regenerate structured product-local indexes for a product root.
 
@@ -491,10 +605,33 @@ def generate_structured_index(
         upload: If True, upload to S3; otherwise save pages to local disk.
         skip_checksum: If True (default), omit the #sha256 fragment from
             artifact links. Pass False (via --include-checksums) to include.
+        root_only: If True, regenerate only the product-local root index from
+            the package directories whose package index.html exists. This
+            mode does not list package contents or fetch artifact metadata;
+            it issues one HEAD request per package directory.
 
     Returns:
         Number of package directories processed.
     """
+    if package is not None and root_only:
+        raise ValueError("package and root_only modes are mutually exclusive")
+
+    if root_only:
+        packages = filter_published_packages(
+            client, bucket_name, root, list_package_dirs(client, bucket_name, root)
+        )
+        pages = [
+            IndexPage(
+                key=f"{root.rstrip('/')}/index.html",
+                html=render_root_page(packages),
+            )
+        ]
+        if upload:
+            upload_pages(client, bucket_name, pages)
+        else:
+            save_pages(pages)
+        return len(packages)
+
     keys = list_keys(client, bucket_name, root, package)
     packages = discover_packages(keys, root=root, package=package)
 
@@ -522,13 +659,23 @@ def create_parser() -> argparse.ArgumentParser:
         "v5/rocm/core/whl-next",
     )
     parser.add_argument("--bucket", type=str, help="S3 bucket name")
-    parser.add_argument(
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
         "--package",
         type=str,
         default=None,
         help=(
             "Regenerate only this package directory and skip the product root "
             "index (used for targeted single-package regeneration)."
+        ),
+    )
+    mode_group.add_argument(
+        "--root-only",
+        action="store_true",
+        help=(
+            "Regenerate only the product root index from package directories "
+            "that have a published index.html, without listing artifacts or "
+            "fetching metadata."
         ),
     )
     parser.add_argument(
@@ -560,6 +707,7 @@ def main() -> None:
         bucket_name=bucket_name,
         root=args.prefix,
         package=args.package,
+        root_only=args.root_only,
         upload=args.upload,
         skip_checksum=not args.include_checksums,
     )
