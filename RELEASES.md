@@ -893,3 +893,7 @@ If your GPU is not recognized or you encounter issues:
   for GTT configuration on unified memory systems)
 - Ensure you have the latest [AMDGPU driver](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/install/quick-start.html#amdgpu-driver-installation)
   on Linux or [Adrenalin driver](https://www.amd.com/en/products/software/adrenalin.html) on Windows
+- **"Could not find a version that satisfies the requirement"** for `jax`:
+  `jax` is on PyPI, not AMD's index. Use `--extra-index-url`, not `--index-url`,
+  so pip checks both. AMD's index returns HTTP 403 instead of 404 for missing
+  packages, so the error doesn't say why.
