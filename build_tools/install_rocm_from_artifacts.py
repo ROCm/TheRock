@@ -47,6 +47,7 @@ python build_tools/install_rocm_from_artifacts.py
     [--rocrtst | --no-rocrtst]
     [--rocalution | --no-rocalution]
     [--kfdtest | --no-kfdtest]
+    [--ocltst | --no-ocltst]
     [--rocwmma | --no-rocwmma]
     [--rpp | --no-rpp]
     [--hiptensor | --no-hiptensor]
@@ -476,6 +477,7 @@ def retrieve_artifacts_by_run_id(args):
             args.hip_tests,
             args.rocalution,
             args.kfdtest,
+            args.ocltst,
             args.rocwmma,
             args.rpp,
             args.solver,
@@ -638,6 +640,10 @@ def retrieve_artifacts_by_run_id(args):
             # kfdtest depends on llvm-dev
             argv.append("amd-llvm_dev")
             argv.append("amd-llvm_lib")
+        if args.ocltst:
+            # Only a _test artifact is needed; core-ocl's _lib (runtime) and
+            # _sys (etc/OpenCL/vendors) are already in base_artifact_patterns.
+            argv.append("core-ocl_test")
         if args.rocwmma:
             extra_artifacts.append("rocwmma")
             argv.append("rocwmma_dev")
@@ -1092,6 +1098,13 @@ def main(argv):
         "--kfdtest",
         default=False,
         help="Include 'kfdtest' artifacts",
+        action=argparse.BooleanOptionalAction,
+    )
+
+    artifacts_group.add_argument(
+        "--ocltst",
+        default=False,
+        help="Include artifacts needed to run 'ocltst'",
         action=argparse.BooleanOptionalAction,
     )
 

@@ -451,6 +451,23 @@ test_matrix = {
             "linux": 1,
         },
     },
+    # ocltst (OpenCL suite shipped with core-ocl). Test filtering is tracked in
+    # https://github.com/ROCm/TheRock/issues/4192.
+    "ocltst": {
+        "job_name": "ocltst",
+        "fetch_artifact_args": "--ocltst --tests",
+        "timeout_minutes": 30,
+        "test_script": f"python {_get_script_path('test_ocltst.py')}",
+        "platform": ["linux", "windows"],
+        "total_shards_dict": {
+            "linux": 1,
+            "windows": 1,
+        },
+        # System OpenCL ICD loader (Linux only). Keep the digest in sync with
+        # the "sanity" entry above, which uses the same image.
+        "container_image": "ghcr.io/rocm/no_rocm_image_ubuntu24_04_ocl_rt@sha256:f7f293a91b8bcf68d7a4afa715578eb252e0455e56e2df3dfab6921bcc5dbd80",
+        "container_options": ["--cap-add=SYS_PTRACE", "--cap-add=SYS_NICE"],
+    },
     # BLAS tests
     "rocblas": {
         "job_name": "rocblas",
