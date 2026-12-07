@@ -2122,14 +2122,11 @@ class SelectMultiGpuRunnerTest(unittest.TestCase):
         test matrix and ASan jobs quietly keep using the shared pool.
         """
         self.assertIn(
-            fetch_test_configurations.MULTI_GPU_SANDBOX_KEY,
+            "test-runs-on-multi-gpu-sandbox",
             fetch_test_configurations.MULTI_GPU_RUNNER_KEYS,
         )
         # The tier the sandbox machines are sized for must stay requestable.
-        self.assertIn(
-            fetch_test_configurations.MULTI_GPU_SANDBOX_POOL,
-            fetch_test_configurations.MULTI_GPU_POOL_NAMES,
-        )
+        self.assertIn("2gpu", fetch_test_configurations.MULTI_GPU_POOL_NAMES)
 
     def test_unknown_pool_raises(self):
         """Typos fail loudly instead of silently dropping the component.

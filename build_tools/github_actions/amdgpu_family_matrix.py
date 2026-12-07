@@ -40,23 +40,19 @@ VALID_TRIGGERS = frozenset(["presubmit", "postsubmit", "submodule_bump", "nightl
 # pool, which has no name here because it is not opt-in.
 MULTI_GPU_POOL_NAMES = frozenset(["2gpu", "4gpu"])
 
-# ASan sandbox pool for multi-GPU test jobs, the multi-GPU counterpart of
-# "test-runs-on-sandbox". The config defines one such pool per family rather
-# than one per GPU-count tier, and its machines hold two GPUs, so only the
-# matching tier may draw it (see _select_multi_gpu_runner()). Pools for larger
-# tiers would not fit on these machines and keep their regular runners.
-MULTI_GPU_SANDBOX_KEY = "test-runs-on-multi-gpu-sandbox"
-MULTI_GPU_SANDBOX_POOL = "2gpu"
-
 # Family keys holding a multi-GPU runner pool: the default pool
 # ("test-runs-on-multi-gpu") and each named pool above, each with an optional
-# "-labels" weighted list variant, plus the shared ASan sandbox pool. When
-# adding a pool, add it to both this list and MULTI_GPU_POOL_NAMES or its key
-# will not be forwarded to the test matrix.
+# "-labels" weighted list variant, plus "test-runs-on-multi-gpu-sandbox", the
+# ASan counterpart of "test-runs-on-sandbox". The config publishes one sandbox
+# pool per family rather than one per GPU-count tier, and its machines hold two
+# GPUs, so only the "2gpu" pool draws it (see _select_multi_gpu_runner());
+# larger tiers would not fit and keep their regular runners. When adding a
+# pool, add it to both this list and MULTI_GPU_POOL_NAMES or its key will not
+# be forwarded to the test matrix.
 MULTI_GPU_RUNNER_KEYS = [
     "test-runs-on-multi-gpu",
     "test-runs-on-multi-gpu-labels",
-    MULTI_GPU_SANDBOX_KEY,
+    "test-runs-on-multi-gpu-sandbox",
     "test-runs-on-2gpu",
     "test-runs-on-2gpu-labels",
     "test-runs-on-4gpu",
@@ -951,7 +947,7 @@ def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
     ):
         for family in ("gfx94x", "gfx950"):
             runners = result.get(family, {}).get("linux", {})
-            for key in ("test-runs-on-sandbox", MULTI_GPU_SANDBOX_KEY):
+            for key in ("test-runs-on-sandbox", "test-runs-on-multi-gpu-sandbox"):
                 if key in runners:
                     runners[key] = ""
                     runners[f"{key}-labels"] = []
