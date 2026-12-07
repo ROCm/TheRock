@@ -146,6 +146,8 @@ if(THEROCK_ENABLE_ROCDDI_RUNTIMES)
   therock_cmake_subproject_build_test(rocm-runtimes
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure --no-tests=error -L host
       --output-junit rocm-runtimes-host-tests.xml
+    COMMAND "${CMAKE_COMMAND}" --build . --target rocm_runtime_rust_format
+    COMMAND "${CMAKE_COMMAND}" --build . --target rocm_runtime_rust_clippy
   )
 endif()
 
