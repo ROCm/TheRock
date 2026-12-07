@@ -197,7 +197,11 @@ class BuildCtestCommandTest(unittest.TestCase):
         # run only the multi-GPU subset defined in the component's yaml.
         original = test_runner.test_component_job_name
         try:
-            for component in ("hipfft-multi-gpu", "rocfft-multi-gpu"):
+            for component in (
+                "hipfft-multi-gpu",
+                "rocfft-multi-gpu",
+                "rocblas-multi-gpu",
+            ):
                 test_runner.test_component_job_name = component
                 cmd = self._build("full", "", set())
                 idx = cmd.index("-L")
