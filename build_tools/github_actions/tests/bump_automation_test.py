@@ -1675,6 +1675,7 @@ class ReleaseBumpTest(unittest.TestCase):
                         "ci:platform:linux",
                         "ci:exactly",
                         "ci:gfx125X",
+                        "ci:skip-jax",
                     ],
                 )
 

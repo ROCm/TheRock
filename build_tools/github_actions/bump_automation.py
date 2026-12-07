@@ -22,8 +22,8 @@ BOT_NAME = "therockbot"
 BOT_EMAIL = "therockbot@amd.com"
 
 COMMON_CI_LABELS = ["ci:run-all-archs"]
-# BKC bumps only need Linux gfx125X coverage, without ASAN.
-BKC_CI_LABELS = ["ci:platform:linux", "ci:exactly", "ci:gfx125X"]
+# BKC bumps only need Linux gfx125X coverage, without ASAN or JAX.
+BKC_CI_LABELS = ["ci:platform:linux", "ci:exactly", "ci:gfx125X", "ci:skip-jax"]
 
 ROCM_LIBRARIES_CI_ENV_FILE = ".github/actions/ci-env/action.yml"
 
