@@ -144,6 +144,7 @@ def _args(tmp: Path, **overrides: object) -> Namespace:
         "clean_build": False,
         "build_variant": "",
         "deb_compression": "xz",
+        "arch": None,
     }
     defaults.update(overrides)
     return Namespace(**defaults)
@@ -700,6 +701,37 @@ class CreateVersionedDebPackageTest(BuildPackageTestCase):
     @patch.object(deb_package, "move_packages_to_destination", return_value=[])
     @patch.object(deb_package, "package_with_dpkg_build")
     @patch.object(deb_package, "_deb_host_arch", return_value="amd64")
+    def test_fft_host_arch_override_generates_control_file(
+        self, _mock_host_arch: object, _mock_dpkg: object, _mock_move: object
+    ) -> None:
+        # --arch wins over host detection (mocked amd64) and is mapped to the
+        # Debian name (ppc64le -> ppc64el).
+        cfg = _kpack_config(self.temp_dir, arch="ppc64le")
+        _stage_package_artifacts(
+            pkg_name=PKG_FFT,
+            artifacts_dir=cfg.artifacts_dir,
+            gfx_arch=GFX_HOST,
+        )
+        _stage_package_artifacts(
+            pkg_name=PKG_FFT,
+            artifacts_dir=cfg.artifacts_dir,
+            gfx_arch=TEST_GFX_TARGET,
+        )
+        _stage_package_artifacts(
+            pkg_name=PKG_RUNTIME,
+            artifacts_dir=cfg.artifacts_dir,
+            gfx_arch=GFX_HOST,
+        )
+        host_cfg = replace(cfg, gfx_arch=GFX_HOST)
+
+        deb_package.create_versioned_deb_package(pkg_name=PKG_FFT, config=host_cfg)
+
+        control = _read_control_file(pkg_name=PKG_FFT, config=host_cfg)
+        self.assertEqual(_control_field(control, "Architecture"), "ppc64el")
+
+    @patch.object(deb_package, "move_packages_to_destination", return_value=[])
+    @patch.object(deb_package, "package_with_dpkg_build")
+    @patch.object(deb_package, "_deb_host_arch", return_value="amd64")
     def test_fft_host_generates_control_file(
         self, _mock_host_arch: object, _mock_dpkg: object, _mock_move: object
     ) -> None:
@@ -858,6 +890,37 @@ class CreateVersionedDebPackageTest(BuildPackageTestCase):
 # ---------------------------------------------------------------------------
 class CreateVersionedRpmPackageTest(BuildPackageTestCase):
     """Real ``create_versioned_rpm_package`` with API-staged artifacts."""
+
+    @patch.object(rpm_package, "move_packages_to_destination", return_value=[])
+    @patch.object(rpm_package, "package_with_rpmbuild")
+    @patch.object(rpm_package.platform, "machine", return_value="x86_64")
+    def test_fft_host_arch_override_generates_spec_file(
+        self, _mock_machine: object, _mock_rpmbuild: object, _mock_move: object
+    ) -> None:
+        # --arch wins over platform.machine() (mocked x86_64); rpm uses the
+        # machine name as-is (no Debian mapping).
+        cfg = _kpack_config(self.temp_dir, pkg_type=TEST_PKG_TYPE_RPM, arch="ppc64le")
+        _stage_package_artifacts(
+            pkg_name=PKG_FFT,
+            artifacts_dir=cfg.artifacts_dir,
+            gfx_arch=GFX_HOST,
+        )
+        _stage_package_artifacts(
+            pkg_name=PKG_FFT,
+            artifacts_dir=cfg.artifacts_dir,
+            gfx_arch=TEST_GFX_TARGET,
+        )
+        _stage_package_artifacts(
+            pkg_name=PKG_RUNTIME,
+            artifacts_dir=cfg.artifacts_dir,
+            gfx_arch=GFX_HOST,
+        )
+        host_cfg = replace(cfg, gfx_arch=GFX_HOST)
+
+        rpm_package.create_versioned_rpm_package(pkg_name=PKG_FFT, config=host_cfg)
+
+        spec = _read_spec_file(pkg_name=PKG_FFT, config=host_cfg)
+        self.assertEqual(_spec_field(spec, "BuildArch"), "ppc64le")
 
     @patch.object(rpm_package, "move_packages_to_destination", return_value=[])
     @patch.object(rpm_package, "package_with_rpmbuild")
