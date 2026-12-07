@@ -664,7 +664,7 @@ test_matrix = {
     # are fixed. The driver ships with hipBLASLt beside the race check above.
     "hipblaslt-solution-indices": {
         "job_name": "hipblaslt-solution-indices",
-        "skip_stages": ["emulation"],
+        "skip_stages": ["emulation", "math-libs"],
         "fetch_artifact_args": "--blas --rocjitsu --tests",
         "timeout_minutes": 120,
         "test_script": f"python {_get_script_path('test_hipblaslt_solution_indices.py')}",

@@ -680,30 +680,44 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 self.assertNotIn("hipblaslt-rocjitsu-race", self._selected_names())
 
     def test_hipblaslt_solution_indices_is_advisory_nightly_on_cpu_runner(self):
-        os.environ["TEST_TYPE"] = "comprehensive"
+        os.environ.update(
+            TEST_TYPE="comprehensive",
+            TEST_RUNS_ON="",
+            TEST_RUNS_ON_CPU="linux-cpu-test-runner",
+        )
         for families, gfx_target in (
             ("gfx94X-dcgpu", "gfx942"),
             ("gfx950-dcgpu", "gfx950"),
         ):
             with self.subTest(families=families):
-                job = self._selected_job(
-                    "hipblaslt-solution-indices", families, True, gfx_target
-                )
-                self.assertIsNotNone(job)
+                os.environ.update(AMDGPU_FAMILIES=families, AMDGPU_TARGETS=gfx_target)
+                fetch_test_configurations.run()
+                jobs = [
+                    job
+                    for job in self._get_components()
+                    if job["job_name"] == "hipblaslt-solution-indices"
+                ]
+                self.assertEqual(len(jobs), 1)
+                job = jobs[0]
                 self.assertTrue(job["linux_cpu_runner"])
-                self.assertTrue(job["test_runner"])
+                self.assertEqual(job["test_runner"], "linux-cpu-test-runner")
                 self.assertTrue(job["expect_failure"])
+                self.assertEqual(job["shard_arr"], [1, 2, 3, 4])
 
     def test_hipblaslt_solution_indices_runs_only_nightly(self):
         # A full sweep takes several runner-hours, so PR tiers never schedule it.
+        os.environ["AMDGPU_TARGETS"] = "gfx942"
         for test_type in ("quick", "standard", "full"):
             with self.subTest(test_type=test_type):
                 os.environ["TEST_TYPE"] = test_type
-                self.assertIsNone(
-                    self._selected_job(
-                        "hipblaslt-solution-indices", "gfx950-dcgpu", False, "gfx950"
-                    )
-                )
+                self.assertNotIn("hipblaslt-solution-indices", self._selected_names())
+
+    def test_hipblaslt_solution_indices_requires_both_build_stages(self):
+        os.environ.update(TEST_TYPE="comprehensive", AMDGPU_TARGETS="gfx942")
+        self.assertIn("hipblaslt-solution-indices", self._selected_names())
+        for stage in ("emulation", "math-libs"):
+            with self.subTest(stage=stage), patch.dict(os.environ, SKIP_STAGES=stage):
+                self.assertNotIn("hipblaslt-solution-indices", self._selected_names())
 
     def test_skip_build_variant_only_drops_listed_variants(self):
         self._inject_job("asan-incompatible", skip_build_variant=["asan"])
