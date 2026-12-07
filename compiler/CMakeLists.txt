@@ -124,7 +124,7 @@ if(THEROCK_ENABLE_COMPILER)
     # SANITIZER_AMDGPU uses these headers without building ROCR-Runtime first.
     list(APPEND _llvm_source_inputs
       "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime/runtime/hsa-runtime/inc")
-  
+
   # Map TheRock test/tool toggles to what ROCm.cmake reads before/at -C.
   # LLVM_INCLUDE_TESTS=ON also disables the cache's tool allow-list.
   set(_llvm_include_tests OFF)
