@@ -494,7 +494,8 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
         },
-        "test_types": ["comprehensive", "full"],
+        # standard too, so submodule bumps run it (about 4 min of tests).
+        "test_types": ["standard", "comprehensive", "full"],
         "multi_gpu": {"linux": ["gfx94X-dcgpu"]},
     },
     "rocroller": {

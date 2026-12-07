@@ -1000,6 +1000,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         # Multi-GPU jobs like rccl/rocshmem should be excluded for quick runs
         self.assertNotIn("rccl", names)
         self.assertNotIn("rocshmem", names)
+        self.assertNotIn("rocblas-multi-gpu", names)
 
     def test_multi_gpu_job_included_for_standard_tests(self):
         """Multi-GPU tests run on standard (and higher) tiers."""
@@ -1016,9 +1017,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         components = self._get_components()
 
         names = {job["job_name"] for job in components}
-        # Both multi-GPU jobs should be included for standard tier
+        # rccl, rocshmem and rocblas-multi-gpu run on the standard tier
         self.assertIn("rccl", names)
         self.assertIn("rocshmem", names)
+        self.assertIn("rocblas-multi-gpu", names)
 
     # -----------------------
     # ci:run-multi-gpu label forcing
