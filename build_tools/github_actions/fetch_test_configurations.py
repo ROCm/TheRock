@@ -590,17 +590,20 @@ test_matrix = {
     # The launcher in the TensileLite test artifact runs pytest_runner.py under
     # bin/rocjitsu, and its pytest plugin picks this job's shard from
     # SHARD_INDEX/TOTAL_SHARDS (pytest_runner.py does not shard). rocjitsu-quick
-    # leaves out rocjitsu_slow configs (over 45 min each); the rest is ~8.5
-    # test-hours at 6 emulator threads per xdist worker, so 3 shards fit
-    # timeout_minutes. Runs as root (_build_container_options keeps --user 0:0):
-    # the client segfaults under emulation as a non-root user. Needs
+    # leaves out rocjitsu_slow configs (over 45 min each); the remaining 294
+    # configs run in one shard in ~34 min on a 128-core runner (16 workers, 8
+    # engine threads; ROCm/rocm-libraries run 47324155084). Two shards take ~23
+    # min each (run 47239642721): one shard is 11 min slower but uses one runner
+    # instead of two. Runs as root
+    # (_build_container_options keeps --user 0:0): the client segfaults under
+    # emulation as a non-root user. Needs
     # Tests/emulation/run_rocjitsu.py in the TensileLite artifact and
     # bin/rocjitsu in the rocjitsu artifact.
     "tensilelite-rocjitsu": {
         "job_name": "tensilelite-rocjitsu",
         "skip_stages": ["emulation"],
         "fetch_artifact_args": "--blas --tests --rocjitsu",
-        # Shards take ~40 min; the launcher caps each test at 45 min and the
+        # The shard takes ~34 min; the launcher caps each test at 45 min and the
         # suite at 90, so a hung test still ends with a result summary.
         "timeout_minutes": 100,
         "additional_requirements_files": [
@@ -621,7 +624,7 @@ test_matrix = {
         # The large 128-core runners: each xdist worker runs its own emulator,
         # so more cores run more configs at once.
         "cpu_runner_pool": "sanitizer",
-        # Too slow for the quick tier; quick would also force a single shard.
+        # Too slow for the quick tier (under 5 min per TheRock's test_filtering.md).
         "test_types": ["standard", "comprehensive", "full"],
         # gfx125X forces "quick" for its scarce GPU runners; this CPU job keeps
         # the requested tier.
@@ -635,7 +638,7 @@ test_matrix = {
             "linux": ["gfx1250"],
         },
         "total_shards_dict": {
-            "linux": 3,
+            "linux": 1,
         },
     },
     "origami": {

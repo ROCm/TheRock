@@ -378,7 +378,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIsNotNone(job)
         self.assertTrue(job["linux_cpu_runner"])
         self.assertTrue(job["expect_failure"])
-        self.assertEqual(job["shard_arr"], [1, 2, 3])
+        self.assertEqual(job["shard_arr"], [1])
 
     def test_tensilelite_rocjitsu_runs_on_the_large_cpu_pool(self):
         job = self._rocjitsu_lane_job()
