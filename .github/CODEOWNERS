@@ -41,4 +41,5 @@
 
 /build_tools/build_origami_wheel.py @ScottTodd @marbre
 /build_tools/validate_origami_wheel.py @ScottTodd @marbre
+/build_tools/origami_wheel_provenance.py @ScottTodd @marbre
 /.github/workflows/build_origami_python_wheel.yml @ScottTodd @marbre

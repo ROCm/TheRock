@@ -4,6 +4,7 @@
 """Exercise the wheel-builder lifecycle with a real local PEP 517 backend."""
 
 import json
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -140,6 +141,41 @@ class BuildOrigamiWheelTest(unittest.TestCase):
             (self.output / "failure.txt").read_text(), "intentional backend failure"
         )
         self.assertFalse(list(self.output.glob("*.whl")))
+
+    def test_build_provenance_records_emitted_wheel(self):
+        evidence = {"sdk_version": "0.0.0", "libraries_revision": "a" * 40}
+        report = self.root / "provenance.json"
+        with patch("build_origami_wheel.verify_sdk_source", return_value=evidence):
+            build_wheel(
+                self.source,
+                self.rocm,
+                self.output,
+                isolation=False,
+                sdk_version="0.0.0",
+                sdk_targets=["gfx942"],
+                provenance=report,
+            )
+        recorded = json.loads(report.read_text())
+        wheel = next(self.output.glob("*.whl"))
+        self.assertEqual(
+            recorded["wheel_sha256"], hashlib.sha256(wheel.read_bytes()).hexdigest()
+        )
+        self.assertEqual(recorded["sdk_targets"], ["gfx942"])
+
+    def test_provenance_failure_prevents_build(self):
+        with patch(
+            "build_origami_wheel.verify_sdk_source",
+            side_effect=RuntimeError("source mismatch"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "source mismatch"):
+                build_wheel(
+                    self.source,
+                    self.rocm,
+                    self.output,
+                    sdk_version="0.0.0",
+                    provenance=self.root / "report.json",
+                )
+        self.assertFalse(self.output.exists())
 
 
 if __name__ == "__main__":

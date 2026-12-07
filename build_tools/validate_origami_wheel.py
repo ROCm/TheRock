@@ -17,12 +17,24 @@ import subprocess
 import sys
 import zipfile
 
+from origami_wheel_provenance import verify_build_report
+
 
 def validate(
-    wheel: Path, source_dir: Path, sdk_version: str, report: Path, tests: bool
+    wheel: Path,
+    source_dir: Path,
+    sdk_version: str,
+    report: Path,
+    tests: bool,
+    build_report: Path | None = None,
 ) -> None:
     if "LD_LIBRARY_PATH" in os.environ or "LD_PRELOAD" in os.environ:
         raise RuntimeError("Start validation with LD_LIBRARY_PATH and LD_PRELOAD unset")
+    provenance = (
+        verify_build_report(build_report, wheel, source_dir, sdk_version)
+        if build_report is not None
+        else None
+    )
     with zipfile.ZipFile(wheel) as archive:
         entries = archive.namelist()
         if any(
@@ -97,6 +109,8 @@ def validate(
             for path in expected
         },
         "cpu_tests": "pending" if tests else "skipped",
+        "build_provenance": provenance,
+        "test_inputs": {"path": "tests", "arguments": ["-q"]} if tests else None,
     }
     report.parent.mkdir(parents=True, exist_ok=True)
     if tests:
@@ -116,12 +130,18 @@ def main() -> None:
     parser.add_argument("--source-dir", type=Path, required=True)
     parser.add_argument("--sdk-version", required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--build-report", type=Path)
     parser.add_argument(
         "--skip-tests", action="store_true", help="Run only CPU import checks"
     )
     args = parser.parse_args()
     validate(
-        args.wheel, args.source_dir, args.sdk_version, args.report, not args.skip_tests
+        args.wheel,
+        args.source_dir,
+        args.sdk_version,
+        args.report,
+        not args.skip_tests,
+        args.build_report,
     )
 
 

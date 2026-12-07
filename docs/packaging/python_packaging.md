@@ -233,9 +233,21 @@ versioned dependency on `liborigami.so.1`.
 is a manually triggered Linux workflow. It takes a Libraries revision and an
 exact SDK version plus the SDK run's find-links URL. One Python 3.12 build
 produces the abi3 wheel; separate clean jobs resolve its SDK dependency and run
-CPU validation on Python 3.12, 3.13, and 3.14. Wheel and validation reports stay
+CPU validation on Python 3.12, 3.13, 3.14, and 3.15. Wheel and validation reports stay
 as workflow artifacts. The workflow is not called by the native build and does
 not publish to release indexes.
+
+The workflow verifies the installed SDK's `therock_manifest.json` before
+building. Its Libraries revision must match a clean binding checkout, and the
+pilot rejects SDKs with Libraries patches whose native inputs have not been
+verified. The build records the SDK manifest, its digest, the resolved Libraries
+commit, device targets, and wheel digest. Validation checks that record against
+the installed SDK and downloaded wheel, and checks out the build's immutable
+Libraries commit even when the dispatch input was a moving branch.
+
+The RFC requires support for every released Python minor still in its release
+lifecycle. Python 3.11 remains a gap: the binding currently requires 3.12 and
+needs a per-minor 3.11 wheel or an agreed exception before completing the pilot.
 
 This is an opt-in downstream step. It does not change the shipping Libraries
 pin or native SDK build. A production workflow must consume the SDK built or

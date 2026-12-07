@@ -6,11 +6,15 @@
 
 import argparse
 import importlib.metadata
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+from origami_wheel_provenance import verify_sdk_source
 
 
 def build_wheel(
@@ -21,7 +25,13 @@ def build_wheel(
     isolation: bool = True,
     sdk_version: str | None = None,
     sdk_targets: list[str] | None = None,
+    provenance: Path | None = None,
 ) -> None:
+    evidence = None
+    if provenance is not None:
+        if sdk_version is None:
+            raise ValueError("Build provenance requires an SDK version")
+        evidence = verify_sdk_source(source_dir, sdk_version)
     with tempfile.TemporaryDirectory(prefix="origami-wheel-") as temporary_dir:
         command = [
             sys.executable,
@@ -52,6 +62,14 @@ def build_wheel(
                 ]
             environment["ROCM_SDK_TARGETS"] = ",".join(sdk_targets)
         subprocess.run(command, check=True, env=environment)
+    if evidence is not None:
+        wheels = list(wheel_dir.glob("*.whl"))
+        if len(wheels) != 1:
+            raise RuntimeError("Provenance requires exactly one output wheel")
+        evidence["wheel_sha256"] = hashlib.sha256(wheels[0].read_bytes()).hexdigest()
+        evidence["sdk_targets"] = sdk_targets
+        provenance.parent.mkdir(parents=True, exist_ok=True)
+        provenance.write_text(json.dumps(evidence, indent=2) + "\n")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -81,6 +99,11 @@ def main(argv: list[str] | None = None) -> None:
         "--wheel-dir", type=Path, required=True, help="Wheel output directory"
     )
     parser.add_argument(
+        "--provenance",
+        type=Path,
+        help="Verify the installed SDK's source manifest and record build provenance",
+    )
+    parser.add_argument(
         "--no-isolation",
         action="store_true",
         help="Use build dependencies already installed in this interpreter",
@@ -93,6 +116,7 @@ def main(argv: list[str] | None = None) -> None:
         isolation=not args.no_isolation,
         sdk_version=args.sdk_version,
         sdk_targets=args.sdk_target,
+        provenance=args.provenance,
     )
 
 
