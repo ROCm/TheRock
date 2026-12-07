@@ -97,6 +97,8 @@ pip install -r requirements.txt
 python3 ./build_tools/fetch_sources.py
 ```
 
+The optional rocddi runtime build requires Rust and Cargo. See the [rocddi runtime prerequisites](docs/environment_setup_guide.md#rocddi-runtime-prerequisites).
+
 ### Setup - Windows 11 (VS 2022)
 
 > [!IMPORTANT]
@@ -195,6 +197,7 @@ minimal build):
 | `-DTHEROCK_ENABLE_CORE_AMDSMI=ON`      | Enables the AMD System Management Interface library |
 | `-DTHEROCK_ENABLE_HIPIFY=ON`           | Enables the hipify tool                             |
 | `-DTHEROCK_ENABLE_CORE_RUNTIME=ON`     | Enables the core runtime components and tools       |
+| `-DTHEROCK_ENABLE_ROCDDI_RUNTIMES=ON`  | Enables rocddi runtime builds (Linux only)          |
 | `-DTHEROCK_ENABLE_HIP_RUNTIME=ON`      | Enables the HIP runtime components                  |
 | `-DTHEROCK_ENABLE_OCL_RUNTIME=ON`      | Enables the OpenCL runtime components               |
 | `-DTHEROCK_ENABLE_WSL_ROCDXG=ON`       | Enables the WSL ROCDXG bridge library               |
@@ -282,41 +285,6 @@ Otherwise, ROCm/HIP can be configured and build with just the following commands
 cmake -B build -GNinja . -DTHEROCK_AMDGPU_FAMILIES=gfx110X-all
 cmake --build build
 ```
-
-#### Building rocddi runtimes on Linux
-
-`THEROCK_ENABLE_ROCDDI_RUNTIMES` defaults to `OFF`. Enabling it exposes the
-`rocm-runtimes+build` target and selects the BASE and COMPILER features.
-Use Python 3.11 or newer and provision the Rust toolchain pinned in
-`rocm-systems/runtimes/rust-toolchain.toml`. Prepare the Cargo cache before
-configuring so the runtime build can run offline.
-When the checkout includes ROCr, the HSA header mirrors must match their ROCr
-originals.
-
-Replace `<gpu-family>` with a
-[supported GPU family](cmake/therock_amdgpu_targets.cmake) for your build.
-
-```bash
-(cd rocm-systems/runtimes && cargo fetch --locked)
-cmake -S . -B build-runtimes -G Ninja \
-  -DTHEROCK_ENABLE_ALL=OFF \
-  -DTHEROCK_ENABLE_ROCDDI_RUNTIMES=ON \
-  -DTHEROCK_AMDGPU_FAMILIES="<gpu-family>" \
-  -Drocm-runtimes_CMAKE_ARGS="-DROCM_RUNTIMES_CARGO_HOME:PATH=${CARGO_HOME:-$HOME/.cargo}"
-cmake --build build-runtimes --target rocm-runtimes+build
-```
-
-The runtime build tree is `build-runtimes/core/rocm-runtimes/build`.
-With `THEROCK_BUILD_TESTING=ON`, run the upstream host tests there after building.
-
-```bash
-ctest --test-dir build-runtimes/core/rocm-runtimes/build \
-  -L host --output-on-failure --no-tests=error
-```
-
-To clear a cached runtime override, pass `-U<name>` in `rocm-runtimes_CMAKE_ARGS`.
-If you change external tools or Cargo configuration, run `rocm-runtimes+expunge`
-followed by `rocm-runtimes+build` to refresh the runtime build tree.
 
 #### CCache usage on Linux
 
