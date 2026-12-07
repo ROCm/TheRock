@@ -174,6 +174,7 @@ if(THEROCK_ENABLE_SYSDEPS_USERSPACE_RCU OR THEROCK_ENABLE_SYSDEPS_LTTNG_UST)
     COMPONENTS
       dev
       lib
+      doc
     SUBPROJECT_DEPS
       therock-userspace-rcu
   )
@@ -189,6 +190,7 @@ if(THEROCK_ENABLE_SYSDEPS_LTTNG_UST)
     COMPONENTS
       dev
       lib
+      doc
     SUBPROJECT_DEPS
       therock-lttng-ust
   )
@@ -204,6 +206,7 @@ if(THEROCK_ENABLE_SYSDEPS_POPT OR THEROCK_ENABLE_SYSDEPS_LTTNG_TOOLS)
     COMPONENTS
       dev
       lib
+      doc
     SUBPROJECT_DEPS
       therock-popt
   )
@@ -216,6 +219,7 @@ if(THEROCK_ENABLE_SYSDEPS_LIBXML2 OR THEROCK_ENABLE_SYSDEPS_LTTNG_TOOLS)
     COMPONENTS
       dev
       lib
+      doc
     SUBPROJECT_DEPS
       therock-libxml2
   )
@@ -232,6 +236,7 @@ if(THEROCK_ENABLE_SYSDEPS_LTTNG_TOOLS)
     COMPONENTS
       dev
       lib
+      doc
     SUBPROJECT_DEPS
       therock-lttng-tools
   )

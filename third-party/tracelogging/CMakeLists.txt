@@ -26,6 +26,7 @@ therock_cmake_subproject_declare(therock-tracelogging
   # The fetched tree's fingerprint is recorded next to source/, not source/LTTng.
   FPRINT_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/source"
   CMAKE_ARGS
+    "-DCMAKE_PROJECT_tracelogging_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/install_license.cmake"
     -DBUILD_TESTING=OFF
     -DBUILD_SHARED_LIBS=OFF
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON
@@ -41,6 +42,7 @@ therock_provide_artifact(tracelogging
   DESCRIPTOR artifact-tracelogging.toml
   COMPONENTS
     dev
+    doc
   SUBPROJECT_DEPS
     therock-tracelogging
 )

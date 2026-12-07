@@ -92,6 +92,20 @@ therock_declare_flag(
     hipkernelprovider
 )
 
+# jitkc, hipDNN's JIT kernel compiler, and its engines in the hip-kernel-provider
+# (rocm-libraries dnn-providers/hip-kernel-provider/jitkc/). The option is OFF in
+# rocm-libraries and this flag turns it on. Takes effect only with
+# HIPDNN_ENABLE_KERNEL_INGESTOR.
+therock_declare_flag(
+  NAME HIPKERNELPROVIDER_ENABLE_JITKC
+  DEFAULT_VALUE OFF
+  DESCRIPTION "Build jitkc and its engines, with their build-time AOT kernels, in the hip-kernel-provider"
+  CMAKE_VARS
+    HIPKERNELPROVIDER_ENABLE_JITKC=ON
+  SUB_PROJECTS
+    hipkernelprovider
+)
+
 # Gates the generic kernel ingestor platform described in RFC 0017:
 # rocm-libraries/projects/hipdnn/docs/rfcs/0017_UniversalKernelDescriptor.md
 therock_declare_flag(
@@ -179,6 +193,23 @@ therock_declare_flag(
   DEFAULT_VALUE ON
   DESCRIPTION "Build rocPRIM/hipCUB/rocThrust together as the unified hipCCL superbuild (rocm-libraries projects/hipccl/hipccl3) instead of the legacy separate subprojects. OFF builds the legacy subprojects."
   ISSUE AIPRIMS-251
+)
+
+# RFC0018 flag metadata (recorded here as a comment until therock_declare_flag
+# grows dedicated OWNER/CREATED/EXPIRES/STAGE keywords):
+#   OWNER    rocm-fortran-maintainers
+#   CREATED  2026-11-24
+#   EXPIRES  2027-05-24
+#   STAGE    default-off
+# Builds and tests the Fortran bindings of rocm-systems and rocm-libraries
+# (bindings/fortran/, see RFC0015). Once they have landed in TheRock and in the
+# CI of both monorepos, this becomes a THEROCK_ENABLE_FORTRAN_BINDINGS option
+# again.
+therock_declare_flag(
+  NAME FORTRAN_BINDINGS
+  TYPE BOOL
+  DEFAULT_VALUE OFF
+  DESCRIPTION "Build and test the Fortran bindings from bindings/fortran in rocm-systems and rocm-libraries"
 )
 
 ###############################################################################
