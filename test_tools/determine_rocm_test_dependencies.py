@@ -148,7 +148,6 @@ _CI_TEST_SELECTOR_ALIASES = {
     "hipdnn": ["hipdnn", "hipdnn-cudnn-samples", "hipdnn_install"],
     "hipdnn_integration_tests": ["hipdnn-integration-tests"],
     "hipdnn_samples": ["hipdnn-samples"],
-    "hipblaslt": ["hipblaslt", "hipblaslt-rocjitsu-race"],
     # Test-matrix jobs whose graph key has a different name. Selection emits an
     # explicit list, so without these the jobs are dropped silently;
     # test_every_test_job_is_selectable guards the set.
