@@ -30,6 +30,8 @@ from amdgpu_family_matrix import (
     APPTAINER_POOL_KEYS,
     MULTI_GPU_POOL_NAMES,
     MULTI_GPU_RUNNER_KEYS,
+    MULTI_GPU_SANDBOX_KEY,
+    MULTI_GPU_SANDBOX_POOL,
     get_all_families_for_trigger_types,
     get_cpu_test_runner,
     pool_with_apptainer,
@@ -293,8 +295,9 @@ def _select_multi_gpu_runner(
 
     `pools` holds the family's multi-GPU runner pools keyed by config key (see
     MULTI_GPU_RUNNER_KEYS). `pool` is the component's "multi_gpu_pool" (e.g.
-    "2gpu"), or None for the default 8-GPU pool. Named pools may define an ASan
-    sandbox override that takes precedence on ASan builds.
+    "2gpu"), or None for the default 8-GPU pool. On ASan builds the
+    MULTI_GPU_SANDBOX_POOL tier prefers the family's sandbox pool, whose
+    machines are the only multi-GPU ones sized for it.
     """
     if pool is not None and pool not in MULTI_GPU_POOL_NAMES:
         # Catch typos here: an unknown pool would otherwise match nothing and
@@ -307,8 +310,8 @@ def _select_multi_gpu_runner(
 
     # e.g. "rccl-2gpu", "rocshmem-multi-gpu"
     context_name = f"{job_name}-{pool or 'multi-gpu'}"
-    if is_asan_build and pool:
-        sandbox_runner = pools.get(f"{key}-sandbox")
+    if is_asan_build and pool == MULTI_GPU_SANDBOX_POOL:
+        sandbox_runner = pools.get(MULTI_GPU_SANDBOX_KEY)
         if sandbox_runner:
             print(f"  {context_name}: selected ASAN sandbox runner: {sandbox_runner}")
             return sandbox_runner

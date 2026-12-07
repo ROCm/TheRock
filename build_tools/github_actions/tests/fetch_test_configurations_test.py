@@ -747,12 +747,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
 
     def test_multi_gpu_sandbox_runner_selection(self):
-        """ASan routes a pooled multi-GPU job to its tier's sandbox runner.
+        """ASan routes a 2-GPU job to the family's multi-GPU sandbox runner.
 
         Driven end to end because the family's sandbox key has to survive
         MULTI_GPU_RUNNER_KEYS forwarding to be selectable at all, which a unit
         test on the resolver cannot catch. rccl asks for the "2gpu" pool;
-        rocshmem uses the default pool and must never be diverted.
+        rocshmem uses the default pool and must never be diverted, since the
+        sandbox machines are too small for it.
 
         A None value in the family patch drops that key; a None expectation
         means rccl is excluded entirely.
@@ -760,19 +761,20 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         sandbox = "linux-mi300-2gpu-sandbox"
         regular = "linux-mi300-2gpu"
         weighted = [{"label": "lbl-weighted", "count": 2}]
+        key = "multi-gpu-sandbox"
         cases = [
             # (why, build_variant, family patch, expected rccl runner)
-            ("asan takes the sandbox", "asan", {"2gpu-sandbox": sandbox}, sandbox),
-            ("asan-debug too", "asan-debug", {"2gpu-sandbox": sandbox}, sandbox),
-            ("release stays off it", "release", {"2gpu-sandbox": sandbox}, regular),
+            ("asan takes the sandbox", "asan", {key: sandbox}, sandbox),
+            ("asan-debug too", "asan-debug", {key: sandbox}, sandbox),
+            ("release stays off it", "release", {key: sandbox}, regular),
             ("none configured", "asan", {}, regular),
             # Withheld pools are blanked, not removed, by the family matrix.
-            ("blank label means none", "asan", {"2gpu-sandbox": ""}, regular),
+            ("blank label means none", "asan", {key: ""}, regular),
             # "-labels" otherwise outranks the plain key.
             (
                 "sandbox beats weighted labels",
                 "asan",
-                {"2gpu-sandbox": sandbox, "2gpu-labels": weighted},
+                {key: sandbox, "2gpu-labels": weighted},
                 sandbox,
             ),
             # Falling back to the 8-GPU pool would eat a whole node.
@@ -2112,19 +2114,22 @@ class SelectMultiGpuRunnerTest(unittest.TestCase):
         self.assertEqual(self._select("2gpu", {**empty, "test-runs-on-2gpu": "p"}), "p")
         self.assertEqual(self._select("2gpu", empty), "")
 
-    def test_every_pool_has_a_forwarded_sandbox_key(self):
-        """MULTI_GPU_RUNNER_KEYS is hand-maintained, so a new pool can be forgotten.
+    def test_sandbox_key_is_forwarded_and_names_a_known_pool(self):
+        """MULTI_GPU_RUNNER_KEYS is hand-maintained, so the key can be forgotten.
 
-        A missing key is silent: the family's label never reaches the test matrix
-        and ASan jobs quietly keep using the shared pool. Only "2gpu" has a
-        component today, so the end-to-end test cannot cover the other tiers.
+        A key that is missing here, or named differently from the one the CI
+        config publishes, fails silently: the family's label never reaches the
+        test matrix and ASan jobs quietly keep using the shared pool.
         """
-        for name in fetch_test_configurations.MULTI_GPU_POOL_NAMES:
-            with self.subTest(pool=name):
-                self.assertIn(
-                    f"test-runs-on-{name}-sandbox",
-                    fetch_test_configurations.MULTI_GPU_RUNNER_KEYS,
-                )
+        self.assertIn(
+            fetch_test_configurations.MULTI_GPU_SANDBOX_KEY,
+            fetch_test_configurations.MULTI_GPU_RUNNER_KEYS,
+        )
+        # The tier the sandbox machines are sized for must stay requestable.
+        self.assertIn(
+            fetch_test_configurations.MULTI_GPU_SANDBOX_POOL,
+            fetch_test_configurations.MULTI_GPU_POOL_NAMES,
+        )
 
     def test_unknown_pool_raises(self):
         """Typos fail loudly instead of silently dropping the component.
