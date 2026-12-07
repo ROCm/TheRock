@@ -52,8 +52,8 @@ THEROCK_LOCAL_STAGING_DIR to record from a local directory instead of S3.
 
 A lookup hit is a candidate for reuse. Populate checks that every archive,
 checksum, and fingerprint file exists at its indexed location and that the
-checksum and fingerprint match the index, copies them, and verifies them in the
-destination. An artifact group counts as reused only after all of that.
+checksum and fingerprint match the index, then copies them. Only these small
+files are read; archives are copied within the backend, never downloaded.
 """
 
 import argparse
@@ -79,7 +79,6 @@ from _therock_utils.artifact_backend import (
     create_backend_from_env,
 )
 from _therock_utils.artifacts import ArtifactName
-from _therock_utils.hash_util import calculate_hash
 from artifact_manager import (
     CopyRequest,
     DownloadRequest,
@@ -847,25 +846,6 @@ def find_fingerprint_problem(entry: CacheEntry, backend: ArtifactBackend) -> str
     return None
 
 
-def find_archive_hash_problem(
-    entry: CacheEntry, backend: ArtifactBackend
-) -> str | None:
-    """Hash each archive in a backend and compare it with the index.
-
-    This reads every archive in full, which is slow for large archives.
-    Return `"unavailable"`, `"archive_mismatch"`, or `None`.
-    """
-    for output in entry.outputs:
-        try:
-            with tempfile.TemporaryDirectory(prefix="therock-cache-hash-") as temp_dir:
-                path = download_file(backend, output.key, Path(temp_dir))
-                if calculate_hash(path, "sha256").hexdigest() != output.digest:
-                    return "archive_mismatch"
-        except TRANSFER_ERRORS:
-            return "unavailable"
-    return None
-
-
 def same_location(first: ArtifactBackend, second: ArtifactBackend) -> bool:
     """Return whether two backends of the same kind use the same location."""
     if isinstance(first, LocalDirectoryBackend) and isinstance(
@@ -953,16 +933,14 @@ def populate_group(
     index: CacheIndex,
     sources: dict[SourceKey, ArtifactBackend],
     destination: ArtifactBackend,
-    verify_archives: bool,
 ) -> PopulateGroup:
     """Copy one artifact group, or say why it was not reused.
 
     A group is all components with one name and target. It is reused as a whole
     or not at all. Every source file is checked before the first copy. Archives
-    are copied and verified first, and fingerprints are published only after
-    every archive is verified, so a fingerprint in the destination means its
-    archives passed. The group counts as reused only after every file is
-    verified in the destination.
+    and checksums are copied first, and fingerprints only after every archive
+    of the group was copied, so a fingerprint in the destination means its
+    archives are there.
     """
 
     def outcome(status: str, reason: str) -> PopulateGroup:
@@ -1022,37 +1000,24 @@ def populate_group(
             return outcome("failed", f"source_{problem}")
 
     failure = copy_archives(entries, sources, destination)
+    if failure is None:
+        failure = copy_fingerprints(entries, sources, destination)
     if failure is not None:
         return outcome("failed", failure)
-    problems = [find_archive_problem(entry, destination) for entry in entries]
-    if verify_archives:
-        problems += [find_archive_hash_problem(entry, destination) for entry in entries]
-    problem = next((problem for problem in problems if problem is not None), None)
-    if problem is not None:
-        return outcome("failed", f"destination_{problem}")
-
-    failure = copy_fingerprints(entries, sources, destination)
-    if failure is not None:
-        return outcome("failed", failure)
-    for entry in entries:
-        problem = find_fingerprint_problem(entry, destination)
-        if problem is not None:
-            return outcome("failed", f"destination_{problem}")
-    return outcome("reused", "all_files_verified")
+    return outcome("reused", "all_files_copied")
 
 
 def populate_artifacts_from_plan(
     plan: LookupPlan,
     index: CacheIndex,
     destination: ArtifactBackend,
-    verify_archives: bool = False,
 ) -> PopulateResult:
     """Copy the artifact groups that hit in a plan into the destination.
 
     Locations come from the index. Groups that missed are skipped and are left
-    for the build. A group that cannot be fully copied and verified is reported
-    as failed, and nothing else depends on its files being present: callers
-    must use the returned result, because a backend cannot delete a partial copy.
+    for the build. A group that cannot be fully copied is reported as failed,
+    and nothing else depends on its files being present: callers must use the
+    returned result, because a backend cannot delete a partial copy.
     """
     plan_groups: dict[GroupKey, list[ArtifactMatch]] = {}
     for match in plan.artifacts:
@@ -1066,7 +1031,6 @@ def populate_artifacts_from_plan(
             index=index,
             sources=sources,
             destination=destination,
-            verify_archives=verify_archives,
         )
         for group, matches in plan_groups.items()
     ]
@@ -1188,12 +1152,6 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="Run whose artifact location receives the copies (default: "
         "THEROCK_RUN_ID, GITHUB_RUN_ID, or 'local')",
     )
-    populate_parser.add_argument(
-        "--verify-archives",
-        action="store_true",
-        help="Also download each copied archive and compare its SHA-256 with the "
-        "index (slow: reads every archive in full)",
-    )
     add_index_argument(populate_parser)
     populate_parser.set_defaults(func=run_populate)
     return parser.parse_args(argv)
@@ -1297,7 +1255,6 @@ def run_populate(args: argparse.Namespace) -> None:
         plan=plan,
         index=index,
         destination=destination,
-        verify_archives=args.verify_archives,
     )
     write_json(args.output, result)
     reused = sum(group.status == "reused" for group in result.groups)

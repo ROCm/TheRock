@@ -860,7 +860,7 @@ class PopulateTest(CacheTestCase):
         (group,) = result["groups"]
         self.assertEqual(
             (group["name"], group["target"], group["status"], group["reason"]),
-            ("amd-llvm", "generic", "reused", "all_files_verified"),
+            ("amd-llvm", "generic", "reused", "all_files_copied"),
         )
         self.assertEqual(group["artifacts"], sorted(LLVM))
 
@@ -875,7 +875,7 @@ class PopulateTest(CacheTestCase):
         self.assertEqual(
             self.group_results(result),
             {
-                "amd-llvm_generic": ("reused", "all_files_verified"),
+                "amd-llvm_generic": ("reused", "all_files_copied"),
                 "base_generic": ("skipped", "group_not_a_hit"),
             },
         )
@@ -976,16 +976,6 @@ class PopulateTest(CacheTestCase):
         self.assertEqual(result["status"], "none")
         self.assertEqual(
             self.group_results(result)["amd-llvm_generic"], ("failed", "copy_failed")
-        )
-
-    def test_files_missing_from_the_destination_after_copying_fail(self):
-        self.make_plan(dict.fromkeys(LLVM, sha("a")))
-        with mock.patch.object(artifact_cache, "copy_fingerprint"):  # Copies nothing.
-            _, _, _, result = self.populate()
-        self.assertEqual(result["status"], "none")
-        self.assertEqual(
-            self.group_results(result)["amd-llvm_generic"],
-            ("failed", "destination_unavailable"),
         )
 
     def test_a_plan_missing_a_component_is_not_copied(self):
@@ -1176,65 +1166,24 @@ class PopulateTest(CacheTestCase):
                 self.assertEqual(code, 2)
                 self.assertIn("must not overwrite the plan or the index", err)
 
-    def copy_then_change(
-        self, key: str, change: Callable[[Path], None]
-    ) -> Callable[[artifact_manager.CopyRequest], bool]:
-        """Returns a copy function that changes one destination file after copying."""
+    def test_no_fingerprint_is_copied_when_an_archive_copy_fails(self):
+        """Fingerprints are copied last, so a failed group publishes none."""
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
         original = artifact_cache.copy_single_artifact
 
         def copy(request: artifact_manager.CopyRequest) -> bool:
-            copied = original(request)
-            if request.artifact_key == key:
-                change(self.dest_dir / key)
-            return copied
+            if request.artifact_key == "amd-llvm_lib_generic.tar.zst":
+                return False
+            return original(request)
 
-        return copy
-
-    def test_no_fingerprint_is_published_when_an_archive_fails_verification(self):
-        self.make_plan(dict.fromkeys(LLVM, sha("a")))
-        archive = "amd-llvm_lib_generic.tar.zst"
-        broken = self.copy_then_change(
-            archive,
-            lambda path: path.with_name(path.name + ".sha256sum").write_text(
-                f"{sha('other')}  {archive}\n"
-            ),
-        )
         with mock.patch.object(
-            artifact_cache, "copy_single_artifact", side_effect=broken
+            artifact_cache, "copy_single_artifact", side_effect=copy
         ):
             _, _, _, result = self.populate()
         self.assertEqual(
-            self.group_results(result)["amd-llvm_generic"],
-            ("failed", "destination_checksum_mismatch"),
+            self.group_results(result)["amd-llvm_generic"], ("failed", "copy_failed")
         )
         self.assertEqual([n for n in self.dest_files() if n.endswith(".fprint")], [])
-
-    def test_verify_archives_hashes_the_copied_archives(self):
-        self.make_plan(dict.fromkeys(LLVM, sha("a")))
-        _, _, _, result = self.populate("--verify-archives")
-        self.assertEqual(result["status"], "reused")
-
-    def test_a_corrupt_copy_is_detected_only_when_archives_are_verified(self):
-        archive = "amd-llvm_lib_generic.tar.zst"
-        expected = {
-            False: ("reused", "all_files_verified"),
-            True: ("failed", "destination_archive_mismatch"),
-        }
-        for verify, outcome in expected.items():
-            with self.subTest(verify_archives=verify):
-                self.make_plan(dict.fromkeys(LLVM, sha("a")))
-                corrupt = self.copy_then_change(
-                    archive, lambda path: path.write_bytes(b"corrupt")
-                )
-                with mock.patch.object(
-                    artifact_cache, "copy_single_artifact", side_effect=corrupt
-                ):
-                    _, _, _, result = self.populate(
-                        *(["--verify-archives"] if verify else [])
-                    )
-                self.assertEqual(
-                    self.group_results(result)["amd-llvm_generic"], outcome
-                )
 
     def test_the_destination_must_differ_from_the_source(self):
         self.make_plan(dict.fromkeys(LLVM, sha("a")))
