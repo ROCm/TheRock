@@ -144,7 +144,8 @@ if(THEROCK_ENABLE_COMPILER)
   if(THEROCK_BUILD_COMGR_TESTS AND NOT _llvm_install_utils)
     message(FATAL_ERROR
       "THEROCK_BUILD_COMGR_TESTS requires the LLVM utils distribution (FileCheck). "
-      "Set -DTHEROCK_ENABLE_COMPILER_UTILS_DISTRIBUTION=ON or disable comgr tests.")
+      "Set -DTHEROCK_ENABLE_COMPILER_UTILS_DISTRIBUTION=ON or disable comgr tests"
+      "-DTHEROCK_BUILD_COMGR_TESTS=OFF.")
   endif()
 
   set(_therock_llvm_cache
