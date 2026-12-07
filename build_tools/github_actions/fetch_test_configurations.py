@@ -863,7 +863,10 @@ test_matrix = {
     "rocfft": {
         "job_name": "rocfft",
         "fetch_artifact_args": "--fft --rand --tests",
-        "timeout_minutes": 60,
+        # GHA step timeout, sized for the comprehensive tier at --test_prob 0.1
+        # (rocm-libraries#16757): about 90 min per shard on Windows gfx110X and
+        # 56 min on Linux gfx94X, plus margin.
+        "timeout_minutes": 120,
         "test_script": f"python {_get_script_path('test_runner.py')}",
         "platform": ["linux", "windows"],
         "total_shards_dict": {
@@ -880,7 +883,10 @@ test_matrix = {
     "hipfft": {
         "job_name": "hipfft",
         "fetch_artifact_args": "--fft --rand --tests",
-        "timeout_minutes": 60,
+        # GHA step timeout, sized for the comprehensive tier at --test_prob 0.1
+        # (rocm-libraries#16757): about 72 min per shard on Windows gfx110X and
+        # 56 min on Linux gfx94X, plus margin.
+        "timeout_minutes": 120,
         "test_script": f"python {_get_script_path('test_runner.py')}",
         "platform": ["linux", "windows"],
         "total_shards_dict": {
