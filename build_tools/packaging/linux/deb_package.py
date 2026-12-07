@@ -342,6 +342,14 @@ def generate_rules_file(pkg_info, deb_dir, config: PackageConfig):
     rules_file.chmod(0o755)
 
 
+_MACHINE_TO_DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64", "ppc64le": "ppc64el"}
+
+
+def _debian_arch(machine: str) -> str:
+    """Map a `uname -m` machine name to its Debian architecture name."""
+    return _MACHINE_TO_DEB_ARCH.get(machine, machine)
+
+
 @functools.cache
 def _deb_host_arch() -> str:
     """Debian architecture of the build host (e.g. amd64, ppc64el, arm64).
@@ -407,7 +415,9 @@ def generate_control_file(pkg_info, deb_dir, config: PackageConfig):
         "depends": depends,
         "pkg_name": pkg_name,
         "arch": (
-            "all" if pkg_info.get("Architecture") == "all" else _deb_host_arch()
+            "all"
+            if pkg_info.get("Architecture") == "all"
+            else (_debian_arch(config.arch) if config.arch else _deb_host_arch())
         ),
         "description_short": pkg_info.get("Description_Short"),
         "description_long": pkg_info.get("Description_Long"),
