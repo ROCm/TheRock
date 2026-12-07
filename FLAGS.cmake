@@ -92,6 +92,20 @@ therock_declare_flag(
     hipkernelprovider
 )
 
+# jitkc, hipDNN's JIT kernel compiler, and its engines in the hip-kernel-provider
+# (rocm-libraries dnn-providers/hip-kernel-provider/jitkc/). The option is OFF in
+# rocm-libraries and this flag turns it on. Takes effect only with
+# HIPDNN_ENABLE_KERNEL_INGESTOR.
+therock_declare_flag(
+  NAME HIPKERNELPROVIDER_ENABLE_JITKC
+  DEFAULT_VALUE OFF
+  DESCRIPTION "Build jitkc and its engines, with their build-time AOT kernels, in the hip-kernel-provider"
+  CMAKE_VARS
+    HIPKERNELPROVIDER_ENABLE_JITKC=ON
+  SUB_PROJECTS
+    hipkernelprovider
+)
+
 # Gates the generic kernel ingestor platform described in RFC 0017:
 # rocm-libraries/projects/hipdnn/docs/rfcs/0017_UniversalKernelDescriptor.md
 therock_declare_flag(
@@ -107,7 +121,7 @@ therock_declare_flag(
 
 therock_declare_flag(
   NAME MIOPEN_ENABLE_HIPDNN_WRAPPER
-  DEFAULT_VALUE OFF
+  DEFAULT_VALUE ON
   DESCRIPTION "Build MIOpen as a public wrapper (libMIOpen.so) over a private implementation library (libMIOpen_private.so), with optional runtime forwarding to hipDNN. See rocm-libraries MIOpen RFC 0001."
   CMAKE_VARS
     MIOPEN_ENABLE_HIPDNN_WRAPPER=ON
@@ -137,19 +151,6 @@ therock_declare_flag(
   NAME INCLUDE_HRX
   DEFAULT_VALUE OFF
   DESCRIPTION "Include experimental HRX runtime in core-runtime"
-)
-
-# Autotools is only available on Linux. Default OFF elsewhere so configure
-# does not warn about a flag that platform cannot honor.
-set(_fftw3_autotools_default OFF)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set(_fftw3_autotools_default ON)
-endif()
-
-therock_declare_flag(
-  NAME FFTW3_AUTOTOOLS_BUILD
-  DEFAULT_VALUE ${_fftw3_autotools_default}
-  DESCRIPTION "Build third-party fftw3 with autotools on Linux. Ignored on Windows."
 )
 
 therock_declare_flag(
@@ -192,6 +193,23 @@ therock_declare_flag(
   DEFAULT_VALUE ON
   DESCRIPTION "Build rocPRIM/hipCUB/rocThrust together as the unified hipCCL superbuild (rocm-libraries projects/hipccl/hipccl3) instead of the legacy separate subprojects. OFF builds the legacy subprojects."
   ISSUE AIPRIMS-251
+)
+
+# RFC0018 flag metadata (recorded here as a comment until therock_declare_flag
+# grows dedicated OWNER/CREATED/EXPIRES/STAGE keywords):
+#   OWNER    rocm-fortran-maintainers
+#   CREATED  2026-11-24
+#   EXPIRES  2027-05-24
+#   STAGE    default-off
+# Builds and tests the Fortran bindings of rocm-systems and rocm-libraries
+# (bindings/fortran/, see RFC0015). Once they have landed in TheRock and in the
+# CI of both monorepos, this becomes a THEROCK_ENABLE_FORTRAN_BINDINGS option
+# again.
+therock_declare_flag(
+  NAME FORTRAN_BINDINGS
+  TYPE BOOL
+  DEFAULT_VALUE OFF
+  DESCRIPTION "Build and test the Fortran bindings from bindings/fortran in rocm-systems and rocm-libraries"
 )
 
 ###############################################################################

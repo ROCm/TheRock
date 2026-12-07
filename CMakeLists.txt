@@ -118,10 +118,6 @@ cmake_dependent_option(THEROCK_ENABLE_MPI
   "Enables building components with Message Passing Interface (MPI) support"
   OFF "NOT WIN32" OFF)
 
-option(THEROCK_COMPOSABLE_KERNEL_FOR_MIOPEN_ONLY
-  "Builds composable_kernel with only the targets required for MIOpen"
-  OFF)
-
 option(THEROCK_BUILD_LLVM_TOOLS "Enables building all LLVM tools (not just minimum required)" OFF)
 option(THEROCK_BUILD_LLVM_TESTS "Enables building LLVM LIT tests" OFF)
 option(THEROCK_USE_NEW_HOSTCALL_IMPL "Use the new phase/occupancy-based hostcall implementation in device-libs and clr" OFF)
@@ -236,7 +232,13 @@ option(THEROCK_ENABLE_PROFILER "Enable building the profiler libraries" "${THERO
 option(THEROCK_ENABLE_DC_TOOLS "Enable building of data center tools" "${THEROCK_ENABLE_ALL}")
 option(THEROCK_ENABLE_MEDIA_LIBS "Enable building of Media libraries" "${THEROCK_ENABLE_ALL}")
 option(THEROCK_ENABLE_EMULATION "Enable building of emulation tools" "${THEROCK_ENABLE_ALL}")
+# Set by a flag in FLAGS.cmake while the Fortran bindings land.
+set(THEROCK_ENABLE_FORTRAN_BINDINGS "${THEROCK_FLAG_FORTRAN_BINDINGS}")
 option(THEROCK_ENABLE_HOST_MATH "Build all bundled host math libraries by default" OFF)
+# LTTng userspace tracing (lttng-ust + userspace-rcu sysdeps). Off by default:
+# the HIP/HSA curated-tracepoint integration that consumes it lands
+# incrementally, and tracing is opt-in for portable builds.
+option(THEROCK_ENABLE_LTTNG "Enable building of LTTng userspace tracing sysdeps" OFF)
 option(THEROCK_ENABLE_WSL "Enable building WSL-specific artifacts" OFF)
 option(THEROCK_RESET_FEATURES "One-shot flag which forces all feature flags to their default state for this configuration run" OFF)
 
@@ -377,10 +379,15 @@ set(THEROCK_BUNDLED_LIBIBERTY)
 set(THEROCK_BUNDLED_LIBLZMA)
 set(THEROCK_BUNDLED_LIBMNL)
 set(THEROCK_BUNDLED_LIBNL)
+set(THEROCK_BUNDLED_LTTNG_UST)
+set(THEROCK_BUNDLED_LTTNG_TOOLS)
+set(THEROCK_BUNDLED_POPT)
+set(THEROCK_BUNDLED_LIBXML2)
 set(THEROCK_BUNDLED_MPFR)
 set(THEROCK_BUNDLED_NCURSES)
 set(THEROCK_BUNDLED_NUMACTL)
 set(THEROCK_BUNDLED_SQLITE3)
+set(THEROCK_BUNDLED_USERSPACE_RCU)
 set(THEROCK_BUNDLED_UTIL_LINUX)
 set(THEROCK_BUNDLED_ZLIB)
 set(THEROCK_BUNDLED_ZSTD)
@@ -428,6 +435,25 @@ if(THEROCK_BUNDLE_SYSDEPS)
     endif()
     if(THEROCK_ENABLE_SYSDEPS_AMD_MESA)
       set(THEROCK_BUNDLED_AMDMESA therock-amd-mesa)
+    endif()
+    # userspace-rcu is built whenever it is enabled directly or implicitly as
+    # lttng-ust's dependency (mirrors third-party/sysdeps/linux/CMakeLists.txt).
+    if(THEROCK_ENABLE_SYSDEPS_USERSPACE_RCU OR THEROCK_ENABLE_SYSDEPS_LTTNG_UST)
+      set(THEROCK_BUNDLED_USERSPACE_RCU therock-userspace-rcu)
+    endif()
+    if(THEROCK_ENABLE_SYSDEPS_LTTNG_UST)
+      set(THEROCK_BUNDLED_LTTNG_UST therock-lttng-ust)
+    endif()
+    # popt and libxml2 are built whenever enabled directly or as lttng-tools'
+    # dependencies (mirrors third-party/sysdeps/linux/CMakeLists.txt).
+    if(THEROCK_ENABLE_SYSDEPS_POPT OR THEROCK_ENABLE_SYSDEPS_LTTNG_TOOLS)
+      set(THEROCK_BUNDLED_POPT therock-popt)
+    endif()
+    if(THEROCK_ENABLE_SYSDEPS_LIBXML2 OR THEROCK_ENABLE_SYSDEPS_LTTNG_TOOLS)
+      set(THEROCK_BUNDLED_LIBXML2 therock-libxml2)
+    endif()
+    if(THEROCK_ENABLE_SYSDEPS_LTTNG_TOOLS)
+      set(THEROCK_BUNDLED_LTTNG_TOOLS therock-lttng-tools)
     endif()
     if(THEROCK_ENABLE_SYSDEPS_UTIL_LINUX)
       set(THEROCK_BUNDLED_UTIL_LINUX therock-util-linux)
@@ -529,6 +555,7 @@ add_subdirectory(comm-libs)
 add_subdirectory(cv-libs)
 add_subdirectory(math-libs)
 add_subdirectory(ml-libs)
+add_subdirectory(bindings/fortran)
 
 if(THEROCK_BUILD_TESTING)
   add_subdirectory(examples)
