@@ -1757,8 +1757,15 @@ def compute_test_configurations(
         # into its own sanity_component GHA output after the loop (see gha_set_output below).
         # Split jobs match via selection_key (base_project) so PROJECTS_TO_TEST=hipfft
         # also selects hipfft-multi-gpu.
+        # A matching test:* label selects the job on its own. PROJECTS_TO_TEST says
+        # what this diff could have broken; a label is a maintainer asking for the
+        # job anyway, and the graph has no standing to overrule that. Only the
+        # platform, family and tier gates above still apply.
         if platform in test_matrix[key]["platform"] and (
-            key == "sanity" or selection_key in project_array or "*" in project_array
+            key == "sanity"
+            or selection_key in project_array
+            or "*" in project_array
+            or selection_key in expanded_test_labels
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
 

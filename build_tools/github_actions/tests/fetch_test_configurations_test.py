@@ -11,8 +11,24 @@ from unittest.mock import patch
 
 # Add repo root to PYTHONPATH
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
+sys.path.insert(0, os.fspath(Path(__file__).parents[3] / "test_tools"))
 
+import determine_rocm_test_dependencies
 import fetch_test_configurations
+
+
+def _monorepo_projects_to_test(*superrepos):
+    """The PROJECTS_TO_TEST a monorepo-bump run hands this script.
+
+    Computed from the real consumer graph rather than hardcoded, so the scope
+    this exercises is the one CI would actually produce.
+    """
+    selected = determine_rocm_test_dependencies.get_superrepo_subprojects_to_test(
+        list(superrepos)
+    )
+    return ",".join(
+        sorted(determine_rocm_test_dependencies._to_ci_test_selectors(selected))
+    )
 
 
 def _families(family="gfx94x", prefix="linux-mi300", **pools):
@@ -115,6 +131,22 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
         self.assertEqual(len(components), 1)
         self.assertEqual(components[0]["job_name"], "hipblas")
+
+    def test_explicit_test_label_wins_over_monorepo_scope(self):
+        # A TheRock PR that only bumps rocm-libraries scopes the matrix away from
+        # rocm-systems, where RCCL lives, so the graph-derived selection leaves
+        # rccl out. An explicit test:rccl label is a maintainer asking for that
+        # job anyway, and it must still be scheduled.
+        # https://github.com/ROCm/TheRock/pull/10434#discussion_r4832525004
+        projects = _monorepo_projects_to_test("rocm-libraries")
+        self.assertNotIn("rccl", projects.split(","))
+
+        os.environ["PROJECTS_TO_TEST"] = projects
+        os.environ["TEST_LABELS"] = json.dumps(["test:rccl"])
+
+        fetch_test_configurations.run()
+
+        self.assertEqual({c["job_name"] for c in self._get_components()}, {"rccl"})
 
     def test_sanity_follows_skipped_stages(self):
         # The same stage allowlist must apply to sanity even when project and
