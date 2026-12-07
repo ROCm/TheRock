@@ -232,12 +232,9 @@ jobs:
       stage_reuse_mode: ${{ inputs.stage_reuse_mode || 'dry-run' }}
       stage_reuse_max_age_hours: ${{ inputs.stage_reuse_max_age_hours || '72' }}
       stage_reuse_commit_history: ${{ inputs.stage_reuse_commit_history || '50' }}
-      # `inputs` is null on push / pull_request and an object on
-      # workflow_dispatch and workflow_call, so this honors the caller's opt-out
-      # whenever one was actually supplied and defaults to "on" otherwise.
-      # Testing `github.event_name` instead would be wrong for workflow_call:
-      # the event name there is the *caller's* trigger (e.g. pull_request), so
-      # an explicit `build_pytorch: false` would be discarded.
+      # `inputs` is null on push / pull_request, so this defaults to "on" and
+      # otherwise honors the caller. Testing `github.event_name` would discard
+      # workflow_call opt-outs: there it is the *caller's* trigger.
       run_rocm_tests: ${{ inputs == null || inputs.run_rocm_tests }}
       build_python_packages: ${{ inputs == null || inputs.build_python_packages }}
       build_pytorch: ${{ inputs == null || inputs.build_pytorch }}
@@ -264,7 +261,7 @@ jobs:
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
       # An explicit caller scope wins; otherwise use the scope setup derived,
-      # which is how external repo runs get narrowed to their own diff.
+      # which is how external repo runs narrow to their own diff.
       changed_projects: ${{ inputs.changed_projects || needs.setup.outputs.changed_projects }}
       repository: ${{ inputs.repository || '' }}
       # Pin to the commit setup resolved, but only when a caller asked for a
@@ -301,8 +298,8 @@ jobs:
     name: Manifest Diff
     # Refs are auto-derived from push / pull_request events only.
     # For manual runs, dispatch manifest-diff.yml directly with explicit refs.
-    # External repo runs are excluded: the auto-derived refs would belong to the
-    # calling repository, which has no TheRock manifest to diff.
+    # Excluded for external repo runs: the auto-derived refs would belong to
+    # the calling repository, which has no TheRock manifest to diff.
     if: >-
       ${{
         (github.event_name == 'pull_request' || github.event_name == 'push') &&
@@ -323,8 +320,8 @@ jobs:
       - manifest_diff
     runs-on: ubuntu-26.04
     steps:
-      # workflow_summary.py lives in TheRock, so external repo runs must be
-      # pointed back at it rather than at the calling repository.
+      # workflow_summary.py lives in TheRock, so external repo runs must point
+      # back at it rather than at the calling repository.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
