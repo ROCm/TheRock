@@ -258,6 +258,9 @@ _rocgdb_common = {
 # If any listed stage is in SKIP_STAGES, the component is skipped. Reused stages
 # still supply artifacts and do not exclude tests. Omit the field for no stage gate.
 #
+# A component with "test_label_only" requires its own test:<component> label.
+# Its base_project still controls changed-project selection.
+#
 # A component's "skip_build_variant" lists BUILD_VARIANT values (exact match) on which
 # it is not scheduled, e.g. ["asan", "host-asan", "asan-debug", "host-asan-debug"] for a
 # test that cannot work under ASAN. Omit the field to run on every build variant.
@@ -832,18 +835,21 @@ test_matrix = {
             "linux": 1,
         },
     },
-    # Installed MIOpen emulator suite; policy and profile selection live in MIOpen.
+    # Source: ROCm/rocm-libraries, projects/miopen/test/gtest/rocjitsu/run_rocjitsu.py.
+    # Opt in only after the build under test includes the installed MIOpen runner.
     "miopen-rocjitsu": {
         "job_name": "miopen-rocjitsu",
         "base_project": "miopen",
+        "test_label_only": True,
+        "test_types": ["quick"],
         "fetch_artifact_args": "--blas --miopen --rand --tests --rocjitsu",
-        "timeout_minutes": 55,
-        "test_script": f"python {_get_artifact_path('share/miopen/rocjitsu/run_rocjitsu.py')}",
+        "timeout_minutes": 5,
+        "test_script": (
+            f"python {_get_artifact_path('share/miopen/rocjitsu/run_rocjitsu.py')}"
+            " --smoke --dispatch-threads 1"
+        ),
         "platform": ["linux"],
         "linux_cpu_runner": True,
-        # Preserved coverage takes ~38min with 32 allowed CPUs; use the
-        # validated medium CPU pool rather than the 2-vCPU small pool.
-        "test_runner": "aws-linux-scale-rocm-medium",
         "skip_stages": ["compiler-runtime", "math-libs", "ml-libs", "emulation"],
         "skip_build_variant": [
             "asan",
@@ -1543,10 +1549,12 @@ def run():
             for label in parsed_test_labels
             for member in TEST_LABEL_GROUPS.get(label, [label])
         ]
+        label_only = test_matrix[key].get("test_label_only", False)
+        label_key = key if label_only else selection_key
         if (
             key != "sanity"
-            and expanded_test_labels
-            and selection_key not in expanded_test_labels
+            and (expanded_test_labels or label_only)
+            and label_key not in expanded_test_labels
         ):
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
             continue

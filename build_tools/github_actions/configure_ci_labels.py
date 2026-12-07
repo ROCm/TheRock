@@ -164,6 +164,7 @@ CI_LABELS: list[Label] = [
     Label("test:rocprofiler-sdk-spm", COLOR_TEST, "Run rocprofiler-sdk-spm tests"),
     Label("test:rpp", COLOR_TEST, "Run full tests for rpp"),
     Label("test:miopen-dbsync", COLOR_TEST, "Run miopen-dbsync (StaticFDBSync/rocjitsu) tests"),
+    Label("test:miopen-rocjitsu", COLOR_TEST, "Run the quick gfx1250 MIOpen rocjitsu smoke tests"),
     # test_filter: labels (test level override)
     Label("test_filter:quick", COLOR_TEST_FILTER, "If enabled, the PR will run quick tests"),
     Label("test_filter:standard", COLOR_TEST_FILTER, "If enabled, the PR will run standard tests"),
