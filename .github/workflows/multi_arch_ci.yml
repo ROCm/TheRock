@@ -160,6 +160,30 @@ on:
         description: "Branch, tag, or SHA of the source to build (empty = the caller's commit)"
         type: string
         default: ""
+      # External repo callers (rocm-libraries, rocm-systems) run this workflow
+      # from their own repository, so `github.repository` resolves to them and
+      # every default checkout would be wrong. They pass `repository:
+      # ROCm/TheRock` plus a pinned `ref:` to say "build TheRock at this
+      # commit", and `external_repo:` to say "but swap in my source".
+      repository:
+        description: "Repository holding the TheRock source to build. Empty = github.repository."
+        type: string
+        default: ""
+      external_repo:
+        description: >-
+          JSON object identifying an external repo whose source replaces the
+          corresponding TheRock submodule. Fields: repository, ref, base_sha,
+          head_sha, pr_number, event_name, skip_ci_config, family_overrides.
+        type: string
+        default: ""
+      baseline_repository:
+        description: "Repository to query for baseline_run_id. Empty = `repository`."
+        type: string
+        default: ""
+    outputs:
+      changed_projects:
+        description: "Project scope this run resolved to; empty means every project."
+        value: ${{ jobs.setup.outputs.changed_projects }}
   pull_request:
     types:
       - labeled
@@ -194,6 +218,9 @@ jobs:
     with:
       build_variant: "release"
       ref: ${{ inputs.ref || '' }}
+      repository: ${{ inputs.repository || '' }}
+      external_repo: ${{ inputs.external_repo || '' }}
+      baseline_repository: ${{ inputs.baseline_repository || '' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
@@ -205,12 +232,18 @@ jobs:
       stage_reuse_mode: ${{ inputs.stage_reuse_mode || 'dry-run' }}
       stage_reuse_max_age_hours: ${{ inputs.stage_reuse_max_age_hours || '72' }}
       stage_reuse_commit_history: ${{ inputs.stage_reuse_commit_history || '50' }}
-      run_rocm_tests: ${{ github.event_name != 'workflow_dispatch' || inputs.run_rocm_tests }}
-      build_python_packages: ${{ github.event_name != 'workflow_dispatch' || inputs.build_python_packages }}
-      build_pytorch: ${{ github.event_name != 'workflow_dispatch' || inputs.build_pytorch }}
-      build_jax: ${{ github.event_name != 'workflow_dispatch' || inputs.build_jax }}
-      build_native_linux: ${{ github.event_name != 'workflow_dispatch' || inputs.build_native_linux }}
-      build_native_windows: ${{ github.event_name != 'workflow_dispatch' || inputs.build_native_windows }}
+      # `inputs` is null on push / pull_request and an object on
+      # workflow_dispatch and workflow_call, so this honors the caller's opt-out
+      # whenever one was actually supplied and defaults to "on" otherwise.
+      # Testing `github.event_name` instead would be wrong for workflow_call:
+      # the event name there is the *caller's* trigger (e.g. pull_request), so
+      # an explicit `build_pytorch: false` would be discarded.
+      run_rocm_tests: ${{ inputs == null || inputs.run_rocm_tests }}
+      build_python_packages: ${{ inputs == null || inputs.build_python_packages }}
+      build_pytorch: ${{ inputs == null || inputs.build_pytorch }}
+      build_jax: ${{ inputs == null || inputs.build_jax }}
+      build_native_linux: ${{ inputs == null || inputs.build_native_linux }}
+      build_native_windows: ${{ inputs == null || inputs.build_native_windows }}
       build_stages: ${{ inputs.build_stages || '' }}
 
   linux_build_and_test:
@@ -229,7 +262,11 @@ jobs:
       rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
-      changed_projects: ${{ inputs.changed_projects || '' }}
+      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
+      # An explicit caller scope wins; otherwise use the scope setup derived,
+      # which is how external repo runs get narrowed to their own diff.
+      changed_projects: ${{ inputs.changed_projects || needs.setup.outputs.changed_projects }}
+      repository: ${{ inputs.repository || '' }}
       # Pin to the commit setup resolved, but only when a caller asked for a
       # specific ref. Otherwise stay on the default triggering-ref behavior.
       ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
@@ -252,7 +289,9 @@ jobs:
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
-      changed_projects: ${{ inputs.changed_projects || '' }}
+      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
+      changed_projects: ${{ inputs.changed_projects || needs.setup.outputs.changed_projects }}
+      repository: ${{ inputs.repository || '' }}
       ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
     permissions:
       contents: read
@@ -262,7 +301,13 @@ jobs:
     name: Manifest Diff
     # Refs are auto-derived from push / pull_request events only.
     # For manual runs, dispatch manifest-diff.yml directly with explicit refs.
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+    # External repo runs are excluded: the auto-derived refs would belong to the
+    # calling repository, which has no TheRock manifest to diff.
+    if: >-
+      ${{
+        (github.event_name == 'pull_request' || github.event_name == 'push') &&
+        !inputs.external_repo
+      }}
     uses: ./.github/workflows/manifest-diff.yml
     permissions:
       contents: read
@@ -278,10 +323,16 @@ jobs:
       - manifest_diff
     runs-on: ubuntu-26.04
     steps:
+      # workflow_summary.py lives in TheRock, so external repo runs must be
+      # pointed back at it rather than at the calling repository.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
           persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref || '' }}
+          sparse-checkout: build_tools/github_actions
+          sparse-checkout-cone-mode: true
       - name: Evaluate workflow results
         env:
           GITHUB_TOKEN: ${{ github.token }}
