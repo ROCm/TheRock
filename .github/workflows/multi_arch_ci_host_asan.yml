@@ -28,11 +28,6 @@ on:
   schedule:
     # Clear of the other scheduled jobs in this repository.
     - cron: "30 9 * * *" # UTC: 9:30AM; Eastern: 5:30AM; Pacific: 2:30AM.
-  push:
-    # TESTING ONLY: temporary trigger to exercise this workflow on the
-    # development branch. Remove before merging to main.
-    branches:
-      - users/geomin12/host-asan-nightly
   workflow_dispatch:
     inputs:
       linux_amdgpu_families:
