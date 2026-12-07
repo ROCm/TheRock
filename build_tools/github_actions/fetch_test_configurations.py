@@ -60,7 +60,6 @@ def _get_artifact_path(artifact_path: str) -> str:
 # keys it expands to. Use this when a single label should select multiple
 # related jobs without relying on name-prefix inference.
 TEST_LABEL_GROUPS: dict[str, list[str]] = {
-    "hipblaslt": ["hipblaslt", "hipblaslt-rocjitsu-race"],
     "rocgdb": ["rocgdb-cpu", "rocgdb-gpu"],
     "tensilelite": ["tensilelite", "tensilelite-common"],
 }
@@ -632,17 +631,14 @@ test_matrix = {
             ],
         },
     },
-    # Small hipBLASLt and TensileLite GEMMs under the rocjitsu race detector, which
-    # emulates the GPU on a CPU runner. The runner script ships with the hipBLASLt
-    # clients (rocm-libraries projects/hipblaslt/clients/scripts/rocjitsu), which
-    # also chooses the emulated device for each family; add a family to the
-    # script's TARGETS before adding it here. The workloads take seconds, so it
-    # also runs on the quick tier. Advisory while the check is new. Needs the
-    # rocjitsu artifact from the emulation stage. Not scheduled on ASAN builds,
-    # whose instrumented libraries have not been validated under rocjitsu.
+    # The hipBLASLt clients ship the runner and define the supported emulated
+    # devices. The two small workloads fit in the quick tier. Keep the test
+    # advisory during rollout and exclude ASAN builds until their instrumented
+    # libraries have been validated under rocjitsu.
     "hipblaslt-rocjitsu-race": {
         "job_name": "hipblaslt-rocjitsu-race",
-        "skip_stages": ["emulation"],
+        "base_project": "hipblaslt",
+        "skip_stages": ["emulation", "math-libs"],
         "fetch_artifact_args": "--blas --rocjitsu --tests",
         "additional_requirements_files": [
             _get_artifact_path("share/hipblaslt/tensilelite/requirements-test.txt"),

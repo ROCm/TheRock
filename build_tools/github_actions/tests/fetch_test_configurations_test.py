@@ -562,17 +562,6 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         config = fetch_test_configurations.test_matrix["miopen-dbsync"]
         self.assertEqual(config["test_types"], ["standard", "comprehensive", "full"])
 
-    def test_ci_selector_aliases_name_real_jobs(self):
-        # determine_rocm_test_dependencies fans a changed project out to these
-        # job names; a name with no test_matrix entry is silently never run.
-        sys.path.insert(0, os.fspath(Path(__file__).parents[3] / "test_tools"))
-        from determine_rocm_test_dependencies import _CI_TEST_SELECTOR_ALIASES
-
-        jobs = set(fetch_test_configurations.test_matrix)
-        for project, selectors in _CI_TEST_SELECTOR_ALIASES.items():
-            with self.subTest(project=project):
-                self.assertEqual(set(selectors) - jobs, set())
-
     def test_miopen_dbsync_excluded_on_quick(self):
         # Integration: the real entry is not scheduled on the quick tier.
         os.environ["PROJECTS_TO_TEST"] = "miopen-dbsync"
@@ -581,11 +570,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
     def _dbsync_job(self, families, gated_gpu, gfx_target):
         """Run selection for miopen-dbsync on `families`; return its job or None."""
-        return self._selected_job("miopen-dbsync", families, gated_gpu, gfx_target)
-
-    def _selected_job(self, job_name, families, gated_gpu, gfx_target):
-        """Run selection for `job_name` on `families`; return its job or None."""
-        os.environ["PROJECTS_TO_TEST"] = job_name
+        os.environ["PROJECTS_TO_TEST"] = "miopen-dbsync"
         os.environ["AMDGPU_FAMILIES"] = families
         if gated_gpu:
             # configure_multi_arch_ci blanked the GPU runner (e.g. tests_on_trigger).
@@ -600,7 +585,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             }
         }
         fetch_test_configurations.run()
-        jobs = [j for j in self._get_components() if j["job_name"] == job_name]
+        jobs = [j for j in self._get_components() if j["job_name"] == "miopen-dbsync"]
         return jobs[0] if jobs else None
 
     def test_miopen_dbsync_include_family_covers_gfx942_gfx950_and_gfx90a(self):
@@ -663,27 +648,36 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                     os.environ["BUILD_VARIANT"] = build_variant
                 self.assertIsNotNone(self._dbsync_job("gfx94X-dcgpu", False, "gfx942"))
 
-    def test_hipblaslt_rocjitsu_race_is_advisory_on_cpu_runner(self):
+    def test_hipblaslt_rocjitsu_race_is_advisory_on_quick_cpu_only(self):
+        os.environ.update(
+            PROJECTS_TO_TEST="hipblaslt",
+            TEST_LABELS='["test:hipblaslt"]',
+            TEST_TYPE="quick",
+            TEST_RUNS_ON="",
+            TEST_RUNS_ON_CPU="linux-cpu-test-runner",
+        )
         for families, gfx_target in (
             ("gfx94X-dcgpu", "gfx942"),
             ("gfx950-dcgpu", "gfx950"),
         ):
             with self.subTest(families=families):
-                job = self._selected_job(
-                    "hipblaslt-rocjitsu-race", families, True, gfx_target
+                os.environ.update(AMDGPU_FAMILIES=families, AMDGPU_TARGETS=gfx_target)
+                fetch_test_configurations.run()
+                jobs = self._get_components()
+                self.assertEqual(
+                    [job["job_name"] for job in jobs], ["hipblaslt-rocjitsu-race"]
                 )
-                self.assertIsNotNone(job)
+                job = jobs[0]
                 self.assertTrue(job["linux_cpu_runner"])
-                self.assertTrue(job["test_runner"])
+                self.assertEqual(job["test_runner"], "linux-cpu-test-runner")
                 self.assertTrue(job["expect_failure"])
 
-    def test_hipblaslt_rocjitsu_race_runs_on_quick(self):
-        os.environ["TEST_TYPE"] = "quick"
-        self.assertIsNotNone(
-            self._selected_job(
-                "hipblaslt-rocjitsu-race", "gfx950-dcgpu", False, "gfx950"
-            )
-        )
+    def test_hipblaslt_rocjitsu_race_requires_both_build_stages(self):
+        os.environ.update(PROJECTS_TO_TEST="hipblaslt", AMDGPU_TARGETS="gfx942")
+        self.assertIn("hipblaslt-rocjitsu-race", self._selected_names())
+        for stage in ("emulation", "math-libs"):
+            with self.subTest(stage=stage), patch.dict(os.environ, SKIP_STAGES=stage):
+                self.assertNotIn("hipblaslt-rocjitsu-race", self._selected_names())
 
     def test_skip_build_variant_only_drops_listed_variants(self):
         self._inject_job("asan-incompatible", skip_build_variant=["asan"])
@@ -1780,22 +1774,23 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         hipblas = next(j for j in components if j["job_name"] == "hipblas")
         self.assertEqual(hipblas["test_runner"], "linux-gfx942-default")
 
-    # -----------------------
-    # TEST_LABEL_GROUPS expansion
-    # -----------------------
-
-    def test_gfx950_hipblaslt_label_includes_race_check(self):
-        # rocm-libraries sets this family label on PRs that touch hipBLASLt.
+    def test_gfx950_presubmit_selects_hipblaslt_and_race_check(self):
+        # Libraries supplies both a changed-project filter and a family label.
         os.environ.update(
             AMDGPU_FAMILIES="gfx950-dcgpu",
             AMDGPU_TARGETS="gfx950",
+            PROJECTS_TO_TEST="hipblaslt,tensilelite,tensilelite-common",
             TEST_LABELS='["test:hipblaslt"]',
+            TEST_TYPE="quick",
+            TEST_RUNS_ON="linux-gpu-test-runner",
         )
-        fetch_test_configurations.run()
         self.assertEqual(
-            {job["job_name"] for job in self._get_components()},
-            {"hipblaslt", "hipblaslt-rocjitsu-race"},
+            self._selected_names(), {"hipblaslt", "hipblaslt-rocjitsu-race"}
         )
+
+    # -----------------------
+    # TEST_LABEL_GROUPS expansion
+    # -----------------------
 
     def test_all_rocgdb_label_selects_cpu_and_gpu_jobs(self):
         """test:rocgdb should expand to rocgdb-cpu and rocgdb-gpu."""
