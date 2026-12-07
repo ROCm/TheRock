@@ -504,6 +504,7 @@ def _make_run_id_args(**overrides) -> argparse.Namespace:
         hip_tests=False,
         rocalution=False,
         kfdtest=False,
+        ocltst=False,
         rocwmma=False,
         rpp=False,
         solver=False,
