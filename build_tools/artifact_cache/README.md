@@ -282,13 +282,12 @@ python build_tools/artifact_cache/artifact_cache.py populate \
   --output build/artifact-cache-result.json
 ```
 
-| Option              | Purpose                                                                                                         |
-| ------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `--plan`            | The plan written by `lookup` (required).                                                                        |
-| `--output`          | Where to write the result (required).                                                                           |
-| `--run-id`          | Run that receives the copies (default: `THEROCK_RUN_ID`, then `GITHUB_RUN_ID`, then `local`).                   |
-| `--index`           | Index file to read locations from (default: the prototype index).                                               |
-| `--verify-archives` | Also download each copied archive and compare its SHA-256 with the index. Slow: it reads every archive in full. |
+| Option     | Purpose                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `--plan`   | The plan written by `lookup` (required).                                                      |
+| `--output` | Where to write the result (required).                                                         |
+| `--run-id` | Run that receives the copies (default: `THEROCK_RUN_ID`, then `GITHUB_RUN_ID`, then `local`). |
+| `--index`  | Index file to read locations from (default: the prototype index).                             |
 
 The destination is chosen like in `artifact_manager.py`: S3 for the run, or a
 local directory when `THEROCK_LOCAL_STAGING_DIR` is set. The platform comes from
@@ -307,12 +306,13 @@ in the plan:
    fingerprint must equal the indexed fingerprint. Only the small checksum and
    fingerprint files are read, not the archives.
 1. Archives and checksums are copied with the `artifact_manager.py` copy code,
-   including its retries.
-1. They are read back from the destination: the files must exist and the checksums
-   must equal the index. With `--verify-archives`, every copied archive is also
-   downloaded and hashed.
-1. Only then are the fingerprints copied, and checked in the destination. A
-   fingerprint in the destination therefore means its archives were verified.
+   including its retries. In S3 this is a copy within S3; the archives are never
+   downloaded.
+1. Only then are the fingerprints copied. A fingerprint in the destination
+   therefore means its archives were copied.
+
+Uploads come from TheRock's own CI, so populate trusts a successful copy: it does
+not read the copied files back or download the archives to hash them.
 
 A group is reused only if all of its components pass every step. A group that
 missed in the plan is skipped and left for the build. Nothing is reused in part.
@@ -332,18 +332,18 @@ so a failed copy can leave some files behind.
       "name": "amd-llvm",
       "target": "generic",
       "status": "reused",
-      "reason": "all_files_verified",
+      "reason": "all_files_copied",
       "artifacts": ["amd-llvm_dbg_generic", "..."]
     }
   ]
 }
 ```
 
-| Group `status` | `reason`                                                                                                                                                                                                                                                                            |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reused`       | `all_files_verified`                                                                                                                                                                                                                                                                |
-| `skipped`      | `group_not_a_hit`, `incomplete_group`, `inconsistent_group_fingerprints`                                                                                                                                                                                                            |
-| `failed`       | `location_mismatch`, `source_unavailable`, `source_checksum_mismatch`, `source_fingerprint_mismatch`, `copy_failed`, `destination_unavailable`, `destination_checksum_mismatch`, `destination_archive_mismatch` (only with `--verify-archives`), `destination_fingerprint_mismatch` |
+| Group `status` | `reason`                                                                                                            |
+| -------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `reused`       | `all_files_copied`                                                                                                  |
+| `skipped`      | `group_not_a_hit`, `incomplete_group`, `inconsistent_group_fingerprints`                                            |
+| `failed`       | `location_mismatch`, `source_unavailable`, `source_checksum_mismatch`, `source_fingerprint_mismatch`, `copy_failed` |
 
 The overall `status` is `reused` when every group was reused, `partial` when only
 some were, and `none` otherwise.
@@ -352,6 +352,11 @@ A failed copy is a normal outcome, because the build can always produce the
 artifacts, so `populate` exits with `0` and writes the result. It exits with `2`
 for invalid input, for example a plan that does not match the index. A previous
 result is deleted first, so a failed run cannot leave an old `reused` behind.
+
+`populate` is for CI, where sources and destination are both in S3. A local build
+cannot populate from S3 into a local directory; it downloads the hits directly
+from the runs that produced them, for example with
+`artifact_manager.py fetch --run-id <source run> --bootstrap`.
 
 ### Local test procedure
 
