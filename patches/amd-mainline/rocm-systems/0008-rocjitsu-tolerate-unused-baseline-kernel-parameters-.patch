@@ -1,4 +1,4 @@
-From d087218c36a8f800398c1c7f1a5c5db31e18b070 Mon Sep 17 00:00:00 2001
+From 4c643389f6a136d0c0fe1c12c39afae62c79fe8c Mon Sep 17 00:00:00 2001
 From: benrichard-amd <ben.richard@amd.com>
 Date: Thu, 3 Dec 2026 11:14:01 -0500
 Subject: [PATCH] rocjitsu: tolerate unused baseline-kernel parameters on
@@ -15,15 +15,12 @@ Downgrade -Wunused-parameter to a non-fatal warning for the baseline sources
 only, keeping the diagnostic visible without breaking the build.
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
----
- emulation/rocjitsu/lib/arith/src/CMakeLists.txt | 9 +++++++++
- 1 file changed, 9 insertions(+)
 
 diff --git a/emulation/rocjitsu/lib/arith/src/CMakeLists.txt b/emulation/rocjitsu/lib/arith/src/CMakeLists.txt
-index 25f2adb6c58..a49e39fabcb 100644
+index 70df47bd762..9cb014917b7 100644
 --- a/emulation/rocjitsu/lib/arith/src/CMakeLists.txt
 +++ b/emulation/rocjitsu/lib/arith/src/CMakeLists.txt
-@@ -184,6 +184,15 @@ set_source_files_properties(
+@@ -185,6 +185,15 @@ set_source_files_properties(
      ${rj_arith_baseline_sources}
      PROPERTIES COMPILE_DEFINITIONS RJ_ARITH_IMPL_NAMESPACE=baseline
  )
@@ -38,7 +35,4 @@ index 25f2adb6c58..a49e39fabcb 100644
 +)
  if(RJ_ARITH_ENABLE_X86_64)
      target_compile_options(rj_arith PRIVATE -march=x86-64)
-     target_compile_definitions(rj_arith PRIVATE RJ_ARITH_X86_64_QUERY=1)
--- 
-2.43.0
-
+     include(${CMAKE_CURRENT_SOURCE_DIR}/x86_64.cmake)
