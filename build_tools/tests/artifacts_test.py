@@ -886,5 +886,100 @@ class PrebuiltMarkerRelpathTest(unittest.TestCase):
         )
 
 
+class HipKernelProviderArtifactDescriptorTest(TmpDirTestCase):
+    """Regression tests for ml-libs/artifact-hipkernelprovider.toml."""
+
+    DESCRIPTOR_PATH = (
+        Path(__file__).resolve().parents[2]
+        / "ml-libs"
+        / "artifact-hipkernelprovider.toml"
+    )
+    STAGE_REL = Path("ml-libs/hipkernelprovider/stage")
+
+    def _scan_components(self, stage_files: list[str]) -> dict[str, set[str]]:
+        for relpath in stage_files:
+            self.touch(self.STAGE_REL / relpath)
+        descriptor = builder.ArtifactDescriptor.load_toml_file(
+            self.DESCRIPTOR_PATH, artifact_name="hipkernelprovider"
+        )
+        scanner = builder.ComponentScanner(self.temp_dir, descriptor)
+        result: dict[str, set[str]] = {}
+        for comp_name, contents in scanner.components.items():
+            files: set[str] = set()
+            for pm in contents.basedir_contents.values():
+                for relpath, direntry in pm.matches():
+                    if not direntry.is_dir():
+                        files.add(relpath)
+            result[comp_name] = files
+        return result
+
+    def testLinuxJitkcWorkerPackagedOnceInLib(self):
+        components = self._scan_components(
+            [
+                "lib/libjitkc.so",
+                "lib/jitkc-worker",
+                "bin/jitkc",
+                "lib/hipdnn_plugins/engines/libhip_kernel_provider.so",
+                "lib/hipdnn_plugins/engines/jitkc-worker",
+                "lib/hipdnn_plugins/engines/arch_content/jitkc/gfx942/rmsnorm.kpack",
+                ".build-id/ab/cdef0123456789.debug",
+                "share/doc/jitkc/THIRD_PARTY_LICENSES.md",
+                "bin/hip_kernel_provider_tests",
+            ]
+        )
+        self.assertEqual(
+            components["lib"],
+            {
+                "lib/libjitkc.so",
+                "lib/hipdnn_plugins/engines/libhip_kernel_provider.so",
+                "lib/hipdnn_plugins/engines/jitkc-worker",
+                "lib/hipdnn_plugins/engines/arch_content/jitkc/gfx942/rmsnorm.kpack",
+            },
+        )
+        self.assertEqual(components["dbg"], {".build-id/ab/cdef0123456789.debug"})
+        self.assertEqual(components["doc"], {"share/doc/jitkc/THIRD_PARTY_LICENSES.md"})
+        self.assertEqual(components["test"], {"bin/hip_kernel_provider_tests"})
+
+    def testWindowsJitkcWorkerPackagedOnceInLib(self):
+        components = self._scan_components(
+            [
+                "bin/jitkc.dll",
+                "bin/jitkc-worker.exe",
+                "bin/jitkc.exe",
+                "bin/hipdnn_plugins/engines/hip_kernel_provider.dll",
+                "bin/hipdnn_plugins/engines/jitkc-worker.exe",
+                "bin/hipdnn_plugins/engines/arch_content/jitkc/gfx1100/rmsnorm.kpack",
+                "share/doc/jitkc/THIRD_PARTY_LICENSES.md",
+                "bin/hip_kernel_provider_tests.exe",
+            ]
+        )
+        self.assertEqual(
+            components["lib"],
+            {
+                "bin/jitkc.dll",
+                "bin/hipdnn_plugins/engines/hip_kernel_provider.dll",
+                "bin/hipdnn_plugins/engines/jitkc-worker.exe",
+                "bin/hipdnn_plugins/engines/arch_content/jitkc/gfx1100/rmsnorm.kpack",
+            },
+        )
+        self.assertEqual(components["doc"], {"share/doc/jitkc/THIRD_PARTY_LICENSES.md"})
+        self.assertEqual(components["test"], {"bin/hip_kernel_provider_tests.exe"})
+
+    def testFlagOffStageTreeUnchanged(self):
+        components = self._scan_components(
+            [
+                "lib/hipdnn_plugins/engines/libhip_kernel_provider.so",
+                "lib/hipdnn_plugins/engines/arch_content/rocke/gfx942/rocke.kpack",
+            ]
+        )
+        self.assertEqual(
+            components["lib"],
+            {
+                "lib/hipdnn_plugins/engines/libhip_kernel_provider.so",
+                "lib/hipdnn_plugins/engines/arch_content/rocke/gfx942/rocke.kpack",
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
