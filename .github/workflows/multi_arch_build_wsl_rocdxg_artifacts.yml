@@ -57,8 +57,8 @@ permissions:
 jobs:
   build_stage:
     name: ${{ inputs.stage_display_name }}
-    runs-on:
-      group: ROCR-Runtime-libhsakmt-WSL
+    # TEST ONLY: Azure ephemeral CPU WSL pool (TheRock-Infra wsl-cpu-rocm-test).
+    runs-on: wsl-cpu-rocm-test
     timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
       summary: ${{ steps.summary.outputs.summary }}
