@@ -22,6 +22,8 @@ BOT_NAME = "therockbot"
 BOT_EMAIL = "therockbot@amd.com"
 
 COMMON_CI_LABELS = ["ci:run-all-archs"]
+# BKC bumps only need Linux gfx125X coverage, without ASAN.
+BKC_CI_LABELS = ["ci:platform:linux", "ci:exactly", "ci:gfx125X"]
 
 ROCM_LIBRARIES_CI_ENV_FILE = ".github/actions/ci-env/action.yml"
 
@@ -836,12 +838,16 @@ def create_therock_bump(
 
         labels = list(config["labels"])
         if target_branch.startswith("release/bkc/"):
-            labels.append("bump-pr:bkc")
+            labels = [*BKC_CI_LABELS, "bump-pr:bkc"]
         elif target_branch.startswith("release/"):
             labels.append("bump-pr:release")
 
         try:
             # Add CI labels and identify release bumps in the PR overview.
+            print(
+                f"[INFO] Applying labels to PR #{pr['number']} "
+                f"targeting {target_branch}: {', '.join(labels)}"
+            )
             gh_api(
                 token,
                 f"repos/{THEROCK_REPO}/issues/{pr['number']}/labels",
