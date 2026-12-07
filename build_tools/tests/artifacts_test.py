@@ -966,10 +966,14 @@ class HipKernelProviderArtifactDescriptorTest(TmpDirTestCase):
         self.assertEqual(components["test"], {"bin/hip_kernel_provider_tests.exe"})
 
     def testFlagOffStageTreeUnchanged(self):
+        # With jitkc off, the worker patterns must not pull any other engines/
+        # content into lib; per-arch test content stays in the test component.
         components = self._scan_components(
             [
                 "lib/hipdnn_plugins/engines/libhip_kernel_provider.so",
                 "lib/hipdnn_plugins/engines/arch_content/rocke/gfx942/rocke.kpack",
+                "lib/hipdnn_plugins/engines/test_arch_content/rocke/gfx942/rocke_test.kpack",
+                "bin/hip_kernel_provider_tests",
             ]
         )
         self.assertEqual(
@@ -977,6 +981,13 @@ class HipKernelProviderArtifactDescriptorTest(TmpDirTestCase):
             {
                 "lib/hipdnn_plugins/engines/libhip_kernel_provider.so",
                 "lib/hipdnn_plugins/engines/arch_content/rocke/gfx942/rocke.kpack",
+            },
+        )
+        self.assertEqual(
+            components["test"],
+            {
+                "lib/hipdnn_plugins/engines/test_arch_content/rocke/gfx942/rocke_test.kpack",
+                "bin/hip_kernel_provider_tests",
             },
         )
 

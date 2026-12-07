@@ -344,6 +344,9 @@ endif()
 if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
   # jitkc compiles kernels through the LLVM C API and links code objects through
   # amd-comgr, at build time (AOT kernels) and at run time (jitkc-worker).
+  # amd-comgr also stays in BUILD_DEPS for rocKE AOT, which needs it with jitkc
+  # off. Listing it in RUNTIME_DEPS too is intentional: only RUNTIME_DEPS add
+  # RPATHs, and jitkc-worker loads amd-comgr at run time.
   set(_hipkernelprovider_jitkc_runtime_deps)
   if(THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC)
     set(_hipkernelprovider_jitkc_runtime_deps amd-llvm amd-comgr)
