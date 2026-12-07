@@ -94,7 +94,15 @@ python build_prod_wheels.py build ^
     --pytorch-vision-dir C:/b/vision
 ```
 
-4. Compiler caching (optional):
+## Optimization options
+
+### Device offloading parallelism
+
+On Linux, HIP compilation defaults to four device offloading jobs per compiler invocation
+to speed up multi-target builds. Set `TORCH_HIP_OFFLOAD_JOBS` to override this
+default, for example `TORCH_HIP_OFFLOAD_JOBS=1` to disable device offloading parallelism.
+
+### Compiler caching
 
 ```
 # Use ccache:
@@ -656,6 +664,32 @@ def add_env_compiler_flags(env: dict[str, str], flagname: str, *compiler_flags: 
     print(f"-- Appended {flagname}+={append}")
 
 
+def add_libhipcxx_include_path(env: dict[str, str]) -> None:
+    """Puts libhipcxx's header directory on CPATH for builds that call hipcc directly.
+
+    libhipcxx installs under <rocm>/include/hipccl and is normally reached through
+    the libhipcxx::libhipcxx CMake target. rocThrust's headers need it, so a
+    direct hipcc build that includes them (torchaudio, torchvision) must see it too.
+    """
+    include_dir = Path(env["ROCM_PATH"]) / "include" / "hipccl"
+    if not include_dir.is_dir():
+        print(f"-- {include_dir} not found; not adding libhipcxx to CPATH")
+        return
+    existing = env.get("CPATH") or os.environ.get("CPATH", "")
+    env["CPATH"] = os.pathsep.join(p for p in (str(include_dir), existing) if p)
+    print(f"-- CPATH={env['CPATH']}")
+
+
+def add_windows_hipcc_nominmax(env: dict[str, str]) -> None:
+    # Temporary workaround until libhipcxx/PyTorch protect HIP extensions from
+    # Windows min/max macros: https://github.com/ROCm/TheRock/issues/10275
+    # hipcc applies this to compilation, including the HIP host pass.
+    flagname = "HIPCC_COMPILE_FLAGS_APPEND"
+    existing = env.get(flagname, os.environ.get(flagname, ""))
+    env[flagname] = f"{existing} -DNOMINMAX".strip()
+    print(f"-- {flagname}={env[flagname]}")
+
+
 def find_dir_containing(file_name: str, *possible_paths: Path) -> Path:
     for path in possible_paths:
         if (path / file_name).exists():
@@ -1140,6 +1174,27 @@ def copy_libuv_to_torch_lib(pytorch_dir: Path):
     shutil.copy2(uv_dll, target_lib)
 
 
+def should_build_ck_sdpa_gfx11(
+    pytorch_version: str,
+    pytorch_rocm_arch: str,
+    *,
+    use_flash_attention: bool,
+    is_windows: bool,
+) -> bool:
+    """Whether to set USE_ROCM_CK_SDPA_GFX11=ON (OFF by default in PyTorch).
+
+    The option exists in PyTorch >= 2.16 (including nightly, 2.16.0a0+...).
+    PyTorch builds CK SDPA only on Linux with flash attention, and the gfx11
+    kernels only for the gfx11 targets in PYTORCH_ROCM_ARCH. Builds without a
+    gfx11 target are left untouched.
+    """
+    if is_windows or not use_flash_attention:
+        return False
+    if not any(arch.startswith("gfx11") for arch in pytorch_rocm_arch.split(";")):
+        return False
+    return parse(pytorch_version).release >= (2, 16)
+
+
 def do_build_pytorch(
     args: argparse.Namespace,
     pytorch_dir: Path,
@@ -1160,6 +1215,13 @@ def do_build_pytorch(
     env["USE_CUDA"] = "OFF"
     env["USE_MPI"] = "OFF"
     env["USE_NUMA"] = "OFF"
+    # Parallelize device offloading for Linux multi-target builds, allowing overrides.
+    # TODO: Re-enable the Windows default once nightly's offload-jobs compiler check
+    # works with the Windows toolchain. Mixed clang-cl/clang++ frontend variants
+    # currently cause false failures: https://github.com/pytorch/pytorch/issues/207648
+    # Switching HIP to clang-cl should resolve this: https://github.com/pytorch/pytorch/pull/207665
+    if not is_windows:
+        env["TORCH_HIP_OFFLOAD_JOBS"] = os.environ.get("TORCH_HIP_OFFLOAD_JOBS", "4")
     env["PYTORCH_BUILD_VERSION"] = pytorch_build_version
     env["PYTORCH_BUILD_NUMBER"] = args.pytorch_build_number
 
@@ -1220,6 +1282,19 @@ def do_build_pytorch(
             "USE_MEM_EFF_ATTENTION": ("ON" if use_flash_attention else "OFF"),
         }
     )
+
+    if "USE_ROCM_CK_SDPA_GFX11" in os.environ:
+        print(
+            f"USE_ROCM_CK_SDPA_GFX11 explicitly set to: {os.environ['USE_ROCM_CK_SDPA_GFX11']}"
+        )
+    elif should_build_ck_sdpa_gfx11(
+        pytorch_build_version,
+        env["PYTORCH_ROCM_ARCH"],
+        use_flash_attention=use_flash_attention,
+        is_windows=is_windows,
+    ):
+        print("Enabling CK SDPA for gfx11 (USE_ROCM_CK_SDPA_GFX11=ON)")
+        env["USE_ROCM_CK_SDPA_GFX11"] = "ON"
 
     if is_windows:
         # Apply Windows-specific settings.
@@ -1307,8 +1382,10 @@ def do_build_pytorch(
         # making progress and 1.13.0 has an MSVC link.exe RSP-file regression
         # (ninja-build/ninja#2616). Some PyTorch branches still pin
         # ninja==1.13.0 in requirements-build.txt, so upgrade past it.
+        # CMake 4.5 rejects HIP's GNU-style clang alongside clang-cl C/C++
+        # ("mixed frontend variants"); PyTorch main leaves cmake unpinned.
         run_command(
-            [sys.executable, "-m", "pip", "install", "ninja>=1.13.2"]
+            [sys.executable, "-m", "pip", "install", "ninja>=1.13.2", "cmake<4.5"]
             + pip_install_args,
             cwd=pytorch_dir,
         )
@@ -1373,8 +1450,10 @@ def do_build_pytorch_audio(
             "BUILD_SOX": "0",
         }
     )
+    add_libhipcxx_include_path(env)
 
     if is_windows:
+        add_windows_hipcc_nominmax(env)
         env.update(
             {
                 "DISTUTILS_USE_SDK": "1",
@@ -1417,8 +1496,10 @@ def do_build_pytorch_vision(
             "TORCHVISION_USE_VIDEO_CODEC": "0",
         }
     )
+    add_libhipcxx_include_path(env)
 
     if is_windows:
+        add_windows_hipcc_nominmax(env)
         env.update(
             {
                 "DISTUTILS_USE_SDK": "1",

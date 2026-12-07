@@ -11,11 +11,14 @@ from unittest.mock import patch
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
 from configure_ci_path_filters import (
+    determine_changed_projects,
+    find_matched_subtrees,
     get_ci_workflow_filenames,
     get_jobs_for_changes,
     get_git_commit_hash,
     get_git_modified_paths,
     is_ci_run_required,
+    is_external_repo_ci_only_change,
 )
 from workflow_utils import get_transitive_workflow_uses
 
@@ -366,6 +369,166 @@ class TestGetCIWorkflowFilenames(unittest.TestCase):
             )
         if errors:
             self.fail("\n".join(errors))
+
+
+class IsExternalRepoCIOnlyChangeTest(unittest.TestCase):
+    def test_diffs_confined_to_ci_plumbing(self):
+        """One path per EXTERNAL_REPO_CI_PATTERNS family, each alone."""
+        for path in (
+            ".github/workflows/therock-multi-arch-ci.yml",
+            ".github/actions/ci-env/action.yml",
+            ".github/scripts/therock_ref.py",
+            ".github/scripts/get_changed_projects.py",
+            ".github/repos-config.json",
+            "shared/ctest/TestCategories.cmake",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(is_external_repo_ci_only_change([path]))
+
+    def test_diffs_that_are_not_ci_only(self):
+        """Source, unrelated workflows, and CI-affecting-but-not-CI-only mixes.
+
+        The mixed cases are what the all() quantifier buys: matching one CI
+        pattern is not license to drop a source edit to quick depth. The
+        shared/ctest pair is modeled on ROCm/rocm-libraries@10dc0c5.
+        """
+        for case, paths in {
+            "library source": ["projects/rocblas/src/rocblas.cpp"],
+            "workflow not calling TheRock": [".github/workflows/close-stale-prs.yml"],
+            "caller workflow mixed with source": [
+                "projects/rocblas/src/rocblas.cpp",
+                ".github/workflows/therock-ci.yml",
+            ],
+            "shared/ctest mixed with project cmake": [
+                "projects/hipdnn/cmake/Tests.cmake",
+                "shared/ctest/tests/CMakeLists.txt",
+            ],
+        }.items():
+            with self.subTest(case=case):
+                self.assertFalse(is_external_repo_ci_only_change(paths))
+
+    def test_skippable_paths_are_ignored(self):
+        """Docs are noise: they neither defeat nor constitute a CI-only change."""
+        self.assertTrue(
+            is_external_repo_ci_only_change(
+                [".github/workflows/therock-ci.yml", "README.md"],
+                skip_patterns=["*.md"],
+            )
+        )
+        self.assertFalse(
+            is_external_repo_ci_only_change(["README.md"], skip_patterns=["*.md"])
+        )
+
+    def test_missing_or_empty_diff_is_not_a_ci_only_change(self):
+        self.assertFalse(is_external_repo_ci_only_change(None))
+        self.assertFalse(is_external_repo_ci_only_change([]))
+
+
+class FindMatchedSubtreesTest(unittest.TestCase):
+    # A nested subtree must stay distinct from its parent; a fixed 2-segment
+    # truncation would collapse both to projects/hipblaslt.
+    PREFIXES = {"projects/hipblaslt", "projects/hipblaslt/tensilelite"}
+
+    def test_each_path_attributes_to_its_longest_prefix(self):
+        for case, (paths, expected) in {
+            "nested wins over parent": (
+                ["projects/hipblaslt/tensilelite/Tensile/KernelWriter.py"],
+                ["projects/hipblaslt/tensilelite"],
+            ),
+            "parent-only change skips nested": (
+                ["projects/hipblaslt/library/src/Handle.cpp"],
+                ["projects/hipblaslt"],
+            ),
+            "mixed changes attribute independently": (
+                [
+                    "projects/hipblaslt/tensilelite/Tensile/KernelWriter.py",
+                    "projects/hipblaslt/library/src/Handle.cpp",
+                ],
+                ["projects/hipblaslt", "projects/hipblaslt/tensilelite"],
+            ),
+            "unregistered paths match nothing": (
+                ["projects/unknown/file.cpp", "random/file.txt", "README.md"],
+                [],
+            ),
+        }.items():
+            with self.subTest(case=case):
+                self.assertEqual(find_matched_subtrees(paths, self.PREFIXES), expected)
+
+
+class DetermineChangedProjectsTest(unittest.TestCase):
+    """An empty result means "could not narrow", i.e. test every project."""
+
+    PREFIXES = {"projects/rocblas", "projects/hipblas"}
+
+    def scope(self, paths, prefixes=None):
+        return determine_changed_projects(
+            paths,
+            self.PREFIXES if prefixes is None else prefixes,
+            skip_patterns=["*.md"],
+        )
+
+    def test_source_change_narrows_to_its_project(self):
+        self.assertEqual(
+            self.scope(["projects/rocblas/src/rocblas.cpp", "README.md"]),
+            ["projects/rocblas"],
+        )
+
+    def test_caller_workflow_riding_along_narrows_to_the_components(self):
+        """A workflow edit defers to the components changed beside it.
+
+        Alone the workflow covers every project, but only because
+        is_external_repo_ci_only_change() makes that run quick. A component
+        change restores standard depth, where full coverage is far too
+        expensive to buy a workflow edit a breadth it only earns when cheap.
+        """
+        for case, paths in {
+            "workflow": [
+                ".github/workflows/therock-ci.yml",
+                "projects/rocblas/src/rocblas.cpp",
+                "README.md",
+            ],
+            # ci-env pins the TheRock ref, image and runners rather than
+            # selecting tests, so it defers the same way.
+            "ci-env action": [
+                ".github/actions/ci-env/action.yml",
+                "projects/rocblas/src/rocblas.cpp",
+            ],
+            "both": [
+                ".github/workflows/therock-ci.yml",
+                ".github/actions/ci-env/action.yml",
+                "projects/rocblas/src/rocblas.cpp",
+            ],
+        }.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.scope(paths), ["projects/rocblas"])
+
+    def test_unnarrowable_diffs_test_every_project(self):
+        for case, (paths, prefixes) in {
+            "caller workflow alone": ([".github/workflows/therock-ci.yml"], None),
+            "ci-env action alone": ([".github/actions/ci-env/action.yml"], None),
+            "shared CTest logic": (["shared/ctest/categories.yaml"], None),
+            # Test-selection plumbing rewrites the scope a component change
+            # would narrow to, so unlike a caller workflow it keeps full
+            # coverage even with that change beside it.
+            "test-selection plumbing plus source": (
+                ["shared/ctest/categories.yaml", "projects/rocblas/src/x.cpp"],
+                None,
+            ),
+            "caller workflow plus unattributable path": (
+                [".github/workflows/therock-ci.yml", "tools/rocm-build/helper.py"],
+                None,
+            ),
+            "source plus unattributable path": (
+                ["projects/rocblas/src/x.cpp", "tools/rocm-build/helper.py"],
+                None,
+            ),
+            "no configured subtrees": (["projects/rocblas/src/x.cpp"], set()),
+            "docs only": (["README.md"], None),
+            "no diff available": (None, None),
+            "empty diff": ([], None),
+        }.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.scope(paths, prefixes), [])
 
 
 if __name__ == "__main__":
