@@ -7,6 +7,7 @@
 
 import functools
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -357,12 +358,18 @@ def _deb_host_arch() -> str:
     Used for the control file's Architecture field instead of the value
     hardcoded per package in package.json, so non-amd64 hosts build.
     """
-    return subprocess.run(
-        ["dpkg", "--print-architecture"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    try:
+        return subprocess.run(
+            ["dpkg", "--print-architecture"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        # dpkg is unavailable (non-Debian host, or Windows CI running the unit
+        # tests): derive the Debian arch name from the machine arch instead of
+        # failing.
+        return _debian_arch(platform.machine())
 
 
 def generate_control_file(pkg_info, deb_dir, config: PackageConfig):

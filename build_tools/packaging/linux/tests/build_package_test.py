@@ -698,6 +698,17 @@ class ArtifactStagingTest(BuildPackageTestCase):
 class CreateVersionedDebPackageTest(BuildPackageTestCase):
     """Real ``create_versioned_deb_package`` with API-staged artifacts."""
 
+    @patch.object(deb_package.platform, "machine", return_value="x86_64")
+    @patch.object(deb_package.subprocess, "run", side_effect=FileNotFoundError)
+    def test_deb_host_arch_falls_back_without_dpkg(
+        self, _mock_run: object, _mock_machine: object
+    ) -> None:
+        # On a host without dpkg (e.g. Windows CI), _deb_host_arch derives the
+        # Debian name from platform.machine() instead of raising.
+        deb_package._deb_host_arch.cache_clear()
+        self.addCleanup(deb_package._deb_host_arch.cache_clear)
+        self.assertEqual(deb_package._deb_host_arch(), "amd64")
+
     @patch.object(deb_package, "move_packages_to_destination", return_value=[])
     @patch.object(deb_package, "package_with_dpkg_build")
     @patch.object(deb_package, "_deb_host_arch", return_value="amd64")
