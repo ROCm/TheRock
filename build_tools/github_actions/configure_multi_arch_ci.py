@@ -245,42 +245,45 @@ def _resolve_effective_build_stages(
     return list(requested_stages) + sorted(required_stages - set(requested_stages))
 
 
-# Maps build stages to the test labels that can run with artifacts from those
-# stages. Used to auto-filter tests when build_stages narrows the build graph.
-# Test labels not listed here require a full build.
-STAGE_TO_TEST_LABELS: dict[str, list[str]] = {
-    "compiler-runtime": ["kfdtest"],
-    "runtime-tests": ["hip-tests", "rocrtst"],
-    "math-libs": [
-        "rocblas",
-        "hipblas",
-        "hipblaslt",
-        "rocfft",
-        "hipfft",
-        "rocrand",
-        "hiprand",
-        "rocsparse",
-        "hipsparse",
-        "rocsolver",
-        "hipsolver",
-        "rocprim",
-        "hipcub",
-        "rocthrust",
-        "rocalution",
-        "rocwmma",
-        "hiptensor",
-        "composable-kernel",
-        "hipthreads",
-        "hipthreads_examples",
-    ],
-    "ml-libs": ["miopen", "hipdnn", "miopenprovider", "hipblasltprovider"],
-    "comm-libs": ["rccl", "rocshmem"],
-    "storage-libs": ["hipfile"],
-    "profiler-apps": ["rocprofiler-systems", "rocprofiler-compute"],
-    "cv-libs": ["rpp"],
-    "media-libs": ["rocdecode", "rocjpeg"],
-    "debug-tools": ["rocgdb", "rocr-debug-agent"],
+# Test targets the build topology cannot place: ctest targets, split jobs and
+# test-only suites that have no artifact of their own. Everything else has its
+# stage derived, so this is the only hand-maintained half of the mapping.
+TEST_ONLY_TARGET_STAGES: dict[str, str] = {
+    "rocgdb-cpu": "debug-tools",
+    "rocgdb-gpu": "debug-tools",
+    "hipthreads_examples": "math-libs",
+    "miopen-dbsync": "math-libs",
 }
+
+
+@cache
+def _get_stage_test_labels() -> dict[str, tuple[str, ...]]:
+    """Map each build stage to the test components it can run.
+
+    Derived from the topology rather than hand-maintained, because the table
+    this replaced had silently rotted: it filed miopen under an "ml-libs" stage
+    that does not exist, so a math-libs build produced miopen artifacts and then
+    never tested them, and nothing failed to say so. Deriving the stage means a
+    component can only be wrong here if the build graph itself is wrong.
+
+    The component universe is the test matrix, keyed the way the test selector
+    matches: a job's base_project when it declares one (so hipfft-multi-gpu
+    follows hipfft), else its own name.
+    """
+    import fetch_test_configurations  # sibling module, imports nothing from here
+
+    topology = get_topology()
+    aliases = topology.get_alias_to_artifact_map()
+    result: dict[str, set[str]] = {}
+    for key, entry in fetch_test_configurations.test_matrix.items():
+        for target in {key, entry.get("base_project", key)}:
+            stage = TEST_ONLY_TARGET_STAGES.get(target)
+            if stage is None:
+                artifact = aliases.get(target.lower())
+                stage = topology.get_stage_for_artifact(artifact) if artifact else None
+            if stage:
+                result.setdefault(stage, set()).add(target)
+    return {stage: tuple(sorted(targets)) for stage, targets in result.items()}
 
 
 def _get_allowed_test_labels_for_stages(build_stages: list[str]) -> list[str] | None:
@@ -293,7 +296,7 @@ def _get_allowed_test_labels_for_stages(build_stages: list[str]) -> list[str] | 
         return None
     allowed = set()
     for stage in build_stages:
-        allowed.update(STAGE_TO_TEST_LABELS.get(stage, []))
+        allowed.update(_get_stage_test_labels().get(stage, ()))
     return sorted(allowed) if allowed else []
 
 
@@ -314,16 +317,18 @@ def _apply_stage_test_labels(
     build_stages: list[str],
     allowed_labels: list[str],
 ) -> list[str]:
-    """Validate or auto-select test labels for a partial build (build_stages set).
+    """Validate explicit test labels against a partial build (build_stages set).
 
-    Selection is decided by component labels (test:*) only. ci:* control labels
-    (ci:run-wsl, ci:run-multi-gpu, ...) are kept but never count as a selection:
-    with only control labels, the stage-compatible test labels are auto-selected,
-    so a partial build never schedules tests for components it did not build.
+    Only component labels (test:*) are checked; ci:* control labels (ci:run-wsl,
+    ci:run-multi-gpu, ...) are passed through untouched. Asking for a component
+    the build did not produce is a mistake worth failing on, so it raises.
+
+    Keeping a partial build from scheduling tests for components it did not build
+    is a separate concern, handled by the stage_test_allowlist output rather than
+    by inventing labels here: a label means someone asked for a test, and nothing
+    downstream can tell an invented one from a real request.
     """
     component_labels = [lbl for lbl in labels if not lbl.startswith("ci:")]
-    if not component_labels:
-        return [f"test:{lbl}" for lbl in allowed_labels] + labels
     invalid = [
         lbl
         for lbl in component_labels
@@ -1024,6 +1029,12 @@ class CIOutputs:
     # to the projects that submodule contributes, ideally to the individual
     # subprojects the bump touches rather than the whole repository.
     changed_projects: list[str] = field(default_factory=list)
+    # Components a partial build can test, from the stages it ran. Empty means a
+    # full build, where everything is available. This bounds test selection and
+    # never widens it: build_stages is the upstream closure of the diff, while
+    # changed_projects scopes tests downstream to consumers, so the two disagree
+    # (a rocblas change tests miopen, which math-libs alone does not build).
+    stage_test_allowlist: list[str] = field(default_factory=list)
 
     @staticmethod
     def skipped() -> "CIOutputs":
@@ -2638,6 +2649,7 @@ def write_outputs(
         "linux_test_labels": outputs.linux_test_labels,
         "windows_test_labels": outputs.windows_test_labels,
         "changed_projects": ",".join(outputs.changed_projects),
+        "stage_test_allowlist": ",".join(outputs.stage_test_allowlist),
     }
     gha_set_output(output_vars)
 
@@ -2728,6 +2740,9 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
         linux_test_labels=ci_inputs.linux_test_labels,
         windows_test_labels=ci_inputs.windows_test_labels,
         changed_projects=changed_projects,
+        # None on a full build, where nothing is out of reach.
+        stage_test_allowlist=_get_allowed_test_labels_for_stages(ci_inputs.build_stages)
+        or [],
     )
 
 

@@ -20,6 +20,7 @@ from unittest.mock import call, patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 import configure_multi_arch_ci as cm
+import fetch_test_configurations
 import configure_pytorch_release_matrix as pytorch_release_matrix
 from amdgpu_family_matrix import (
     MULTI_GPU_RUNNER_KEYS,
@@ -207,7 +208,7 @@ class TestCIInputs(unittest.TestCase):
             base_ref="HEAD^",
             build_variant="release",
             build_stages=["compiler-runtime", "runtime-tests"],
-            linux_test_labels=["test:hip-tests", "test:kfdtest"],
+            linux_test_labels=["test:hip-tests", "test:rocrtst"],
         )
         # Validation should pass without raising
         inputs.validate()
@@ -226,21 +227,33 @@ class TestCIInputs(unittest.TestCase):
         # Validation should pass without raising - ci:run-multi-gpu is a control label
         inputs.validate()
 
-    def test_build_stages_with_only_control_labels_auto_selects_tests(self):
-        """A partial build with only ci:* labels still gets the stage-compatible
-        test labels, so tests for components that were not built are not scheduled."""
+    def test_build_stages_bound_tests_without_inventing_labels(self):
+        """A partial build bounds tests to what it built via stage_test_allowlist.
+
+        The labels stay exactly what was asked for. Synthesizing test:* labels
+        here instead would make the bound indistinguishable from a request, and
+        downstream a request may override the project scope."""
+        stages = ["compiler-runtime", "runtime-tests", "wsl-rocdxg"]
         inputs = _run_from_environ(
             event_name="workflow_dispatch",
             event_payload={},
             extra_env={
                 "LINUX_AMDGPU_FAMILIES": "gfx110X",
                 "PR_LABELS": "ci:run-wsl",
-                "BUILD_STAGES": "compiler-runtime,runtime-tests,wsl-rocdxg",
+                "BUILD_STAGES": ",".join(stages),
             },
         )
+        self.assertEqual(inputs.linux_test_labels, ["ci:run-wsl"])
         self.assertEqual(
-            sorted(inputs.linux_test_labels),
-            ["ci:run-wsl", "test:hip-tests", "test:kfdtest", "test:rocrtst"],
+            cm._get_allowed_test_labels_for_stages(stages),
+            [
+                "amdsmi",
+                "aqlprofile",
+                "hip-tests",
+                "profiler-hub",
+                "rocprofiler-sdk",
+                "rocrtst",
+            ],
         )
 
     def test_run_wsl_adds_wsl_rocdxg_to_partial_build(self):
@@ -301,6 +314,56 @@ class TestCIInputs(unittest.TestCase):
             with self.subTest(overrides=overrides):
                 with self.assertRaisesRegex(ValueError, message):
                     replace(inputs, **overrides).validate()
+
+
+class TestStageTestLabelDrift(unittest.TestCase):
+    """Guards the stage -> test component mapping against drifting from reality.
+
+    The hand-maintained table this replaced had rotted unnoticed: it filed
+    miopen under an "ml-libs" stage that does not exist, so a math-libs build
+    produced miopen artifacts and then never tested them. These assertions fail
+    on that class of mistake instead of silently dropping coverage.
+    """
+
+    def test_every_mapped_stage_is_a_real_build_stage(self):
+        real = cm._get_all_build_stages()
+        for stage in cm._get_stage_test_labels():
+            self.assertIn(stage, real, f"{stage!r} is not a build stage")
+
+    def test_declared_stages_are_real_build_stages(self):
+        real = cm._get_all_build_stages()
+        for target, stage in cm.TEST_ONLY_TARGET_STAGES.items():
+            self.assertIn(stage, real, f"{target!r} declares unknown stage {stage!r}")
+
+    def test_declared_targets_are_real_test_jobs(self):
+        # A declaration for a job that does not exist is dead weight that reads
+        # as coverage. "kfdtest" and "rocgdb" were exactly that.
+        selectors = {
+            selector
+            for key, entry in fetch_test_configurations.test_matrix.items()
+            for selector in (key, entry.get("base_project", key))
+        }
+        for target in cm.TEST_ONLY_TARGET_STAGES:
+            self.assertIn(target, selectors, f"{target!r} is not a test job")
+
+    def test_declarations_do_not_shadow_the_topology(self):
+        # Hand-declaring a target the topology can already place reintroduces
+        # the chance of the two disagreeing. Declare only what has no artifact.
+        topology = cm.get_topology()
+        aliases = topology.get_alias_to_artifact_map()
+        for target in cm.TEST_ONLY_TARGET_STAGES:
+            artifact = aliases.get(target.lower())
+            placed = topology.get_stage_for_artifact(artifact) if artifact else None
+            self.assertIsNone(
+                placed, f"{target!r} is placed by the topology ({placed}); drop it"
+            )
+
+    def test_components_are_testable_by_the_stage_that_builds_them(self):
+        # The regression that motivated deriving this: math-libs builds miopen,
+        # so a math-libs build must be allowed to test it.
+        allowed = cm._get_allowed_test_labels_for_stages(["math-libs"])
+        for component in ["miopen", "miopenprovider", "hipdnn", "rocblas"]:
+            self.assertIn(component, allowed)
 
 
 class TestCIInputsFromEnviron(unittest.TestCase):
@@ -1554,7 +1617,7 @@ class TestDecideJobs(unittest.TestCase):
     def test_debug_tools_stage_allows_all_debugger_tests(self):
         self.assertEqual(
             cm._get_allowed_test_labels_for_stages(["debug-tools"]),
-            ["rocgdb", "rocr-debug-agent"],
+            ["rocgdb-cpu", "rocgdb-gpu", "rocr-debug-agent"],
         )
 
     @patch("configure_multi_arch_ci.compute_auto_stage_reuse")

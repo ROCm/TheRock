@@ -17,6 +17,7 @@ sys.path.insert(0, os.fspath(Path(__file__).parent.parent.parent))
 # determine_rocm_test_dependencies.py lives in test_tools/.
 sys.path.insert(0, os.fspath(Path(__file__).parents[3] / "test_tools"))
 
+import configure_multi_arch_ci
 import determine_rocm_test_dependencies
 import fetch_test_configurations
 import install_rocm_from_artifacts
@@ -33,6 +34,21 @@ def _monorepo_projects_to_test(*superrepos):
     )
     return ",".join(
         sorted(determine_rocm_test_dependencies._to_ci_test_selectors(selected))
+    )
+
+
+def _projects_to_test(*changed):
+    """The PROJECTS_TO_TEST a run scoped to these changed projects hands down."""
+    selected = determine_rocm_test_dependencies.get_subprojects_to_test(list(changed))
+    return ",".join(
+        sorted(determine_rocm_test_dependencies._to_ci_test_selectors(selected))
+    )
+
+
+def _stage_allowlist(*build_stages):
+    """The STAGE_TEST_ALLOWLIST setup emits for a build limited to build_stages."""
+    return configure_multi_arch_ci._get_allowed_test_labels_for_stages(
+        list(build_stages)
     )
 
 
@@ -67,6 +83,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         os.environ["TEST_TYPE"] = "full"
         os.environ["TEST_LABELS"] = "[]"
         os.environ["PROJECTS_TO_TEST"] = "*"
+        os.environ["STAGE_TEST_ALLOWLIST"] = ""
         os.environ.pop("AMDGPU_TARGETS", None)
         # Not a manual run unless a test says so (see _manual_test_runs_on).
         os.environ.pop("GITHUB_EVENT_NAME", None)
@@ -152,6 +169,80 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         fetch_test_configurations.run()
 
         self.assertEqual({c["job_name"] for c in self._get_components()}, {"rccl"})
+
+    def test_label_inside_the_scope_does_not_shrink_it(self):
+        # test:rocblas on a rocblas change says nothing the diff did not already
+        # say, so it must not collapse the nine suites that change selects down
+        # to one. Contrast test_explicit_test_label_wins_over_monorepo_scope,
+        # where the label falls outside the scope and so becomes the selection.
+        scope = _projects_to_test("rocblas")
+        self.assertIn("rocblas", scope.split(","))
+
+        os.environ["PROJECTS_TO_TEST"] = scope
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocblas"])
+
+        fetch_test_configurations.run()
+
+        self.assertEqual(
+            {c["job_name"] for c in self._get_components()}, set(scope.split(","))
+        )
+
+    def test_label_without_a_scope_is_the_whole_selection(self):
+        # With no changed_projects there is no diff-derived scope to defer to,
+        # so the label alone decides.
+        os.environ["PROJECTS_TO_TEST"] = "*"
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocblas"])
+
+        fetch_test_configurations.run()
+
+        self.assertEqual({c["job_name"] for c in self._get_components()}, {"rocblas"})
+
+    def test_stage_allowlist_does_not_widen_project_scope(self):
+        # A partial build's allowlist covers every component of the stages it
+        # ran: math-libs produces 20, but a rocblas diff only reaches 7 of them
+        # through the graph. The allowlist is a ceiling, so the other 13 stay
+        # out -- they share a build stage with rocblas, not a dependency on it.
+        # https://github.com/ROCm/TheRock/pull/10434#discussion_r4847531564
+        os.environ["PROJECTS_TO_TEST"] = _projects_to_test("rocblas")
+        os.environ["STAGE_TEST_ALLOWLIST"] = ",".join(_stage_allowlist("math-libs"))
+
+        fetch_test_configurations.run()
+        jobs = {c["job_name"] for c in self._get_components()}
+
+        self.assertIn("rocblas", jobs)
+        for unrelated in ["rocfft", "rocrand", "rocprim", "hipcub", "rocthrust"]:
+            self.assertIn(unrelated, _stage_allowlist("math-libs"))
+            self.assertNotIn(unrelated, jobs)
+
+    def test_stage_allowlist_drops_unbuilt_consumers(self):
+        # The graph runs downstream to consumers while build_stages is the
+        # upstream closure, so the scope can name components the build never
+        # produced: a rocdecode change pulls in rocprofiler-sdk, which
+        # compiler-runtime builds and a media-libs-only build does not.
+        scope = _projects_to_test("rocdecode")
+        self.assertIn("rocprofiler-sdk", scope.split(","))
+        self.assertNotIn("rocprofiler-sdk", _stage_allowlist("media-libs"))
+
+        os.environ["PROJECTS_TO_TEST"] = scope
+        os.environ["STAGE_TEST_ALLOWLIST"] = ",".join(_stage_allowlist("media-libs"))
+
+        fetch_test_configurations.run()
+        jobs = {c["job_name"] for c in self._get_components()}
+
+        self.assertEqual(jobs, {"rocdecode"})
+
+    def test_stage_allowlist_bounds_an_explicit_label(self):
+        # A test:* label overrides the project scope but not the allowlist: no
+        # label can conjure artifacts the build never produced. rccl is built by
+        # comm-libs, so a math-libs build has nothing to run it against. Setup
+        # rejects this combination outright; this is the layer behind that.
+        os.environ["PROJECTS_TO_TEST"] = "rocblas"
+        os.environ["TEST_LABELS"] = json.dumps(["test:rccl"])
+        os.environ["STAGE_TEST_ALLOWLIST"] = ",".join(_stage_allowlist("math-libs"))
+
+        fetch_test_configurations.run()
+
+        self.assertEqual(self._get_components(), [])
 
     def test_sanity_follows_skipped_stages(self):
         # The same stage allowlist must apply to sanity even when project and

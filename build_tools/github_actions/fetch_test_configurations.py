@@ -1513,6 +1513,7 @@ def compute_test_configurations(
     test_type: str = "standard",
     test_labels: list[str] | None = None,
     projects_to_test: str = "*",
+    stage_test_allowlist: list[str] | None = None,
     skip_stages: list[str] | None = None,
     build_variant: str = "release",
     test_runs_on: str | None = None,
@@ -1540,6 +1541,7 @@ def compute_test_configurations(
     """
     amdgpu_targets = amdgpu_targets or []
     test_labels = test_labels or []
+    stage_test_allowlist = stage_test_allowlist or []
     skip_stages = skip_stages or []
 
     # Check for ci:run-multi-gpu label to force multi-GPU tests
@@ -1659,6 +1661,32 @@ def compute_test_configurations(
     # This string -> array conversion ensures no partial strings are detected during test selection (ex: "hipblas" in ["hipblaslt", "rocblas"] = false)
     project_array = [item.strip() for item in projects_to_test.split(",")]
 
+    # Component selectors named by test:* labels. ci:* are control labels, not
+    # selectors. Group labels expand first (test:rocgdb -> the two rocgdb jobs).
+    expanded_test_labels = [
+        member
+        for label in (c.split("test:")[-1] for c in test_labels)
+        if not label.startswith("ci:")
+        for member in TEST_LABEL_GROUPS.get(label, [label])
+    ]
+
+    # A label is a request for something the diff did not already cover. When
+    # every labelled component is inside the project scope the label says
+    # nothing new, so the scope stands: labelling test:rocblas on a rocblas PR
+    # should not shrink that PR's nine suites down to one. When a label falls
+    # outside the scope it is a deliberate override, and then the labels are
+    # the whole selection -- test:rccl on a rocm-libraries bump runs rccl, not
+    # rccl plus every suite the bump already selected.
+    scope_is_known = "*" not in project_array
+    labels_select_exactly = bool(expanded_test_labels) and not (
+        scope_is_known and all(c in project_array for c in expanded_test_labels)
+    )
+    if expanded_test_labels and not labels_select_exactly:
+        logging.info(
+            f"Test labels {sorted(set(expanded_test_labels))} are already within "
+            "the project scope; keeping the scope's selection"
+        )
+
     all_components = []
     for key in test_matrix:
         job_name = test_matrix[key]["job_name"]
@@ -1725,22 +1753,32 @@ def compute_test_configurations(
         # up the variant, which otherwise has no matching label of its own.
         selection_key = test_matrix[key].get("base_project", key)
 
-        # If test labels are populated, and the test job name is not in the test labels, skip the test
-        # Note: Benchmarks never use test_labels (always empty list)
-        # Filter out ci: control labels - they're not test component selectors
-        component_test_labels = [c for c in test_labels if not c.startswith("ci:")]
-        parsed_test_labels = [c.split("test:")[-1] for c in component_test_labels]
-        expanded_test_labels = [
-            member
-            for label in parsed_test_labels
-            for member in TEST_LABEL_GROUPS.get(label, [label])
-        ]
+        # When the labels are the selection, nothing outside them runs.
+        # Benchmarks never use test_labels (always empty list).
         if (
             key != "sanity"
-            and expanded_test_labels
+            and labels_select_exactly
             and selection_key not in expanded_test_labels
         ):
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
+            continue
+
+        # Availability gate: a partial build can only test what its stages
+        # produced. Empty means a full build, where everything is available.
+        # This is a ceiling, not a request -- nothing below may widen past it,
+        # which is why it is separate from test_labels. The two disagree often:
+        # build_stages is the upstream closure of the diff while PROJECTS_TO_TEST
+        # runs downstream to consumers, so a rocdecode change asks for
+        # rocprofiler-sdk tests that a media-libs-only build never produced.
+        if (
+            key != "sanity"
+            and stage_test_allowlist
+            and selection_key not in stage_test_allowlist
+        ):
+            logging.info(
+                f"Excluding job {job_name}: not built by this run's stages "
+                f"(stage_test_allowlist={sorted(stage_test_allowlist)})"
+            )
             continue
 
         # Tier gate: a component may declare which test tiers it runs on via
@@ -1762,13 +1800,14 @@ def compute_test_configurations(
         # also selects hipfft-multi-gpu.
         # A matching test:* label selects the job on its own. PROJECTS_TO_TEST says
         # what this diff could have broken; a label is a maintainer asking for the
-        # job anyway, and the graph has no standing to overrule that. Only the
-        # platform, family and tier gates above still apply.
+        # job anyway, and the graph has no standing to overrule that. The gates
+        # above still apply, including the allowlist: a request cannot conjure
+        # artifacts the build never produced.
         if platform in test_matrix[key]["platform"] and (
             key == "sanity"
             or selection_key in project_array
             or "*" in project_array
-            or selection_key in expanded_test_labels
+            or (labels_select_exactly and selection_key in expanded_test_labels)
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
 
@@ -2028,6 +2067,10 @@ def run():
         test_type=os.getenv("TEST_TYPE", "standard"),
         test_labels=_parse_test_labels(os.getenv("TEST_LABELS") or "[]"),
         projects_to_test=os.getenv("PROJECTS_TO_TEST", "*"),
+        # Comma-separated component names from setup; empty on a full build.
+        stage_test_allowlist=_parse_test_labels(
+            os.getenv("STAGE_TEST_ALLOWLIST") or "[]"
+        ),
         skip_stages=os.getenv("SKIP_STAGES", "").split(","),
         build_variant=os.getenv("BUILD_VARIANT", "release"),
         test_runs_on=os.getenv("TEST_RUNS_ON"),

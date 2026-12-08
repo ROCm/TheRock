@@ -67,17 +67,23 @@ on:
         description: >-
           Directly select which test components to run by name, e.g.
           "test:rocblas,test:hipblas" or '["test:rocblas"]'. Only the listed
-          components are tested. Leave empty to run all. When combined with
-          changed_projects, the effective test set is the intersection of
-          both filters.
+          components are tested, and a listed component runs even if
+          changed_projects scoped it out. Leave empty to run all.
         type: string
       changed_projects:
         description: >-
           Comma-separated list of changed projects used for dependency-graph
           scoping (e.g., "rocblas,hipblas"). Tests run for the listed projects
-          AND their downstream consumers. Leave empty to run all. When combined
-          with test_labels, the effective test set is the intersection of both
-          filters.
+          AND their downstream consumers. Leave empty to run all. An explicit
+          test_labels entry takes precedence over this scoping.
+        type: string
+        default: ""
+      stage_test_allowlist:
+        description: >-
+          Comma-separated components this run's build stages produced artifacts
+          for (e.g., "rocdecode,rocjpeg"); empty means a full build. A ceiling
+          on the two filters above, never a request: it can only remove jobs,
+          so a partial build cannot schedule tests it has no artifacts for.
         type: string
         default: ""
       skip_stages:
@@ -142,6 +148,9 @@ on:
       test_labels:
         type: string
       changed_projects:
+        type: string
+        default: ""
+      stage_test_allowlist:
         type: string
         default: ""
       skip_stages:
@@ -251,6 +260,7 @@ jobs:
           TEST_TYPE: ${{ inputs.test_type }}
           TEST_LABELS: ${{ inputs.test_labels }}
           PROJECTS_TO_TEST: ${{ steps.test_deps.outputs.projects_to_test }}
+          STAGE_TEST_ALLOWLIST: ${{ inputs.stage_test_allowlist }}
           SKIP_STAGES: ${{ inputs.skip_stages }}
           CI_CONFIG_PATH: ci-config
           BUILD_VARIANT: ${{ inputs.build_variant }}

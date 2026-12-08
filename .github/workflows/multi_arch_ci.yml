@@ -231,6 +231,7 @@ jobs:
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       changed_projects: ${{ needs.setup.outputs.changed_projects }}
+      stage_test_allowlist: ${{ needs.setup.outputs.stage_test_allowlist }}
       # Pin to the commit setup resolved, but only when a caller asked for a
       # specific ref. Otherwise stay on the default triggering-ref behavior.
       ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
@@ -254,6 +255,7 @@ jobs:
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       changed_projects: ${{ needs.setup.outputs.changed_projects }}
+      stage_test_allowlist: ${{ needs.setup.outputs.stage_test_allowlist }}
       ref: ${{ inputs.ref && needs.setup.outputs.ref || '' }}
     permissions:
       contents: read
