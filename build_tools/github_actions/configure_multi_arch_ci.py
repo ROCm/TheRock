@@ -121,6 +121,7 @@ from multi_arch_ci_data import (
     TestRocmDecision,
     parse_comma_list,
 )
+from multi_arch_ci_test_plan import build_test_configs, log_test_configs
 from stage_impact import stages_affected_by_subprojects
 from stage_reuse_decision import (
     StageReuseMode,
@@ -1813,6 +1814,11 @@ def write_outputs(
         "linux_test_labels": outputs.linux_test_labels,
         "windows_test_labels": outputs.windows_test_labels,
         "changed_projects": ",".join(outputs.changed_projects),
+        # One output per platform so a large matrix does not have to fit in a
+        # single value alongside the build configs.
+        "linux_test_configs": json.dumps(outputs.test_configs.get("linux", {})),
+        "windows_test_configs": json.dumps(outputs.test_configs.get("windows", {})),
+        "wsl_test_configs": json.dumps(outputs.test_configs.get("wsl", {})),
     }
     gha_set_output(output_vars)
 
@@ -1892,6 +1898,10 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
     )
     builds.log()
 
+    print("\n=== Precomputing test configurations ===")
+    test_configs = build_test_configs(builds=builds, ci_inputs=ci_inputs, jobs=jobs)
+    log_test_configs(test_configs)
+
     return CIOutputs(
         is_ci_enabled=True,
         builds=builds,
@@ -1899,6 +1909,7 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
         linux_test_labels=ci_inputs.linux_test_labels,
         windows_test_labels=ci_inputs.windows_test_labels,
         changed_projects=changed_projects,
+        test_configs=test_configs,
     )
 
 
