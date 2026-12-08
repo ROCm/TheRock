@@ -20,56 +20,19 @@ from unittest.mock import call, patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 import configure_multi_arch_ci as cm
+import multi_arch_ci_data as cd
 import configure_pytorch_release_matrix as pytorch_release_matrix
 from amdgpu_family_matrix import (
     MULTI_GPU_RUNNER_KEYS,
     get_all_families_for_trigger_types,
 )
 from configure_multi_arch_ci_summary import format_summary
+from multi_arch_ci_test_helpers import run_from_environ
 from workflow_utils import WORKFLOWS_DIR
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _run_from_environ(
-    event_name: str,
-    event_payload: dict,
-    *,
-    commit_ref: str = "main",
-    build_variant: str = "release",
-    extra_env: dict[str, str] | None = None,
-) -> cm.CIInputs:
-    """Call CIInputs.from_environ() with a synthetic event payload.
-
-    GitHub Actions sets GITHUB_EVENT_PATH to a JSON file containing the full
-    webhook event payload. This helper writes a temporary JSON file and patches
-    the environment to simulate that.
-
-    Workflow inputs (families, labels, prebuilt config) are passed via env vars,
-    matching how setup_multi_arch.yml passes them to the script.
-
-    See: https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/store-information-in-environment-variables#default-environment-variables
-    """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-        json.dump(event_payload, f)
-        event_path = f.name
-
-    try:
-        env = {
-            "GITHUB_RUN_ID": "12345",
-            "GITHUB_EVENT_NAME": event_name,
-            "GITHUB_EVENT_PATH": event_path,
-            "GITHUB_REF_NAME": commit_ref,
-            "BUILD_VARIANT": build_variant,
-        }
-        if extra_env:
-            env.update(extra_env)
-        with patch.dict(os.environ, env, clear=False):
-            return cm.CIInputs.from_environ()
-    finally:
-        os.unlink(event_path)
 
 
 def _jobs(
@@ -79,40 +42,40 @@ def _jobs(
     baseline_run_id: str = "",
     build_pytorch: bool = True,
     build_jax: bool = False,
-    test_rocm_action: cm.JobAction = cm.JobAction.RUN,
-) -> cm.JobDecisions:
+    test_rocm_action: cd.JobAction = cd.JobAction.RUN,
+) -> cd.JobDecisions:
     """Construct default job decisions for tests that exercise later stages."""
     prebuilt_stages = prebuilt_stages or []
-    return cm.JobDecisions(
-        build_rocm=cm.BuildRocmDecision(
-            action=cm.JobAction.RUN,
-            stage_decisions={stage: cm.JobAction.PREBUILT for stage in prebuilt_stages},
+    return cd.JobDecisions(
+        build_rocm=cd.BuildRocmDecision(
+            action=cd.JobAction.RUN,
+            stage_decisions={stage: cd.JobAction.PREBUILT for stage in prebuilt_stages},
             baseline_run_id=baseline_run_id,
         ),
-        test_rocm=cm.TestRocmDecision(
+        test_rocm=cd.TestRocmDecision(
             action=test_rocm_action,
             test_type=test_type,
         ),
-        build_rocm_python=cm.JobGroupDecision(action=cm.JobAction.RUN),
-        build_pytorch=cm.JobGroupDecision(
-            action=cm.JobAction.RUN if build_pytorch else cm.JobAction.SKIP
+        build_rocm_python=cd.JobGroupDecision(action=cd.JobAction.RUN),
+        build_pytorch=cd.JobGroupDecision(
+            action=cd.JobAction.RUN if build_pytorch else cd.JobAction.SKIP
         ),
-        test_pytorch=cm.JobGroupDecision(
-            action=cm.JobAction.RUN if build_pytorch else cm.JobAction.SKIP
+        test_pytorch=cd.JobGroupDecision(
+            action=cd.JobAction.RUN if build_pytorch else cd.JobAction.SKIP
         ),
-        build_jax=cm.JobGroupDecision(
-            action=cm.JobAction.RUN if build_jax else cm.JobAction.SKIP
+        build_jax=cd.JobGroupDecision(
+            action=cd.JobAction.RUN if build_jax else cd.JobAction.SKIP
         ),
     )
 
 
-def _no_stage_reuse() -> cm.AutoStageReuse:
+def _no_stage_reuse() -> cd.AutoStageReuse:
     """A reuse analysis that found nothing to reuse.
 
     Stands in for compute_auto_stage_reuse() in tests about other decisions,
     which must not reach GitHub or artifact storage to look for a baseline.
     """
-    return cm.AutoStageReuse(
+    return cd.AutoStageReuse(
         mode=cm.StageReuseMode.DRY_RUN,
         candidate_stages=(),
         rebuild_stages=(),
@@ -124,455 +87,6 @@ def _no_stage_reuse() -> cm.AutoStageReuse:
         applied_reuse_stages=(),
         reasons=(),
     )
-
-
-# ---------------------------------------------------------------------------
-# CIInputs — construction and properties
-# ---------------------------------------------------------------------------
-
-
-class TestCIInputs(unittest.TestCase):
-    """Test CIInputs dataclass and its properties."""
-
-    def test_event_type_properties(self):
-        """Event type properties are mutually exclusive."""
-        inputs = cm.CIInputs(
-            run_id="12345",
-            event_name="pull_request",
-            commit_ref="feature",
-            base_ref="HEAD^",
-            build_variant="release",
-        )
-        self.assertTrue(inputs.is_pull_request)
-        self.assertFalse(inputs.is_push)
-        self.assertFalse(inputs.is_schedule)
-        self.assertFalse(inputs.is_workflow_dispatch)
-
-    def test_defaults(self):
-        """Fields with defaults can be omitted."""
-        inputs = cm.CIInputs(
-            run_id="12345",
-            event_name="push",
-            commit_ref="main",
-            base_ref="HEAD^1",
-            build_variant="release",
-        )
-        self.assertEqual(inputs.pr_labels, [])
-        self.assertEqual(inputs.linux_amdgpu_families, [])
-        self.assertEqual(inputs.prebuilt_stages, "")
-
-    def test_build_and_skip_labels_conflict(self):
-        inputs = cm.CIInputs(
-            run_id="12345",
-            event_name="pull_request",
-            commit_ref="feature",
-            base_ref="HEAD^",
-            build_variant="release",
-        )
-        for job in ("native-linux", "python-packages", "pytorch", "jax"):
-            with self.subTest(job=job):
-                build_label = f"ci:build-{job}"
-                skip_label = f"ci:skip-{job}"
-                replace(inputs, pr_labels=[build_label]).validate()
-                replace(inputs, pr_labels=[skip_label]).validate()
-                with self.assertRaisesRegex(
-                    ValueError, f"{build_label} conflicts with {skip_label}"
-                ):
-                    replace(inputs, pr_labels=[build_label, skip_label]).validate()
-
-    def test_build_stages_rejects_incompatible_test_labels(self):
-        """build_stages raises error for test_labels requiring skipped stages."""
-        inputs = cm.CIInputs(
-            run_id="12345",
-            event_name="pull_request",
-            commit_ref="feature",
-            base_ref="HEAD^",
-            build_variant="release",
-            build_stages=["compiler-runtime", "runtime-tests"],
-            linux_test_labels=["test:hip-tests", "test:rocblas", "test:miopen"],
-        )
-        # rocblas/miopen require math-libs/ml-libs, not in build_stages
-        # Validation happens in CIInputs.validate() (called by from_environ)
-        with self.assertRaises(ValueError) as ctx:
-            inputs.validate()
-        self.assertIn("rocblas", str(ctx.exception))
-        self.assertIn("miopen", str(ctx.exception))
-
-    def test_build_stages_allows_compatible_test_labels(self):
-        """build_stages allows test_labels that match available stages."""
-        inputs = cm.CIInputs(
-            run_id="12345",
-            event_name="pull_request",
-            commit_ref="feature",
-            base_ref="HEAD^",
-            build_variant="release",
-            build_stages=["compiler-runtime", "runtime-tests"],
-            linux_test_labels=["test:hip-tests", "test:kfdtest"],
-        )
-        # Validation should pass without raising
-        inputs.validate()
-
-    def test_build_stages_allows_ci_control_labels(self):
-        """ci: control labels like ci:run-multi-gpu are not rejected by build_stages validation."""
-        inputs = cm.CIInputs(
-            run_id="12345",
-            event_name="pull_request",
-            commit_ref="feature",
-            base_ref="HEAD^",
-            build_variant="release",
-            build_stages=["compiler-runtime", "runtime-tests"],
-            linux_test_labels=["test:hip-tests", "ci:run-multi-gpu"],
-        )
-        # Validation should pass without raising - ci:run-multi-gpu is a control label
-        inputs.validate()
-
-    def test_build_stages_with_only_control_labels_auto_selects_tests(self):
-        """A partial build with only ci:* labels still gets the stage-compatible
-        test labels, so tests for components that were not built are not scheduled."""
-        inputs = _run_from_environ(
-            event_name="workflow_dispatch",
-            event_payload={},
-            extra_env={
-                "LINUX_AMDGPU_FAMILIES": "gfx110X",
-                "PR_LABELS": "ci:run-wsl",
-                "BUILD_STAGES": "compiler-runtime,runtime-tests,wsl-rocdxg",
-            },
-        )
-        self.assertEqual(
-            sorted(inputs.linux_test_labels),
-            ["ci:run-wsl", "test:hip-tests", "test:kfdtest", "test:rocrtst"],
-        )
-
-    def test_run_wsl_adds_wsl_rocdxg_to_partial_build(self):
-        """A narrowed build (e.g. an external repo PR) still builds wsl-rocdxg,
-        the WSL libhsakmt that ci:run-wsl tests need, on top of the requested
-        stages, which stay unchanged."""
-        for labels, expect_wsl in (("ci:run-wsl,ci:gfx110X-all", True), ("", False)):
-            with self.subTest(labels=labels):
-                inputs = _run_from_environ(
-                    event_name="pull_request",
-                    event_payload={
-                        "pull_request": {
-                            "labels": [
-                                {"name": name} for name in labels.split(",") if name
-                            ],
-                            "base": {"ref": "develop"},
-                        }
-                    },
-                    extra_env={"BUILD_STAGES": "compiler-runtime,dctools-core"},
-                )
-                self.assertEqual(
-                    inputs.build_stages, ["compiler-runtime", "dctools-core"]
-                )
-                skipped = cm.decide_jobs(
-                    inputs, cm.GitContext(), cm.TargetSelection()
-                ).build_rocm.skipped_stages
-                self.assertEqual("wsl-rocdxg" not in skipped, expect_wsl)
-                self.assertNotIn("compiler-runtime", skipped)
-                self.assertNotIn("dctools-core", skipped)
-                self.assertIn("math-libs", skipped)
-
-    def test_skip_rocm_rejects_conflicting_inputs(self):
-        inputs = cm.CIInputs(
-            run_id="12345",
-            event_name="pull_request",
-            commit_ref="feature",
-            base_ref="HEAD^",
-            build_variant="release",
-            pr_labels=["ci:skip-rocm"],
-        )
-        cases = [
-            (
-                {"pr_labels": ["ci:skip-rocm", label]},
-                "conflicts with.*require ROCm artifacts",
-            )
-            for label in (
-                "ci:build-python-packages",
-                "ci:build-native-linux",
-                "ci:build-native-windows",
-            )
-        ] + [
-            ({"build_stages": ["compiler-runtime"]}, "cannot be combined"),
-            ({"prebuilt_stages": "compiler-runtime"}, "cannot be combined"),
-            ({"baseline_run_id": "54321"}, "cannot be combined"),
-        ]
-        inputs.validate()
-        for overrides, message in cases:
-            with self.subTest(overrides=overrides):
-                with self.assertRaisesRegex(ValueError, message):
-                    replace(inputs, **overrides).validate()
-
-
-class TestCIInputsFromEnviron(unittest.TestCase):
-    """Test CIInputs.from_environ() with event payload fixtures.
-
-    GitHub Actions provides the full webhook event payload as a JSON file
-    via GITHUB_EVENT_PATH. Each event type has a different payload structure:
-    - workflow_dispatch: inputs are in event.inputs
-    - pull_request: PR labels are in event.pull_request.labels
-    - push: the previous HEAD SHA is in event.before
-
-    See: https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/store-information-in-environment-variables#default-environment-variables
-    """
-
-    def test_workflow_dispatch_default_inputs(self):
-        """Absent optional inputs use defaults; the helper supplies GitHub context."""
-        with patch.dict(os.environ, {}, clear=True):
-            inputs = _run_from_environ(event_name="workflow_dispatch", event_payload={})
-        self.assertEqual(inputs.pr_labels, [])
-        self.assertEqual(inputs.linux_test_labels, [])
-        self.assertEqual(inputs.windows_test_labels, [])
-        self.assertEqual(inputs.linux_amdgpu_families, [])
-        self.assertEqual(inputs.windows_amdgpu_families, [])
-        self.assertEqual(inputs.python_versions, [])
-        self.assertEqual(inputs.built_rocm_version, "")
-        self.assertEqual(inputs.build_stages, [])
-        self.assertEqual(inputs.prebuilt_stages, "")
-        self.assertEqual(inputs.baseline_run_id, "")
-        self.assertEqual(inputs.release_type, "ci")
-        self.assertTrue(inputs.run_rocm_tests)
-        self.assertTrue(inputs.build_python_packages)
-        self.assertTrue(inputs.build_pytorch)
-        self.assertTrue(inputs.build_native_linux)
-        self.assertFalse(inputs.build_jax)
-
-    def test_workflow_dispatch_reads_inputs_from_env(self):
-        """Workflow inputs (families, labels, prebuilt config) come from env vars."""
-        inputs = _run_from_environ(
-            event_name="workflow_dispatch",
-            event_payload={},
-            extra_env={
-                "LINUX_AMDGPU_FAMILIES": "gfx94X, gfx120X",
-                "PR_LABELS": " ci:skip-pytorch, test:rocprim, ,test_filter:comprehensive,some-other-label ",
-                "WINDOWS_AMDGPU_FAMILIES": "",
-                "PREBUILT_STAGES": "compiler-runtime,runtime-tests",
-                "BASELINE_RUN_ID": "12345",
-                "BUILD_PYTORCH": "false",
-                "BUILD_JAX": "true",
-                "RUN_ROCM_TESTS": "false",
-                "PYTHON_VERSION": "3.12",
-                "ROCM_PACKAGE_VERSION": "10.2.0.dev0+abcdef",
-                "THEROCK_CHECKOUT_REF": "main",
-                "THEROCK_CHECKOUT_COMMIT": "a" * 40,
-                "PULL_REQUEST_OPT_IN_LABEL": "ci:host-asan",
-                "PULL_REQUEST_OPT_OUT_LABEL": "ci:no-host-asan",
-            },
-        )
-        self.assertEqual(inputs.linux_amdgpu_families, ["gfx94x", "gfx120x"])
-
-        # pr_labels is parsed but unfiltered
-        self.assertEqual(
-            inputs.pr_labels,
-            [
-                "ci:skip-pytorch",
-                "test:rocprim",
-                "test_filter:comprehensive",
-                "some-other-label",
-            ],
-        )
-        # linux_test_labels and windows_test_labels filter to just `test:` and `ci:`
-        self.assertEqual(inputs.linux_test_labels, ["test:rocprim", "ci:skip-pytorch"])
-        self.assertEqual(
-            inputs.windows_test_labels, ["test:rocprim", "ci:skip-pytorch"]
-        )
-
-        self.assertEqual(inputs.prebuilt_stages, "compiler-runtime,runtime-tests")
-        self.assertEqual(inputs.baseline_run_id, "12345")
-        self.assertFalse(inputs.build_pytorch)
-        self.assertTrue(inputs.build_jax)
-        self.assertFalse(inputs.run_rocm_tests)
-        self.assertEqual(inputs.python_versions, ["3.12"])
-        self.assertEqual(inputs.built_rocm_version, "10.2.0.dev0+abcdef")
-        self.assertEqual(inputs.checkout_ref, "main")
-        self.assertEqual(inputs.checkout_commit, "a" * 40)
-        self.assertEqual(inputs.pull_request_opt_in_label, "ci:host-asan")
-        self.assertEqual(inputs.pull_request_opt_out_label, "ci:no-host-asan")
-
-    def test_pull_request_extracts_labels(self):
-        """PR labels are extracted from event.pull_request.labels."""
-        inputs = _run_from_environ(
-            event_name="pull_request",
-            event_payload={
-                "pull_request": {
-                    "labels": [
-                        {"name": "ci:gfx950", "id": 1},
-                        {"name": "test:rocprim", "id": 2},
-                    ]
-                }
-            },
-            commit_ref="feature-branch",
-        )
-        self.assertEqual(inputs.pr_labels, ["ci:gfx950", "test:rocprim"])
-        self.assertEqual(inputs.base_ref, "HEAD^")
-        self.assertFalse(inputs.is_draft_pr)
-
-    def test_pull_request_extracts_draft_state(self):
-        """event.pull_request.draft is carried into is_draft_pr."""
-        inputs = _run_from_environ(
-            event_name="pull_request",
-            event_payload={"pull_request": {"draft": True}},
-        )
-        self.assertTrue(inputs.is_draft_pr)
-
-    def test_non_pull_request_event_is_never_draft(self):
-        """Draft state is only read for pull_request events.
-
-        The payload carries pull_request.draft even though no real push,
-        schedule or workflow_dispatch webhook would, so this fails if the
-        draft read ever moves out of the pull_request branch.
-        """
-        for event_name in ("push", "schedule", "workflow_dispatch"):
-            with self.subTest(event_name=event_name):
-                inputs = _run_from_environ(
-                    event_name=event_name,
-                    event_payload={"pull_request": {"draft": True}},
-                )
-                self.assertFalse(inputs.is_draft_pr)
-
-    def test_pull_request_test_labels_extracted_to_test_labels(self):
-        """PR test:* and ci:* labels are merged into linux/windows_test_labels."""
-        inputs = _run_from_environ(
-            event_name="pull_request",
-            event_payload={
-                "pull_request": {
-                    "labels": [
-                        {"name": "test:rccl", "id": 1},
-                        {"name": "test:rocprim", "id": 2},
-                        {"name": "ci:gfx950", "id": 3},
-                    ]
-                }
-            },
-        )
-        self.assertEqual(
-            inputs.linux_test_labels, ["test:rccl", "test:rocprim", "ci:gfx950"]
-        )
-        self.assertEqual(
-            inputs.windows_test_labels, ["test:rccl", "test:rocprim", "ci:gfx950"]
-        )
-
-    def test_ci_run_multi_gpu_label_passed_to_test_labels(self):
-        """ci:run-multi-gpu label is included in linux/windows_test_labels."""
-        inputs = _run_from_environ(
-            event_name="pull_request",
-            event_payload={
-                "pull_request": {
-                    "labels": [
-                        {"name": "ci:run-multi-gpu", "id": 1},
-                        {"name": "test:rccl", "id": 2},
-                    ]
-                }
-            },
-        )
-        self.assertIn("ci:run-multi-gpu", inputs.linux_test_labels)
-        self.assertIn("ci:run-multi-gpu", inputs.windows_test_labels)
-        self.assertIn("test:rccl", inputs.linux_test_labels)
-        self.assertIn("test:rccl", inputs.windows_test_labels)
-
-    def test_ci_run_multi_gpu_label_alone(self):
-        """ci:run-multi-gpu label without other test labels."""
-        inputs = _run_from_environ(
-            event_name="pull_request",
-            event_payload={
-                "pull_request": {
-                    "labels": [
-                        {"name": "ci:run-multi-gpu", "id": 1},
-                    ]
-                }
-            },
-        )
-        self.assertEqual(inputs.linux_test_labels, ["ci:run-multi-gpu"])
-        self.assertEqual(inputs.windows_test_labels, ["ci:run-multi-gpu"])
-
-    def test_ci_no_downstream_test_label_passed_to_test_labels(self):
-        """ci:no-downstream-test label is included in linux/windows_test_labels."""
-        inputs = _run_from_environ(
-            event_name="pull_request",
-            event_payload={
-                "pull_request": {
-                    "labels": [
-                        {"name": "ci:no-downstream-test", "id": 1},
-                        {"name": "test:rocblas", "id": 2},
-                    ]
-                }
-            },
-        )
-        self.assertIn("ci:no-downstream-test", inputs.linux_test_labels)
-        self.assertIn("ci:no-downstream-test", inputs.windows_test_labels)
-        self.assertIn("test:rocblas", inputs.linux_test_labels)
-        self.assertIn("test:rocblas", inputs.windows_test_labels)
-
-    def test_ci_no_downstream_test_label_alone(self):
-        """ci:no-downstream-test label without other test labels."""
-        inputs = _run_from_environ(
-            event_name="pull_request",
-            event_payload={
-                "pull_request": {
-                    "labels": [
-                        {"name": "ci:no-downstream-test", "id": 1},
-                    ]
-                }
-            },
-        )
-        self.assertEqual(inputs.linux_test_labels, ["ci:no-downstream-test"])
-        self.assertEqual(inputs.windows_test_labels, ["ci:no-downstream-test"])
-
-    def test_push_reads_before_sha(self):
-        """Push events use event.before as the diff base."""
-        inputs = _run_from_environ(
-            event_name="push",
-            event_payload={"before": "abc123def456"},
-        )
-        self.assertEqual(inputs.base_ref, "abc123def456")
-
-    def test_push_created_ref_disables_path_filtering(self):
-        """Push events for newly created refs do not have a reliable diff base."""
-        inputs = _run_from_environ(
-            event_name="push",
-            event_payload={"before": "0" * 40},
-        )
-        self.assertIsNone(inputs.base_ref)
-
-    def test_external_repo_reads_from_env(self):
-        """External repo JSON is read from EXTERNAL_REPO env var."""
-        inputs = _run_from_environ(
-            event_name="workflow_dispatch",
-            event_payload={},
-            extra_env={
-                "EXTERNAL_REPO": '{"repository":"ROCm/rocm-libraries","ref":"abc123"}',
-            },
-        )
-        self.assertEqual(
-            inputs.external_repo, '{"repository":"ROCm/rocm-libraries","ref":"abc123"}'
-        )
-
-    def test_external_repo_defaults_to_empty(self):
-        """External repo defaults to empty string when not set."""
-        inputs = _run_from_environ(
-            event_name="workflow_dispatch",
-            event_payload={},
-        )
-        self.assertEqual(inputs.external_repo, "")
-
-
-class TestGitContext(unittest.TestCase):
-    """Test GitContext methods."""
-
-    def test_from_external_repo_creates_context_with_repo_name(self):
-        """from_external_repo creates context with repo name as changed file."""
-        git = cm.GitContext.from_external_repo("rocm-libraries")
-        self.assertEqual(git.changed_files, ["rocm-libraries"])
-        self.assertEqual(git.submodule_paths, ["rocm-libraries"])
-
-    def test_from_external_repo_has_submodule_changes(self):
-        """from_external_repo sets has_submodule_changes to True."""
-        git = cm.GitContext.from_external_repo("rocm-libraries")
-        self.assertTrue(git.has_submodule_changes)
-
-    def test_from_external_repo_empty_name(self):
-        """from_external_repo handles empty name."""
-        git = cm.GitContext.from_external_repo("")
-        self.assertEqual(git.changed_files, [""])
-        self.assertEqual(git.submodule_paths, [""])
 
 
 # ---------------------------------------------------------------------------
@@ -597,30 +111,30 @@ class TestShouldSkipCI(unittest.TestCase):
             build_variant="release",
         )
         defaults.update(kwargs)
-        return cm.CIInputs(**defaults)
+        return cd.CIInputs(**defaults)
 
     def test_skip_ci_label(self):
         """PR with ci:skip label skips CI regardless of changed files."""
         inputs = self._inputs(pr_labels=["ci:skip"])
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         self.assertTrue(cm.should_skip_ci(inputs, git))
 
     def test_pr_without_skip_label_proceeds(self):
         """PR without ci:skip label proceeds to path filtering."""
         inputs = self._inputs(pr_labels=[])
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
     def test_draft_pr_skips(self):
         """Draft PR without ci:run-on-draft skips CI."""
         inputs = self._inputs(is_draft_pr=True)
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         self.assertTrue(cm.should_skip_ci(inputs, git))
 
     def test_draft_pr_with_run_on_draft_label_runs(self):
         """Draft PR with ci:run-on-draft runs CI."""
         inputs = self._inputs(is_draft_pr=True, pr_labels=["ci:run-on-draft"])
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
     def test_ci_skip_wins_over_run_on_draft(self):
@@ -628,20 +142,20 @@ class TestShouldSkipCI(unittest.TestCase):
         inputs = self._inputs(
             is_draft_pr=True, pr_labels=["ci:skip", "ci:run-on-draft"]
         )
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         self.assertTrue(cm.should_skip_ci(inputs, git))
 
     def test_non_draft_pr_runs(self):
         """Ready-for-review PR runs CI without the opt-in label."""
         inputs = self._inputs(is_draft_pr=False)
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
     @patch("configure_multi_arch_ci.is_ci_run_required", return_value=False)
     def test_path_filter_says_skip(self, mock_filter):
         """When is_ci_run_required returns False, skip CI."""
         inputs = self._inputs()
-        git = cm.GitContext(changed_files=["docs/README.md"])
+        git = cd.GitContext(changed_files=["docs/README.md"])
         self.assertTrue(cm.should_skip_ci(inputs, git))
         mock_filter.assert_called_once_with(["docs/README.md"])
 
@@ -649,21 +163,21 @@ class TestShouldSkipCI(unittest.TestCase):
     def test_path_filter_says_required(self, mock_filter):
         """When is_ci_run_required returns True, don't skip."""
         inputs = self._inputs()
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
     @patch("configure_multi_arch_ci.is_ci_run_required")
     def test_none_changed_files_skips_path_filter(self, mock_filter):
         """schedule/workflow_dispatch pass None → path filter not called."""
         inputs = self._inputs(event_name="schedule")
-        git = cm.GitContext()
+        git = cd.GitContext()
         self.assertFalse(cm.should_skip_ci(inputs, git))
         mock_filter.assert_not_called()
 
     def test_asan_pr_without_label_skips(self):
         """ASAN PR without enabling label skips CI."""
         inputs = self._inputs(build_variant="asan", pr_labels=[])
-        git = cm.GitContext(
+        git = cd.GitContext(
             changed_files=["CMakeLists.txt", "build_tools/script.py"],
         )
         self.assertTrue(cm.should_skip_ci(inputs, git))
@@ -671,7 +185,7 @@ class TestShouldSkipCI(unittest.TestCase):
     def test_asan_pr_with_ci_asan_label_runs(self):
         """ASAN PR with ci:asan label runs CI."""
         inputs = self._inputs(build_variant="asan", pr_labels=["ci:asan"])
-        git = cm.GitContext(
+        git = cd.GitContext(
             changed_files=["CMakeLists.txt", "build_tools/script.py"],
         )
         self.assertFalse(cm.should_skip_ci(inputs, git))
@@ -679,13 +193,13 @@ class TestShouldSkipCI(unittest.TestCase):
     def test_asan_non_pr_runs(self):
         """ASAN on schedule/push runs regardless of labels."""
         inputs = self._inputs(event_name="schedule", build_variant="asan")
-        git = cm.GitContext(changed_files=None)
+        git = cd.GitContext(changed_files=None)
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
     def test_release_pr_without_submodule_change_runs(self):
         """Release variant PR without submodule changes still runs (not skipped)."""
         inputs = self._inputs(build_variant="release", pr_labels=[])
-        git = cm.GitContext(
+        git = cd.GitContext(
             changed_files=["CMakeLists.txt"],
             submodule_paths=["rocm-libraries"],
         )
@@ -697,7 +211,7 @@ class TestShouldSkipCI(unittest.TestCase):
             pull_request_opt_out_label="",
             pr_labels=["ci:no-host-asan", "ci:host-asan"],
         )
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
     def test_opt_labels_ignored_for_non_pr_events(self):
@@ -709,7 +223,7 @@ class TestShouldSkipCI(unittest.TestCase):
                     pull_request_opt_out_label="ci:no-host-asan",
                     pr_labels=["ci:no-host-asan"],
                 )
-                git = cm.GitContext(changed_files=None)
+                git = cd.GitContext(changed_files=None)
                 self.assertFalse(cm.should_skip_ci(inputs, git))
 
     @patch("configure_multi_arch_ci.is_ci_run_required", return_value=False)
@@ -718,7 +232,7 @@ class TestShouldSkipCI(unittest.TestCase):
         inputs = self._inputs(
             pull_request_opt_in_label="ci:host-asan", pr_labels=["ci:host-asan"]
         )
-        git = cm.GitContext(changed_files=["docs/README.md"])
+        git = cd.GitContext(changed_files=["docs/README.md"])
         self.assertTrue(cm.should_skip_ci(inputs, git))
 
     def test_label_policy_precedence(self):
@@ -755,7 +269,7 @@ class TestShouldSkipCI(unittest.TestCase):
             ("host-asan", "", "ci:b", ["ci:run-all-archs", "ci:b"], True),
             ("host-asan", "", "ci:b", ["ci:gfx94x"], False),
         ]
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         for variant, opt_in, opt_out, labels, expect_skip in cases:
             with self.subTest(
                 variant=variant, opt_in=opt_in, opt_out=opt_out, labels=labels
@@ -781,7 +295,7 @@ class TestShouldSkipCI(unittest.TestCase):
         ):
             with self.subTest(**kwargs):
                 inputs = self._inputs(external_repo=external_repo, **kwargs)
-                self.assertTrue(cm.should_skip_ci(inputs, cm.GitContext()))
+                self.assertTrue(cm.should_skip_ci(inputs, cd.GitContext()))
                 mock_changed.assert_not_called()
 
     @patch("configure_multi_arch_ci.is_ci_run_required")
@@ -791,7 +305,7 @@ class TestShouldSkipCI(unittest.TestCase):
         inputs = self._inputs(
             external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc123","event_name":"pull_request"}'
         )
-        git = cm.GitContext(changed_files=["rocm-libraries"])
+        git = cd.GitContext(changed_files=["rocm-libraries"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
         # is_ci_run_required is called with None patterns (no skip config)
         mock_filter.assert_called_once()
@@ -814,37 +328,37 @@ class TestDecideJobs(unittest.TestCase):
             build_variant="release",
         )
         defaults.update(kwargs)
-        return cm.CIInputs(**defaults)
+        return cd.CIInputs(**defaults)
 
     def test_all_job_groups_run(self):
         """Without path selection, default inputs run ROCm and PyTorch."""
         result = cm.decide_jobs(
-            self._inputs(), git_context=cm.GitContext(), targets=cm.TargetSelection()
+            self._inputs(), git_context=cd.GitContext(), targets=cd.TargetSelection()
         )
-        self.assertIsInstance(result, cm.JobDecisions)
-        self.assertEqual(result.build_rocm.action, cm.JobAction.RUN)
-        self.assertEqual(result.test_rocm.action, cm.JobAction.RUN)
-        self.assertEqual(result.build_rocm_python.action, cm.JobAction.RUN)
-        self.assertEqual(result.build_pytorch.action, cm.JobAction.RUN)
-        self.assertEqual(result.test_pytorch.action, cm.JobAction.RUN)
-        self.assertEqual(result.build_jax.action, cm.JobAction.SKIP)
+        self.assertIsInstance(result, cd.JobDecisions)
+        self.assertEqual(result.build_rocm.action, cd.JobAction.RUN)
+        self.assertEqual(result.test_rocm.action, cd.JobAction.RUN)
+        self.assertEqual(result.build_rocm_python.action, cd.JobAction.RUN)
+        self.assertEqual(result.build_pytorch.action, cd.JobAction.RUN)
+        self.assertEqual(result.test_pytorch.action, cd.JobAction.RUN)
+        self.assertEqual(result.build_jax.action, cd.JobAction.SKIP)
 
     def test_run_rocm_tests_true_runs_test_rocm(self):
         jobs = cm.decide_jobs(
             self._inputs(run_rocm_tests=True),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
-        self.assertEqual(jobs.test_rocm.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.test_rocm.action, cd.JobAction.RUN)
 
     def test_run_rocm_tests_false_skips_test_rocm_only(self):
         jobs = cm.decide_jobs(
             self._inputs(run_rocm_tests=False),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
-        self.assertEqual(jobs.build_rocm.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.test_rocm.action, cm.JobAction.SKIP)
+        self.assertEqual(jobs.build_rocm.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.test_rocm.action, cd.JobAction.SKIP)
         self.assertEqual(jobs.test_rocm.test_type_reason, "run_rocm_tests is false")
 
     @patch("configure_multi_arch_ci.compute_auto_stage_reuse")
@@ -854,16 +368,16 @@ class TestDecideJobs(unittest.TestCase):
                 pr_labels=["ci:skip-rocm"],
                 build_jax=True,
             ),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(linux_families=["gfx94x"]),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(linux_families=["gfx94x"]),
         )
         reuse.assert_not_called()
-        self.assertEqual(jobs.build_rocm.action, cm.JobAction.SKIP)
-        self.assertEqual(jobs.test_rocm.action, cm.JobAction.SKIP)
-        self.assertEqual(jobs.build_rocm_python.action, cm.JobAction.PREBUILT)
-        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.build_jax.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.build_rocm.action, cd.JobAction.SKIP)
+        self.assertEqual(jobs.test_rocm.action, cd.JobAction.SKIP)
+        self.assertEqual(jobs.build_rocm_python.action, cd.JobAction.PREBUILT)
+        self.assertEqual(jobs.build_pytorch.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.test_pytorch.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.build_jax.action, cd.JobAction.RUN)
         self.assertEqual(jobs.build_rocm.stage_decisions, {})
         self.assertEqual(jobs.build_rocm.baseline_run_id, "")
 
@@ -871,8 +385,8 @@ class TestDecideJobs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires build_variant='release'"):
             cm.decide_jobs(
                 self._inputs(pr_labels=["ci:skip-rocm"], build_variant="asan"),
-                git_context=cm.GitContext(),
-                targets=cm.TargetSelection(),
+                git_context=cd.GitContext(),
+                targets=cd.TargetSelection(),
             )
 
     @patch("configure_multi_arch_ci.get_jobs_for_changes")
@@ -882,20 +396,20 @@ class TestDecideJobs(unittest.TestCase):
                 classify.return_value = frameworks
                 jobs = cm.decide_jobs(
                     self._inputs(build_pytorch=True, build_jax=True),
-                    cm.GitContext(),
-                    cm.TargetSelection(),
+                    cd.GitContext(),
+                    cd.TargetSelection(),
                 )
-                self.assertEqual(jobs.build_rocm.action, cm.JobAction.SKIP)
-                self.assertEqual(jobs.test_rocm.action, cm.JobAction.SKIP)
-                self.assertEqual(jobs.build_rocm_python.action, cm.JobAction.PREBUILT)
+                self.assertEqual(jobs.build_rocm.action, cd.JobAction.SKIP)
+                self.assertEqual(jobs.test_rocm.action, cd.JobAction.SKIP)
+                self.assertEqual(jobs.build_rocm_python.action, cd.JobAction.PREBUILT)
                 self.assertEqual(
                     jobs.build_pytorch.action,
-                    cm.JobAction.RUN if "pytorch" in frameworks else cm.JobAction.SKIP,
+                    cd.JobAction.RUN if "pytorch" in frameworks else cd.JobAction.SKIP,
                 )
                 self.assertEqual(jobs.test_pytorch.action, jobs.build_pytorch.action)
                 self.assertEqual(
                     jobs.build_jax.action,
-                    cm.JobAction.RUN if "jax" in frameworks else cm.JobAction.SKIP,
+                    cd.JobAction.RUN if "jax" in frameworks else cd.JobAction.SKIP,
                 )
 
     @patch(
@@ -905,12 +419,12 @@ class TestDecideJobs(unittest.TestCase):
     def test_framework_selection_respects_disabled_build_input(self, classify):
         jobs = cm.decide_jobs(
             self._inputs(build_pytorch=False, build_jax=True),
-            cm.GitContext(),
-            cm.TargetSelection(),
+            cd.GitContext(),
+            cd.TargetSelection(),
         )
-        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.SKIP)
-        self.assertEqual(jobs.build_jax.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.build_rocm.action, cm.JobAction.SKIP)
+        self.assertEqual(jobs.build_pytorch.action, cd.JobAction.SKIP)
+        self.assertEqual(jobs.build_jax.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.build_rocm.action, cd.JobAction.SKIP)
 
     @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"jax"})
     def test_explicit_framework_labels_override_path_selection(self, classify):
@@ -922,12 +436,12 @@ class TestDecideJobs(unittest.TestCase):
                 build_jax=True,
                 pr_labels=["ci:build-pytorch", "ci:skip-jax"],
             ),
-            cm.GitContext(),
-            cm.TargetSelection(),
+            cd.GitContext(),
+            cd.TargetSelection(),
         )
-        self.assertEqual(jobs.build_rocm.action, cm.JobAction.SKIP)
-        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.build_jax.action, cm.JobAction.SKIP)
+        self.assertEqual(jobs.build_rocm.action, cd.JobAction.SKIP)
+        self.assertEqual(jobs.build_pytorch.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.build_jax.action, cd.JobAction.SKIP)
 
     @patch(
         "configure_multi_arch_ci.get_jobs_for_changes", return_value={"pytorch", "rocm"}
@@ -935,24 +449,24 @@ class TestDecideJobs(unittest.TestCase):
     def test_other_changes_retain_workflow_input_selection(self, classify):
         jobs = cm.decide_jobs(
             self._inputs(build_pytorch=False, build_jax=True),
-            cm.GitContext(),
-            cm.TargetSelection(),
+            cd.GitContext(),
+            cd.TargetSelection(),
         )
-        self.assertEqual(jobs.build_rocm.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.build_rocm_python.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.SKIP)
-        self.assertEqual(jobs.build_jax.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.build_rocm.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.build_rocm_python.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.build_pytorch.action, cd.JobAction.SKIP)
+        self.assertEqual(jobs.build_jax.action, cd.JobAction.RUN)
 
     @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"pytorch"})
     def test_implicit_selection_preserves_explicit_rocm_requests(self, classify):
         jobs = cm.decide_jobs(
             self._inputs(pr_labels=["ci:build-native-windows"], build_jax=True),
-            cm.GitContext(),
-            cm.TargetSelection(),
+            cd.GitContext(),
+            cd.TargetSelection(),
         )
-        self.assertEqual(jobs.build_rocm.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.build_jax.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.build_rocm.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.build_pytorch.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.build_jax.action, cd.JobAction.RUN)
         classify.assert_called_once_with(None)
 
     @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"pytorch"})
@@ -961,39 +475,39 @@ class TestDecideJobs(unittest.TestCase):
     ):
         jobs = cm.decide_jobs(
             self._inputs(build_variant="asan", build_jax=True),
-            cm.GitContext(),
-            cm.TargetSelection(),
+            cd.GitContext(),
+            cd.TargetSelection(),
         )
-        self.assertEqual(jobs.build_rocm.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.build_rocm_python.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.build_jax.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.build_rocm.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.build_rocm_python.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.build_pytorch.action, cd.JobAction.RUN)
+        self.assertEqual(jobs.build_jax.action, cd.JobAction.RUN)
         classify.assert_called_once_with(None)
 
     def test_build_pytorch_input_skips_pytorch_jobs(self):
         result = cm.decide_jobs(
             self._inputs(build_pytorch=False),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
 
-        self.assertEqual(result.build_pytorch.action, cm.JobAction.SKIP)
-        self.assertEqual(result.test_pytorch.action, cm.JobAction.SKIP)
+        self.assertEqual(result.build_pytorch.action, cd.JobAction.SKIP)
+        self.assertEqual(result.test_pytorch.action, cd.JobAction.SKIP)
 
     def test_build_jax_input_runs_jax_job(self):
         result = cm.decide_jobs(
             self._inputs(build_jax=True),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
 
-        self.assertEqual(result.build_jax.action, cm.JobAction.RUN)
+        self.assertEqual(result.build_jax.action, cd.JobAction.RUN)
 
     def test_default_test_type_is_quick(self):
         """Default test_type for PR/push with no special conditions."""
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         result = cm.decide_jobs(
-            self._inputs(), git_context=git, targets=cm.TargetSelection()
+            self._inputs(), git_context=git, targets=cd.TargetSelection()
         )
         self.assertEqual(result.test_rocm.test_type, "quick")
 
@@ -1001,31 +515,31 @@ class TestDecideJobs(unittest.TestCase):
         """Schedule trigger → comprehensive tests."""
         result = cm.decide_jobs(
             self._inputs(event_name="schedule"),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
         self.assertEqual(result.test_rocm.test_type, "comprehensive")
 
     def test_submodule_change_is_full(self):
         """Changed files matching a submodule path → full tests."""
-        git = cm.GitContext(
+        git = cd.GitContext(
             changed_files=["rocm-libraries", "CMakeLists.txt"],
             submodule_paths=["rocm-libraries", "rocm-systems"],
         )
         result = cm.decide_jobs(
-            self._inputs(), git_context=git, targets=cm.TargetSelection()
+            self._inputs(), git_context=git, targets=cd.TargetSelection()
         )
         self.assertEqual(result.test_rocm.test_type, "standard")
         self.assertIn("submodule", result.test_rocm.test_type_reason)
 
     def test_no_submodule_change_stays_quick(self):
         """Changed files not matching any submodule → stays quick."""
-        git = cm.GitContext(
+        git = cd.GitContext(
             changed_files=["CMakeLists.txt"],
             submodule_paths=["rocm-libraries", "rocm-systems"],
         )
         result = cm.decide_jobs(
-            self._inputs(), git_context=git, targets=cm.TargetSelection()
+            self._inputs(), git_context=git, targets=cd.TargetSelection()
         )
         self.assertEqual(result.test_rocm.test_type, "quick")
 
@@ -1035,7 +549,7 @@ class TestDecideJobs(unittest.TestCase):
         from_external_repo() makes has_submodule_changes unconditionally True,
         so this must win over the submodule rule to take effect at all.
         """
-        git = cm.GitContext.from_external_repo(
+        git = cd.GitContext.from_external_repo(
             "rocm-libraries",
             external_changed_files=[".github/workflows/therock-multi-arch-ci.yml"],
         )
@@ -1044,7 +558,7 @@ class TestDecideJobs(unittest.TestCase):
                 external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc123"}'
             ),
             git_context=git,
-            targets=cm.TargetSelection(),
+            targets=cd.TargetSelection(),
         )
         self.assertEqual(result.test_rocm.test_type, "quick")
         self.assertIn("CI plumbing", result.test_rocm.test_type_reason)
@@ -1065,7 +579,7 @@ class TestDecideJobs(unittest.TestCase):
             ],
         }.items():
             with self.subTest(case=case):
-                git = cm.GitContext.from_external_repo(
+                git = cd.GitContext.from_external_repo(
                     "rocm-libraries", external_changed_files=files
                 )
                 result = cm.decide_jobs(
@@ -1073,14 +587,14 @@ class TestDecideJobs(unittest.TestCase):
                         external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc123"}'
                     ),
                     git_context=git,
-                    targets=cm.TargetSelection(),
+                    targets=cd.TargetSelection(),
                 )
                 self.assertEqual(result.test_rocm.test_type, "standard")
                 self.assertIn("submodule", result.test_rocm.test_type_reason)
 
     def test_external_repo_ci_change_yields_to_test_filter_label(self):
         """The quick downgrade is still overridable by an explicit label."""
-        git = cm.GitContext.from_external_repo(
+        git = cd.GitContext.from_external_repo(
             "rocm-libraries",
             external_changed_files=[".github/workflows/therock-ci.yml"],
         )
@@ -1090,7 +604,7 @@ class TestDecideJobs(unittest.TestCase):
                 pr_labels=["test_filter:comprehensive"],
             ),
             git_context=git,
-            targets=cm.TargetSelection(),
+            targets=cd.TargetSelection(),
         )
         self.assertEqual(result.test_rocm.test_type, "comprehensive")
 
@@ -1098,8 +612,8 @@ class TestDecideJobs(unittest.TestCase):
         """Nightly release → comprehensive tests."""
         result = cm.decide_jobs(
             self._inputs(release_type="nightly"),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
         self.assertEqual(result.test_rocm.test_type, "comprehensive")
         self.assertIn("release", result.test_rocm.test_type_reason)
@@ -1108,19 +622,19 @@ class TestDecideJobs(unittest.TestCase):
         """Prerelease → full tests."""
         result = cm.decide_jobs(
             self._inputs(release_type="prerelease"),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
         self.assertEqual(result.test_rocm.test_type, "full")
         self.assertIn("release", result.test_rocm.test_type_reason)
 
     def test_dev_release_falls_through_to_default(self):
         """Dev release without other signals → quick (falls through)."""
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         result = cm.decide_jobs(
             self._inputs(release_type="dev"),
             git_context=git,
-            targets=cm.TargetSelection(),
+            targets=cd.TargetSelection(),
         )
         self.assertEqual(result.test_rocm.test_type, "quick")
 
@@ -1132,19 +646,19 @@ class TestDecideJobs(unittest.TestCase):
                 event_name="schedule",
                 pr_labels=["test_filter:standard"],
             ),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
         self.assertEqual(result.test_rocm.test_type, "standard")
 
     def test_test_filter_invalid_raises(self):
         """Unrecognized test_filter value raises ValueError."""
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
+        git = cd.GitContext(changed_files=["CMakeLists.txt"])
         with self.assertRaises(ValueError, msg="Unrecognized test_filter"):
             cm.decide_jobs(
                 self._inputs(pr_labels=["test_filter:bogus"]),
                 git_context=git,
-                targets=cm.TargetSelection(),
+                targets=cd.TargetSelection(),
             )
 
     def test_workflow_dispatch_test_filter_label_overrides(self):
@@ -1155,8 +669,8 @@ class TestDecideJobs(unittest.TestCase):
                 event_name="workflow_dispatch",
                 pr_labels=["test_filter:comprehensive"],
             ),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
         self.assertEqual(result.test_rocm.test_type, "comprehensive")
         self.assertIn("test_filter", result.test_rocm.test_type_reason)
@@ -1168,8 +682,8 @@ class TestDecideJobs(unittest.TestCase):
                 event_name="workflow_dispatch",
                 prebuilt_stages="compiler-runtime,runtime-tests",
             ),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
         self.assertEqual(
             sorted(result.build_rocm.prebuilt_stages),
@@ -1189,8 +703,8 @@ class TestDecideJobs(unittest.TestCase):
                 event_name="workflow_dispatch",
                 prebuilt_stages="cv-libs,comm-libs,debug-tools",
             ),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
             changed_projects=["projects/rpp"],
             repo_projects=["projects/rocblas", "projects/rpp"],
         )
@@ -1210,8 +724,8 @@ class TestDecideJobs(unittest.TestCase):
                 event_name="workflow_dispatch",
                 prebuilt_stages="cv-libs,comm-libs,debug-tools",
             ),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
             changed_projects=[],
             repo_projects=["projects/rocblas", "projects/rpp"],
         )
@@ -1227,8 +741,8 @@ class TestDecideJobs(unittest.TestCase):
                 event_name="workflow_dispatch",
                 prebuilt_stages="cv-libs,comm-libs,debug-tools",
             ),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
             changed_projects=[],
             repo_projects=["projects/rocblas", "projects/rocprim"],
         )
@@ -1249,8 +763,8 @@ class TestDecideJobs(unittest.TestCase):
                 event_name="workflow_dispatch",
                 prebuilt_stages="comm-libs",
             ),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
             changed_projects=["projects/rocprim"],
             repo_projects=["projects/rocblas", "projects/rocprim"],
         )
@@ -1280,8 +794,8 @@ class TestDecideJobs(unittest.TestCase):
                     baseline_run_id="12345",
                     baseline_repository="ROCm/TheRock",
                 ),
-                git_context=cm.GitContext(),
-                targets=cm.TargetSelection(),
+                git_context=cd.GitContext(),
+                targets=cd.TargetSelection(),
             )
 
         # Strong off must skip both automatic analysis and manual "all" parsing.
@@ -1330,11 +844,11 @@ class TestDecideJobs(unittest.TestCase):
                     ),
                     patch.object(cm, "compute_auto_stage_reuse") as auto_reuse,
                 ):
-                    inputs = _run_from_environ(event_name, **event_args)
+                    inputs = run_from_environ(event_name, **event_args)
                     result = cm.decide_jobs(
                         inputs,
-                        git_context=cm.GitContext.from_external_repo("rocm-libraries"),
-                        targets=cm.TargetSelection(linux_families=["gfx110X-all"]),
+                        git_context=cd.GitContext.from_external_repo("rocm-libraries"),
+                        targets=cd.TargetSelection(linux_families=["gfx110X-all"]),
                     )
 
                 auto_reuse.assert_not_called()
@@ -1353,10 +867,10 @@ class TestDecideJobs(unittest.TestCase):
         """
         result = cm.decide_jobs(
             self._inputs(),
-            git_context=cm.GitContext(
+            git_context=cd.GitContext(
                 changed_files=["rocm-libraries/projects/rocBLAS/x.cpp"]
             ),
-            targets=cm.TargetSelection(),
+            targets=cd.TargetSelection(),
         )
         self.assertIsNotNone(result.auto_stage_reuse)
         self.assertTrue(result.auto_stage_reuse.full_rebuild_required)
@@ -1365,19 +879,19 @@ class TestDecideJobs(unittest.TestCase):
     def test_no_prebuilt_stages_by_default(self):
         """Without explicit prebuilt_stages, no stage decisions are set."""
         result = cm.decide_jobs(
-            self._inputs(), git_context=cm.GitContext(), targets=cm.TargetSelection()
+            self._inputs(), git_context=cd.GitContext(), targets=cd.TargetSelection()
         )
         self.assertEqual(result.build_rocm.prebuilt_stages, [])
         self.assertEqual(result.build_rocm.stage_decisions, {})
 
     def test_build_rocm_stage_partitioning(self):
         """BuildRocmDecision correctly partitions stages into prebuilt/rebuild."""
-        decision = cm.BuildRocmDecision(
-            action=cm.JobAction.RUN,
+        decision = cd.BuildRocmDecision(
+            action=cd.JobAction.RUN,
             stage_decisions={
-                "compiler-runtime": cm.JobAction.PREBUILT,
-                "math-libs": cm.JobAction.RUN,
-                "profiler-apps": cm.JobAction.PREBUILT,
+                "compiler-runtime": cd.JobAction.PREBUILT,
+                "math-libs": cd.JobAction.RUN,
+                "profiler-apps": cd.JobAction.PREBUILT,
             },
         )
         self.assertEqual(
@@ -1390,15 +904,15 @@ class TestDecideJobs(unittest.TestCase):
         """Stages outside the build_stages allowlist are skipped."""
         result = cm.decide_jobs(
             self._inputs(build_stages=["compiler-runtime", "runtime-tests"]),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
         self.assertIn("math-libs", result.build_rocm.skipped_stages)
         self.assertNotIn("compiler-runtime", result.build_rocm.skipped_stages)
 
     def test_build_stages_disables_packages_when_stages_skipped(self):
         """Package builds are disabled when stages are skipped (partial build)."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",
             commit_ref="main",
@@ -1407,11 +921,11 @@ class TestDecideJobs(unittest.TestCase):
             build_stages=["compiler-runtime", "runtime-tests"],
             built_rocm_version="10.2.0.dev0+abcdef",
         )
-        targets = cm.TargetSelection(linux_families=["gfx94x"])
-        jobs = cm.decide_jobs(inputs, cm.GitContext(), targets)
+        targets = cd.TargetSelection(linux_families=["gfx94x"])
+        jobs = cm.decide_jobs(inputs, cd.GitContext(), targets)
         result = cm.expand_build_configs(
             ci_inputs=inputs,
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=jobs,
         )
@@ -1423,7 +937,7 @@ class TestDecideJobs(unittest.TestCase):
 
     def test_debug_tools_stage_allows_all_debugger_tests(self):
         self.assertEqual(
-            cm._get_allowed_test_labels_for_stages(["debug-tools"]),
+            cd._get_allowed_test_labels_for_stages(["debug-tools"]),
             ["rocgdb", "rocr-debug-agent"],
         )
 
@@ -1437,7 +951,7 @@ class TestDecideJobs(unittest.TestCase):
         to compute_auto_stage_reuse.
         """
         # Setup mock to return a valid AutoStageReuse result
-        mock_reuse.return_value = cm.AutoStageReuse(
+        mock_reuse.return_value = cd.AutoStageReuse(
             mode=cm.StageReuseMode.DRY_RUN,
             candidate_stages=(),
             rebuild_stages=(),
@@ -1451,7 +965,7 @@ class TestDecideJobs(unittest.TestCase):
         )
 
         # Create git context as if from external repo
-        git = cm.GitContext.from_external_repo("rocm-libraries")
+        git = cd.GitContext.from_external_repo("rocm-libraries")
 
         # Verify GitContext is set up correctly
         self.assertEqual(git.changed_files, ["rocm-libraries"])
@@ -1464,7 +978,7 @@ class TestDecideJobs(unittest.TestCase):
                 external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc123"}'
             ),
             git_context=git,
-            targets=cm.TargetSelection(),
+            targets=cd.TargetSelection(),
         )
 
         # Verify compute_auto_stage_reuse was called with correct arguments
@@ -1482,17 +996,17 @@ class TestDecideJobs(unittest.TestCase):
         """PR labels can enable/disable PyTorch and JAX builds."""
         cases = [
             # (label, field, default, expected_action)
-            ("ci:build-pytorch", "build_pytorch", False, cm.JobAction.RUN),
-            ("ci:skip-pytorch", "build_pytorch", True, cm.JobAction.SKIP),
-            ("ci:build-jax", "build_jax", False, cm.JobAction.RUN),
-            ("ci:skip-jax", "build_jax", True, cm.JobAction.SKIP),
+            ("ci:build-pytorch", "build_pytorch", False, cd.JobAction.RUN),
+            ("ci:skip-pytorch", "build_pytorch", True, cd.JobAction.SKIP),
+            ("ci:build-jax", "build_jax", False, cd.JobAction.RUN),
+            ("ci:skip-jax", "build_jax", True, cd.JobAction.SKIP),
         ]
         for label, field, default, expected in cases:
             with self.subTest(label=label):
                 result = cm.decide_jobs(
                     self._inputs(**{field: default}, pr_labels=[label]),
-                    git_context=cm.GitContext(),
-                    targets=cm.TargetSelection(),
+                    git_context=cd.GitContext(),
+                    targets=cd.TargetSelection(),
                 )
                 actual = getattr(result, field).action
                 self.assertEqual(actual, expected)
@@ -1501,10 +1015,39 @@ class TestDecideJobs(unittest.TestCase):
         """ci:exactly scopes the arch selection, not the packaging jobs."""
         result = cm.decide_jobs(
             self._inputs(build_pytorch=True, pr_labels=["ci:exactly"]),
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(),
         )
-        self.assertEqual(result.build_pytorch.action, cm.JobAction.RUN)
+        self.assertEqual(result.build_pytorch.action, cd.JobAction.RUN)
+
+    def test_run_wsl_adds_wsl_rocdxg_to_partial_build(self):
+        """A narrowed build (e.g. an external repo PR) still builds wsl-rocdxg,
+        the WSL libhsakmt that ci:run-wsl tests need, on top of the requested
+        stages, which stay unchanged."""
+        for labels, expect_wsl in (("ci:run-wsl,ci:gfx110X-all", True), ("", False)):
+            with self.subTest(labels=labels):
+                inputs = run_from_environ(
+                    event_name="pull_request",
+                    event_payload={
+                        "pull_request": {
+                            "labels": [
+                                {"name": name} for name in labels.split(",") if name
+                            ],
+                            "base": {"ref": "develop"},
+                        }
+                    },
+                    extra_env={"BUILD_STAGES": "compiler-runtime,dctools-core"},
+                )
+                self.assertEqual(
+                    inputs.build_stages, ["compiler-runtime", "dctools-core"]
+                )
+                skipped = cm.decide_jobs(
+                    inputs, cd.GitContext(), cd.TargetSelection()
+                ).build_rocm.skipped_stages
+                self.assertEqual("wsl-rocdxg" not in skipped, expect_wsl)
+                self.assertNotIn("compiler-runtime", skipped)
+                self.assertNotIn("dctools-core", skipped)
+                self.assertIn("math-libs", skipped)
 
 
 # ---------------------------------------------------------------------------
@@ -1523,7 +1066,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_push_includes_postsubmit_families(self):
         """Push trigger selects presubmit+postsubmit families."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",
             commit_ref="main",
@@ -1538,7 +1081,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_schedule_returns_all_families(self):
         """Schedule trigger selects all families (presubmit+postsubmit+nightly)."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="schedule",
             commit_ref="main",
@@ -1547,7 +1090,7 @@ class TestSelectTargets(unittest.TestCase):
         )
         result = cm.select_targets(inputs)
         # Schedule should have more families than push (nightly families added)
-        push_inputs = cm.CIInputs(
+        push_inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",
             commit_ref="main",
@@ -1559,7 +1102,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_schedule_respects_explicit_inputs(self):
         """Schedule trigger uses explicit inputs when provided."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="schedule",
             commit_ref="main",
@@ -1575,7 +1118,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_schedule_none_skips_platform(self):
         """Schedule trigger with 'none' skips that platform."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="schedule",
             commit_ref="main",
@@ -1590,7 +1133,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_pull_request_defaults_to_presubmit_only(self):
         """PR without labels gets presubmit families only, not postsubmit."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1606,7 +1149,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_pull_request_uses_caller_supplied_families(self):
         """PRs use the caller's explicit per-platform build coverage."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1621,7 +1164,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_push_uses_caller_supplied_families(self):
         """Pushes use the caller's explicit per-platform build coverage."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",
             commit_ref="main",
@@ -1636,7 +1179,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_pull_request_can_skip_windows(self):
         """A caller can select Linux families and skip Windows."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1650,7 +1193,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_schedule_defaults_omitted_platform_to_all(self):
         """Schedules retain all-family coverage for an omitted platform."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="schedule",
             commit_ref="main",
@@ -1670,14 +1213,14 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_pull_request_gfx_label_adds_family(self):
         """PR with a gfx label adds that family to the defaults."""
-        inputs_without = cm.CIInputs(
+        inputs_without = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
             base_ref="HEAD^",
             build_variant="release",
         )
-        inputs_with = cm.CIInputs(
+        inputs_with = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1693,7 +1236,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_pull_request_run_all_archs_label(self):
         """PR with ci:run-all-archs label selects all families."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1723,10 +1266,10 @@ class TestSelectTargets(unittest.TestCase):
             build_variant="release",
         )
         result_gfx_first = cm.select_targets(
-            cm.CIInputs(**base, pr_labels=["ci:gfx906", "ci:run-all-archs"])
+            cd.CIInputs(**base, pr_labels=["ci:gfx906", "ci:run-all-archs"])
         )
         result_all_first = cm.select_targets(
-            cm.CIInputs(**base, pr_labels=["ci:run-all-archs", "ci:gfx906"])
+            cd.CIInputs(**base, pr_labels=["ci:run-all-archs", "ci:gfx906"])
         )
         self.assertEqual(
             sorted(result_gfx_first.linux_families),
@@ -1746,9 +1289,9 @@ class TestSelectTargets(unittest.TestCase):
             base_ref="HEAD^",
             build_variant="release",
         )
-        without = cm.select_targets(cm.CIInputs(**base, pr_labels=["ci:gfx906"]))
+        without = cm.select_targets(cd.CIInputs(**base, pr_labels=["ci:gfx906"]))
         with_exactly = cm.select_targets(
-            cm.CIInputs(**base, pr_labels=["ci:exactly", "ci:gfx906"])
+            cd.CIInputs(**base, pr_labels=["ci:exactly", "ci:gfx906"])
         )
         # Without ci:exactly the label adds to the presubmit defaults.
         self.assertGreater(len(without.linux_families), 1)
@@ -1758,7 +1301,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_exactly_label_honors_build_only_label(self):
         """ci:exactly + ci:build:gfx* builds that family without testing it."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1773,7 +1316,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_exactly_label_keeps_every_labeled_family(self):
         """ci:exactly selects all labeled families, not just the first one."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1786,7 +1329,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_exactly_label_honors_test_only_label(self):
         """ci:exactly + ci:build:gfx* + ci:test:gfx* builds and tests that family."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1800,7 +1343,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_exactly_label_composes_with_platform_label(self):
         """ci:exactly narrows archs while ci:platform:* still narrows platform."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1814,7 +1357,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_exactly_label_with_platform_mismatch_raises(self):
         """ci:exactly fails when no labeled family survives the platform filter."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1831,7 +1374,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_exactly_label_with_only_test_label_raises(self):
         """ci:exactly + ci:test:gfx* has no build label, so it fails fast."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1853,16 +1396,16 @@ class TestSelectTargets(unittest.TestCase):
             linux_amdgpu_families=["gfx110x"],
             windows_amdgpu_families=["gfx110x"],
         )
-        without = cm.select_targets(cm.CIInputs(**base, pr_labels=["ci:gfx906"]))
+        without = cm.select_targets(cd.CIInputs(**base, pr_labels=["ci:gfx906"]))
         with_exactly = cm.select_targets(
-            cm.CIInputs(**base, pr_labels=["ci:exactly", "ci:gfx906"])
+            cd.CIInputs(**base, pr_labels=["ci:exactly", "ci:gfx906"])
         )
         self.assertEqual(sorted(without.linux_families), ["gfx110x", "gfx906"])
         self.assertEqual(with_exactly.linux_families, ["gfx906"])
 
     def test_exactly_label_without_arch_label_raises(self):
         """ci:exactly with no arch label would build nothing, so it fails fast."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1882,13 +1425,13 @@ class TestSelectTargets(unittest.TestCase):
             base_ref="HEAD^",
             build_variant="release",
         )
-        run_all = cm.select_targets(cm.CIInputs(**base, pr_labels=["ci:run-all-archs"]))
+        run_all = cm.select_targets(cd.CIInputs(**base, pr_labels=["ci:run-all-archs"]))
         for labels in (
             ["ci:exactly", "ci:run-all-archs"],
             ["ci:run-all-archs", "ci:exactly"],
         ):
             with self.subTest(labels=labels):
-                inputs = cm.CIInputs(**base, pr_labels=labels)
+                inputs = cd.CIInputs(**base, pr_labels=labels)
                 # ci:run-all-archs satisfies the ci:exactly arch-label contract.
                 inputs.validate()
                 result = cm.select_targets(inputs)
@@ -1897,7 +1440,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_exactly_label_ignored_for_push(self):
         """Push carries no labels, so ci:exactly cannot narrow the defaults."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",
             commit_ref="main",
@@ -1910,7 +1453,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_pull_request_unknown_gfx_label_raises(self):
         """PR with an unknown ci:gfx label fails fast."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1923,7 +1466,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_pull_request_platform_linux_label_skips_windows(self):
         """PR with ci:platform:linux label skips Windows builds."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1937,7 +1480,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_pull_request_platform_windows_label_skips_linux(self):
         """PR with ci:platform:windows label skips Linux builds."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1951,7 +1494,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_pull_request_both_platform_labels_includes_both(self):
         """PR with both ci:platform:linux and ci:platform:windows labels includes both."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -1965,7 +1508,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_workflow_dispatch_per_platform(self):
         """workflow_dispatch selects families per platform."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="main",
@@ -1983,7 +1526,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_workflow_dispatch_empty_input(self):
         """workflow_dispatch with empty lists returns empty families."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="main",
@@ -1996,7 +1539,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_workflow_dispatch_unknown_family_raises(self):
         """workflow_dispatch with unknown family fails fast."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="main",
@@ -2012,7 +1555,7 @@ class TestSelectTargets(unittest.TestCase):
     )
     def test_workflow_dispatch_wrong_platform_raises(self):
         """Requesting a family for a platform it doesn't support should fail."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="main",
@@ -2026,7 +1569,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_workflow_dispatch_all_expands_to_all_families(self):
         """workflow_dispatch with 'all' expands to all known families."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="main",
@@ -2055,7 +1598,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_workflow_dispatch_empty_means_no_families(self):
         """workflow_dispatch with empty families builds nothing for that platform."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="main",
@@ -2072,7 +1615,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_workflow_dispatch_release_type_with_explicit_families(self):
         """workflow_dispatch with release_type AND explicit families uses explicit list."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="main",
@@ -2088,7 +1631,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_workflow_dispatch_applies_pr_labels(self):
         """Label filtering also applies when the event is workflow_dispatch."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="main",
@@ -2104,7 +1647,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_unsupported_event_type_raises(self):
         """Unknown event type raises ValueError."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="repository_dispatch",
             commit_ref="main",
@@ -2116,7 +1659,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_platform_filtering(self):
         """Families without a platform entry are excluded from that platform."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",
             commit_ref="main",
@@ -2129,7 +1672,7 @@ class TestSelectTargets(unittest.TestCase):
         self.assertNotIn("gfx94x", result.windows_families)
 
     def test_explicit_strict_linux_dev_selection(self):
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="feature",
@@ -2145,7 +1688,7 @@ class TestSelectTargets(unittest.TestCase):
     def test_strict_stays_out_of_default_selections(self):
         for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
             with self.subTest(event=event):
-                inputs = cm.CIInputs(
+                inputs = cd.CIInputs(
                     run_id="12345",
                     event_name=event,
                     commit_ref="feature",
@@ -2161,7 +1704,7 @@ class TestSelectTargets(unittest.TestCase):
                 self.assertNotIn("gfx1250-strict", targets.windows_families)
 
     def test_manual_selection_still_rejects_unknown_family(self):
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="feature",
@@ -2174,7 +1717,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_build_only_label_adds_family_to_build_only_list(self):
         """ci:build:gfx* labels add family to both build and build_only lists."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -2192,7 +1735,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_test_only_label_adds_family_to_test_only_list(self):
         """ci:test:gfx* labels add family to test_only list when build exists."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -2211,7 +1754,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_test_only_label_without_build_raises_error(self):
         """ci:test:gfx* labels without corresponding build label raises error."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -2227,7 +1770,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_test_only_label_with_build_only_label_is_valid(self):
         """ci:test:gfx* works when paired with ci:build:gfx* (not just ci:gfx*)."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -2245,7 +1788,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_test_only_label_with_build_only_label_windows_only_family(self):
         """ci:test:gfx* with ci:build:gfx* works for Windows-only families."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -2262,7 +1805,7 @@ class TestSelectTargets(unittest.TestCase):
 
     def test_build_and_test_labels_case_insensitive(self):
         """Labels are processed case-insensitively."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -2340,7 +1883,7 @@ class TestSelectTargets(unittest.TestCase):
         ]
         for tc in test_cases:
             with self.subTest(tc["name"]):
-                inputs = cm.CIInputs(
+                inputs = cd.CIInputs(
                     run_id="12345",
                     event_name="pull_request",
                     commit_ref="feature",
@@ -2419,11 +1962,11 @@ class TestExpandBuildConfigs(unittest.TestCase):
             build_variant="release",
         )
         defaults.update(kwargs)
-        return cm.CIInputs(**defaults)
+        return cd.CIInputs(**defaults)
 
     def test_build_config_to_dict_has_all_fields(self):
         """BuildConfig.to_dict() produces all expected keys."""
-        config = cm.BuildConfig(
+        config = cd.BuildConfig(
             per_family_info=[],
             dist_amdgpu_families="",
             artifact_group="multi-arch-release",
@@ -2439,7 +1982,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
         d = config.to_dict()
         # to_dict keys should match dataclass fields.
-        expected_keys = {f.name for f in fields(cm.BuildConfig)}
+        expected_keys = {f.name for f in fields(cd.BuildConfig)}
         self.assertEqual(set(d.keys()), expected_keys)
 
     @patch("configure_multi_arch_ci.select_build_runner")
@@ -2449,8 +1992,8 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
         result = cm.expand_build_configs(
             self._inputs(),
-            cm.GitContext(),
-            cm.TargetSelection(windows_families=["gfx110x"]),
+            cd.GitContext(),
+            cd.TargetSelection(windows_families=["gfx110x"]),
             _jobs(build_pytorch=False),
         )
         self.assertIsNone(result.linux)
@@ -2464,14 +2007,14 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_published_packages_replace_source_package_dependency(self, lookup):
         jobs = replace(
             _jobs(build_jax=True),
-            build_rocm=cm.BuildRocmDecision(action=cm.JobAction.SKIP),
-            test_rocm=cm.TestRocmDecision(action=cm.JobAction.SKIP),
-            build_rocm_python=cm.JobGroupDecision(action=cm.JobAction.PREBUILT),
+            build_rocm=cd.BuildRocmDecision(action=cd.JobAction.SKIP),
+            test_rocm=cd.TestRocmDecision(action=cd.JobAction.SKIP),
+            build_rocm_python=cd.JobGroupDecision(action=cd.JobAction.PREBUILT),
         )
         configs = cm.expand_build_configs(
             self._inputs(),
-            cm.GitContext(),
-            cm.TargetSelection(linux_families=["gfx94x"], windows_families=["gfx110x"]),
+            cd.GitContext(),
+            cd.TargetSelection(linux_families=["gfx94x"], windows_families=["gfx110x"]),
             jobs,
         )
         for platform in ("linux", "windows"):
@@ -2498,16 +2041,16 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
     @patch("configure_multi_arch_ci.get_latest_python_package_version")
     def test_no_package_inputs_when_package_builds_are_disabled(self, lookup):
-        for package_action in (cm.JobAction.RUN, cm.JobAction.PREBUILT):
+        for package_action in (cd.JobAction.RUN, cd.JobAction.PREBUILT):
             with self.subTest(package_action=package_action.value):
                 jobs = replace(
                     _jobs(build_pytorch=False, build_jax=False),
-                    build_rocm_python=cm.JobGroupDecision(action=package_action),
+                    build_rocm_python=cd.JobGroupDecision(action=package_action),
                 )
                 configs = cm.expand_build_configs(
                     self._inputs(build_python_packages=False, built_rocm_version=""),
-                    cm.GitContext(),
-                    cm.TargetSelection(
+                    cd.GitContext(),
+                    cd.TargetSelection(
                         linux_families=["gfx94x"], windows_families=["gfx110x"]
                     ),
                     jobs,
@@ -2529,8 +2072,8 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
         configs = cm.expand_build_configs(
             self._inputs(release_type="nightly"),
-            cm.GitContext(),
-            cm.TargetSelection(linux_families=["gfx94x"], windows_families=["gfx110x"]),
+            cd.GitContext(),
+            cd.TargetSelection(linux_families=["gfx94x"], windows_families=["gfx110x"]),
             _jobs(),
         )
         self.assertEqual(
@@ -2553,8 +2096,8 @@ class TestExpandBuildConfigs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No ROCm package version"):
             cm.expand_build_configs(
                 self._inputs(built_rocm_version=""),
-                cm.GitContext.empty(),
-                cm.TargetSelection(linux_families=["gfx94x"]),
+                cd.GitContext.empty(),
+                cd.TargetSelection(linux_families=["gfx94x"]),
                 _jobs(),
             )
 
@@ -2567,23 +2110,23 @@ class TestExpandBuildConfigs(unittest.TestCase):
     ):
         jobs = replace(
             _jobs(),
-            build_rocm=cm.BuildRocmDecision(action=cm.JobAction.SKIP),
-            build_rocm_python=cm.JobGroupDecision(action=cm.JobAction.PREBUILT),
+            build_rocm=cd.BuildRocmDecision(action=cd.JobAction.SKIP),
+            build_rocm_python=cd.JobGroupDecision(action=cd.JobAction.PREBUILT),
         )
         with self.assertRaisesRegex(RuntimeError, "Index unavailable"):
             cm.expand_build_configs(
                 self._inputs(),
-                cm.GitContext.empty(),
-                cm.TargetSelection(linux_families=["gfx94x"]),
+                cd.GitContext.empty(),
+                cd.TargetSelection(linux_families=["gfx94x"]),
                 jobs,
             )
 
     def test_empty_targets_both_none(self):
         """Empty targets on both platforms → both None."""
-        targets = cm.TargetSelection()
+        targets = cd.TargetSelection()
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -2593,7 +2136,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_build_config_serialization_empty_vs_present(self):
         """Workflow YAML gates on build_config != '', so None must serialize
         to '' and present configs must serialize to valid JSON."""
-        config = cm.BuildConfig(
+        config = cd.BuildConfig(
             per_family_info=[{"amdgpu_family": "gfx110x"}],
             dist_amdgpu_families="gfx110x",
             artifact_group="multi-arch-release",
@@ -2620,7 +2163,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_release_produces_configs_for_both_platforms(self):
         """Release variant with families on both platforms produces both configs
         with correctly structured per-family info."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",
             commit_ref="main",
@@ -2631,7 +2174,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         targets = cm.select_targets(inputs)
         result = cm.expand_build_configs(
             ci_inputs=inputs,
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -2683,13 +2226,13 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
         Both must contain the same set of families.
         """
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x", "gfx110x"],
             windows_families=["gfx110x"],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -2712,13 +2255,13 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertIsInstance(config.build_pytorch, bool)
 
     def test_build_config_includes_python_package_test_matrix(self):
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             windows_families=["gfx110x"],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -2750,13 +2293,13 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
 
     def test_build_config_omits_python_package_test_matrix_when_disabled(self):
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             windows_families=["gfx110x"],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(build_python_packages=False),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -2765,7 +2308,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertEqual(result.windows.test_python_packages_matrix, [])
 
     def test_build_config_includes_pytorch_build_matrix(self):
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             windows_families=["gfx110x"],
         )
@@ -2776,7 +2319,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         with patch.object(pytorch_release_matrix, "CI_PYTORCH_REFS", fake_refs):
             result = cm.expand_build_configs(
                 ci_inputs=self._inputs(python_versions=["3.12"]),
-                git_context=cm.GitContext(),
+                git_context=cd.GitContext(),
                 targets=targets,
                 jobs=_jobs(),
             )
@@ -2809,7 +2352,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
 
     def test_build_config_propagates_pytorch_implicit_target_exclusions(self):
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             windows_families=[],
         )
@@ -2828,7 +2371,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         ):
             result = cm.expand_build_configs(
                 ci_inputs=self._inputs(release_type="dev", python_versions=["3.12"]),
-                git_context=cm.GitContext(),
+                git_context=cd.GitContext(),
                 targets=targets,
                 jobs=_jobs(),
             )
@@ -2846,7 +2389,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
 
     def test_build_config_uses_requested_pytorch_python_versions(self):
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             windows_families=[],
         )
@@ -2855,7 +2398,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
                 release_type="dev",
                 python_versions=["3.13"],
             ),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -2866,13 +2409,13 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
 
     def test_build_config_disables_pytorch_when_job_skipped(self):
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             windows_families=[],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(build_pytorch=False),
         )
@@ -2881,7 +2424,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertEqual(result.linux.pytorch_build_matrix, [])
 
     def test_build_config_disables_pytorch_when_matrix_is_empty(self):
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             windows_families=[],
         )
@@ -2894,7 +2437,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         ):
             result = cm.expand_build_configs(
                 ci_inputs=self._inputs(),
-                git_context=cm.GitContext(),
+                git_context=cd.GitContext(),
                 targets=targets,
                 jobs=_jobs(),
             )
@@ -2903,13 +2446,13 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertEqual(result.linux.pytorch_build_matrix, [])
 
     def test_build_config_includes_jax_build_matrix(self):
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             windows_families=["gfx110x"],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(python_versions=["3.12"]),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(build_jax=True),
         )
@@ -2924,13 +2467,13 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertEqual(result.windows.jax_build_matrix, [])
 
     def test_build_config_disables_jax_when_job_skipped(self):
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             windows_families=[],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(build_jax=False),
         )
@@ -2940,10 +2483,10 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
     def test_build_native_linux_input_disables_native_packages(self):
         """build_native_linux=False disables native package builds."""
-        targets = cm.TargetSelection(linux_families=["gfx94x"])
+        targets = cd.TargetSelection(linux_families=["gfx94x"])
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(build_native_linux=False),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -2951,10 +2494,10 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
     def test_build_native_windows_input_disables_native_packages(self):
         """build_native_windows=False disables the native Windows build."""
-        targets = cm.TargetSelection(windows_families=["gfx110x"])
+        targets = cd.TargetSelection(windows_families=["gfx110x"])
         enabled = cm.expand_build_configs(
             ci_inputs=self._inputs(build_native_windows=True),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -2962,7 +2505,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
         disabled = cm.expand_build_configs(
             ci_inputs=self._inputs(build_native_windows=False),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -2970,13 +2513,13 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
     def test_build_native_windows_only_on_windows_platform(self):
         """build_native_windows never enables the flag on the Linux config."""
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             windows_families=["gfx110x"],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(build_native_windows=True),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -2986,13 +2529,13 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_variant_filters_by_platform_and_family_support(self):
         """ASAN: only gfx94x on linux supports it, gfx110x doesn't, windows has no ASAN config."""
         # gfx94x supports asan, gfx110x is release-only, windows has no asan variant.
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x", "gfx110x"],
             windows_families=["gfx110x"],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(build_variant="asan"),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -3005,7 +2548,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
     def test_variant_filters_by_trigger(self):
         """ASAN: based on event type, we run an expected ASAN build variant"""
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
         )
         test_cases = [
@@ -3022,12 +2565,12 @@ class TestExpandBuildConfigs(unittest.TestCase):
                     base_ref="HEAD^1",
                     build_variant="asan",
                 )
-                ci_inputs = cm.CIInputs(
+                ci_inputs = cd.CIInputs(
                     **defaults, built_rocm_version="10.2.0.dev0+abcdef"
                 )
                 result = cm.expand_build_configs(
                     ci_inputs=ci_inputs,
-                    git_context=cm.GitContext(),
+                    git_context=cd.GitContext(),
                     targets=targets,
                     jobs=_jobs(),
                 )
@@ -3045,10 +2588,10 @@ class TestExpandBuildConfigs(unittest.TestCase):
         so it should be excluded from the result.
         """
         # gfx94x supports host-asan, gfx110x only supports release (not host-asan)
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x", "gfx110x"],
         )
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",  # push triggers asan -> host-asan remap
             commit_ref="main",
@@ -3058,7 +2601,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
         result = cm.expand_build_configs(
             ci_inputs=ci_inputs,
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -3096,8 +2639,8 @@ class TestExpandBuildConfigs(unittest.TestCase):
             "mock-host-asan": _family("mock-host-asan", ["release", "host-asan"]),
             "mock-release-only": _family("mock-release-only", ["release"]),
         }
-        targets = cm.TargetSelection(linux_families=list(mock_families))
-        ci_inputs = cm.CIInputs(
+        targets = cd.TargetSelection(linux_families=list(mock_families))
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",  # push remaps asan -> host-asan
             commit_ref="main",
@@ -3111,7 +2654,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         ):
             result = cm.expand_build_configs(
                 ci_inputs=ci_inputs,
-                git_context=cm.GitContext(),
+                git_context=cd.GitContext(),
                 targets=targets,
                 jobs=_jobs(),
             )
@@ -3123,10 +2666,10 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
     def test_test_runner_kernel_overrides_runner_label(self):
         """test_runner:oem label swaps in kernel-specific runner for gfx1151."""
-        targets = cm.TargetSelection(linux_families=["gfx1151"])
+        targets = cd.TargetSelection(linux_families=["gfx1151"])
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(pr_labels=["test_runner:oem"]),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -3137,10 +2680,10 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_test_runner_kernel_clears_unsupported_family(self):
         """test_runner:oem label clears runner for families without kernel support."""
         # gfx94x has no test-runs-on-kernel entry
-        targets = cm.TargetSelection(linux_families=["gfx94x"])
+        targets = cd.TargetSelection(linux_families=["gfx94x"])
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(pr_labels=["test_runner:oem"]),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -3150,10 +2693,10 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
     def test_no_test_runner_label_uses_default(self):
         """Without test_runner: label, default runner labels are used."""
-        targets = cm.TargetSelection(linux_families=["gfx908"])
+        targets = cd.TargetSelection(linux_families=["gfx908"])
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -3167,8 +2710,8 @@ class TestExpandBuildConfigs(unittest.TestCase):
         """Explicit selection creates a build config without GPU tests."""
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(event_name="workflow_dispatch"),
-            git_context=cm.GitContext.empty(),
-            targets=cm.TargetSelection(linux_families=["gfx1250-strict"]),
+            git_context=cd.GitContext.empty(),
+            targets=cd.TargetSelection(linux_families=["gfx1250-strict"]),
             jobs=_jobs(),
         )
         self.assertIsNone(result.windows)
@@ -3186,13 +2729,13 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_build_only_family_disables_tests(self):
         """Family in build_only_families list has tests disabled."""
         # gfx94x normally has tests enabled on presubmit
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             linux_build_only_families=["gfx94x"],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(event_name="pull_request"),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -3206,13 +2749,13 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_test_only_family_force_enables_tests(self):
         """Family in test_only_families list has tests force-enabled."""
         # gfx950 doesn't normally run tests on presubmit (tests_on_trigger=submodule_bump)
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx950"],
             linux_test_only_families=["gfx950"],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(event_name="pull_request"),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -3226,14 +2769,14 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_test_only_overrides_build_only(self):
         """When family is in both build_only and test_only, test_only wins."""
         # ci:build:gfx* + ci:test:gfx* = user wants tests (test-only takes precedence)
-        targets = cm.TargetSelection(
+        targets = cd.TargetSelection(
             linux_families=["gfx94x"],
             linux_build_only_families=["gfx94x"],
             linux_test_only_families=["gfx94x"],
         )
         result = cm.expand_build_configs(
             ci_inputs=self._inputs(event_name="pull_request"),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -3284,7 +2827,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
                         **{input_field: default},
                         pr_labels=[label],
                     ),
-                    git_context=cm.GitContext(),
+                    git_context=cd.GitContext(),
                     targets=targets,
                     # Disable pytorch/jax so labels control python packages directly.
                     jobs=_jobs(build_pytorch=False, build_jax=False),
@@ -3294,7 +2837,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
     def test_native_windows_label_overrides(self):
         """PR labels can enable/disable the native Windows build."""
-        targets = cm.TargetSelection(windows_families=["gfx110x"])
+        targets = cd.TargetSelection(windows_families=["gfx110x"])
         cases = [
             # (label, input_default, expected)
             ("ci:build-native-windows", False, True),
@@ -3308,7 +2851,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
                         build_native_windows=default,
                         pr_labels=[label],
                     ),
-                    git_context=cm.GitContext(),
+                    git_context=cd.GitContext(),
                     targets=targets,
                     jobs=_jobs(build_pytorch=False, build_jax=False),
                 )
@@ -3325,7 +2868,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
                 event_name="pull_request",
                 pr_labels=["ci:skip-python-packages"],
             ),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(build_pytorch=True),
         )
@@ -3339,7 +2882,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
                 event_name="pull_request",
                 pr_labels=["ci:skip-python-packages"],
             ),
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(build_pytorch=False, build_jax=True),
         )
@@ -3351,7 +2894,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self,
         variant,
         *,
-        test_rocm_action=cm.JobAction.RUN,
+        test_rocm_action=cd.JobAction.RUN,
         sandbox="absent",
         targets=None,
     ):
@@ -3380,8 +2923,8 @@ class TestExpandBuildConfigs(unittest.TestCase):
                 ci_inputs=self._inputs(
                     event_name="pull_request", build_variant=variant
                 ),
-                git_context=cm.GitContext(),
-                targets=targets or cm.TargetSelection(linux_families=["mock-fam"]),
+                git_context=cd.GitContext(),
+                targets=targets or cd.TargetSelection(linux_families=["mock-fam"]),
                 jobs=_jobs(build_pytorch=False, test_rocm_action=test_rocm_action),
             )
         return result.linux.per_family_info[0]
@@ -3405,7 +2948,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_test_rocm_skip_disables_tests(self):
         entry = self._expand_mock_family(
             "asan-debug",
-            test_rocm_action=cm.JobAction.SKIP,
+            test_rocm_action=cd.JobAction.SKIP,
             sandbox="linux-sandbox-runner",
         )
         self.assertEqual(entry["test-runs-on"], "")
@@ -3415,8 +2958,8 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_test_rocm_skip_is_not_overridden_by_test_label(self):
         entry = self._expand_mock_family(
             "release",
-            test_rocm_action=cm.JobAction.SKIP,
-            targets=cm.TargetSelection(
+            test_rocm_action=cd.JobAction.SKIP,
+            targets=cd.TargetSelection(
                 linux_families=["mock-fam"], linux_test_only_families=["mock-fam"]
             ),
         )
@@ -3441,18 +2984,18 @@ class TestFormatSummary(unittest.TestCase):
             build_variant="release",
         )
         defaults.update(kwargs)
-        return cm.CIInputs(**defaults)
+        return cd.CIInputs(**defaults)
 
     def test_normal_summary(self):
-        jobs = cm.JobDecisions(
-            build_rocm=cm.BuildRocmDecision(action=cm.JobAction.RUN),
-            test_rocm=cm.TestRocmDecision(action=cm.JobAction.RUN, test_type="full"),
-            build_rocm_python=cm.JobGroupDecision(action=cm.JobAction.RUN),
-            build_pytorch=cm.JobGroupDecision(action=cm.JobAction.RUN),
-            test_pytorch=cm.JobGroupDecision(action=cm.JobAction.RUN),
-            build_jax=cm.JobGroupDecision(action=cm.JobAction.SKIP),
+        jobs = cd.JobDecisions(
+            build_rocm=cd.BuildRocmDecision(action=cd.JobAction.RUN),
+            test_rocm=cd.TestRocmDecision(action=cd.JobAction.RUN, test_type="full"),
+            build_rocm_python=cd.JobGroupDecision(action=cd.JobAction.RUN),
+            build_pytorch=cd.JobGroupDecision(action=cd.JobAction.RUN),
+            test_pytorch=cd.JobGroupDecision(action=cd.JobAction.RUN),
+            build_jax=cd.JobGroupDecision(action=cd.JobAction.SKIP),
         )
-        outputs = cm.CIOutputs(is_ci_enabled=True, jobs=jobs)
+        outputs = cd.CIOutputs(is_ci_enabled=True, jobs=jobs)
         result = format_summary(self._inputs(), outputs)
 
         self.assertIsInstance(result, str)
@@ -3461,7 +3004,7 @@ class TestFormatSummary(unittest.TestCase):
         self.assertTrue(result.startswith("## Multi-Arch CI Configuration"))
 
     def test_skipped_summary(self):
-        outputs = cm.CIOutputs.skipped()
+        outputs = cd.CIOutputs.skipped()
         result = format_summary(self._inputs(), outputs)
 
         self.assertIsInstance(result, str)
@@ -3475,7 +3018,7 @@ class TestFormatSummary(unittest.TestCase):
     def test_draft_skip_summary_points_at_opt_in_label(self):
         """A draft skip explains itself and names the opt-in label."""
         inputs = self._inputs(event_name="pull_request", is_draft_pr=True)
-        result = format_summary(inputs, cm.CIOutputs.skipped())
+        result = format_summary(inputs, cd.CIOutputs.skipped())
 
         self.assertIn("draft", result)
         self.assertIn("ci:run-on-draft", result)
@@ -3484,8 +3027,8 @@ class TestFormatSummary(unittest.TestCase):
 class TestWriteOutputs(unittest.TestCase):
     """Test writing CI configuration to GitHub Actions output files."""
 
-    def _write_outputs(self, outputs: cm.CIOutputs) -> tuple[str, str]:
-        ci_inputs = cm.CIInputs(
+    def _write_outputs(self, outputs: cd.CIOutputs) -> tuple[str, str]:
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",
             commit_ref="main",
@@ -3516,7 +3059,7 @@ class TestWriteOutputs(unittest.TestCase):
             )
 
     def test_running_ci(self):
-        outputs = cm.CIOutputs(
+        outputs = cd.CIOutputs(
             is_ci_enabled=True,
             jobs=_jobs(test_type="full"),
         )
@@ -3527,7 +3070,7 @@ class TestWriteOutputs(unittest.TestCase):
         self.assertTrue(step_summary.startswith("## Multi-Arch CI Configuration"))
 
     def test_skipped_ci(self):
-        outputs = cm.CIOutputs.skipped()
+        outputs = cd.CIOutputs.skipped()
         github_output, step_summary = self._write_outputs(outputs)
 
         # Some outputs should still be emitted even when CI is skipped, so other
@@ -3555,7 +3098,7 @@ class TestWriteOutputs(unittest.TestCase):
                 self.subTest(stages=stages, prebuilt=prebuilt),
                 patch.dict(os.environ, {"STAGE_REUSE_MODE": "dry-run"}),
             ):
-                inputs = cm.CIInputs(
+                inputs = cd.CIInputs(
                     run_id="12345",
                     event_name="pull_request",
                     commit_ref="feature",
@@ -3570,7 +3113,7 @@ class TestWriteOutputs(unittest.TestCase):
                 )
                 outputs = cm.configure(
                     inputs,
-                    cm.GitContext.empty(),
+                    cd.GitContext.empty(),
                 )
                 github_output, _ = self._write_outputs(outputs)
                 values = dict(line.split("=", 1) for line in github_output.splitlines())
@@ -3602,14 +3145,14 @@ class TestConfigurePipeline(unittest.TestCase):
 
     def test_skipped_outputs(self):
         """CIOutputs.skipped produces empty, disabled outputs."""
-        outputs = cm.CIOutputs.skipped()
+        outputs = cd.CIOutputs.skipped()
         self.assertFalse(outputs.is_ci_enabled)
         self.assertIsNone(outputs.builds.linux)
         self.assertIsNone(outputs.builds.windows)
         self.assertIsNone(outputs.jobs)
 
     def test_pipeline_run_rocm_tests_false_disables_tests(self):
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="main",
@@ -3620,15 +3163,15 @@ class TestConfigurePipeline(unittest.TestCase):
             build_pytorch=False,
             linux_amdgpu_families=["gfx94x"],
         )
-        outputs = cm.configure(inputs, cm.GitContext())
-        self.assertEqual(outputs.jobs.test_rocm.action, cm.JobAction.SKIP)
+        outputs = cm.configure(inputs, cd.GitContext())
+        self.assertEqual(outputs.jobs.test_rocm.action, cd.JobAction.SKIP)
         self.assertEqual(outputs.builds.linux.per_family_info[0]["test-runs-on"], "")
 
     @patch("configure_multi_arch_ci.should_skip_ci")
     def test_pipeline_skips_when_gate_says_skip(self, mock_skip):
         """If should_skip_ci returns True, pipeline short-circuits."""
         mock_skip.return_value = True
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="workflow_dispatch",
             commit_ref="main",
@@ -3636,7 +3179,7 @@ class TestConfigurePipeline(unittest.TestCase):
             build_variant="release",
             built_rocm_version="10.2.0.dev0+abcdef",
         )
-        outputs = cm.configure(inputs, cm.GitContext())
+        outputs = cm.configure(inputs, cd.GitContext())
         self.assertFalse(outputs.is_ci_enabled)
         self.assertIsNone(outputs.builds.linux)
 
@@ -3645,7 +3188,7 @@ class TestConfigurePipeline(unittest.TestCase):
         return_value="10.2.0a20261015",
     )
     def test_pytorch_path_selects_pytorch_with_published_rocm_packages(self, lookup):
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -3657,7 +3200,7 @@ class TestConfigurePipeline(unittest.TestCase):
         )
         outputs = cm.configure(
             inputs,
-            cm.GitContext(
+            cd.GitContext(
                 changed_files=["external-builds/pytorch/skip_tests/generic.py"]
             ),
         )
@@ -3689,7 +3232,7 @@ class TestConfigurePipeline(unittest.TestCase):
         for frameworks in (("pytorch",), ("jax",), ("pytorch", "jax")):
             with self.subTest(frameworks=frameworks):
                 labels = ["ci:skip-rocm"] + [f"ci:build-{name}" for name in frameworks]
-                inputs = _run_from_environ(
+                inputs = run_from_environ(
                     event_name="pull_request",
                     event_payload={
                         "pull_request": {
@@ -3700,7 +3243,7 @@ class TestConfigurePipeline(unittest.TestCase):
                 )
                 outputs = cm.configure(
                     inputs,
-                    cm.GitContext(
+                    cd.GitContext(
                         changed_files=["external-builds/pytorch/build_prod_wheels.py"]
                     ),
                 )
@@ -3736,20 +3279,20 @@ class TestConfigurePipeline(unittest.TestCase):
         )
 
     def test_skip_rocm_does_not_fail_inactive_asan_workflow(self):
-        inputs = _run_from_environ(
+        inputs = run_from_environ(
             event_name="pull_request",
             build_variant="asan",
             event_payload={"pull_request": {"labels": [{"name": "ci:skip-rocm"}]}},
         )
         outputs = cm.configure(
             inputs,
-            cm.GitContext(changed_files=["CMakeLists.txt"]),
+            cd.GitContext(changed_files=["CMakeLists.txt"]),
         )
         self.assertFalse(outputs.is_ci_enabled)
 
     def test_test_labels_thread_to_outputs(self):
         """test_labels on CIInputs pass through to CIOutputs."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -3759,13 +3302,13 @@ class TestConfigurePipeline(unittest.TestCase):
             windows_test_labels=["test:rccl"],
             built_rocm_version="10.2.0.dev0+abcdef",
         )
-        outputs = cm.configure(inputs, cm.GitContext.empty())
+        outputs = cm.configure(inputs, cd.GitContext.empty())
         self.assertEqual(outputs.linux_test_labels, ["test:rccl"])
         self.assertEqual(outputs.windows_test_labels, ["test:rccl"])
 
     def test_no_test_labels_has_empty_outputs(self):
         """Without test labels, outputs are empty lists."""
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -3773,7 +3316,7 @@ class TestConfigurePipeline(unittest.TestCase):
             build_variant="release",
             built_rocm_version="10.2.0.dev0+abcdef",
         )
-        outputs = cm.configure(inputs, cm.GitContext.empty())
+        outputs = cm.configure(inputs, cd.GitContext.empty())
         self.assertEqual(outputs.linux_test_labels, [])
         self.assertEqual(outputs.windows_test_labels, [])
         # No caller diff to narrow against, so downstream test selection covers
@@ -3788,7 +3331,7 @@ class TestConfigurePipeline(unittest.TestCase):
         compute_auto_stage_reuse() is stubbed to a no-reuse result so the run
         stays off GitHub and artifact storage.
         """
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -3798,7 +3341,7 @@ class TestConfigurePipeline(unittest.TestCase):
             external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc123"}',
             **input_overrides,
         )
-        git_context = cm.GitContext.from_external_repo(
+        git_context = cd.GitContext.from_external_repo(
             "rocm-libraries", external_changed_files=external_changed_files
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -3864,26 +3407,26 @@ class TestConfigurePipeline(unittest.TestCase):
     @patch("configure_multi_arch_ci.decide_jobs")
     def test_configure_propagates_auto_reuse_baseline_run_id(self, mock_decide_jobs):
         """When auto reuse applies, the selected baseline run id reaches BuildConfig."""
-        mock_decide_jobs.return_value = cm.JobDecisions(
-            build_rocm=cm.BuildRocmDecision(
-                action=cm.JobAction.RUN,
+        mock_decide_jobs.return_value = cd.JobDecisions(
+            build_rocm=cd.BuildRocmDecision(
+                action=cd.JobAction.RUN,
                 stage_decisions={
-                    "compiler-runtime": cm.JobAction.PREBUILT,
-                    "math-libs": cm.JobAction.RUN,
+                    "compiler-runtime": cd.JobAction.PREBUILT,
+                    "math-libs": cd.JobAction.RUN,
                 },
                 baseline_run_id="123",
             ),
-            test_rocm=cm.TestRocmDecision(
-                action=cm.JobAction.RUN,
+            test_rocm=cd.TestRocmDecision(
+                action=cd.JobAction.RUN,
                 test_type="quick",
             ),
-            build_rocm_python=cm.JobGroupDecision(action=cm.JobAction.RUN),
-            build_pytorch=cm.JobGroupDecision(action=cm.JobAction.RUN),
-            test_pytorch=cm.JobGroupDecision(action=cm.JobAction.RUN),
-            build_jax=cm.JobGroupDecision(action=cm.JobAction.SKIP),
+            build_rocm_python=cd.JobGroupDecision(action=cd.JobAction.RUN),
+            build_pytorch=cd.JobGroupDecision(action=cd.JobAction.RUN),
+            test_pytorch=cd.JobGroupDecision(action=cd.JobAction.RUN),
+            build_jax=cd.JobGroupDecision(action=cd.JobAction.SKIP),
         )
 
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",
             commit_ref="main",
@@ -3892,7 +3435,7 @@ class TestConfigurePipeline(unittest.TestCase):
             built_rocm_version="10.2.0.dev0+abcdef",
         )
 
-        outputs = cm.configure(inputs, cm.GitContext.empty())
+        outputs = cm.configure(inputs, cd.GitContext.empty())
 
         self.assertIsNotNone(outputs.builds.linux)
         self.assertIsNotNone(outputs.builds.windows)
@@ -3907,7 +3450,7 @@ class TestConfigurePipeline(unittest.TestCase):
         self.assertEqual(linux_payload["prebuilt_stages"], "compiler-runtime")
 
     def test_off_clears_reuse_from_platform_build_configs(self):
-        inputs = cm.CIInputs(
+        inputs = cd.CIInputs(
             run_id="12345",
             event_name="push",
             commit_ref="main",
@@ -3926,7 +3469,7 @@ class TestConfigurePipeline(unittest.TestCase):
         ):
             outputs = cm.configure(
                 inputs,
-                cm.GitContext.empty(),
+                cd.GitContext.empty(),
             )
 
         self.assertIsNotNone(outputs.builds.linux)
@@ -3972,7 +3515,7 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
 
     def _assert_yaml_fields_subset_of_python(self, workflow_path):
         yaml_fields = self._extract_build_config_fields(workflow_path)
-        python_fields = {f.name for f in fields(cm.BuildConfig)}
+        python_fields = {f.name for f in fields(cd.BuildConfig)}
         unknown = yaml_fields - python_fields
         self.assertEqual(
             unknown,
@@ -3986,7 +3529,7 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
         """Linux CI workflow should reference every BuildConfig field it consumes."""
         workflow_path = WORKFLOWS_DIR / "multi_arch_ci_linux.yml"
         yaml_fields = self._extract_build_config_fields(workflow_path)
-        python_fields = {f.name for f in fields(cm.BuildConfig)}
+        python_fields = {f.name for f in fields(cd.BuildConfig)}
         # build_native_windows is Windows-only, so Linux CI does not consume it.
         # build_runs_on_tarballs is used by release workflows, not Linux CI.
         unused_fields = {
@@ -4005,7 +3548,7 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
         """Windows CI workflow should reference every BuildConfig field it consumes."""
         workflow_path = WORKFLOWS_DIR / "multi_arch_ci_windows.yml"
         yaml_fields = self._extract_build_config_fields(workflow_path)
-        python_fields = {f.name for f in fields(cm.BuildConfig)}
+        python_fields = {f.name for f in fields(cd.BuildConfig)}
         # build_native_linux is Linux-only. JAX builds are release-only and
         # Linux-only for now, so Windows CI workflows do not consume them.
         # WSL tests the Linux build, so wsl_per_family_info is Linux-only too.
@@ -4161,7 +3704,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                     "configure_multi_arch_ci.get_all_families_for_trigger_types",
                     side_effect=self._mock_get_all_families,
                 ):
-                    ci_inputs = cm.CIInputs(
+                    ci_inputs = cd.CIInputs(
                         run_id="12345",
                         event_name=event,
                         commit_ref="feature" if event == "pull_request" else "main",
@@ -4171,7 +3714,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                     )
                     outputs = cm.configure(
                         ci_inputs,
-                        cm.GitContext.empty(),
+                        cd.GitContext.empty(),
                     )
                     built = self._get_built_families(outputs)
                     for f in expected_built:
@@ -4202,7 +3745,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                     "configure_multi_arch_ci.get_all_families_for_trigger_types",
                     side_effect=self._mock_get_all_families,
                 ):
-                    ci_inputs = cm.CIInputs(
+                    ci_inputs = cd.CIInputs(
                         run_id="12345",
                         event_name=event,
                         commit_ref="feature" if event == "pull_request" else "main",
@@ -4216,7 +3759,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                     )
                     outputs = cm.configure(
                         ci_inputs,
-                        cm.GitContext.empty(),
+                        cd.GitContext.empty(),
                     )
                     tested = self._get_tested_families(outputs)
                     for f in expected_tested:
@@ -4232,7 +3775,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
             "configure_multi_arch_ci.get_all_families_for_trigger_types",
             side_effect=self._mock_get_all_families,
         ):
-            ci_inputs = cm.CIInputs(
+            ci_inputs = cd.CIInputs(
                 run_id="12345",
                 event_name="pull_request",
                 commit_ref="feature",
@@ -4243,7 +3786,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
             )
             outputs = cm.configure(
                 ci_inputs,
-                cm.GitContext.empty(),
+                cd.GitContext.empty(),
             )
             built = self._get_built_families(outputs)
             tested = self._get_tested_families(outputs)
@@ -4271,7 +3814,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
             "configure_multi_arch_ci.get_all_families_for_trigger_types",
             side_effect=self._mock_get_all_families,
         ):
-            ci_inputs = cm.CIInputs(
+            ci_inputs = cd.CIInputs(
                 run_id="12345",
                 event_name="pull_request",
                 commit_ref="feature",
@@ -4279,7 +3822,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                 build_variant="release",
                 built_rocm_version="10.2.0.dev0+abcdef",
             )
-            git_context = cm.GitContext(
+            git_context = cd.GitContext(
                 changed_files=["some-submodule"],
                 submodule_paths=["some-submodule"],
             )
@@ -4295,7 +3838,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
             "configure_multi_arch_ci.get_all_families_for_trigger_types",
             side_effect=self._mock_get_all_families,
         ):
-            ci_inputs = cm.CIInputs(
+            ci_inputs = cd.CIInputs(
                 run_id="12345",
                 event_name="workflow_dispatch",
                 commit_ref="main",
@@ -4306,7 +3849,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
             )
             outputs = cm.configure(
                 ci_inputs,
-                cm.GitContext.empty(),
+                cd.GitContext.empty(),
             )
             built = self._get_built_families(outputs)
             tested = self._get_tested_families(outputs)
@@ -4321,7 +3864,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
             "configure_multi_arch_ci.get_all_families_for_trigger_types",
             side_effect=self._mock_get_all_families,
         ):
-            ci_inputs = cm.CIInputs(
+            ci_inputs = cd.CIInputs(
                 run_id="12345",
                 event_name="workflow_dispatch",
                 commit_ref="main",
@@ -4332,7 +3875,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
             )
             outputs = cm.configure(
                 ci_inputs,
-                cm.GitContext.empty(),
+                cd.GitContext.empty(),
             )
 
             self.assertEqual(self._get_built_families(outputs), ["mock-nightly-only"])
@@ -4375,14 +3918,14 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                 elif "gfx125x" in name.lower():
                     extra_inputs["linux_amdgpu_families"] = ["gfx125x"]
 
-                git_context = cm.GitContext.empty()
+                git_context = cd.GitContext.empty()
                 if has_submodule:
-                    git_context = cm.GitContext(
+                    git_context = cd.GitContext(
                         changed_files=["some-submodule"],
                         submodule_paths=["some-submodule"],
                     )
 
-                ci_inputs = cm.CIInputs(
+                ci_inputs = cd.CIInputs(
                     run_id="12345",
                     event_name=event,
                     commit_ref="feature" if event == "pull_request" else "main",
@@ -4411,7 +3954,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
     def test_multi_gpu_runners_gated_when_tests_disabled(self):
         """Multi-GPU runners excluded when tests are trigger-gated."""
         # gfx950 tests only on submodule_bump; PR without submodule should gate both
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -4420,7 +3963,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
             linux_amdgpu_families=["gfx950"],
             built_rocm_version="10.2.0.dev0+abcdef",
         )
-        outputs = cm.configure(ci_inputs, cm.GitContext.empty())
+        outputs = cm.configure(ci_inputs, cd.GitContext.empty())
         family_info = self._find_family_info(outputs, "gfx950-dcgpu")
 
         self.assertEqual(family_info["test-runs-on"], "")
@@ -4428,7 +3971,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
         self.assertNotIn("test-runs-on-multi-gpu-labels", family_info)
 
         # With submodule change, multi-GPU info should be present
-        git_ctx = cm.GitContext(changed_files=["sub"], submodule_paths=["sub"])
+        git_ctx = cd.GitContext(changed_files=["sub"], submodule_paths=["sub"])
         outputs_enabled = cm.configure(ci_inputs, git_ctx)
         family_enabled = self._find_family_info(outputs_enabled, "gfx950-dcgpu")
 
@@ -4438,7 +3981,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
     def test_test_type_for_family_override(self):
         """test_type_for_family forces quick test type despite global full."""
         # gfx125x only tests on nightly, so use schedule event
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="schedule",
             commit_ref="main",
@@ -4447,7 +3990,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
             linux_amdgpu_families=["gfx125x"],
             built_rocm_version="10.2.0.dev0+abcdef",
         )
-        git_context = cm.GitContext.empty()
+        git_context = cd.GitContext.empty()
         outputs = cm.configure(ci_inputs, git_context)
         family_info = self._find_family_info(outputs, "gfx125X-dcgpu")
 
@@ -4474,26 +4017,26 @@ class TestTriggerHelpers(unittest.TestCase):
         ]
         for event, ref, base_ref, expected in test_cases:
             with self.subTest(event=event):
-                ci_inputs = cm.CIInputs(
+                ci_inputs = cd.CIInputs(
                     run_id="12345",
                     event_name=event,
                     commit_ref=ref,
                     base_ref=base_ref,
                     build_variant="release",
                 )
-                triggers = cm._get_current_triggers(ci_inputs, cm.GitContext.empty())
+                triggers = cm._get_current_triggers(ci_inputs, cd.GitContext.empty())
                 self.assertEqual(triggers, expected)
 
     def test_get_current_triggers_with_submodule_changes(self):
         """Submodule changes add submodule_bump trigger."""
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
             base_ref="main",
             build_variant="release",
         )
-        git_context = cm.GitContext(
+        git_context = cd.GitContext(
             changed_files=["some-submodule"],
             submodule_paths=["some-submodule"],
         )
@@ -4507,7 +4050,7 @@ class TestTriggerHelpers(unittest.TestCase):
             ("push", {"postsubmit"}),
         ]:
             with self.subTest(event=event):
-                ci_inputs = cm.CIInputs(
+                ci_inputs = cd.CIInputs(
                     run_id="12345",
                     event_name=event,
                     commit_ref="main",
@@ -4515,7 +4058,7 @@ class TestTriggerHelpers(unittest.TestCase):
                     build_variant="release",
                     external_repo='{"repository":"ROCm/rocm-libraries","ref":"main"}',
                 )
-                git_context = cm.GitContext.from_external_repo("rocm-libraries")
+                git_context = cd.GitContext.from_external_repo("rocm-libraries")
                 triggers = cm._get_current_triggers(ci_inputs, git_context)
                 self.assertEqual(triggers, expected)
 
@@ -4530,7 +4073,7 @@ class TestTriggerHelpers(unittest.TestCase):
         ]
         for tests_on_trigger, event, expected_run in test_cases:
             with self.subTest(triggers=tests_on_trigger, event=event):
-                ci_inputs = cm.CIInputs(
+                ci_inputs = cd.CIInputs(
                     run_id="12345",
                     event_name=event,
                     commit_ref="feature" if event == "pull_request" else "main",
@@ -4540,13 +4083,13 @@ class TestTriggerHelpers(unittest.TestCase):
                 should_run, _ = cm._should_run_tests_for_family(
                     {"tests_on_trigger": tests_on_trigger},
                     ci_inputs,
-                    cm.GitContext.empty(),
+                    cd.GitContext.empty(),
                 )
                 self.assertEqual(should_run, expected_run)
 
     def test_should_run_tests_ci_run_all_archs_bypasses_trigger(self):
         """ci:run-all-archs label bypasses trigger-based test gating."""
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -4559,14 +4102,14 @@ class TestTriggerHelpers(unittest.TestCase):
                 should_run, reason = cm._should_run_tests_for_family(
                     {"tests_on_trigger": triggers},
                     ci_inputs,
-                    cm.GitContext.empty(),
+                    cd.GitContext.empty(),
                 )
                 self.assertTrue(should_run)
                 self.assertIn("ci:run-all-archs", reason)
 
     def test_should_run_tests_ci_run_all_archs_excludes_gfx125x(self):
         """ci:run-all-archs skips tests for gfx125X-dcgpu (ROCm/rocm-systems#11374)."""
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -4577,14 +4120,14 @@ class TestTriggerHelpers(unittest.TestCase):
         should_run, reason = cm._should_run_tests_for_family(
             {"tests_on_trigger": ["nightly"], "family": "gfx125X-dcgpu"},
             ci_inputs,
-            cm.GitContext.empty(),
+            cd.GitContext.empty(),
         )
         self.assertFalse(should_run)
         self.assertIn("gfx125X-dcgpu", reason)
 
     def test_should_run_tests_ci_run_all_archs_excludes_gfx117x(self):
         """ci:run-all-archs skips tests for gfx117X-all."""
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -4595,7 +4138,7 @@ class TestTriggerHelpers(unittest.TestCase):
         should_run, reason = cm._should_run_tests_for_family(
             {"tests_on_trigger": ["nightly"], "family": "gfx117X-all"},
             ci_inputs,
-            cm.GitContext.empty(),
+            cd.GitContext.empty(),
         )
         self.assertFalse(should_run)
         self.assertIn("gfx117X-all", reason)
@@ -4612,7 +4155,7 @@ class TestTriggerHelpers(unittest.TestCase):
         has test runners configured). gfx117x has no test-runs-on so it is
         verified at the _should_run_tests_for_family unit level above.
         """
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -4621,7 +4164,7 @@ class TestTriggerHelpers(unittest.TestCase):
             pr_labels=["ci:gfx125X-dcgpu"],
             built_rocm_version="10.2.0.dev0+abcdef",
         )
-        outputs = cm.configure(ci_inputs, cm.GitContext.empty())
+        outputs = cm.configure(ci_inputs, cd.GitContext.empty())
         # _find_family_info is on TestRealFamilyMatrix; inline the lookup here.
         family_info = None
         if outputs.builds.linux:
@@ -4712,7 +4255,7 @@ class TestMultiLabelRunnerSelection(unittest.TestCase):
         Note: Per-component count-based runner selection is handled in
         fetch_test_configurations.py, not in expand_build_configs.
         """
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="pull_request",
             commit_ref="feature",
@@ -4720,11 +4263,11 @@ class TestMultiLabelRunnerSelection(unittest.TestCase):
             build_variant="release",
             built_rocm_version="10.2.0.dev0+abcdef",
         )
-        targets = cm.TargetSelection(linux_families=["gfx94x"])
+        targets = cd.TargetSelection(linux_families=["gfx94x"])
 
         builds = cm.expand_build_configs(
             ci_inputs=ci_inputs,
-            git_context=cm.GitContext(),
+            git_context=cd.GitContext(),
             targets=targets,
             jobs=_jobs(),
         )
@@ -4738,7 +4281,7 @@ class TestMultiLabelRunnerSelection(unittest.TestCase):
 
     def test_families_without_multi_label_use_primary_only(self):
         """Families without multi-label config should only use primary label."""
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="12345",
             event_name="schedule",
             commit_ref="main",
@@ -4747,13 +4290,13 @@ class TestMultiLabelRunnerSelection(unittest.TestCase):
             built_rocm_version="10.2.0.dev0+abcdef",
         )
         # gfx103x doesn't have multi-label config
-        targets = cm.TargetSelection(linux_families=["gfx103x"])
+        targets = cd.TargetSelection(linux_families=["gfx103x"])
 
         # Run multiple times to ensure consistency
         for _ in range(10):
             builds = cm.expand_build_configs(
                 ci_inputs=ci_inputs,
-                git_context=cm.GitContext(),
+                git_context=cd.GitContext(),
                 targets=targets,
                 jobs=_jobs(test_type="full"),
             )
@@ -4768,7 +4311,7 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
     """ci:cpu-test-only label: disable GPU tests, keep CPU-only tests."""
 
     def _expand(self, pr_labels=None, platform="linux", family="gfx94x"):
-        ci_inputs = cm.CIInputs(
+        ci_inputs = cd.CIInputs(
             run_id="1",
             event_name="pull_request",
             commit_ref="feature",
@@ -4779,8 +4322,8 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         )
         result = cm.expand_build_configs(
             ci_inputs=ci_inputs,
-            git_context=cm.GitContext(),
-            targets=cm.TargetSelection(**{f"{platform}_families": [family]}),
+            git_context=cd.GitContext(),
+            targets=cd.TargetSelection(**{f"{platform}_families": [family]}),
             jobs=_jobs(),
         )
         return getattr(result, platform).per_family_info[0]
