@@ -51,6 +51,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         os.environ["TEST_LABELS"] = "[]"
         os.environ["PROJECTS_TO_TEST"] = "*"
         os.environ.pop("AMDGPU_TARGETS", None)
+        # Not a manual run unless a test says so (see _manual_test_runs_on).
+        os.environ.pop("GITHUB_EVENT_NAME", None)
+        os.environ.pop("GITHUB_ACTOR", None)
 
         # Default to linux platform
         sys.argv = ["fetch_test_configurations.py", "--platform=linux"]
@@ -591,9 +594,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             config["include_family"]["linux"], ["gfx942", "gfx950", "gfx90a"]
         )
 
-    def test_miopen_dbsync_declares_only_gfx90a_advisory(self):
+    def test_miopen_dbsync_declares_no_advisory_families(self):
         config = fetch_test_configurations.test_matrix["miopen-dbsync"]
-        self.assertEqual(config["expect_failure"], {"linux": ["gfx90a"]})
+        self.assertNotIn("expect_failure", config)
 
     def test_miopen_dbsync_gfx90a_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
@@ -601,9 +604,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertTrue(job["linux_cpu_runner"])
         self.assertTrue(job["test_runner"])
 
-    def test_miopen_dbsync_gfx90a_is_advisory(self):
+    def test_miopen_dbsync_gfx90a_is_blocking(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
-        self.assertTrue(job["expect_failure"])
+        self.assertIsNotNone(job)
+        self.assertFalse(job.get("expect_failure"))
 
     def test_miopen_dbsync_gfx950_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx950-dcgpu", True, "gfx950")
@@ -758,6 +762,65 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(rccl["multi_gpu_runner"], "linux-mi300-2gpu")
         rocshmem = next(j for j in components if j["job_name"] == "rocshmem")
         self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
+
+    def test_multi_gpu_sandbox_runner_selection(self):
+        """ASan routes a 2-GPU job to the family's multi-GPU sandbox runner.
+
+        Driven end to end because the family's sandbox key has to survive
+        MULTI_GPU_RUNNER_KEYS forwarding to be selectable at all, which a unit
+        test on the resolver cannot catch. rccl asks for the "2gpu" pool;
+        rocshmem uses the default pool and must never be diverted, since the
+        sandbox machines are too small for it.
+
+        A None value in the family patch drops that key; a None expectation
+        means rccl is excluded entirely.
+        """
+        sandbox = "linux-mi300-2gpu-sandbox"
+        regular = "linux-mi300-2gpu"
+        weighted = [{"label": "lbl-weighted", "count": 2}]
+        key = "multi-gpu-sandbox"
+        cases = [
+            # (why, build_variant, family patch, expected rccl runner)
+            ("asan takes the sandbox", "asan", {key: sandbox}, sandbox),
+            ("asan-debug too", "asan-debug", {key: sandbox}, sandbox),
+            ("release stays off it", "release", {key: sandbox}, regular),
+            ("none configured", "asan", {}, regular),
+            # Withheld pools are blanked, not removed, by the family matrix.
+            ("blank label means none", "asan", {key: ""}, regular),
+            # "-labels" otherwise outranks the plain key.
+            (
+                "sandbox beats weighted labels",
+                "asan",
+                {key: sandbox, "2gpu-labels": weighted},
+                sandbox,
+            ),
+            # Falling back to the 8-GPU pool would eat a whole node.
+            ("no tier to fall back to", "asan", {"2gpu": None}, None),
+        ]
+        for why, build_variant, patch_keys, expected in cases:
+            with self.subTest(why=why, build_variant=build_variant):
+                os.environ["BUILD_VARIANT"] = build_variant
+                families = _families(
+                    **{f"test-runs-on-{k}": v for k, v in patch_keys.items()}
+                )
+                linux = families["gfx94x"]["linux"]
+                for key in [k for k, v in linux.items() if v is None]:
+                    del linux[key]
+                fetch_test_configurations.get_all_families_for_trigger_types = (
+                    lambda _, f=families: f
+                )
+
+                fetch_test_configurations.run()
+                components = self._get_components()
+
+                rccl = next(
+                    (j for j in components if j["job_name"] == "rccl"),
+                    None,
+                )
+                self.assertEqual(rccl and rccl["multi_gpu_runner"], expected)
+                # The default pool is not opt-in, so rocshmem never moves.
+                rocshmem = next(j for j in components if j["job_name"] == "rocshmem")
+                self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
 
     def test_multi_gpu_job_uses_count_labels_when_available(self):
         """When test-runs-on-multi-gpu-labels is present, select_weighted_label is used."""
@@ -1177,6 +1240,398 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         out = fetch_test_configurations._build_container_options(job, "linux")
         self.assertIsInstance(out["container_options"], str)
         self.assertIn("--cap-add=SYS_PTRACE", out["container_options"])
+
+    def test_container_options_drop_root_on_apptainer_label(self):
+        job = {
+            "test_runner": "linux-gfx950-1gpu-crusoe-rocm",
+            "container_options": [
+                "--cap-add SYS_MODULE",
+                "--cap-add=SYS_PTRACE",
+                "--cap-add=PERFMON",
+            ],
+        }
+        out = fetch_test_configurations._build_container_options(
+            job, "linux", "gfx950-dcgpu"
+        )
+        self.assertNotIn("--user 0:0", out["container_options"])
+        self.assertNotIn("--cap-add", out["container_options"])
+        self.assertIn("--device /dev/kfd", out["container_options"])
+
+    def test_container_options_keep_root_on_docker_label_same_family(self):
+        job = {
+            "test_runner": "linux-gfx950-1gpu-ccs-ossci-rocm",
+            "container_options": ["--cap-add SYS_MODULE", "--cap-add=SYS_PTRACE"],
+        }
+        out = fetch_test_configurations._build_container_options(
+            job, "linux", "gfx950-dcgpu"
+        )
+        self.assertIn("--user 0:0", out["container_options"])
+        self.assertIn("--cap-add SYS_MODULE", out["container_options"])
+        self.assertIn("--cap-add=SYS_PTRACE", out["container_options"])
+
+    def test_container_options_drop_root_on_apptainer_family(self):
+        job = {
+            "test_runner": "linux-mi455-gpu-rocm",
+            "container_options": ["--cap-add=SYS_PTRACE"],
+        }
+        out = fetch_test_configurations._build_container_options(
+            job, "linux", "gfx125X-dcgpu"
+        )
+        self.assertNotIn("--user 0:0", out["container_options"])
+        self.assertNotIn("--cap-add", out["container_options"])
+
+    def test_container_options_keep_root_on_cpu_runner_apptainer_family(self):
+        job = {
+            "test_runner": "azure-linux-scale-rocm",
+            "linux_cpu_runner": True,
+            "container_options": ["--cap-add=SYS_PTRACE"],
+        }
+        out = fetch_test_configurations._build_container_options(
+            job, "linux", "gfx125X-dcgpu"
+        )
+        self.assertIn("--user 0:0", out["container_options"])
+        self.assertIn("--cap-add=SYS_PTRACE", out["container_options"])
+
+    def test_container_options_use_multi_gpu_runner_label(self):
+        job = {
+            "test_runner": "linux-gfx950-1gpu-ccs-ossci-rocm",
+            "multi_gpu_runner": "linux-gfx950-8gpu-crusoe-rocm",
+        }
+        out = fetch_test_configurations._build_container_options(
+            job, "linux", "gfx950-dcgpu"
+        )
+        self.assertNotIn("--user 0:0", out["container_options"])
+
+    def _run_gfx950_with_pool(self, test_runs_on, labels=("test:hip-tests",)):
+        os.environ["AMDGPU_FAMILIES"] = "gfx950-dcgpu"
+        os.environ["TEST_RUNS_ON"] = test_runs_on
+        os.environ["TEST_LABELS"] = json.dumps(list(labels))
+        fetch_test_configurations.get_all_families_for_trigger_types = lambda _: {
+            "gfx950": {
+                "linux": {
+                    "test-runs-on": "linux-gfx950-1gpu-ccs-ossci-rocm",
+                    "test-runs-on-labels": [
+                        {"label": "linux-gfx950-1gpu-ccs-ossci-rocm", "weight": 1}
+                    ],
+                }
+            }
+        }
+        fetch_test_configurations.run()
+        return {job["job_name"]: job for job in self._get_components()}
+
+    def test_workflow_runner_outside_label_pool_is_used_as_is(self):
+        hip = self._run_gfx950_with_pool("linux-gfx950-1gpu-crusoe-rocm")["hip-tests"]
+        self.assertEqual(hip["test_runner"], "linux-gfx950-1gpu-crusoe-rocm")
+        self.assertNotIn("--user 0:0", hip["container_options"])
+
+    def test_default_workflow_runner_keeps_docker_options(self):
+        hip = self._run_gfx950_with_pool("linux-gfx950-1gpu-ccs-ossci-rocm")[
+            "hip-tests"
+        ]
+        self.assertEqual(hip["test_runner"], "linux-gfx950-1gpu-ccs-ossci-rocm")
+        self.assertIn("--user 0:0", hip["container_options"])
+
+    def test_kernel_runner_outside_label_pool_is_not_replaced(self):
+        os.environ["AMDGPU_FAMILIES"] = "gfx1151"
+        os.environ["TEST_RUNS_ON"] = "linux-strix-halo-gpu-rocm-oem"
+        os.environ["TEST_LABELS"] = json.dumps(["test:hip-tests"])
+        fetch_test_configurations.get_all_families_for_trigger_types = lambda _: {
+            "gfx1151": {
+                "linux": {
+                    "test-runs-on": "linux-gfx1151-gpu-rocm",
+                    "test-runs-on-labels": [
+                        {"label": "linux-gfx1151-gpu-rocm", "count": 8}
+                    ],
+                }
+            }
+        }
+        fetch_test_configurations.run()
+        hip = {job["job_name"]: job for job in self._get_components()}["hip-tests"]
+        self.assertEqual(hip["test_runner"], "linux-strix-halo-gpu-rocm-oem")
+
+    def test_profiler_stays_on_the_apptainer_1gpu_label(self):
+        jobs = self._run_gfx950_with_pool(
+            "linux-gfx950-1gpu-crusoe-rocm",
+            ["test:hip-tests", "test:rocgdb-gpu", "test:rocprofiler-sdk"],
+        )
+        prof = jobs["rocprofiler-sdk"]
+        self.assertEqual(prof["test_runner"], "linux-gfx950-1gpu-crusoe-rocm")
+        self.assertNotIn("whole_node", prof)
+        self.assertNotIn("multi_gpu_runner", prof)
+        self.assertNotIn("--cap-add", prof["container_options"])
+        self.assertIn("-e ROCPROFILER_KR_MIN_SNAP_GBPS=2", prof["container_options"])
+        for name in ("hip-tests", "rocgdb-gpu"):
+            self.assertNotIn(
+                "ROCPROFILER_KR_MIN_SNAP_GBPS", jobs[name]["container_options"]
+            )
+
+    def test_profiler_on_docker_label_has_no_apptainer_options(self):
+        jobs = self._run_gfx950_with_pool(
+            "linux-gfx950-1gpu-ccs-ossci-rocm", ["test:rocprofiler-sdk"]
+        )
+        self.assertNotIn(
+            "ROCPROFILER_KR_MIN_SNAP_GBPS", jobs["rocprofiler-sdk"]["container_options"]
+        )
+
+    def _run_gfx950_with_crusoe_in_pool(
+        self,
+        test_runs_on,
+        labels,
+        drawn,
+        *,
+        manual_actor=None,
+        test_type=None,
+        apptainer_label="linux-gfx950-1gpu-crusoe-rocm",
+    ):
+        os.environ["AMDGPU_FAMILIES"] = "gfx950-dcgpu"
+        os.environ["TEST_RUNS_ON"] = test_runs_on
+        os.environ["TEST_LABELS"] = json.dumps(labels)
+        if test_type:
+            os.environ["TEST_TYPE"] = test_type
+        if manual_actor:
+            os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+            os.environ["GITHUB_ACTOR"] = manual_actor
+        fetch_test_configurations.get_all_families_for_trigger_types = lambda _: {
+            "gfx950": {
+                "linux": {
+                    "test-runs-on": "linux-gfx950-1gpu-ccs-ossci-rocm",
+                    "test-runs-on-labels": [
+                        {"label": "linux-gfx950-1gpu-ccs-ossci-rocm", "count": 9},
+                    ],
+                    "test-runs-on-apptainer-labels": [
+                        {"label": apptainer_label, "count": 3},
+                    ],
+                    "test-runs-on-multi-gpu": "linux-gfx950-8gpu-ccs-ossci-rocm",
+                    "test-runs-on-multi-gpu-labels": [
+                        {"label": "linux-gfx950-8gpu-ccs-ossci-rocm", "count": 2},
+                    ],
+                    "test-runs-on-multi-gpu-apptainer-labels": [
+                        {"label": "linux-gfx950-8gpu-crusoe-rocm", "count": 4},
+                    ],
+                }
+            }
+        }
+        self.drawn_from = []
+
+        def draw(pool, _name):
+            self.drawn_from.append([entry["label"] for entry in pool])
+            return drawn
+
+        with patch.object(
+            fetch_test_configurations, "select_weighted_label", side_effect=draw
+        ):
+            fetch_test_configurations.run()
+        return {job["job_name"]: job for job in self._get_components()}
+
+    def test_manual_run_on_the_default_runner_keeps_every_gpu_job_on_it(self):
+        # test_artifacts.yml runs these jobs on test_runs_on, so no pool draw.
+        jobs = self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-ccs-ossci-rocm",
+            ["test:hip-tests", "test:rocprofiler-sdk"],
+            drawn="linux-gfx950-1gpu-crusoe-rocm",
+            manual_actor="someone",
+        )
+        self.assertEqual(self.drawn_from, [])
+        for name in ("hip-tests", "rocprofiler-sdk"):
+            self.assertEqual(
+                jobs[name]["test_runner"], "linux-gfx950-1gpu-ccs-ossci-rocm"
+            )
+            self.assertIn("--user 0:0", jobs[name]["container_options"])
+            self.assertNotIn("whole_node", jobs[name])
+
+    def test_manual_run_on_the_apptainer_8gpu_label_sets_its_options(self):
+        jobs = self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-8gpu-crusoe-rocm",
+            ["test:rocshmem"],
+            drawn="linux-gfx950-8gpu-ccs-ossci-rocm",
+            manual_actor="someone",
+            test_type="standard",
+        )
+        rocshmem = jobs["rocshmem"]
+        self.assertEqual(rocshmem["multi_gpu_runner"], "linux-gfx950-8gpu-crusoe-rocm")
+        self.assertNotIn("--user 0:0", rocshmem["container_options"])
+
+    def test_manual_run_on_the_apptainer_1gpu_label_moves_multi_gpu_to_whole_node(
+        self,
+    ):
+        jobs = self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-crusoe-rocm",
+            ["test:rocshmem"],
+            drawn="linux-gfx950-8gpu-ccs-ossci-rocm",
+            manual_actor="someone",
+            test_type="standard",
+        )
+        rocshmem = jobs["rocshmem"]
+        self.assertEqual(rocshmem["multi_gpu_runner"], "linux-gfx950-8gpu-crusoe-rocm")
+        self.assertTrue(rocshmem["whole_node"])
+        self.assertNotIn("--user 0:0", rocshmem["container_options"])
+
+    def test_bot_dispatch_still_draws_from_the_pool(self):
+        # test_artifacts.yml rule 1 skips github-actions actors.
+        jobs = self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-ccs-ossci-rocm",
+            ["test:rocprim"],
+            drawn="linux-gfx950-1gpu-crusoe-rocm",
+            manual_actor="github-actions[bot]",
+        )
+        self.assertIn(
+            ["linux-gfx950-1gpu-ccs-ossci-rocm", "linux-gfx950-1gpu-crusoe-rocm"],
+            self.drawn_from,
+        )
+        self.assertEqual(
+            jobs["rocprim"]["test_runner"], "linux-gfx950-1gpu-crusoe-rocm"
+        )
+        self.assertNotIn("--user 0:0", jobs["rocprim"]["container_options"])
+
+    def test_library_entry_point_ignores_the_ambient_environment(self):
+        """compute_test_configurations() is a function of its arguments alone.
+
+        The dispatch context is the one thing the entry point does not take from
+        the caller's own inputs, so it is the one that can leak: an importing
+        caller must not be pinned to a runner just because CI happened to export
+        GITHUB_EVENT_NAME / GITHUB_ACTOR / TEST_RUNS_ON into its process.
+        """
+        kwargs = dict(
+            platform="linux",
+            amdgpu_families="gfx950-dcgpu",
+            test_type="full",
+            test_runs_on="linux-caller-supplied-runner",
+        )
+        clean = fetch_test_configurations.compute_test_configurations(**kwargs)
+
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        os.environ["GITHUB_ACTOR"] = "someone"
+        os.environ["TEST_RUNS_ON"] = "linux-ambient-runner"
+        self.assertEqual(
+            fetch_test_configurations.compute_test_configurations(**kwargs), clean
+        )
+
+    def test_explicit_dispatch_context_still_pins_every_gpu_job(self):
+        """The counterpart: passed in, the context must do what the env used to."""
+        kwargs = dict(
+            platform="linux",
+            amdgpu_families="gfx950-dcgpu",
+            test_type="full",
+            test_runs_on="linux-caller-supplied-runner",
+        )
+        pinned = fetch_test_configurations.compute_test_configurations(
+            **kwargs, event_name="workflow_dispatch", actor="someone"
+        )
+        multi_gpu = [c for c in pinned["components"] if "multi_gpu_runner" in c]
+        self.assertTrue(multi_gpu, "expected at least one multi-GPU job to pin")
+        for component in multi_gpu:
+            self.assertEqual(
+                component["multi_gpu_runner"], "linux-caller-supplied-runner"
+            )
+
+    def test_excluded_job_is_drawn_without_the_apptainer_labels(self):
+        self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-ccs-ossci-rocm",
+            [
+                "test:rocprim",
+                "test:libhipcxx_amdclang",
+                "test:hip-tests",
+                "test:rocprofiler-systems",
+                "test:amdsmi",
+            ],
+            drawn="linux-gfx950-1gpu-ccs-ossci-rocm",
+        )
+        self.assertEqual(self.drawn_from.count(["linux-gfx950-1gpu-ccs-ossci-rocm"]), 4)
+        self.assertIn(
+            ["linux-gfx950-1gpu-ccs-ossci-rocm", "linux-gfx950-1gpu-crusoe-rocm"],
+            self.drawn_from,
+        )
+
+    def test_excluded_job_still_draws_other_apptainer_labels(self):
+        self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-ccs-ossci-rocm",
+            ["test:libhipcxx_amdclang"],
+            drawn="linux-gfx950-1gpu-ccs-ossci-rocm",
+            apptainer_label="linux-gfx950-1gpu-newcsp-rocm",
+        )
+        self.assertIn(
+            ["linux-gfx950-1gpu-ccs-ossci-rocm", "linux-gfx950-1gpu-newcsp-rocm"],
+            self.drawn_from,
+        )
+
+    def test_manual_run_keeps_an_excluded_job_on_the_apptainer_label(self):
+        jobs = self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-crusoe-rocm",
+            ["test:libhipcxx_amdclang"],
+            drawn="linux-gfx950-1gpu-ccs-ossci-rocm",
+            manual_actor="someone",
+        )
+        self.assertEqual(
+            jobs["libhipcxx_amdclang"]["test_runner"], "linux-gfx950-1gpu-crusoe-rocm"
+        )
+
+    def test_labels_of_the_config_apptainer_pool_get_apptainer_options(self):
+        jobs = self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-ccs-ossci-rocm",
+            ["test:rocprim"],
+            drawn="linux-gfx950-1gpu-newcsp-rocm",
+            apptainer_label="linux-gfx950-1gpu-newcsp-rocm",
+        )
+        self.assertNotIn("--user 0:0", jobs["rocprim"]["container_options"])
+
+    def test_apptainer_pool_widens_the_component_label_pool(self):
+        self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-ccs-ossci-rocm",
+            ["test:rocprim"],
+            drawn="linux-gfx950-1gpu-ccs-ossci-rocm",
+        )
+        self.assertIn(
+            ["linux-gfx950-1gpu-ccs-ossci-rocm", "linux-gfx950-1gpu-crusoe-rocm"],
+            self.drawn_from,
+        )
+
+    def test_pool_member_that_is_not_the_default_is_used_as_is(self):
+        jobs = self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-crusoe-rocm",
+            ["test:hip-tests"],
+            drawn="linux-gfx950-1gpu-ccs-ossci-rocm",
+        )
+        self.assertEqual(
+            jobs["hip-tests"]["test_runner"], "linux-gfx950-1gpu-crusoe-rocm"
+        )
+
+    def test_pool_draw_of_the_crusoe_label_keeps_profiler_on_1gpu(self):
+        jobs = self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-ccs-ossci-rocm",
+            ["test:rocprim", "test:rocprofiler-sdk"],
+            drawn="linux-gfx950-1gpu-crusoe-rocm",
+        )
+        prof = jobs["rocprofiler-sdk"]
+        self.assertEqual(prof["test_runner"], "linux-gfx950-1gpu-crusoe-rocm")
+        self.assertNotIn("whole_node", prof)
+        self.assertNotIn("multi_gpu_runner", prof)
+        self.assertIn("-e ROCPROFILER_KR_MIN_SNAP_GBPS=2", prof["container_options"])
+        self.assertEqual(
+            jobs["rocprim"]["test_runner"], "linux-gfx950-1gpu-crusoe-rocm"
+        )
+        self.assertNotIn("--user 0:0", jobs["rocprim"]["container_options"])
+
+    def test_pool_draw_of_ossci_leaves_profiler_on_docker(self):
+        jobs = self._run_gfx950_with_crusoe_in_pool(
+            "linux-gfx950-1gpu-ccs-ossci-rocm",
+            ["test:rocprofiler-sdk"],
+            drawn="linux-gfx950-1gpu-ccs-ossci-rocm",
+        )
+        prof = jobs["rocprofiler-sdk"]
+        self.assertEqual(prof["test_runner"], "linux-gfx950-1gpu-ccs-ossci-rocm")
+        self.assertNotIn("whole_node", prof)
+        self.assertIn("--user 0:0", prof["container_options"])
+
+    def test_apptainer_job_options_follow_the_8gpu_label_too(self):
+        out = fetch_test_configurations._build_container_options(
+            {
+                "job_name": "rocprofiler-sdk",
+                "test_runner": "linux-gfx950-8gpu-crusoe-rocm",
+            },
+            "linux",
+            "gfx950-dcgpu",
+        )
+        self.assertIn("-e ROCPROFILER_KR_MIN_SNAP_GBPS=2", out["container_options"])
 
     # -----------------------
     # WSL platform (the Linux build on a WSL-hosted runner, passed as TEST_RUNS_ON)
@@ -1675,6 +2130,20 @@ class SelectMultiGpuRunnerTest(unittest.TestCase):
         empty = {"test-runs-on-2gpu-labels": []}
         self.assertEqual(self._select("2gpu", {**empty, "test-runs-on-2gpu": "p"}), "p")
         self.assertEqual(self._select("2gpu", empty), "")
+
+    def test_sandbox_key_is_forwarded_and_names_a_known_pool(self):
+        """MULTI_GPU_RUNNER_KEYS is hand-maintained, so the key can be forgotten.
+
+        A key that is missing here, or named differently from the one the CI
+        config publishes, fails silently: the family's label never reaches the
+        test matrix and ASan jobs quietly keep using the shared pool.
+        """
+        self.assertIn(
+            "test-runs-on-multi-gpu-sandbox",
+            fetch_test_configurations.MULTI_GPU_RUNNER_KEYS,
+        )
+        # The tier the sandbox machines are sized for must stay requestable.
+        self.assertIn("2gpu", fetch_test_configurations.MULTI_GPU_POOL_NAMES)
 
     def test_unknown_pool_raises(self):
         """Typos fail loudly instead of silently dropping the component.

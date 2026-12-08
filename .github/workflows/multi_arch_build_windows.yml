@@ -7,7 +7,8 @@
 # 1. compiler-runtime (generic) - sysdeps, base, compiler, runtimes
 # 2. runtime-tests (generic) - hip-tests (parallel to math-libs)
 # 3. math-libs (per-arch) - BLAS, FFT, etc.
-# 4. debug-tools (generic) - amd-dbgapi (rocgdb eventually).
+# 4. debug-tools (generic) - amd-dbgapi, rocgdb and the sysdeps it links
+#    (built under MSYS2).
 #
 # Stages disabled on Windows: comm-libs, dctools-core, profiler-apps
 # (see BUILD_TOPOLOGY.toml disable_platforms)
@@ -56,15 +57,15 @@ on:
           prebuilt_stages, no artifacts exist for these stages afterwards.
       build_runs_on_large:
         type: string
-        default: "aws-windows-scale-rocm-prod-mix"
+        default: "az-windows-scale-rocm-default-prod"
         description: "Build runner label for CPU-intensive stages (selected by configure script with weighted distribution)"
       build_runs_on_small:
         type: string
-        default: "aws-windows-scale-rocm-prod-mix"
+        default: "az-windows-scale-rocm-default-prod"
         description: "Build runner label for low-CPU stages (no dedicated small pool for Windows yet, defaults to standard pool)"
       build_runs_on_medium:
         type: string
-        default: "aws-windows-scale-rocm-prod-mix"
+        default: "az-windows-scale-rocm-default-prod"
         description: "Build runner label for medium-CPU stages (no dedicated medium pool for Windows yet, defaults to standard pool)"
       rocm_package_version:
         type: string
