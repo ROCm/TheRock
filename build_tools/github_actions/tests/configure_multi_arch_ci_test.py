@@ -2931,9 +2931,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
             ).linux
 
         # Python packages requested, no PyTorch: build them.
-        requested = expand(
-            build_python_packages=True, jobs=_jobs(build_pytorch=False)
-        )
+        requested = expand(build_python_packages=True, jobs=_jobs(build_pytorch=False))
         self.assertTrue(requested.build_python_packages)
         self.assertFalse(requested.build_pytorch)
 
@@ -2962,9 +2960,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertFalse(published.build_python_packages)
 
         # Neither requested: no Python packages, no PyTorch.
-        neither = expand(
-            build_python_packages=False, jobs=_jobs(build_pytorch=False)
-        )
+        neither = expand(build_python_packages=False, jobs=_jobs(build_pytorch=False))
         self.assertFalse(neither.build_pytorch)
         self.assertFalse(neither.build_python_packages)
         self.assertEqual(neither.pytorch_build_matrix, [])
