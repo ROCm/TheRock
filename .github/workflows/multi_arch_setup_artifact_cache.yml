@@ -101,15 +101,15 @@ jobs:
       run:
         shell: bash
     env:
-      # Not PLATFORM: on Windows, environment names ignore case, and the MSVC
-      # environment sets Platform=x64.
+      # Not PLATFORM or INCLUDE: on Windows, environment names ignore case, and
+      # the MSVC environment sets Platform=x64 and INCLUDE (its header paths).
       CACHE_PLATFORM: ${{ inputs.platform }}
       # Same build directories as the stage builds: paths end up in toolchain
       # files, so they affect fingerprints.
       BUILD_DIR: ${{ inputs.platform == 'windows' && 'B:\build' || 'build' }}
       CMAKE_PRESET: ${{ inputs.cmake_preset }}
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
-      INCLUDE: ${{ inputs.include }}
+      CACHE_INCLUDE: ${{ inputs.include }}
     outputs:
       reused_artifacts: ${{ steps.prepare.outputs.reused_artifacts }}
       reused_fingerprints: ${{ steps.prepare.outputs.reused_fingerprints }}
@@ -211,7 +211,7 @@ jobs:
             --platform "${CACHE_PLATFORM}" \
             --run-id "${GITHUB_RUN_ID}" \
             --work-dir artifact-cache \
-            ${INCLUDE}
+            ${CACHE_INCLUDE}
 
       - name: Upload the plan and result
         if: ${{ !cancelled() }}
