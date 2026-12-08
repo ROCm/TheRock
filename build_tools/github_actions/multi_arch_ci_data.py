@@ -251,6 +251,10 @@ class CIInputs:
     baseline_repository: str = ""
     # Changed projects from external repos (e.g., "projects/rocprim,projects/hipcub")
     changed_projects: list[str] = field(default_factory=list)
+    # Test components reachable from changed_projects, as computed by
+    # test_tools/determine_rocm_test_dependencies.py in the setup workflow.
+    # "*" (the default) selects every component.
+    projects_to_test: str = "*"
 
     # External repo JSON (e.g., '{"repository":"ROCm/rocm-libraries","ref":"..."}')
     # Non-empty when an external repo calls TheRock workflows
@@ -469,6 +473,7 @@ class CIInputs:
             baseline_repository=os.environ.get("BASELINE_REPOSITORY")
             or os.environ.get("THEROCK_REPOSITORY", ""),
             changed_projects=parse_comma_list(os.environ.get("CHANGED_PROJECTS", "")),
+            projects_to_test=os.environ.get("PROJECTS_TO_TEST") or "*",
             external_repo=os.environ.get("EXTERNAL_REPO", ""),
         )
         inputs.validate()
@@ -885,6 +890,10 @@ class CIOutputs:
     # to the projects that submodule contributes, ideally to the individual
     # subprojects the bump touches rather than the whole repository.
     changed_projects: list[str] = field(default_factory=list)
+    # Precomputed test matrices, keyed by "<platform>" -> "<family>" -> config,
+    # so test_artifacts.yml does not need its own configure job. Emitted as one
+    # output per platform to keep them out of the build config payload.
+    test_configs: dict[str, dict[str, dict]] = field(default_factory=dict)
     # Non-empty when the workflow's summary job must fail even though every job
     # passed or was skipped. Read by workflow_summary.py.
     summary_failure_reason: str = ""
