@@ -302,6 +302,18 @@ EXACTLY_LABEL = "ci:exactly"
 # ready for review. This label opts a draft back in to the normal CI behavior.
 RUN_ON_DRAFT_LABEL = "ci:run-on-draft"
 
+# ci:dbg-sym switches the Linux release build to the split-debug-symbol preset
+# (RelWithDebInfo + THEROCK_SPLIT_DEBUG_INFO), which ships debug symbols in
+# separate '_dbg_' artifacts so a crash from this PR's CI run can be
+# symbolicated without reproducing it locally. Opt-in because it is a heavier
+# build; see https://github.com/ROCm/TheRock/issues/1537.
+SPLIT_DEBUG_LABEL = "ci:dbg-sym"
+
+# The variant swapped in by SPLIT_DEBUG_LABEL. Its distinct
+# build_variant_suffix keeps the stripped binaries out of the plain release
+# artifact group.
+SPLIT_DEBUG_VARIANT = "release-dbgsym"
+
 
 def _apply_stage_test_labels(
     platform: str,
@@ -2436,6 +2448,32 @@ def _apply_external_family_overrides(all_families: dict) -> dict:
     return all_families
 
 
+def _apply_split_debug_override(
+    variant_config: dict,
+    *,
+    platform: str,
+    build_variant: str,
+    ci_inputs: CIInputs,
+) -> dict:
+    """Swaps in the split-debug-symbol variant when 'ci:dbg-sym' is applied.
+
+    Only the plain Linux release build is overridden: THEROCK_SPLIT_DEBUG_INFO
+    is gated on Linux in CMakeLists.txt, and the sanitizer variants already
+    carry their own presets and debug info.
+
+    The swap is done on the resolved variant config rather than by reassigning
+    `build_variant`, because every family's `build_variants` list enumerates
+    "release" and would otherwise each need a parallel "release-dbgsym" entry
+    just to keep the same set of families eligible.
+    """
+    if platform != "linux" or build_variant != "release":
+        return variant_config
+    if SPLIT_DEBUG_LABEL not in ci_inputs.pr_labels:
+        return variant_config
+    print(f"  Using split debug symbols ({SPLIT_DEBUG_LABEL} label)")
+    return all_build_variants["linux"][SPLIT_DEBUG_VARIANT]
+
+
 def expand_build_configs(
     ci_inputs: CIInputs,
     git_context: GitContext,
@@ -2517,6 +2555,12 @@ def expand_build_configs(
                 f"{build_variant}, skipping"
             )
             continue
+        variant_config = _apply_split_debug_override(
+            variant_config,
+            platform=platform,
+            build_variant=build_variant,
+            ci_inputs=ci_inputs,
+        )
         config = _expand_build_config_for_platform(
             families=families,
             platform=platform,

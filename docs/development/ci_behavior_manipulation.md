@@ -30,6 +30,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:exactly`               | Build and test only the architectures named by the `ci:gfx...` labels, dropping the defaults. See [Running exactly the architectures you label](#running-exactly-the-architectures-you-label).    |
 | `ci:asan`                  | Enable ASAN CI builds and tests. ASAN CI is skipped by default on PRs unless this label is present.                                                                                               |
 | `ci:host-asan`             | Alias for `ci:asan`. Enable ASAN CI builds and tests.                                                                                                                                             |
+| `ci:dbg-sym`               | Build the Linux release with split debug symbols, published as separate `_dbg_` artifacts. See [Debug symbols](#debug-symbols).                                                                   |
 | `ci:run-multi-gpu`         | Opt-in to running multi-GPU tests.                                                                                                                                                                |
 | `ci:run-wsl`               | Also test the Linux build on the WSL GPU runner (`test-runs-on-wsl`), as non-blocking `Test <family> (WSL)` jobs for WSL-capable components (hip-tests, rocrtst). Adds to native tests.           |
 | `ci:cpu-test-only`         | Run only CPU tests (skip GPU tests). Useful for changes that don't require GPU testing.                                                                                                           |
@@ -168,6 +169,26 @@ Only the architecture selection is narrowed. Package builds, `test:...`,
 `test_filter:...`, and `ci:platform:...` keep their usual meaning. `ci:exactly`
 also works on `workflow_dispatch` through the `pr_labels` input, where it drops
 the caller-supplied `linux_amdgpu_families` / `windows_amdgpu_families`.
+
+#### Debug symbols
+
+The Linux release build uses `Release`, so it carries no debug info at all and a
+crash in CI can only be triaged by reproducing it locally. Add `ci:dbg-sym` to
+build that pull request with the `linux-release-package` preset
+(`RelWithDebInfo` plus `THEROCK_SPLIT_DEBUG_INFO`), which keeps full symbols but
+splits them out of the shipping binaries — those are stripped — into separate
+`_dbg_` artifacts.
+
+The same architectures build as without the label. Artifacts are published to
+the `multi-arch-dbgsym` group rather than `multi-arch-release`, so the stripped
+binaries never replace normal release artifacts. Debug artifacts are named with
+a `_dbg_` component, which callers of `fetch_artifacts.py` often filter out with
+`--exclude _dbg_`; omit that to pull them.
+
+This is opt-in because `RelWithDebInfo` is a heavier build than a presubmit
+normally runs. It applies to Linux only, since `THEROCK_SPLIT_DEBUG_INFO` is
+gated on Linux, and it does not affect the sanitizer variants, which carry
+their own presets and debug info.
 
 #### Disabling ROCm tests (`run_rocm_tests`)
 

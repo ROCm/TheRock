@@ -3121,6 +3121,80 @@ class TestExpandBuildConfigs(unittest.TestCase):
         family_names = [info["amdgpu_family"] for info in result.linux.per_family_info]
         self.assertEqual(family_names, ["mock-host-asan"])
 
+    def test_dbg_sym_label_selects_split_debug_preset(self):
+        """ci:dbg-sym swaps the Linux release build to the split-debug preset."""
+        targets = cm.TargetSelection(linux_families=["gfx94x"])
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(
+                event_name="pull_request", pr_labels=[cm.SPLIT_DEBUG_LABEL]
+            ),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertEqual(
+            result.linux.build_variant_cmake_preset, "linux-release-package"
+        )
+        # The distinct suffix keeps stripped binaries out of the release group.
+        self.assertEqual(result.linux.build_variant_suffix, "dbgsym")
+        self.assertEqual(result.linux.artifact_group, "multi-arch-dbgsym")
+        # Family eligibility and downstream BUILD_VARIANT still key off
+        # "release", so the label does not narrow the architectures that build.
+        self.assertEqual(result.linux.build_variant_label, "release")
+        self.assertTrue(result.linux.per_family_info)
+
+    def test_dbg_sym_label_builds_same_families_as_release(self):
+        """The label must not change which architectures are eligible."""
+        targets = cm.TargetSelection(linux_families=["gfx94x", "gfx110x"])
+        baseline = cm.expand_build_configs(
+            ci_inputs=self._inputs(event_name="pull_request", pr_labels=[]),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+        with_label = cm.expand_build_configs(
+            ci_inputs=self._inputs(
+                event_name="pull_request", pr_labels=[cm.SPLIT_DEBUG_LABEL]
+            ),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+        self.assertEqual(
+            [f["amdgpu_family"] for f in with_label.linux.per_family_info],
+            [f["amdgpu_family"] for f in baseline.linux.per_family_info],
+        )
+
+    def test_without_dbg_sym_label_release_preset_is_unchanged(self):
+        """Without the label the release build keeps its default (empty) preset."""
+        targets = cm.TargetSelection(linux_families=["gfx94x"])
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(event_name="pull_request", pr_labels=[]),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertEqual(result.linux.build_variant_cmake_preset, "")
+        self.assertEqual(result.linux.artifact_group, "multi-arch-release")
+
+    def test_dbg_sym_label_does_not_override_sanitizer_variants(self):
+        """A sanitizer build keeps its own preset even with ci:dbg-sym applied."""
+        targets = cm.TargetSelection(linux_families=["gfx94x"])
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(
+                event_name="pull_request",
+                build_variant="asan",
+                pr_labels=["ci:asan", cm.SPLIT_DEBUG_LABEL],
+            ),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertEqual(result.linux.build_variant_cmake_preset, "linux-release-asan")
+
     def test_test_runner_kernel_overrides_runner_label(self):
         """test_runner:oem label swaps in kernel-specific runner for gfx1151."""
         targets = cm.TargetSelection(linux_families=["gfx1151"])

@@ -43,6 +43,16 @@ class ComponentDefaults:
 #
 # See docs/development/artifacts.md for full documentation.
 
+# Split debug info (THEROCK_SPLIT_DEBUG_INFO) emits files under a top-level
+# .build-id/ tree. These are reserved for the 'dbg' component: no other
+# component may claim them, or they would be shipped inside the runtime artifact
+# and 'dbg' would silently be empty. This is applied unconditionally in
+# ComponentBasedirDescriptor rather than as a component default, because a
+# descriptor using `default_patterns = false` would otherwise opt out of it and
+# sweep up the whole tree (see base/aux-overlay). A descriptor that genuinely
+# needs these files elsewhere can still force_include them.
+DEBUG_INFO_RESERVED_PATTERN = ".build-id/**"
+
 # Lib components include shared libraries, dlls and any assets needed for use
 # of shared libraries at runtime. Files are included by name pattern and
 # descriptors should include/exclude non-standard variations.
@@ -64,7 +74,9 @@ ComponentDefaults(
 # WARNING: 'run' has no default includes, so a bare entry like
 #   [components.run."some/stage"]
 # acts as a catch-all that claims ALL files not matched by 'lib'. This prevents
-# later components (dbg, dev, sys, doc, test) from claiming files in that stage dir.
+# later components (dev, sys, doc, test) from claiming files in that stage dir.
+# (.build-id/** is excluded unconditionally so that 'dbg' is never starved by
+# such a catch-all.)
 # Always use explicit includes on run, or omit it for stage dirs where dev/test
 # content is expected.
 ComponentDefaults("run", extends=["lib"])
@@ -117,6 +129,7 @@ ComponentDefaults("doc", includes=["**/share/doc/**"], extends=["sys"])
 
 # Test components are last in the extends chain. Descriptors that want specific
 # files in test (instead of run) must exclude those files from run.
+# Like 'run', this has no default includes and so also acts as a catch-all.
 ComponentDefaults("test", extends=["doc"])
 
 
@@ -190,6 +203,35 @@ class ArtifactDescriptor:
                 self.components[default_name] = ComponentDescriptor(
                     default_name, {}, artifact_name=artifact_name
                 )
+
+        self._inject_debug_basedirs(artifact_name=artifact_name)
+
+    def _inject_debug_basedirs(self, *, artifact_name: str):
+        """Mirrors every binary-bearing basedir into the 'dbg' component.
+
+        Split debug info (THEROCK_SPLIT_DEBUG_INFO) emits .build-id/**/*.debug
+        into the stage dir of any subproject that links a shared library or
+        executable. A descriptor that declares 'lib'/'run' for a stage dir but
+        not 'dbg' would leave those files unclaimed, which is a hard error in
+        verify(). Rather than requiring every descriptor to repeat a 'dbg'
+        stanza, synthesize one so that the default pattern applies.
+        """
+        dbg = self.components["dbg"]
+        for source_name in ("lib", "run"):
+            source = self.components.get(source_name)
+            if source is None:
+                continue
+            for basedir_relpath, source_bd in source.basedirs.items():
+                if basedir_relpath in dbg.basedirs:
+                    continue
+                injected = ComponentBasedirDescriptor(
+                    dbg, basedir_relpath, {}, artifact_name=artifact_name
+                )
+                # A stage dir that is optional for lib/run (e.g. platform
+                # specific) must stay optional for dbg, or verify() would fail
+                # on "marked non-optional but does not exist".
+                injected.optional = source_bd.optional
+                dbg.basedirs[basedir_relpath] = injected
 
     @staticmethod
     def load_toml_file(p: Path, *, artifact_name: str) -> "ArtifactDescriptor":
@@ -292,6 +334,13 @@ class ComponentBasedirDescriptor:
         excludes = _dup_list_or_str(record.get("exclude"))
         if use_default_patterns:
             excludes.extend(defaults.excludes)
+        # Reserve the split debug info tree for 'dbg'. This is deliberately not
+        # conditional on use_default_patterns: the components that would claim
+        # it are the catch-alls ('run', 'test') and descriptors that opt out of
+        # default patterns entirely, which are exactly the cases that must not
+        # silently absorb debug files.
+        if component.name != "dbg":
+            excludes.append(DEBUG_INFO_RESERVED_PATTERN)
         force_includes = _dup_list_or_str(record.get("force_include"))
 
         # Add kpack patterns to force_includes so they don't interfere with

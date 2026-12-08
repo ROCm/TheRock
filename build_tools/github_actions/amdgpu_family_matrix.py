@@ -238,6 +238,24 @@ all_build_variants = {
             # "build_variant_cmake_preset": "linux-release-package",
             "build_variant_cmake_preset": "",
         },
+        # Opt-in split debug symbols, selected by the 'ci:dbg-sym' PR label
+        # rather than by a family's build_variants list (see
+        # _apply_split_debug_override in configure_multi_arch_ci.py). This builds
+        # RelWithDebInfo and splits symbols into separate '_dbg_' artifacts so
+        # CI crash stacks can be symbolicated without a local reproduction.
+        # Kept opt-in because it is the heavier build that
+        # https://github.com/ROCm/TheRock/issues/1781 is about; the distinct
+        # suffix keeps its stripped binaries out of the release artifact group.
+        "release-dbgsym": {
+            # Deliberately labelled "release": the label is what gates family
+            # eligibility (a family's build_variants list) and what is passed
+            # downstream as BUILD_VARIANT, so keeping it means the same set of
+            # architectures builds on the same runner pools as a normal release.
+            # Only the preset and the artifact suffix differ.
+            "build_variant_label": "release",
+            "build_variant_suffix": "dbgsym",
+            "build_variant_cmake_preset": "linux-release-package",
+        },
         # full ASAN builds are run on nightly
         "asan": {
             "build_variant_label": "asan",

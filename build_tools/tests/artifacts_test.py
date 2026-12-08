@@ -203,7 +203,8 @@ class ArtifactDescriptorTomlValidationTest(TmpDirTestCase):
         )
         self.assertEqual(
             [pattern.glob for pattern in bd.predicate.excludes],
-            builder.ComponentDefaults.ALL["lib"].excludes,
+            builder.ComponentDefaults.ALL["lib"].excludes
+            + [builder.DEBUG_INFO_RESERVED_PATTERN],
         )
         # Kpack patterns should be in force_includes
         self.assertEqual(
@@ -257,9 +258,11 @@ class ArtifactDescriptorTomlValidationTest(TmpDirTestCase):
             [pattern.glob for pattern in bd.predicate.includes],
             [],
         )
+        # The split debug info reservation is applied regardless of
+        # default_patterns, so that a catch-all cannot starve 'dbg'.
         self.assertEqual(
             [pattern.glob for pattern in bd.predicate.excludes],
-            [],
+            [builder.DEBUG_INFO_RESERVED_PATTERN],
         )
         # Kpack patterns should still be in force_includes
         self.assertEqual(
@@ -282,14 +285,16 @@ class ArtifactDescriptorTomlValidationTest(TmpDirTestCase):
             self.temp_dir / "descriptor.toml", artifact_name="test"
         )
         bd = d.components["lib"].basedirs["stage/somedir"]
-        expected_includes = ["**/abc"] + builder.ComponentDefaults.ALL["lib"].includes
+        lib_defaults = builder.ComponentDefaults.ALL["lib"]
         self.assertEqual(
             [pattern.glob for pattern in bd.predicate.includes],
-            expected_includes,
+            ["**/abc"] + lib_defaults.includes,
         )
+        # The split debug info tree is reserved for 'dbg' on every other
+        # component, so it is always appended to the excludes.
         self.assertEqual(
             [pattern.glob for pattern in bd.predicate.excludes],
-            ["**/def"],
+            ["**/def"] + lib_defaults.excludes + [builder.DEBUG_INFO_RESERVED_PATTERN],
         )
         # Kpack patterns added to force_includes along with explicit ones
         self.assertEqual(
@@ -312,14 +317,16 @@ class ArtifactDescriptorTomlValidationTest(TmpDirTestCase):
             self.temp_dir / "descriptor.toml", artifact_name="test"
         )
         bd = d.components["lib"].basedirs["stage/somedir"]
-        expected_includes = ["**/abc"] + builder.ComponentDefaults.ALL["lib"].includes
+        lib_defaults = builder.ComponentDefaults.ALL["lib"]
         self.assertEqual(
             [pattern.glob for pattern in bd.predicate.includes],
-            expected_includes,
+            ["**/abc"] + lib_defaults.includes,
         )
+        # The split debug info tree is reserved for 'dbg' on every other
+        # component, so it is always appended to the excludes.
         self.assertEqual(
             [pattern.glob for pattern in bd.predicate.excludes],
-            ["**/def"],
+            ["**/def"] + lib_defaults.excludes + [builder.DEBUG_INFO_RESERVED_PATTERN],
         )
         # Kpack patterns added to force_includes along with explicit ones
         self.assertEqual(
@@ -837,6 +844,151 @@ class ComponentScannerTest(TmpDirTestCase):
             builder.ArtifactDescriptor.load_toml_file(
                 self.temp_dir / "descriptor.toml", artifact_name=""
             )
+
+
+class SplitDebugInfoTest(TmpDirTestCase):
+    """Tests that THEROCK_SPLIT_DEBUG_INFO output always lands in 'dbg'.
+
+    When THEROCK_SPLIT_DEBUG_INFO is ON, every subproject that links a shared
+    library or executable emits .build-id/**/*.debug into its stage dir. Two
+    failure modes have to stay fixed:
+
+      * A descriptor that declares no 'dbg' component leaves those files
+        unclaimed, which verify() rejects outright (#1537).
+      * A bare `[components.run."x/stage"]` catch-all claims them before 'dbg'
+        is reached, which raises no error but ships debug sections inside the
+        runtime artifact and leaves 'dbg' empty.
+    """
+
+    DEBUG_RELPATH = ".build-id/8d/302d1d74e4d81a0bbef90c48054e4cb55380b7.debug"
+
+    def _scan(self, descriptor: str) -> builder.ComponentScanner:
+        self.write_indented("descriptor.toml", descriptor)
+        ad = builder.ArtifactDescriptor.load_toml_file(
+            self.temp_dir / "descriptor.toml", artifact_name="test"
+        )
+        return builder.ComponentScanner(self.temp_dir / "src", ad)
+
+    def _relpaths(self, scanner: builder.ComponentScanner, component: str) -> set[str]:
+        contents = scanner.components[component].basedir_contents
+        return {relpath for pm in contents.values() for relpath in pm.all.keys()}
+
+    def testUndeclaredDbgComponentStillClaimsDebugFiles(self):
+        # Scenario A: the descriptor never mentions 'dbg'. Before the fix this
+        # raised "Unmatched artifact files" for every .debug file.
+        self.touch("src/a/stage/lib/libfoo.so")
+        self.touch(f"src/a/stage/{self.DEBUG_RELPATH}")
+        scanner = self._scan(
+            r"""
+        [components.lib."a/stage"]
+        [components.dev."a/stage"]
+        """
+        )
+        scanner.verify()
+        self.assertIn(self.DEBUG_RELPATH, self._relpaths(scanner, "dbg"))
+        self.assertEqual(self._relpaths(scanner, "lib"), {"lib/libfoo.so"})
+
+    def testRunCatchAllDoesNotStarveDbg(self):
+        # Scenario B: a bare 'run' entry is a catch-all for everything 'lib'
+        # did not take. It must not swallow the debug tree.
+        self.touch("src/a/stage/lib/libfoo.so")
+        self.touch("src/a/stage/bin/tool")
+        self.touch(f"src/a/stage/{self.DEBUG_RELPATH}")
+        scanner = self._scan(
+            r"""
+        [components.lib."a/stage"]
+        [components.run."a/stage"]
+        [components.dbg."a/stage"]
+        """
+        )
+        scanner.verify()
+        self.assertIn(self.DEBUG_RELPATH, self._relpaths(scanner, "dbg"))
+        run_relpaths = self._relpaths(scanner, "run")
+        self.assertIn("bin/tool", run_relpaths)
+        self.assertNotIn(self.DEBUG_RELPATH, run_relpaths)
+        # The intermediate .build-id directories must not be shipped in 'run'
+        # either, or the runtime artifact carries an empty debug tree.
+        self.assertFalse({r for r in run_relpaths if r.startswith(".build-id")})
+
+    def testExplicitDbgComponentIsPreserved(self):
+        # Scenario C: an explicitly declared 'dbg' basedir keeps its own
+        # settings; injection must not overwrite it.
+        self.touch("src/a/stage/lib/libfoo.so")
+        self.touch(f"src/a/stage/{self.DEBUG_RELPATH}")
+        self.touch("src/a/stage/extra.debuginfo")
+        scanner = self._scan(
+            r"""
+        [components.lib."a/stage"]
+        [components.dbg."a/stage"]
+        include = "extra.debuginfo"
+        """
+        )
+        scanner.verify()
+        self.assertEqual(
+            self._relpaths(scanner, "dbg"),
+            {self.DEBUG_RELPATH, "extra.debuginfo"},
+        )
+
+    def testDefaultPatternsFalseStillReservesDebugFiles(self):
+        # A descriptor that opts out of default patterns and sweeps up the
+        # whole stage dir (base/aux-overlay does exactly this) must still not
+        # take the debug tree away from 'dbg'.
+        self.touch("src/a/stage/lib/libfoo.so")
+        self.touch(f"src/a/stage/{self.DEBUG_RELPATH}")
+        scanner = self._scan(
+            r"""
+        [components.lib."a/stage"]
+        default_patterns = false
+        include = ["**/*"]
+        """
+        )
+        scanner.verify()
+        self.assertIn(self.DEBUG_RELPATH, self._relpaths(scanner, "dbg"))
+        self.assertFalse(
+            {r for r in self._relpaths(scanner, "lib") if r.startswith(".build-id")}
+        )
+
+    def testForceIncludeCanOverrideReservation(self):
+        # The reservation is an exclude, so force_include remains an escape
+        # hatch for a descriptor that genuinely needs these files elsewhere.
+        self.touch(f"src/a/stage/{self.DEBUG_RELPATH}")
+        scanner = self._scan(
+            rf"""
+        [components.lib."a/stage"]
+        force_include = ["{self.DEBUG_RELPATH}"]
+        """
+        )
+        scanner.verify()
+        self.assertIn(self.DEBUG_RELPATH, self._relpaths(scanner, "lib"))
+
+    def testNoBinaryBasedirsInjectsNothing(self):
+        # Scenario D: a header-only descriptor has no lib/run basedirs, so
+        # there is nothing to mirror and 'dbg' stays empty.
+        self.touch("src/a/stage/include/header.h")
+        scanner = self._scan(
+            r"""
+        [components.dev."a/stage"]
+        """
+        )
+        scanner.verify()
+        self.assertEqual(scanner.artifact.components["dbg"].basedirs, {})
+        self.assertEqual(self._relpaths(scanner, "dbg"), set())
+
+    def testInjectedDbgBasedirInheritsOptional(self):
+        # An optional lib basedir must stay optional once mirrored into 'dbg',
+        # otherwise verify() fails on platforms where the stage is not built.
+        self.touch("src/a/stage/lib/libfoo.so")
+        scanner = self._scan(
+            r"""
+        [components.lib."a/stage"]
+        [components.lib."missing/stage"]
+        optional = true
+        """
+        )
+        scanner.verify()
+        self.assertTrue(
+            scanner.artifact.components["dbg"].basedirs["missing/stage"].optional
+        )
 
 
 class PrebuiltMarkerRelpathTest(unittest.TestCase):
