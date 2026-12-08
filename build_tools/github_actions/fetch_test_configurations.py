@@ -402,6 +402,9 @@ _rocgdb_common = {
 # A component's "skip_build_variant" lists BUILD_VARIANT values (exact match) on which
 # it is not scheduled, e.g. ["asan", "host-asan", "asan-debug", "host-asan-debug"] for a
 # test that cannot work under ASAN. Omit the field to run on every build variant.
+#
+# A component's "only_build_variant" lists the only BUILD_VARIANT values (exact match)
+# it is scheduled on, for tests that need a special build, e.g. ["rocfft-mpi"].
 
 test_matrix = {
     # Sanity runs first when compiler-runtime artifacts are available.
@@ -930,6 +933,24 @@ test_matrix = {
         },
         "test_types": ["comprehensive", "full"],
         "multi_gpu": {"linux": ["gfx94X-dcgpu", "gfx950-dcgpu"]},
+    },
+    # rocFFT multi-process subset: the *multi_gpu* tests across MPI ranks, as
+    # math-ci's rocFFT multigpu job runs them. Needs the rocfft-mpi build variant
+    # (rocFFT built with MPI, plus the bundled OpenMPI). test_runner.py rewrites
+    # the ctest label to "mpi_<category>" (see MPI_COMPONENTS). Selected only by
+    # test:rocfft-mpi.
+    "rocfft-mpi": {
+        "job_name": "rocfft-mpi",
+        "fetch_artifact_args": "--fft --rand --mpi --tests",
+        "timeout_minutes": 30,
+        "test_script": f"python {_get_script_path('test_runner.py')}",
+        "platform": ["linux"],
+        "total_shards_dict": {
+            "linux": 1,
+        },
+        "test_types": ["comprehensive", "full"],
+        "only_build_variant": ["rocfft-mpi"],
+        "multi_gpu": {"linux": ["gfx94X-dcgpu"]},
     },
     # MIOpen tests
     "miopen": {
@@ -1675,6 +1696,13 @@ def compute_test_configurations(
         if build_variant in test_matrix[key].get("skip_build_variant", []):
             logging.info(
                 f"Excluding job {job_name}: skip_build_variant lists {build_variant}"
+            )
+            continue
+
+        only_variants = test_matrix[key].get("only_build_variant")
+        if only_variants and build_variant not in only_variants:
+            logging.info(
+                f"Excluding job {job_name}: only_build_variant is {only_variants}"
             )
             continue
 

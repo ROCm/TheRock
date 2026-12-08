@@ -53,7 +53,7 @@ if(THEROCK_ENABLE_HOST_SUITE_SPARSE)
 endif()
 
 # OpenMPI implementation of MPI
-if(THEROCK_ENABLE_MPI)
+if(THEROCK_ENABLE_MPI OR THEROCK_ROCFFT_ENABLE_MPI)
   add_subdirectory(openmpi)
 endif()
 
