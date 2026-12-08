@@ -1,6 +1,16 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
+# The dnn-provider subprojects include shared CMake modules (toolchain, version
+# utilities, test helpers) from dnn-providers/cmake, outside their own directory.
+set(_dnn_providers_source_inputs
+  "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/dnn-providers/cmake")
+
+set(_hipdnn_skip_tests ON)
+if(THEROCK_BUILD_TESTING)
+  set(_hipdnn_skip_tests OFF)
+endif()
+
 # Most libraries need to depend on the profiler, but is conditionally only used
 # on Posix.
 set(optional_profiler_deps)
@@ -16,13 +26,16 @@ if(THEROCK_ENABLE_HIPDNN)
   therock_cmake_subproject_declare(hipDNN
     USE_DIST_AMDGPU_TARGETS
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hipdnn"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipDNN"
     BACKGROUND_BUILD
     CMAKE_ARGS
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DHIPDNN_SKIP_TESTS=${_hipdnn_skip_tests}"
       -DHIP_DNN_BUILD_PLUGINS=OFF
       -DHIP_DNN_GENERATE_SDK_HEADERS=OFF
       -DENABLE_CLANG_TIDY=OFF
@@ -95,10 +108,14 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
     list(APPEND optional_miopen_build_deps hipDNN)
   endif()
 
-  if(MSVC)
-    set(_THEROCK_MIOPEN_ENABLE_TESTING ON)
-  else()
-    set(_THEROCK_MIOPEN_ENABLE_TESTING ${THEROCK_BUILD_TESTING})
+  # The packaged miopen-dbsync test uses these tools at test runtime.
+  # See test_tools/test_policies.toml for emulator-only test selection.
+  set(optional_miopen_runtime_deps)
+  if(THEROCK_ENABLE_ROCJITSU)
+    list(APPEND optional_miopen_runtime_deps rocjitsu)
+  endif()
+  if(THEROCK_ENABLE_MIRAGE)
+    list(APPEND optional_miopen_runtime_deps mirage)
   endif()
 
   # Translate the generic <comp_name>_SANITIZER preset convention (e.g.
@@ -113,13 +130,16 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
 
   therock_cmake_subproject_declare(MIOpen
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/miopen"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/MIOpen"
     BACKGROUND_BUILD
     CMAKE_ARGS
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DBUILD_TESTING=${_THEROCK_MIOPEN_ENABLE_TESTING}"
+      "-DBUILD_TESTING=${THEROCK_BUILD_TESTING}"
       "-DMIOPEN_USE_COMPOSABLEKERNEL=${_miopen_use_ck}"
       -DMIOPEN_USE_MLIR=OFF # TODO: enable
       -DMIOPEN_TEST_DISCRETE=OFF
@@ -138,6 +158,7 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
       therock-FunctionalPlus
       ${optional_miopen_build_deps}
     RUNTIME_DEPS
+      ${optional_miopen_runtime_deps}
       hipBLAS-common
       hip-clr
       hipBLAS
@@ -174,6 +195,10 @@ if(THEROCK_ENABLE_HIPDNN_INTEGRATION_TESTS)
   therock_cmake_subproject_declare(hipdnn_integration_tests
     USE_DIST_AMDGPU_TARGETS
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/dnn-providers/integration-tests"
+    ADDITIONAL_SOURCE_INPUTS
+      ${_dnn_providers_source_inputs}
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipdnn_integration_tests"
     BACKGROUND_BUILD
     CMAKE_ARGS
@@ -224,13 +249,17 @@ if(THEROCK_ENABLE_MIOPENPROVIDER AND _miopen_enabled)
 
   therock_cmake_subproject_declare(miopenprovider
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/dnn-providers/miopen-provider"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
+      ${_dnn_providers_source_inputs}
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/miopenprovider"
     BACKGROUND_BUILD
     CMAKE_ARGS
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DMIOPENPROVIDER_SKIP_TESTS=${_hipdnn_skip_tests}"
       -DENABLE_CLANG_TIDY=OFF
       -DENABLE_CLANG_FORMAT=OFF
     CMAKE_INCLUDES
@@ -272,13 +301,17 @@ if(THEROCK_ENABLE_HIPBLASLTPROVIDER)
 
   therock_cmake_subproject_declare(hipblasltprovider
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/dnn-providers/hipblaslt-provider"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
+      ${_dnn_providers_source_inputs}
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipblasltprovider"
     BACKGROUND_BUILD
     CMAKE_ARGS
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DHIPDNN_SKIP_TESTS=${_hipdnn_skip_tests}"
       -DENABLE_CLANG_TIDY=OFF
       -DENABLE_CLANG_FORMAT=OFF
     CMAKE_INCLUDES
@@ -320,11 +353,22 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER)
 endif()
 
 if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
+  # jitkc compiles kernels through the LLVM C API, at build time (AOT kernels) and
+  # at run time (jitkc-worker).
+  set(_hipkernelprovider_jitkc_deps)
+  if(THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC)
+    set(_hipkernelprovider_jitkc_deps amd-llvm)
+  endif()
+
   ##############################################################################
   # hipDNN hip kernel provider
   ##############################################################################
   therock_cmake_subproject_declare(hipkernelprovider
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/dnn-providers/hip-kernel-provider"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
+      ${_dnn_providers_source_inputs}
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipkernelprovider"
     BACKGROUND_BUILD
     CMAKE_ARGS
@@ -345,10 +389,12 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
       therock-flatbuffers
       therock-nlohmann-json
       amd-comgr
+      ${_hipkernelprovider_jitkc_deps}
     RUNTIME_DEPS
       hip-clr
       hipdnn_integration_tests
       rocm-kpack
+      ${_hipkernelprovider_jitkc_deps}
   )
   therock_cmake_subproject_glob_c_sources(hipkernelprovider
   SUBDIRS
@@ -360,6 +406,7 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
     DESCRIPTOR artifact-hipkernelprovider.toml
     COMPONENTS
       dbg
+      doc
       lib
       test
     SUBPROJECT_DEPS
@@ -379,13 +426,16 @@ if(THEROCK_ENABLE_HIPDNN_SAMPLES AND _hipdnn_samples_enabled)
 
   therock_cmake_subproject_declare(hipDNN_samples
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hipdnn/samples"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipdnn_samples"
     BACKGROUND_BUILD
     CMAKE_ARGS
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DHIP_DNN_SKIP_TESTS=${_hipdnn_skip_tests}"
     CMAKE_INCLUDES
       therock_explicit_finders.cmake
     COMPILER_TOOLCHAIN

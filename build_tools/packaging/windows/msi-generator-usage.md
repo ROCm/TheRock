@@ -27,9 +27,9 @@ python build_tools\packaging\windows\generate_msi_wxs.py ^
     --run-id <run-id>
 
 :: Compile to MSI (x64: SystemFolder -> C:\Windows\System32)
-wix build build_tools\packaging\windows\amdrocm-runtime.wxs ^
+wix build build_tools\packaging\windows\amdrocm-runtime-10.3.0.wxs ^
     -arch x64 ^
-    -o build_tools\packaging\windows\amdrocm-runtime.msi
+    -o build_tools\packaging\windows\amdrocm-runtime-10.3.0.msi
 ```
 
 ### From a local build
@@ -39,9 +39,9 @@ wix build build_tools\packaging\windows\amdrocm-runtime.wxs ^
 python build_tools\packaging\windows\generate_msi_wxs.py --package runtime
 
 :: Compile to MSI (x64: SystemFolder -> C:\Windows\System32)
-wix build build_tools\packaging\windows\amdrocm-runtime.wxs ^
+wix build build_tools\packaging\windows\amdrocm-runtime-10.3.0.wxs ^
     -arch x64 ^
-    -o build_tools\packaging\windows\amdrocm-runtime.msi
+    -o build_tools\packaging\windows\amdrocm-runtime-10.3.0.msi
 ```
 
 ## Available Packages
@@ -54,6 +54,14 @@ python build_tools\packaging\windows\generate_msi_wxs.py --list
 | --------- | ----------------- | ------------------------------------------------------------ |
 | `runtime` | `amdrocm-runtime` | HIP runtime + AMD LLVM compiler runtime (comgr, device libs) |
 | `core`    | `amdrocm-core`    | HIP + OpenCL + AMD SMI + ROCR-Runtime                        |
+
+Generated files are named `<output stem>-<version>.wxs`, and `wix build` derives
+the `.msi` name from the `.wxs` stem. `<version>` is the `--display-version`
+value, so a release produces `amdrocm-runtime-10.3.0.wxs`, a release candidate
+`amdrocm-runtime-10.3.0rc1.wxs`, and a nightly `amdrocm-runtime-10.3.0a20261202.wxs`.
+A developer version such as `10.3.0.dev0+57fb8b55d6ed…` becomes
+`amdrocm-runtime-10.3.0.dev-57fb8b55.wxs`: the `+<git-sha>` tag is replaced by
+`-<short-sha>` because `+` is unsafe in `msiexec` paths.
 
 ## Options
 
@@ -76,9 +84,10 @@ python build_tools\packaging\windows\generate_msi_wxs.py --list
 
 ### Output
 
-| Flag            | Default                          | Description                                     |
-| --------------- | -------------------------------- | ----------------------------------------------- |
-| `--output PATH` | `<script-dir>/<output-stem>.wxs` | Destination path for the generated `.wxs` file. |
+| Flag               | Default                                    | Description                                                                             |
+| ------------------ | ------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `--output PATH`    | `<script-dir>/<output-stem>-<version>.wxs` | Destination path for the generated `.wxs` file (single package only).                   |
+| `--output-dir DIR` | *(none)*                                   | Directory to write `<output-stem>-<version>.wxs` files into; required for `--packages`. |
 
 ### Install location
 
@@ -136,16 +145,16 @@ children of `InstallDir`, regardless of the `basedir` path in the build tree.
 
 ```bat
 :: Silent install to default location
-msiexec /i amdrocm-runtime.msi /qn
+msiexec /i amdrocm-runtime-10.3.0.msi /qn
 
 :: Override install directory at install time
-msiexec /i amdrocm-runtime.msi /qn INSTALLFOLDER="C:\MyROCm"
+msiexec /i amdrocm-runtime-10.3.0.msi /qn INSTALLFOLDER="C:\MyROCm"
 
 :: Enable Windows long-path support
-msiexec /i amdrocm-runtime.msi /qn ENABLE_LONG_PATHS=1
+msiexec /i amdrocm-runtime-10.3.0.msi /qn ENABLE_LONG_PATHS=1
 
 :: Silent install with a log file
-msiexec /i amdrocm-runtime.msi /qn /l*v "%TEMP%\rocm-install.log"
+msiexec /i amdrocm-runtime-10.3.0.msi /qn /l*v "%TEMP%\rocm-install.log"
 ```
 
 ## Registry Entries

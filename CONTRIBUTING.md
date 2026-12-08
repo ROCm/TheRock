@@ -213,18 +213,21 @@ Discussion about new features is welcome via
 To keep code quality high across the project, we hold pull requests to the
 following standards:
 
-| Check description                     | Enforced via                                                                                                                                 | Details                                                                                                                                                   |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ✅ Code style guidelines              | <ul><li>Manual code review</li></ul>                                                                                                         | <ul><li>[Coding style guides](#coding-style-guides)</li></ul>                                                                                             |
-| ✅ Branch naming patterns             | <ul><li>Repository ruleset</li></ul>                                                                                                         | <ul><li>[Branch naming policy](#branch-naming-policy)<br>(`users/USERNAME/feature-name`)</li></ul>                                                        |
-| ✅ Pull requests should link an issue | <ul><li>[`therock-pr-bot.yml`](/.github/workflows/therock-pr-bot.yml)</li></ul>                                                              | <ul><li>[`pull_request_template.md`](/.github/pull_request_template.md)<li>Policy Bot [`FAQ.md`](/skills/therock_pr_bot/FAQ.md#-pr-description)</li></ul> |
-| ✅ Lint pre-commit checks             | <ul><li>[`pre-commit.yml`](.github/workflows/pre-commit.yml)</li></ul>                                                                       | <ul><li>[pre-commit checks](#pre-commit-checks)</li></ul>                                                                                                 |
-| ✅ Changes should be tested           | <ul><li>[`unit_tests.yml`](.github/workflows/unit_tests.yml)</li><li>[`therock-pr-bot.yml`](/.github/workflows/therock-pr-bot.yml)</li></ul> | <ul><li>[`TESTING.md`](/TESTING.md)</li><li>[`docs/development/adding_tests.md`](docs/development/adding_tests.md)</li></ul>                              |
-| ✅ Security scans                     | <ul><li>[`security_scan_pr.yml`](/.github/workflows/security_scan_pr.yml)</li></ul>                                                          | <ul><li>[Security scanners](#security-scanners)</li></ul>                                                                                                 |
+| Check description                     | Enforced via                                                                                                                                     | Details                                                                                                                                                                                                   |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ✅ Code style guidelines              | <ul><li>Manual code review</li></ul>                                                                                                             | <ul><li>[Coding style guides](#coding-style-guides)</li></ul>                                                                                                                                             |
+| ✅ Branch naming patterns             | <ul><li>Repository ruleset</li></ul>                                                                                                             | <ul><li>[Branch naming policy](#branch-naming-policy)<br>(`users/USERNAME/feature-name`)</li></ul>                                                                                                        |
+| ✅ Pull requests should link an issue | <ul><li>[`rocm-pr-bot-scan.yml`](/.github/workflows/rocm-pr-bot-scan.yml)</li></ul>                                                              | <ul><li>[`pull_request_template.md`](/.github/pull_request_template.md)</li><li>Policy Bot [`FAQ.md`](https://github.com/ROCm/TheRock-PR-Bot/tree/main/docs/ROCM_PR_BOT_FAQ.md#-pr-description)</li></ul> |
+| ✅ Lint pre-commit checks             | <ul><li>[`pre-commit.yml`](.github/workflows/pre-commit.yml)</li></ul>                                                                           | <ul><li>[pre-commit checks](#pre-commit-checks)</li></ul>                                                                                                                                                 |
+| ✅ Changes should be tested           | <ul><li>[`unit_tests.yml`](.github/workflows/unit_tests.yml)</li><li>[`rocm-pr-bot-scan.yml`](/.github/workflows/rocm-pr-bot-scan.yml)</li></ul> | <ul><li>[`TESTING.md`](/TESTING.md)</li><li>[`docs/development/adding_tests.md`](docs/development/adding_tests.md)</li></ul>                                                                              |
+| ✅ Security scans                     | <ul><li>[`security_scan_pr.yml`](/.github/workflows/security_scan_pr.yml)</li></ul>                                                              | <ul><li>[Security scanners](#security-scanners)</li></ul>                                                                                                                                                 |
 
 > [!NOTE]
-> For more information about the PR Policy Bot which enforces some of these
-> policies see [`therock_pr_bot/FAQ.md`](/skills/therock_pr_bot/FAQ.md).
+> The PR Policy Bot is now centralized in
+> [`ROCm/TheRock-PR-Bot`](https://github.com/ROCm/TheRock-PR-Bot) and called
+> via [`rocm-pr-bot-scan.yml`](/.github/workflows/rocm-pr-bot-scan.yml). For
+> more information see the
+> [ROCm PR Bot FAQ](https://github.com/ROCm/TheRock-PR-Bot/tree/main/docs/ROCM_PR_BOT_FAQ.md).
 
 #### Testing practices
 
@@ -269,7 +272,7 @@ sections above.
   ```markdown
   Fixes https://github.com/ROCm/TheRock/issues/123
   ```
-  See the ["PR Description" section of `therock_pr_bot/FAQ.md`](/skills/therock_pr_bot/FAQ.md#-pr-description) for full details.
+  See the ["PR Description" section of the ROCm PR Bot FAQ](https://github.com/ROCm/TheRock-PR-Bot/tree/main/docs/ROCM_PR_BOT_FAQ.md#-pr-description) for full details.
 - Contributions by AMD employees may also/instead reference a JIRA ID, though
   GitHub issues are preferred for open source development.
 - Exceptions may be granted on a case-by-case basis via the PR Policy Bot.

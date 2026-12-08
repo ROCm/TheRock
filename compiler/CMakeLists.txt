@@ -70,6 +70,22 @@ if(THEROCK_ENABLE_COMPILER)
     list(APPEND _extra_llvm_cmake_args "-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON")
   endif()
 
+  # Link zstd statically on Windows.  LLVM picks the shared zstd whenever a
+  # zstd::libzstd_shared target merely exists (llvm/lib/Support/CMakeLists.txt
+  # and lld/ELF/CMakeLists.txt both test for it), and the Windows zstd sysdep
+  # exports one alongside the static library.  Without this, clang.exe and
+  # lld.exe import rocm_sysdeps_zstd.dll, which does not sit beside them in the
+  # build tree -- so they build fine and then fail to start, with no diagnostic,
+  # as soon as the build runs its own compiler.
+  #
+  # Only on Windows, and only for the bundled zstd: Linux builds zstd
+  # shared-only, so there is no static target there, and neither need a system
+  # zstd have one.  Asking for a static target that does not exist makes
+  # config-ix.cmake quietly turn LLVM_ENABLE_ZSTD off instead of failing.
+  if(WIN32 AND THEROCK_BUNDLED_ZSTD)
+    list(APPEND _extra_llvm_cmake_args "-DLLVM_USE_STATIC_ZSTD=ON")
+  endif()
+
   # Building Flang is very memory-intensive on systems with many cores. Allow
   # users to specify the level of concurrency for these tasks so they can
   # reduce the risk of running out of memory.
@@ -102,6 +118,14 @@ if(THEROCK_ENABLE_COMPILER)
     message(STATUS "Using stable amd-llvm revision info: Repo='${LLVM_SMREV_REPO}', Revision='${LLVM_SMREV_REVISION}'")
   endif()
 
+  # Sources read by LLVM that are outside the amd-llvm checkout.
+  set(_llvm_source_inputs "${CMAKE_CURRENT_SOURCE_DIR}/spirv-llvm-translator")
+  if(THEROCK_CONDITION_IS_NON_WINDOWS)
+    # SANITIZER_AMDGPU uses these headers without building ROCR-Runtime first.
+    list(APPEND _llvm_source_inputs
+      "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime/runtime/hsa-runtime/inc")
+  endif()
+
   therock_cmake_subproject_declare(amd-llvm
     USE_DIST_AMDGPU_TARGETS
     NO_INSTALL_RPATH  # See manual handling in the pre_hook.
@@ -109,6 +133,7 @@ if(THEROCK_ENABLE_COMPILER)
     # Note that LLVM top level CMakeLists.txt is in the llvm subdir of the
     # monorepo.
     CMAKE_LISTS_RELPATH "llvm"
+    ADDITIONAL_SOURCE_INPUTS ${_llvm_source_inputs}
     INTERFACE_PROGRAM_DIRS
       lib/llvm/bin
     CMAKE_ARGS

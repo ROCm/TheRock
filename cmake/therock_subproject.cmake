@@ -277,11 +277,22 @@ endfunction()
 # IGNORE_PACKAGES: List of find_package package names to ignore, even if they
 #   are advertised by the super-project. These packages will always fall-through
 #   to the system resolver.
-# COMPILER_TOOLCHAIN: Uses a built compiler toolchain instead of the
-#   super-project specified C/C++ compiler. This will add an implicit dep on
-#   the named compiler sub-project and reconfigure CMAKE_C(XX)_COMPILER options.
-#   Only a fixed set of supported toolchains are supported (currently
-#   "amd-llvm" and "amd-hip").
+# COMPILER_TOOLCHAIN: Uses a compiler toolchain other than the super-project
+#   specified C/C++ compiler, reconfiguring CMAKE_C(XX)_COMPILER options.
+#   Only a fixed set of toolchains are supported:
+#     "amd-llvm", "amd-hip": compilers TheRock builds itself.  These add an
+#       implicit dep on the named compiler sub-project, so the subproject does
+#       not build until that compiler has been staged.
+#     "host-gnu": a GNU compiler already installed on the host, named by
+#       EXTERNAL_C_COMPILER/EXTERNAL_CXX_COMPILER below.  There is no compiler
+#       sub-project behind it and therefore no implicit dep.  On Windows it
+#       suits a sub-project that compiles outside CMake (e.g. an autotools
+#       build run through MSYS2), as such a sub-project still inherits
+#       MSVC-only settings that only a CMake-built target would use: the
+#       /Brepro link option, CMAKE_LINKER, CMAKE_RC_COMPILER and CMAKE_MT.
+#       The compiler's directory is also on PATH at configure time only.
+# EXTERNAL_C_COMPILER, EXTERNAL_CXX_COMPILER: Absolute paths to the compilers
+#   backing COMPILER_TOOLCHAIN "host-gnu".  Required for it, ignored otherwise.
 # BACKGROUND_BUILD: Option to indicate that the subproject does low concurrency,
 #   high latency build steps. It will be run in the background in a job pool that
 #   allows some overlapping of work (controlled by
@@ -358,12 +369,19 @@ endfunction()
 #   all files hashed instead of querying the source control system. This is used for
 #   certain small, in-tree directories where we don't want them fingerprinted from
 #   TheRock's commit but based on content.
+# ADDITIONAL_SOURCE_INPUTS: Additional source directories read directly by this sub-project.
+#   Relative paths are resolved against the declaring CMake source directory.
+#   Each directory uses the usual source identity helper (sibling .smrev or Git),
+#   independently of FPRINT_SOURCE_HASH for the primary source directory. A missing
+#   directory or invalid identity invalidates the sub-project fingerprint. These
+#   are source inputs, not BUILD_DEPS/RUNTIME_DEPS or build-order edges. See
+#   "Sources outside the sub-project directory" in docs/development/build_system.md.
 function(therock_cmake_subproject_declare target_name)
   cmake_parse_arguments(
     PARSE_ARGV 1 ARG
     "ACTIVATE;USE_DIST_AMDGPU_TARGETS;USE_TEST_AMDGPU_TARGETS;DISABLE_AMDGPU_TARGETS;EXCLUDE_FROM_ALL;BACKGROUND_BUILD;NO_MERGE_COMPILE_COMMANDS;OUTPUT_ON_FAILURE;NO_INSTALL_RPATH;FPRINT_SOURCE_HASH"
-    "EXTERNAL_SOURCE_DIR;BINARY_DIR;DIR_PREFIX;INSTALL_DESTINATION;COMPILER_TOOLCHAIN;INTERFACE_PROGRAM_DIRS;CMAKE_LISTS_RELPATH;INTERFACE_PKG_CONFIG_DIRS;INSTALL_RPATH_EXECUTABLE_DIR;INSTALL_RPATH_LIBRARY_DIR;LOGICAL_TARGET_NAME;FPRINT_SOURCE_DIR"
-    "BUILD_DEPS;RUNTIME_DEPS;CMAKE_ARGS;CMAKE_INCLUDES;INTERFACE_INCLUDE_DIRS;INTERFACE_LINK_DIRS;IGNORE_PACKAGES;EXTRA_DEPENDS;INSTALL_RPATH_DIRS;INTERFACE_INSTALL_RPATH_DIRS;DEFAULT_GPU_TARGETS;FPRINT_FILE_GLOBS;INSTALL_OPTIONAL_COMPONENTS;HARDENING_DEFERRED"
+    "EXTERNAL_SOURCE_DIR;BINARY_DIR;DIR_PREFIX;INSTALL_DESTINATION;COMPILER_TOOLCHAIN;EXTERNAL_C_COMPILER;EXTERNAL_CXX_COMPILER;INTERFACE_PROGRAM_DIRS;CMAKE_LISTS_RELPATH;INTERFACE_PKG_CONFIG_DIRS;INSTALL_RPATH_EXECUTABLE_DIR;INSTALL_RPATH_LIBRARY_DIR;LOGICAL_TARGET_NAME;FPRINT_SOURCE_DIR"
+    "BUILD_DEPS;RUNTIME_DEPS;ADDITIONAL_SOURCE_INPUTS;CMAKE_ARGS;CMAKE_INCLUDES;INTERFACE_INCLUDE_DIRS;INTERFACE_LINK_DIRS;IGNORE_PACKAGES;EXTRA_DEPENDS;INSTALL_RPATH_DIRS;INTERFACE_INSTALL_RPATH_DIRS;DEFAULT_GPU_TARGETS;FPRINT_FILE_GLOBS;INSTALL_OPTIONAL_COMPONENTS;HARDENING_DEFERRED"
   )
   if(TARGET "${target_name}")
     message(FATAL_ERROR "Cannot declare subproject '${target_name}': a target with that name already exists")
@@ -391,6 +409,12 @@ function(therock_cmake_subproject_declare target_name)
   if(ARG_CMAKE_LISTS_RELPATH)
     cmake_path(APPEND _cmake_source_dir "${ARG_CMAKE_LISTS_RELPATH}")
   endif()
+
+  set(_additional_source_inputs "${ARG_ADDITIONAL_SOURCE_INPUTS}")
+  _therock_cmake_subproject_absolutize(_additional_source_inputs "${CMAKE_CURRENT_SOURCE_DIR}")
+  # The same directory may be named twice (for example once relative, once
+  # through a variable); count it once so the fingerprint does not depend on it.
+  list(REMOVE_DUPLICATES _additional_source_inputs)
 
   message(STATUS "Including subproject ${target_name} (from ${_cmake_source_dir})")
   add_custom_target("${target_name}" COMMENT "Top level target to build the ${target_name} sub-project")
@@ -554,6 +578,8 @@ function(therock_cmake_subproject_declare target_name)
     THEROCK_INTERFACE_PROGRAM_DIRS "${_interface_program_dirs}"
     THEROCK_IGNORE_PACKAGES "${ARG_IGNORE_PACKAGES}"
     THEROCK_COMPILER_TOOLCHAIN "${ARG_COMPILER_TOOLCHAIN}"
+    THEROCK_EXTERNAL_C_COMPILER "${ARG_EXTERNAL_C_COMPILER}"
+    THEROCK_EXTERNAL_CXX_COMPILER "${ARG_EXTERNAL_CXX_COMPILER}"
     # Any extra depend files that must be added to the configure phase of dependents.
     THEROCK_INTERFACE_CONFIGURE_DEPEND_FILES "${_transitive_configure_depend_files}"
     THEROCK_EXTRA_DEPENDS "${ARG_EXTRA_DEPENDS}"
@@ -571,6 +597,7 @@ function(therock_cmake_subproject_declare target_name)
     THEROCK_FPRINT_SOURCE_DIR "${ARG_FPRINT_SOURCE_DIR}"
     THEROCK_FPRINT_FILE_GLOBS "${ARG_FPRINT_FILE_GLOBS}"
     THEROCK_FPRINT_SOURCE_HASH "${ARG_FPRINT_SOURCE_HASH}"
+    THEROCK_ADDITIONAL_SOURCE_INPUTS "${_additional_source_inputs}"
   )
 
   # Record direct-consumer edges for the consumer graph emitted by
@@ -682,6 +709,7 @@ function(therock_cmake_subproject_activate target_name)
   get_target_property(_fprint_source_dir "${target_name}" THEROCK_FPRINT_SOURCE_DIR)
   get_target_property(_fprint_file_globs "${target_name}" THEROCK_FPRINT_FILE_GLOBS)
   get_target_property(_fprint_source_hash "${target_name}" THEROCK_FPRINT_SOURCE_HASH)
+  get_target_property(_additional_source_inputs "${target_name}" THEROCK_ADDITIONAL_SOURCE_INPUTS)
   if(NOT _fprint_source_dir)
     set(_fprint_source_dir "${_external_source_dir}")
   endif()
@@ -716,6 +744,34 @@ function(therock_cmake_subproject_activate target_name)
     file(GLOB_RECURSE _fprint_source_globs "${_fprint_source_dir}/*")
     list(APPEND _fprint_files ${_fprint_source_globs})
   endif()
+  # Include sources outside the primary source directory, also for prebuilts.
+  foreach(_additional_source_input IN LISTS _additional_source_inputs)
+    set(_additional_source_input_fprint)
+    if(IS_DIRECTORY "${_additional_source_input}")
+      _therock_subproject_fprint_source_dir(_additional_source_input_fprint "${_additional_source_input}")
+    endif()
+    if(_additional_source_input_fprint)
+      cmake_path(RELATIVE_PATH _additional_source_input BASE_DIRECTORY "${THEROCK_SOURCE_DIR}"
+        OUTPUT_VARIABLE _additional_source_input_relative)
+      # RELATIVE_PATH is empty when the input is on another Windows drive than
+      # the source directory; hash the absolute path then, so different inputs
+      # keep different hashes.
+      if(_additional_source_input_relative STREQUAL "")
+        set(_additional_source_input_relative "${_additional_source_input}")
+      endif()
+      # Hash the path and identity separately to preserve their boundaries,
+      # including when a marker contains newlines or CMake list separators.
+      string(SHA256 _additional_source_input_path_hash "${_additional_source_input_relative}")
+      string(SHA256 _additional_source_input_identity_hash "${_additional_source_input_fprint}")
+      list(APPEND _fprint_content
+        "SOURCE_DEP_V1=${_additional_source_input_path_hash}:${_additional_source_input_identity_hash}")
+    else()
+      set(_fprint_is_valid FALSE)
+      if(THEROCK_VERBOSE)
+        message(STATUS "  FPRINT invalid: cannot resolve additional source input '${_additional_source_input}'")
+      endif()
+    endif()
+  endforeach()
   if(_fprint_file_globs)
     file(GLOB_RECURSE _fprint_file_globs_resolved ${_fprint_file_globs})
     list(APPEND _fprint_files ${_fprint_file_globs_resolved})
@@ -867,9 +923,12 @@ function(therock_cmake_subproject_activate target_name)
       # The normal way.
       string(APPEND _init_contents "string(APPEND CMAKE_EXE_LINKER_FLAGS \" -L${_private_link_dir} -Wl,-rpath-link,${_private_link_dir}\")\n")
       string(APPEND _init_contents "string(APPEND CMAKE_SHARED_LINKER_FLAGS \" -L${_private_link_dir} -Wl,-rpath-link,${_private_link_dir}\")\n")
-    elseif(_compiler_toolchain STREQUAL "amd-llvm" OR _compiler_toolchain STREQUAL "amd-hip")
-      # The Windows but using a clang-based toolchain way.
-      #   Working around "lld-link: warning: ignoring unknown argument '-rpath-link'"
+    elseif(_compiler_toolchain STREQUAL "amd-llvm" OR _compiler_toolchain STREQUAL "amd-hip"
+           OR _compiler_toolchain STREQUAL "host-gnu")
+      # Windows with a toolchain that takes gcc-style flags: the clang
+      # toolchains and an external GNU one.  -rpath-link
+      # is omitted because it is an ELF concept: lld-link warns that it is an
+      # unknown argument, and a PE-targeting GNU ld has no use for it either.
       string(APPEND _init_contents "string(APPEND CMAKE_EXE_LINKER_FLAGS \" -L${_private_link_dir} \")\n")
       string(APPEND _init_contents "string(APPEND CMAKE_SHARED_LINKER_FLAGS \" -L${_private_link_dir} \")\n")
     else()
@@ -932,6 +991,30 @@ function(therock_cmake_subproject_activate target_name)
   set(_prebuilt_file "${_stage_dir}.prebuilt")
 
   list(APPEND _cmake_args "${${target_name}_CMAKE_ARGS}")
+
+  # Fingerprint the combined arguments in configure-command order, including
+  # per-project overrides. Match the command's unquoted list expansion. Hash
+  # each argument separately to retain argument boundaries and duplicates.
+  # Keep this outside the prebuilt branch so requested options still contribute
+  # when a stage is imported. Absolute paths remain significant, as elsewhere
+  # in this fingerprint implementation.
+  #
+  # Generator expressions are evaluated after fingerprints are computed, so
+  # hashing their text could miss a change in their value. They are not
+  # supported yet: an argument containing one makes the fingerprint invalid.
+  set(_cmake_args_fprint "")
+  foreach(_cmake_arg ${_cmake_args})
+    string(GENEX_STRIP "${_cmake_arg}" _cmake_arg_without_genex)
+    if(NOT _cmake_arg_without_genex STREQUAL _cmake_arg)
+      set(_fprint_is_valid FALSE)
+      if(THEROCK_VERBOSE)
+        message(STATUS "  FPRINT invalid: CMake argument '${_cmake_arg}' contains a generator expression")
+      endif()
+    endif()
+    string(SHA256 _cmake_arg_fprint "${_cmake_arg}")
+    string(APPEND _cmake_args_fprint "${_cmake_arg_fprint}")
+  endforeach()
+  list(APPEND _fprint_content "CMAKE_ARGS_V1=${_cmake_args_fprint}")
 
   # Derive the CMAKE_BUILD_TYPE from either {project}_BUILD_TYPE or the global
   # CMAKE_BUILD_TYPE.
@@ -1796,7 +1879,15 @@ function(_therock_cmake_subproject_setup_toolchain
   string(APPEND _toolchain_contents "set(CMAKE_C_COMPILER_LAUNCHER \"@CMAKE_C_COMPILER_LAUNCHER@\")\n")
   string(APPEND _toolchain_contents "set(CMAKE_CXX_COMPILER_LAUNCHER \"@CMAKE_CXX_COMPILER_LAUNCHER@\")\n")
   string(APPEND _toolchain_contents "set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT \"@CMAKE_MSVC_DEBUG_INFORMATION_FORMAT@\")\n")
-  if(MSVC AND compiler_toolchain)
+  if(MSVC AND compiler_toolchain STREQUAL "host-gnu")
+    # An external GNU compiler shares neither the system MSVC flags nor the
+    # clang-targeting-MSVC flags below, so it starts from nothing and the
+    # subproject supplies whatever it needs.
+    string(APPEND _toolchain_contents "set(CMAKE_C_FLAGS_INIT )\n")
+    string(APPEND _toolchain_contents "set(CMAKE_CXX_FLAGS_INIT )\n")
+    string(APPEND _toolchain_contents "set(CMAKE_EXE_LINKER_FLAGS_INIT )\n")
+    string(APPEND _toolchain_contents "set(CMAKE_SHARED_LINKER_FLAGS_INIT )\n")
+  elseif(MSVC AND compiler_toolchain)
     # The system compiler and the toolchain compiler are incompatible, so we
     # define flags from scratch for the toolchain compiler.
     #
@@ -1854,8 +1945,8 @@ function(_therock_cmake_subproject_setup_toolchain
       # TODO: For now, just set the default.
     elseif((NOT compiler_toolchain AND (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU"))
            OR compiler_toolchain)
-      # If the system compiler and GCC/clang or an explicit toolchain (which are all
-      # LLVM based).
+      # Either a GCC/clang system compiler, or an explicit toolchain.  The
+      # LLVM-based toolchains and host-gnu all accept these spellings.
       string(APPEND _toolchain_contents "string(APPEND CMAKE_CXX_FLAGS_DEBUG \" -g1 -gz\")\n")
       string(APPEND _toolchain_contents "string(APPEND CMAKE_CXX_FLAGS_RELWITHDEBINFO \" -g1 -gz\")\n")
       string(APPEND _toolchain_contents "string(APPEND CMAKE_C_FLAGS_DEBUG \" -g1 -gz\")\n")
@@ -1935,8 +2026,51 @@ function(_therock_cmake_subproject_setup_toolchain
         message(STATUS "SANITIZER = ${_sanitizer_enabled}")
       endif()
     endif()
+  elseif(compiler_toolchain STREQUAL "host-gnu")
+    # A GNU compiler already installed on the host, named by the subproject
+    # instead of built by TheRock.  Unlike amd-llvm there is no dist tree and
+    # no subproject backing it, so nothing is added to
+    # _compiler_toolchain_addl_depends and the subproject gains no build-order
+    # dependency on a compiler build.
+    get_target_property(_external_c_compiler "${target_name}" THEROCK_EXTERNAL_C_COMPILER)
+    get_target_property(_external_cxx_compiler "${target_name}" THEROCK_EXTERNAL_CXX_COMPILER)
+    if(NOT _external_c_compiler OR NOT _external_cxx_compiler)
+      message(FATAL_ERROR
+        "Subproject ${target_name} uses COMPILER_TOOLCHAIN host-gnu but does not set "
+        "EXTERNAL_C_COMPILER and EXTERNAL_CXX_COMPILER")
+    endif()
+    set(HOST_GNU_C_COMPILER "${_external_c_compiler}")
+    set(HOST_GNU_CXX_COMPILER "${_external_cxx_compiler}")
+    string(APPEND _toolchain_contents "set(CMAKE_C_COMPILER \"@HOST_GNU_C_COMPILER@\")\n")
+    string(APPEND _toolchain_contents "set(CMAKE_CXX_COMPILER \"@HOST_GNU_CXX_COMPILER@\")\n")
+
+    # A GNU driver finds its own binutils (as, ld, collect2) on PATH.  The
+    # super-project's environment is whatever configured it, which on Windows is
+    # a Visual Studio prompt carrying no MSYS2 directories, so the driver could
+    # not assemble even CMake's compiler probe.  Put the compiler's own
+    # directory first so that the declared compiler is actually usable.
+    #
+    # This covers configure time only, which is where the probe runs.  A
+    # toolchain file cannot set the environment ninja uses later, so a
+    # subproject that compiles through CMake would still need its build
+    # environment arranged separately.  The autotools subprojects this is
+    # written for do their compiling inside an MSYS2 login shell, which sets its
+    # own PATH.
+    cmake_path(GET _external_c_compiler PARENT_PATH HOST_GNU_BIN_DIR)
+    if(WIN32)
+      string(APPEND _toolchain_contents "set(ENV{PATH} \"@HOST_GNU_BIN_DIR@;\$ENV{PATH}\")\n")
+    else()
+      string(APPEND _toolchain_contents "set(ENV{PATH} \"@HOST_GNU_BIN_DIR@:\$ENV{PATH}\")\n")
+    endif()
+
+    if(THEROCK_VERBOSE)
+      message(STATUS "Compiler toolchain ${compiler_toolchain}:")
+      string(APPEND CMAKE_MESSAGE_INDENT "  ")
+      message(STATUS "CMAKE_C_COMPILER = ${HOST_GNU_C_COMPILER}")
+      message(STATUS "CMAKE_CXX_COMPILER = ${HOST_GNU_CXX_COMPILER}")
+    endif()
   else()
-    message(FATAL_ERROR "Unsupported COMPILER_TOOLCHAIN = ${compiler_toolchain} (supported: 'amd-llvm' or none)")
+    message(FATAL_ERROR "Unsupported COMPILER_TOOLCHAIN = ${compiler_toolchain} (supported: 'amd-llvm', 'amd-hip', 'host-gnu' or none)")
   endif()
 
   # Configure additional HIP dependencies.
@@ -2002,31 +2136,30 @@ function(_therock_subproject_fprint_source_dir out_fprint dir)
   if(IN_GIT_REPO)
     if(NOT fprint)
       # Process as git directory.
-      # Get the HEAD commit hash
+      # Use the committed tree of this directory, so commits outside the
+      # selected source directory do not change its identity.
       execute_process(
-        COMMAND git rev-parse HEAD
+        COMMAND git rev-parse HEAD:./
         WORKING_DIRECTORY "${dir}"
-        OUTPUT_VARIABLE GIT_COMMIT_HASH
+        OUTPUT_VARIABLE GIT_TREE_HASH
         OUTPUT_STRIP_TRAILING_WHITESPACE
         RESULT_VARIABLE GIT_HASH_RESULT
         ERROR_QUIET
       )
       if(GIT_HASH_RESULT EQUAL 0)
-        set(fprint "${GIT_COMMIT_HASH}")
+        set(fprint "${GIT_TREE_HASH}")
       else()
         if(THEROCK_VERBOSE)
-          message(STATUS "  FPRINT: Could not read git commit")
+          message(STATUS "  FPRINT: Could not read git tree")
         endif()
         set(fprint)
       endif()
     endif()
 
-    # Check if working tree is pristine (no modified tracked files)
-    # TODO: Consider changing this incantation to instead consider the
-    # sub-tree, not the whole repo. See comments on:
-    # https://github.com/ROCm/TheRock/pull/2432
+    # Check tracked changes within the same directory used for the identity.
+    # Untracked files and submodule working trees are not checked here.
     execute_process(
-      COMMAND git diff --quiet --ignore-submodules HEAD
+      COMMAND git diff --quiet --ignore-submodules HEAD -- .
       WORKING_DIRECTORY "${dir}"
       RESULT_VARIABLE GIT_DIFF_RESULT
     )
