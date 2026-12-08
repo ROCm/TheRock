@@ -97,6 +97,14 @@ Examples:
         --latest-release \
         --amdgpu-family gfx110X-all
     ```
+- Same, but also unpacks the matching nightly test tarball on top of it, so
+  that the install carries the test binaries:
+    ```
+    python build_tools/install_rocm_from_artifacts.py \
+        --latest-release \
+        --amdgpu-family gfx110X-all \
+        --tests
+    ```
 - Shows what would be downloaded without actually downloading (works with any mode):
     ```
     python build_tools/install_rocm_from_artifacts.py \
@@ -126,6 +134,10 @@ will be downloaded. For specific artifacts, pass in the flag such as `--rand`
 (RAND artifacts) For test artifacts, pass in the flag `--tests` (test artifacts).
 For base artifacts only, pass in the flag `--base-only`
 
+`--latest-release` downloads whole tarballs rather than individual artifacts,
+so there the per-library flags do not apply, but `--tests` still does: it adds
+the release's `-tests` tarball to the same output directory.
+
 Note that the ARTIFACT_GROUP controls which sub-directory of the run contains
 the artifacts. If not specified, it defaults to the AMDGPU_FAMILY, which was
 the historic interpretation.
@@ -149,7 +161,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from typing import Optional
+from typing import NamedTuple, Optional
 
 PLATFORM = platform.system().lower()
 NIGHTLY_TARBALL_BUCKET = get_release_bucket_config("nightly", "tarball")
@@ -163,14 +175,53 @@ s3_client = boto3.client(
 
 # A published tarball name has a structured version suffix, so this pattern
 # can unambiguously separate hyphenated artifact groups from their version.
+# Every artifact group is published as two tarballs per release: the SDK one
+# and a '-tests' one that adds the test binaries, so the optional '-tests'
+# marker is matched separately instead of being folded into the group name
+# (the artifact group is matched lazily so it does not swallow the marker).
 MULTIARCH_TARBALL_VERSION_PATTERN = r"\d+\.\d+\.\d+(?:(?:a|rc)\d{8}|\.dev0\+[0-9a-f]+)?"
+MULTIARCH_TARBALL_TESTS_SUFFIX = "-tests"
 MULTIARCH_TARBALL_NAME_PATTERN = re.compile(
     r"^therock-dist-"
     r"(?P<platform>linux|windows)-"
-    r"(?P<artifact_group>.+)-"
+    r"(?P<artifact_group>.+?)"
+    rf"(?P<tests>{re.escape(MULTIARCH_TARBALL_TESTS_SUFFIX)})?-"
     rf"(?P<version>{MULTIARCH_TARBALL_VERSION_PATTERN})"
     r"\.tar\.gz$"
 )
+
+
+class MultiarchTarballName(NamedTuple):
+    """The parts of a published multi-arch tarball file name."""
+
+    platform: str
+    artifact_group: str
+    version: str
+    # True for the '-tests' variant, which also carries the test binaries.
+    tests: bool
+
+
+def parse_multiarch_tarball_name(asset_name: str) -> Optional[MultiarchTarballName]:
+    """Split a published multi-arch tarball name, or None if it is not one."""
+    match = MULTIARCH_TARBALL_NAME_PATTERN.fullmatch(asset_name)
+    if match is None:
+        return None
+    return MultiarchTarballName(
+        platform=match["platform"],
+        artifact_group=match["artifact_group"],
+        version=match["version"],
+        tests=match["tests"] is not None,
+    )
+
+
+def format_multiarch_tarball_name(
+    platform_str: str, artifact_group: str, version: str, *, tests: bool = False
+) -> str:
+    """Return the published tarball name for a release of an artifact group."""
+    tests_suffix = MULTIARCH_TARBALL_TESTS_SUFFIX if tests else ""
+    return (
+        f"therock-dist-{platform_str}-{artifact_group}{tests_suffix}-{version}.tar.gz"
+    )
 
 
 def parse_nightly_version(version: str) -> Optional[datetime]:
@@ -188,16 +239,20 @@ def parse_nightly_version(version: str) -> Optional[datetime]:
 def extract_version_from_asset_name(
     asset_name: str, artifact_group: str, platform_str: str
 ) -> Optional[str]:
-    """Extract a release version from a published multi-arch tarball name."""
-    match = MULTIARCH_TARBALL_NAME_PATTERN.fullmatch(asset_name)
+    """Extract a release version from a published multi-arch tarball name.
+
+    Both tarballs published for an artifact group (the SDK one and the
+    '-tests' one) belong to the same release, so both yield the version.
+    Use parse_multiarch_tarball_name() to tell the two variants apart.
+    """
+    parsed = parse_multiarch_tarball_name(asset_name)
     if (
-        match is None
-        or match["platform"] != platform_str
-        or match["artifact_group"] != artifact_group
-        or match["artifact_group"].endswith("-tests")
+        parsed is None
+        or parsed.platform != platform_str
+        or parsed.artifact_group != artifact_group
     ):
         return None
-    return match["version"]
+    return parsed.version
 
 
 def _multiarch_tarball_s3_key(asset_name: str) -> str:
@@ -233,13 +288,11 @@ def list_available_nightly_gpu_families(platform_str: str = PLATFORM) -> set[str
         asset_name = _multiarch_tarball_asset_name(obj["Key"])
         if asset_name is None:
             continue
-        match = MULTIARCH_TARBALL_NAME_PATTERN.fullmatch(asset_name)
-        if (
-            match
-            and match["platform"] == platform_str
-            and not match["artifact_group"].endswith("-tests")
-        ):
-            families.add(match["artifact_group"])
+        parsed = parse_multiarch_tarball_name(asset_name)
+        # A family is only usable when its SDK tarball is published, so the
+        # '-tests' variant never introduces a family on its own.
+        if parsed and parsed.platform == platform_str and not parsed.tests:
+            families.add(parsed.artifact_group)
 
     return families
 
@@ -247,9 +300,15 @@ def list_available_nightly_gpu_families(platform_str: str = PLATFORM) -> set[str
 def _fetch_and_sort_nightly_releases(
     artifact_group: str,
     platform_str: str = PLATFORM,
+    *,
+    tests: bool = False,
 ) -> list[dict]:
     """
     Fetch and sort multi-arch nightly releases from S3.
+
+    Args:
+        tests: Select the '-tests' tarballs (which carry the test binaries)
+            instead of the SDK tarballs.
 
     Returns:
         List of dicts with keys: version, asset_name, last_modified, size, parsed_date
@@ -260,6 +319,11 @@ def _fetch_and_sort_nightly_releases(
     for obj in _list_multiarch_nightly_tarball_objects(platform_str):
         asset_name = _multiarch_tarball_asset_name(obj["Key"])
         if asset_name is None:
+            continue
+        # Each release publishes both an SDK and a '-tests' tarball for the
+        # artifact group; keep only the requested variant.
+        parsed = parse_multiarch_tarball_name(asset_name)
+        if parsed is None or parsed.tests != tests:
             continue
         version = extract_version_from_asset_name(
             asset_name, artifact_group, platform_str
@@ -272,6 +336,7 @@ def _fetch_and_sort_nightly_releases(
                     "last_modified": obj["LastModified"],
                     "size": obj["Size"],
                     "parsed_date": parse_nightly_version(version),
+                    "tests": parsed.tests,
                 }
             )
 
@@ -288,17 +353,39 @@ def _fetch_and_sort_nightly_releases(
 def discover_latest_release(
     artifact_group: str,
     platform_str: str = PLATFORM,
+    *,
+    tests: bool = False,
 ) -> Optional[tuple[str, str]]:
     """
     Query S3 to find the latest multi-arch nightly release for an artifact group.
 
+    Args:
+        tests: Resolve the '-tests' tarball (which carries the test binaries)
+            instead of the SDK tarball.
+
     Returns:
         Tuple of (version_string, full_asset_name) or None if not found.
     """
-    releases = _fetch_and_sort_nightly_releases(artifact_group, platform_str)
+    releases = _fetch_and_sort_nightly_releases(
+        artifact_group, platform_str, tests=tests
+    )
     if not releases:
         return None
     return (releases[0]["version"], releases[0]["asset_name"])
+
+
+def has_nightly_release_tests_tarball(
+    artifact_group: str,
+    version: str,
+    platform_str: str = PLATFORM,
+) -> bool:
+    """Report whether a release published a '-tests' tarball for the group."""
+    return any(
+        release["version"] == version
+        for release in _fetch_and_sort_nightly_releases(
+            artifact_group, platform_str, tests=True
+        )
+    )
 
 
 def log(*args, **kwargs):
@@ -726,7 +813,9 @@ def retrieve_artifacts_by_release(args):
         return
 
     release_version = args.release
-    asset_name = f"therock-dist-{PLATFORM}-{artifact_group}-{release_version}.tar.gz"
+    asset_name = format_multiarch_tarball_name(
+        PLATFORM, artifact_group, release_version
+    )
     release_bucket = NIGHTLY_TARBALL_BUCKET if nightly_release else DEV_TARBALL_BUCKET
     release_kind = "nightly" if nightly_release else "dev"
 
@@ -779,6 +868,10 @@ def retrieve_artifacts_by_input_dir(args):
 def retrieve_artifacts_by_latest_release(args):
     """
     Find and retrieve the latest multi-arch nightly release from S3.
+
+    The SDK tarball is always retrieved. With --tests the matching '-tests'
+    tarball is retrieved as well, so that the install also carries the test
+    binaries (the --run-id path gets them from the '_test' artifacts instead).
     """
     log(f"Finding latest nightly release for {args.artifact_group}...")
 
@@ -796,15 +889,32 @@ def retrieve_artifacts_by_latest_release(args):
     version, asset_name = result
     log(f"Found latest release: {version}")
 
-    if args.dry_run:
-        log(f"[DRY RUN] Would download: {asset_name} (version {version})")
-        return
+    asset_names = [asset_name]
+    if args.tests:
+        # Pin the test binaries to the SDK tarball's version instead of
+        # resolving the newest '-tests' tarball independently, so that both
+        # halves of the install always come from the same nightly build.
+        if not has_nightly_release_tests_tarball(args.artifact_group, version):
+            log(
+                f"ERROR: No test tarball published for '{args.artifact_group}' "
+                f"release {version}"
+            )
+            sys.exit(1)
+        asset_names.append(
+            format_multiarch_tarball_name(
+                PLATFORM, args.artifact_group, version, tests=True
+            )
+        )
 
-    _retrieve_multiarch_tarball(
-        NIGHTLY_TARBALL_BUCKET.name,
-        asset_name,
-        args.output_dir,
-    )
+    for name in asset_names:
+        if args.dry_run:
+            log(f"[DRY RUN] Would download: {name} (version {version})")
+            continue
+        _retrieve_multiarch_tarball(
+            NIGHTLY_TARBALL_BUCKET.name,
+            name,
+            args.output_dir,
+        )
 
 
 def run(args):
@@ -1141,7 +1251,8 @@ def main(argv):
     artifacts_group.add_argument(
         "--tests",
         default=False,
-        help="Include all test artifacts for enabled libraries",
+        help="Include all test artifacts for enabled libraries; with "
+        "--latest-release, also install the release's '-tests' tarball",
         action=argparse.BooleanOptionalAction,
     )
 

@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import tarfile
+from typing import Optional
 import unittest
 from unittest import mock
 
@@ -183,9 +184,12 @@ class TestDevComponentPatterns(unittest.TestCase):
         )
 
 
-def _tarball_name(platform: str, artifact_group: str, version: str) -> str:
+def _tarball_name(
+    platform: str, artifact_group: str, version: str, *, tests: bool = False
+) -> str:
     """Return a tarball name matching the platform under test."""
-    return f"therock-dist-{platform}-{artifact_group}-{version}.tar.gz"
+    tests_suffix = "-tests" if tests else ""
+    return f"therock-dist-{platform}-{artifact_group}{tests_suffix}-{version}.tar.gz"
 
 
 def _s3_object(
@@ -195,11 +199,12 @@ def _s3_object(
     *,
     last_modified: datetime,
     size: int = 0,
+    tests: bool = False,
 ) -> dict:
     """Return a tarball object in the published multi-arch S3 layout."""
     return {
         "Key": mod._multiarch_tarball_s3_key(
-            _tarball_name(platform, artifact_group, version)
+            _tarball_name(platform, artifact_group, version, tests=tests)
         ),
         "LastModified": last_modified,
         "Size": size,
@@ -216,20 +221,24 @@ class TestMultiarchTarballNamePattern(unittest.TestCase):
         ]
 
         for platform, artifact_group, version in test_cases:
-            with self.subTest(platform=platform, artifact_group=artifact_group):
-                match = mod.MULTIARCH_TARBALL_NAME_PATTERN.fullmatch(
-                    _tarball_name(platform, artifact_group, version)
-                )
+            for tests in (False, True):
+                with self.subTest(
+                    platform=platform, artifact_group=artifact_group, tests=tests
+                ):
+                    match = mod.MULTIARCH_TARBALL_NAME_PATTERN.fullmatch(
+                        _tarball_name(platform, artifact_group, version, tests=tests)
+                    )
 
-                self.assertIsNotNone(match)
-                self.assertEqual(
-                    match.groupdict(),
-                    {
-                        "platform": platform,
-                        "artifact_group": artifact_group,
-                        "version": version,
-                    },
-                )
+                    self.assertIsNotNone(match)
+                    self.assertEqual(
+                        match.groupdict(),
+                        {
+                            "platform": platform,
+                            "artifact_group": artifact_group,
+                            "version": version,
+                            "tests": "-tests" if tests else None,
+                        },
+                    )
 
     def test_rejects_unversioned_filename(self) -> None:
         self.assertIsNone(
@@ -237,6 +246,47 @@ class TestMultiarchTarballNamePattern(unittest.TestCase):
                 "therock-dist-linux-gfx94X-dcgpu-not-a-version.tar.gz"
             )
         )
+
+    def test_parses_sdk_and_tests_variants_of_one_release(self) -> None:
+        # The nightly bucket publishes both variants per family per day. The
+        # '-tests' one used to be unparseable, which silently hid the test
+        # binaries from --latest-release.
+        version = "7.15.0a20260722"
+        for tests in (False, True):
+            with self.subTest(tests=tests):
+                parsed = mod.parse_multiarch_tarball_name(
+                    _tarball_name("linux", "gfx94X-dcgpu", version, tests=tests)
+                )
+
+                self.assertEqual(
+                    parsed,
+                    mod.MultiarchTarballName(
+                        platform="linux",
+                        artifact_group="gfx94X-dcgpu",
+                        version=version,
+                        tests=tests,
+                    ),
+                )
+
+    def test_parse_rejects_names_that_are_not_tarballs(self) -> None:
+        self.assertIsNone(mod.parse_multiarch_tarball_name("index.html"))
+
+    def test_format_round_trips_through_parse(self) -> None:
+        for tests in (False, True):
+            with self.subTest(tests=tests):
+                asset_name = mod.format_multiarch_tarball_name(
+                    "windows", "gfx110X-all", "7.15.0rc20260722", tests=tests
+                )
+
+                self.assertEqual(
+                    asset_name,
+                    _tarball_name(
+                        "windows", "gfx110X-all", "7.15.0rc20260722", tests=tests
+                    ),
+                )
+                self.assertEqual(
+                    mod.parse_multiarch_tarball_name(asset_name).tests, tests
+                )
 
 
 class TestReleaseDiscovery(unittest.TestCase):
@@ -251,9 +301,10 @@ class TestReleaseDiscovery(unittest.TestCase):
         paginator = self._paginator(
             _s3_object(
                 platform,
-                "gfx94X-dcgpu-tests",
+                "gfx94X-dcgpu",
                 "7.15.0a20260723",
                 last_modified=datetime(2026, 7, 23),
+                tests=True,
             ),
             _s3_object(
                 platform,
@@ -293,6 +344,225 @@ class TestReleaseDiscovery(unittest.TestCase):
             Bucket=mod.NIGHTLY_TARBALL_BUCKET.name,
             Prefix=mod._multiarch_tarball_s3_key(f"therock-dist-{platform}-"),
         )
+
+    def _nightly_pair_paginator(
+        self, platform: str, *, tests_version: Optional[str] = "7.15.0a20260722"
+    ) -> mock.Mock:
+        """Paginator for one release, optionally without its '-tests' tarball."""
+        objects = [
+            _s3_object(
+                platform,
+                "gfx94X-dcgpu",
+                "7.15.0a20260722",
+                last_modified=datetime(2026, 7, 22),
+            )
+        ]
+        if tests_version is not None:
+            objects.append(
+                _s3_object(
+                    platform,
+                    "gfx94X-dcgpu",
+                    tests_version,
+                    last_modified=datetime(2026, 7, 22),
+                    tests=True,
+                )
+            )
+        return self._paginator(*objects)
+
+    def test_latest_release_with_tests_dry_run_reports_both_tarballs(self) -> None:
+        # --latest-release downloads whole tarballs, so the test binaries can
+        # only come from the release's '-tests' tarball.
+        platform = mod.PLATFORM
+        paginator = self._nightly_pair_paginator(platform)
+        output = io.StringIO()
+
+        with (
+            mock.patch.object(mod.s3_client, "get_paginator", return_value=paginator),
+            mock.patch("sys.stdout", output),
+        ):
+            mod.main(
+                [
+                    "--latest-release",
+                    "--artifact-group",
+                    "gfx94X-dcgpu",
+                    "--tests",
+                    "--dry-run",
+                ]
+            )
+
+        version = "7.15.0a20260722"
+        self.assertIn(
+            f"Would download: {_tarball_name(platform, 'gfx94X-dcgpu', version)}",
+            output.getvalue(),
+        )
+        self.assertIn(
+            "Would download: "
+            f"{_tarball_name(platform, 'gfx94X-dcgpu', version, tests=True)}",
+            output.getvalue(),
+        )
+
+    def test_latest_release_without_tests_skips_tests_tarball(self) -> None:
+        platform = mod.PLATFORM
+        paginator = self._nightly_pair_paginator(platform)
+        output = io.StringIO()
+
+        with (
+            mock.patch.object(mod.s3_client, "get_paginator", return_value=paginator),
+            mock.patch("sys.stdout", output),
+        ):
+            mod.main(
+                [
+                    "--latest-release",
+                    "--artifact-group",
+                    "gfx94X-dcgpu",
+                    "--dry-run",
+                ]
+            )
+
+        self.assertNotIn("-tests-", output.getvalue())
+
+    def test_latest_release_with_tests_downloads_both_into_output_dir(self) -> None:
+        platform = mod.PLATFORM
+        version = "7.15.0a20260722"
+        output_dir = Path("/fake/therock-test")
+        args = argparse.Namespace(
+            artifact_group="gfx94X-dcgpu",
+            output_dir=output_dir,
+            dry_run=False,
+            tests=True,
+        )
+
+        with (
+            mock.patch.object(
+                mod.s3_client,
+                "get_paginator",
+                return_value=self._nightly_pair_paginator(platform),
+            ),
+            mock.patch.object(mod, "_retrieve_multiarch_tarball") as retrieve_tarball,
+            mock.patch("sys.stdout", io.StringIO()),
+        ):
+            mod.retrieve_artifacts_by_latest_release(args)
+
+        self.assertEqual(
+            retrieve_tarball.call_args_list,
+            [
+                mock.call(
+                    mod.NIGHTLY_TARBALL_BUCKET.name,
+                    _tarball_name(platform, "gfx94X-dcgpu", version),
+                    output_dir,
+                ),
+                mock.call(
+                    mod.NIGHTLY_TARBALL_BUCKET.name,
+                    _tarball_name(platform, "gfx94X-dcgpu", version, tests=True),
+                    output_dir,
+                ),
+            ],
+        )
+
+    def test_latest_release_with_tests_fails_when_tests_tarball_missing(self) -> None:
+        # Installing the SDK tarball alone would only fail much later, when the
+        # test runner cannot find any test binaries.
+        platform = mod.PLATFORM
+        args = argparse.Namespace(
+            artifact_group="gfx94X-dcgpu",
+            output_dir=Path("/fake/therock-test"),
+            dry_run=True,
+            tests=True,
+        )
+        output = io.StringIO()
+
+        with (
+            mock.patch.object(
+                mod.s3_client,
+                "get_paginator",
+                return_value=self._nightly_pair_paginator(platform, tests_version=None),
+            ),
+            mock.patch("sys.stdout", output),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            mod.retrieve_artifacts_by_latest_release(args)
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("No test tarball published", output.getvalue())
+
+    def test_latest_release_with_tests_pins_tests_tarball_to_sdk_version(self) -> None:
+        # A newer '-tests' tarball must not be paired with an older SDK one.
+        platform = mod.PLATFORM
+        args = argparse.Namespace(
+            artifact_group="gfx94X-dcgpu",
+            output_dir=Path("/fake/therock-test"),
+            dry_run=True,
+            tests=True,
+        )
+        output = io.StringIO()
+
+        with (
+            mock.patch.object(
+                mod.s3_client,
+                "get_paginator",
+                return_value=self._nightly_pair_paginator(
+                    platform, tests_version="7.15.0a20260723"
+                ),
+            ),
+            mock.patch("sys.stdout", output),
+            self.assertRaises(SystemExit),
+        ):
+            mod.retrieve_artifacts_by_latest_release(args)
+
+        self.assertNotIn("7.15.0a20260723", output.getvalue())
+
+    def test_fetch_and_sort_nightly_releases_selects_requested_variant(self) -> None:
+        platform = mod.PLATFORM
+        paginator = self._nightly_pair_paginator(platform)
+
+        with mock.patch.object(mod.s3_client, "get_paginator", return_value=paginator):
+            sdk_releases = mod._fetch_and_sort_nightly_releases(
+                "gfx94X-dcgpu", platform
+            )
+            tests_releases = mod._fetch_and_sort_nightly_releases(
+                "gfx94X-dcgpu", platform, tests=True
+            )
+
+        self.assertEqual(
+            [release["asset_name"] for release in sdk_releases],
+            [_tarball_name(platform, "gfx94X-dcgpu", "7.15.0a20260722")],
+        )
+        self.assertEqual(
+            [release["asset_name"] for release in tests_releases],
+            [_tarball_name(platform, "gfx94X-dcgpu", "7.15.0a20260722", tests=True)],
+        )
+        self.assertTrue(tests_releases[0]["tests"])
+
+    def test_discover_latest_release_can_resolve_tests_tarball(self) -> None:
+        platform = mod.PLATFORM
+        paginator = self._nightly_pair_paginator(platform)
+
+        with mock.patch.object(mod.s3_client, "get_paginator", return_value=paginator):
+            result = mod.discover_latest_release("gfx94X-dcgpu", platform, tests=True)
+
+        self.assertEqual(
+            result,
+            (
+                "7.15.0a20260722",
+                _tarball_name(platform, "gfx94X-dcgpu", "7.15.0a20260722", tests=True),
+            ),
+        )
+
+    def test_has_nightly_release_tests_tarball(self) -> None:
+        platform = mod.PLATFORM
+        paginator = self._nightly_pair_paginator(platform)
+
+        with mock.patch.object(mod.s3_client, "get_paginator", return_value=paginator):
+            self.assertTrue(
+                mod.has_nightly_release_tests_tarball(
+                    "gfx94X-dcgpu", "7.15.0a20260722", platform
+                )
+            )
+            self.assertFalse(
+                mod.has_nightly_release_tests_tarball(
+                    "gfx94X-dcgpu", "7.15.0a20260721", platform
+                )
+            )
 
     def test_discovery_supports_linux_and_windows_tarballs(self) -> None:
         version = "7.15.0a20260722"
@@ -395,10 +665,38 @@ class TestReleaseDiscovery(unittest.TestCase):
             output.getvalue(),
         )
 
-    def test_extract_version_ignores_test_tarball(self) -> None:
+    def test_extract_version_reads_both_tarball_variants(self) -> None:
+        # Both tarballs of a release carry its version; '-tests' is a variant
+        # marker, not part of the artifact group.
+        version = "7.15.0a20260723"
+        for tests in (False, True):
+            with self.subTest(tests=tests):
+                self.assertEqual(
+                    mod.extract_version_from_asset_name(
+                        _tarball_name(
+                            mod.PLATFORM, "gfx94X-dcgpu", version, tests=tests
+                        ),
+                        "gfx94X-dcgpu",
+                        mod.PLATFORM,
+                    ),
+                    version,
+                )
+
+    def test_extract_version_rejects_other_artifact_groups(self) -> None:
         self.assertIsNone(
             mod.extract_version_from_asset_name(
-                _tarball_name(mod.PLATFORM, "gfx94X-dcgpu-tests", "7.15.0a20260723"),
+                _tarball_name(mod.PLATFORM, "gfx94X-dcgpu", "7.15.0a20260723"),
+                "gfx110X-all",
+                mod.PLATFORM,
+            )
+        )
+        # '-tests' is stripped from the group, so it never matches a group
+        # name that literally ends in '-tests'.
+        self.assertIsNone(
+            mod.extract_version_from_asset_name(
+                _tarball_name(
+                    mod.PLATFORM, "gfx94X-dcgpu", "7.15.0a20260723", tests=True
+                ),
                 "gfx94X-dcgpu-tests",
                 mod.PLATFORM,
             )
@@ -417,15 +715,24 @@ class TestReleaseDiscovery(unittest.TestCase):
                 ),
                 _s3_object(
                     platform,
-                    "gfx94X-dcgpu-tests",
+                    "gfx94X-dcgpu",
                     "7.15.0a20260723",
                     last_modified=datetime(2026, 7, 23),
+                    tests=True,
                 ),
                 _s3_object(
                     platform,
                     "multiarch",
                     "7.15.0a20260723",
                     last_modified=datetime(2026, 7, 23),
+                ),
+                # A family with only a '-tests' tarball is not installable.
+                _s3_object(
+                    platform,
+                    "gfx110X-all",
+                    "7.15.0a20260723",
+                    last_modified=datetime(2026, 7, 23),
+                    tests=True,
                 ),
             )
             with mock.patch.object(

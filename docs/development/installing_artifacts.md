@@ -51,7 +51,7 @@ Choose one of these options to specify where to install from:
 | `--rocalution`  | Flag | Include rocALUTION artifacts                                 |
 | `--rocwmma`     | Flag | Include rocWMMA artifacts                                    |
 | `--rpp`         | Flag | Include RPP artifacts                                        |
-| `--tests`       | Flag | Include test artifacts for enabled components                |
+| `--tests`       | Flag | Include test artifacts (also the `-tests` release tarball)   |
 
 > [!NOTE]
 > `--rocdecode` and `--rocjpeg` require `sysdeps-amd-mesa`. `--rocjpeg` is
@@ -209,6 +209,20 @@ python build_tools/install_rocm_from_artifacts.py \
     --latest-release \
     --amdgpu-family gfx110X-all
 ```
+
+Each nightly release publishes the test binaries as a separate `-tests` tarball
+alongside the SDK tarball. Add `--tests` to install both into the same output
+directory:
+
+```bash
+python build_tools/install_rocm_from_artifacts.py \
+    --latest-release \
+    --amdgpu-family gfx110X-all \
+    --tests
+```
+
+Both tarballs are always taken from the same nightly build, and the command
+fails if the resolved release has no `-tests` tarball.
 
 To preview what would be downloaded without actually downloading:
 
