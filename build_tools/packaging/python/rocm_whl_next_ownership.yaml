@@ -38,6 +38,8 @@ streams:
 python_indexes:
   - public_base: /rocm/whl-next
     packages:
+      rocm-origami:
+        owner_path: core/whl-next
       amd-torch-device-gfx1010:
         owner_path: pytorch/whl-next
       amd-torch-device-gfx1011:

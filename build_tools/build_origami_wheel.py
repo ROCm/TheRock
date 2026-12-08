@@ -108,14 +108,31 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Use build dependencies already installed in this interpreter",
     )
+    parser.add_argument(
+        "--family-info",
+        default="[]",
+        help="JSON per-family build information for this SDK run",
+    )
     args = parser.parse_args(argv)
+    targets = (
+        sorted(
+            {t for t in args.sdk_target or [] if t}
+            | {
+                t
+                for family in json.loads(args.family_info)
+                for t in family["amdgpu_targets"].split(",")
+                if t
+            }
+        )
+        or None
+    )
     build_wheel(
         args.source_dir,
         args.rocm_dir,
         args.wheel_dir,
         isolation=not args.no_isolation,
         sdk_version=args.sdk_version,
-        sdk_targets=args.sdk_target,
+        sdk_targets=targets,
         provenance=args.provenance,
     )
 

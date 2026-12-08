@@ -992,6 +992,7 @@ class BuildConfig:
     build_python_packages: bool
     build_pytorch: bool
     build_jax: bool
+    build_origami: bool = False
     # ROCm Python packages used by Python framework builds: use --find-links
     # for packages built by this run, or --index-url for published packages when
     # skipping package builds in this workflow run.
@@ -2843,6 +2844,27 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
         jobs=jobs,
     )
     builds.log()
+
+    # Bindings consume this run's SDK; narrowing must not silently remove that
+    # producer once the feature flag selects a changed binding or component.
+    from github_actions.origami_jobs import select_origami_jobs
+
+    if (
+        builds.linux is not None
+        and builds.linux.build_variant_label == "release"
+        and select_origami_jobs(
+            Path(__file__).resolve().parents[2],
+            ci_inputs.release_type,
+            git_context.changed_files,
+            git_context.external_changed_files,
+            ci_inputs.external_repo,
+        )
+    ):
+        if not builds.linux.build_python_packages:
+            raise ValueError(
+                "Enabled Origami binding jobs require this run's SDK Python packages"
+            )
+        builds = replace(builds, linux=replace(builds.linux, build_origami=True))
 
     return CIOutputs(
         is_ci_enabled=True,

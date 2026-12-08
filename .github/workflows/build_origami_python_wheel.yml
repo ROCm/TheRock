@@ -1,27 +1,51 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-name: Build and validate Origami Python wheel
+name: Build and validate Origami Python wheels
 
 on:
   workflow_dispatch:
     inputs:
-      libraries_ref:
-        description: "Libraries revision containing bindings/python/rocm-origami"
-        type: string
-        required: true
       sdk_version:
-        description: "Exact SDK build to consume and validate"
+        description: Exact SDK build to consume
         type: string
         required: true
       sdk_find_links:
-        description: "SDK run's pip find-links URL"
+        description: SDK run pip find-links URL
         type: string
         required: true
       sdk_target:
-        description: "Device extra to validate, e.g. gfx942"
+        description: Device target to validate
         type: string
         required: true
+  workflow_call:
+    inputs:
+      sdk_version:
+        type: string
+        required: true
+      sdk_find_links:
+        type: string
+        required: true
+      sdk_target:
+        type: string
+        default: ""
+      family_info:
+        type: string
+        default: "[]"
+      release_type:
+        type: string
+        default: ci
+      repository:
+        type: string
+        default: ""
+      ref:
+        type: string
+        default: ""
+    outputs:
+      binding_version:
+        value: ${{ jobs.build.outputs.binding_version }}
+      libraries_sha:
+        value: ${{ jobs.build.outputs.libraries_sha }}
 
 permissions:
   contents: read
@@ -30,43 +54,52 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
     outputs:
-      libraries_sha: ${{ steps.libraries-revision.outputs.sha }}
+      binding_version: ${{ steps.version.outputs.binding_version }}
+      libraries_sha: ${{ steps.sdk-source.outputs.sha }}
     env:
       SDK_VERSION: ${{ inputs.sdk_version }}
       SDK_FIND_LINKS: ${{ inputs.sdk_find_links }}
       SDK_TARGET: ${{ inputs.sdk_target }}
+      FAMILY_INFO: ${{ inputs.family_info || '[]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install this run's SDK
+        run: python -m pip install build --find-links "$SDK_FIND_LINKS" "rocm[libraries,devel]==$SDK_VERSION"
+      - name: Read immutable SDK Libraries source
+        id: sdk-source
+        run: echo "sha=$(python build_tools/origami_wheel_provenance.py --sdk-source)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ROCm/rocm-libraries
-          ref: ${{ inputs.libraries_ref }}
+          ref: ${{ steps.sdk-source.outputs.sha }}
           path: libraries
           sparse-checkout: bindings/python/rocm-origami
           persist-credentials: false
-      - name: Record immutable Libraries revision
-        id: libraries-revision
-        run: echo "sha=$(git -C libraries rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Install selected SDK development packages
-        run: python -m pip install build --find-links "$SDK_FIND_LINKS" "rocm[libraries,devel]==$SDK_VERSION"
-      - name: Build standalone binding wheel
+      - name: Build against SDK headers and shared libraries
         run: |
           python build_tools/build_origami_wheel.py \
             --source-dir libraries/bindings/python/rocm-origami \
-            --rocm-dir "$(rocm-sdk path --root)" \
-            --sdk-version "$SDK_VERSION" \
-            --sdk-target "$SDK_TARGET" \
-            --wheel-dir wheels \
-            --provenance wheels/build-provenance.json
+            --rocm-dir "$(rocm-sdk path --root)" --sdk-version "$SDK_VERSION" \
+            --family-info "$FAMILY_INFO" --sdk-target "$SDK_TARGET" \
+            --wheel-dir wheels --provenance wheels/build-provenance.json
+      - name: Record binding version
+        id: version
+        run: python build_tools/github_actions/origami_release.py version --wheel-dir wheels
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: origami-wheel
+          name: origami-wheel-${{ matrix.python-version }}
           path: wheels/
           if-no-files-found: error
 
@@ -77,16 +110,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13", "3.14", "3.15"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     env:
       SDK_VERSION: ${{ inputs.sdk_version }}
       SDK_FIND_LINKS: ${{ inputs.sdk_find_links }}
-      SDK_TARGET: ${{ inputs.sdk_target }}
       PYTHON_VERSION: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ROCm/rocm-libraries
@@ -99,14 +133,11 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: origami-wheel
+          name: origami-wheel-${{ matrix.python-version == '3.11' && '3.11' || '3.12' }}
           path: wheels
-      - name: Install wheel and resolve selected SDK
-        run: |
-          wheel=(wheels/*.whl)
-          python -m pip install --find-links "$SDK_FIND_LINKS" \
-            "${wheel[0]}[test,device-${SDK_TARGET}]"
-      - name: Validate installed wheel and CPU tests
+      - name: Consumer install
+        run: python build_tools/github_actions/origami_release.py install --wheel-dir wheels --find-links "$SDK_FIND_LINKS"
+      - name: Verify installed wheel and CPU tests
         run: |
           wheel=(wheels/*.whl)
           env -u LD_LIBRARY_PATH -u LD_PRELOAD python build_tools/validate_origami_wheel.py \
@@ -116,6 +147,33 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: origami-validation-${{ matrix.python-version }}
+          name: origami-cpu-${{ matrix.python-version }}
           path: validation/
           if-no-files-found: warn
+
+  upload:
+    needs: [build, validate]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_TYPE: ${{ inputs.release_type || 'ci' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: origami-wheel-*
+          path: packages
+      - name: Install upload dependencies
+        run: python -m pip install -r requirements.txt
+      - uses: ./.github/actions/configure_aws_artifacts_credentials
+        with:
+          release_type: ${{ inputs.release_type || 'ci' }}
+      - name: Upload validated wheels to the run artifact bucket
+        run: python build_tools/github_actions/origami_release.py upload --wheel-dir packages --run-id "${{ github.run_id }}"

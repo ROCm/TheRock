@@ -18,6 +18,8 @@ import sys
 import zipfile
 
 from origami_wheel_provenance import verify_build_report
+from packaging.utils import parse_wheel_filename
+from packaging.tags import sys_tags
 
 
 def validate(
@@ -44,10 +46,14 @@ def validate(
             for name in entries
         ):
             raise RuntimeError("Wheel contains files outside the binding package")
-        if [name for name in entries if name.endswith(".so")] != [
-            "origami/_pyorigami.abi3.so"
-        ]:
-            raise RuntimeError("Wheel must contain only the abi3 extension")
+        extensions = [name for name in entries if name.endswith(".so")]
+        if len(extensions) != 1 or not re.fullmatch(
+            r"origami/_pyorigami\.(?:abi3|cpython-311-[a-z0-9_-]+)\.so", extensions[0]
+        ):
+            raise RuntimeError("Wheel must contain only the Origami Python extension")
+        tags = parse_wheel_filename(wheel.name)[3]
+        if not tags.intersection(sys_tags()):
+            raise RuntimeError("Wheel tags are incompatible with this interpreter")
         metadata = message_from_bytes(
             archive.read(next(n for n in entries if n.endswith(".dist-info/METADATA")))
         )

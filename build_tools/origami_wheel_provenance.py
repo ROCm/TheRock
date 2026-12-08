@@ -4,6 +4,7 @@
 """Check binding sources against the installed SDK's native source manifest."""
 
 import hashlib
+import argparse
 import importlib.metadata
 import json
 from pathlib import Path
@@ -81,3 +82,21 @@ def verify_build_report(
     if recorded.get("wheel_sha256") != hashlib.sha256(wheel.read_bytes()).hexdigest():
         raise RuntimeError("Downloaded wheel differs from the recorded build")
     return recorded
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sdk-source", action="store_true", required=True)
+    parser.parse_args()
+    manifest, _ = sdk_manifest()
+    rows = [
+        r
+        for r in manifest.get("submodules", [])
+        if r.get("submodule_path") == "rocm-libraries"
+    ]
+    if len(rows) != 1 or rows[0].get("patches"):
+        raise RuntimeError("SDK must identify one unpatched Libraries source")
+    revision = rows[0]["pin_sha"]
+    if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+        raise RuntimeError("SDK Libraries source must be a full commit SHA")
+    print(revision)
