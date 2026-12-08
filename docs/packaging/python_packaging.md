@@ -256,6 +256,12 @@ before publication, and gate stable promotion on applicable GPU tests. Index
 classification and promotion support remain release-tooling work. See
 [RFC0019](https://github.com/ROCm/TheRock/pull/6050) for the proposed rollout.
 
+The manual workflow is an initial implementation step, not the complete RFC
+pilot. Completing the pilot also requires an off-by-default feature flag,
+component PR job selection and failure gating, and binding jobs after the SDK
+jobs in nightly and prerelease builds. Manual dispatch does not implement those
+requirements.
+
 ## Mirroring Third-Party Python Dependencies
 
 [`mirror_python_dependencies.py`](/build_tools/packaging/python/mirror_python_dependencies.py)
