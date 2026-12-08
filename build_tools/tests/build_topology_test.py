@@ -1421,6 +1421,15 @@ class GetStagesRequiredForSubprojectsTest(unittest.TestCase):
             self._stages("projects/rdc") | self._stages("projects/rpp"),
         )
 
+    def test_a_shared_source_path_seeds_every_artifact_it_builds(self):
+        """The 1:1 alias map keeps only the first artifact and drops the rest."""
+        for source_path in ["amdgpu-windows-interop", "primbench"]:
+            with self.subTest(source_path=source_path):
+                artifacts = self.topology.get_artifacts_for_source_path(source_path)
+                self.assertGreater(len(artifacts), 1, "not a shared source path")
+                scope = self.topology.get_stages_required_for_subprojects([source_path])
+                self.assertTrue(set(artifacts) <= scope.artifacts)
+
 
 class IsAnySubprojectEnabledOnPlatformTest(unittest.TestCase):
     """Platform gating, against the real BUILD_TOPOLOGY.toml."""
@@ -1435,6 +1444,11 @@ class IsAnySubprojectEnabledOnPlatformTest(unittest.TestCase):
             (["projects/rdc", "projects/hip"], True),  # one enabled is enough
             (["projects/nope"], True),  # unknown: never skip on a guess
             ([], False),
+            # Shared source path: core-runtime is windows-gated behind a flag
+            # but core-hip is not, so windows cannot be skipped.
+            (["amdgpu-windows-interop"], True),
+            # Not a source path, so this exercises the alias-map fallback.
+            (["core-amdsmi"], False),
         ]:
             with self.subTest(projects=projects):
                 self.assertIs(
@@ -1443,6 +1457,25 @@ class IsAnySubprojectEnabledOnPlatformTest(unittest.TestCase):
                     ),
                     expected,
                 )
+
+    def test_a_shared_source_path_is_skippable_only_if_all_artifacts_are(self):
+        """Resolving to one arbitrary artifact would skip a platform too eagerly."""
+        for source_path in ["amdgpu-windows-interop", "primbench"]:
+            for platform in ["windows", "linux"]:
+                with self.subTest(source_path=source_path, platform=platform):
+                    artifacts = self.topology.get_artifacts_for_source_path(source_path)
+                    self.assertGreater(len(artifacts), 1, "not a shared source path")
+                    self.assertIs(
+                        self.topology.is_any_subproject_enabled_on_platform(
+                            [source_path], platform
+                        ),
+                        any(
+                            not self.topology.is_artifact_disabled_on_platform(
+                                self.topology.artifacts[name], platform
+                            )
+                            for name in artifacts
+                        ),
+                    )
 
 
 if __name__ == "__main__":

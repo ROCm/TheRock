@@ -1380,6 +1380,35 @@ class BuildTopology:
                     pending.append(consumer)
         return reached
 
+    def _resolve_subprojects_to_artifacts(
+        self, projects: List[str]
+    ) -> Tuple[Set[str], List[str]]:
+        """Resolve subproject names to artifacts, and report what did not resolve.
+
+        A source path can build several artifacts (amdgpu-windows-interop
+        builds both core-runtime and core-hip), which the 1:1 alias map cannot
+        represent: it keeps whichever artifact BUILD_TOPOLOGY.toml happens to
+        list first and silently drops the rest. Source paths therefore resolve
+        against the 1:N map, and the alias map only covers the names that are
+        not source paths, such as artifact names and manifest aliases.
+        """
+        source_path_map = self.get_source_path_to_artifacts_map()
+        alias_map = self.get_alias_to_artifact_map()
+
+        resolved: Set[str] = set()
+        unresolved: List[str] = []
+        for project in projects:
+            normalized = project.split("/")[-1].lower()
+            artifacts = source_path_map.get(normalized)
+            if not artifacts:
+                alias = alias_map.get(normalized)
+                artifacts = [alias] if alias else []
+            if artifacts:
+                resolved.update(artifacts)
+            else:
+                unresolved.append(project)
+        return resolved, unresolved
+
     def get_stages_required_for_subprojects(
         self, changed_projects: List[str]
     ) -> SubprojectBuildScope:
@@ -1389,16 +1418,7 @@ class BuildTopology:
         only, this also includes the consumers of the change. Omitting them
         would skip everything a widely depended-on artifact could break.
         """
-        alias_map = self.get_alias_to_artifact_map()
-        seeds: Set[str] = set()
-        unresolved: List[str] = []
-        for project in changed_projects:
-            normalized = project.split("/")[-1].lower()
-            artifact = alias_map.get(normalized)
-            if artifact:
-                seeds.add(artifact)
-            else:
-                unresolved.append(project)
+        seeds, unresolved = self._resolve_subprojects_to_artifacts(changed_projects)
 
         if not seeds:
             return SubprojectBuildScope(
@@ -1420,13 +1440,16 @@ class BuildTopology:
         """Whether any of these subprojects builds on the given platform.
 
         False means a caller can skip that platform entirely. Unresolvable
-        projects return True rather than skip a platform on a guess.
+        projects return True rather than skip a platform on a guess. A source
+        path shared by several artifacts is only skippable when every one of
+        them is disabled.
         """
-        alias_map = self.get_alias_to_artifact_map()
-        for project in changed_projects:
-            artifact_name = alias_map.get(project.split("/")[-1].lower())
-            if artifact_name is None:
-                return True
+        artifact_names, unresolved = self._resolve_subprojects_to_artifacts(
+            changed_projects
+        )
+        if unresolved:
+            return True
+        for artifact_name in artifact_names:
             artifact = self.artifacts.get(artifact_name)
             if artifact is None or not self.is_artifact_disabled_on_platform(
                 artifact, platform_name
