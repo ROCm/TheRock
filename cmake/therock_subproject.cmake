@@ -1038,7 +1038,13 @@ function(therock_cmake_subproject_activate target_name)
         message(STATUS "  FPRINT invalid: CMake argument '${_cmake_arg}' contains a generator expression")
       endif()
     endif()
-    string(SHA256 _cmake_arg_fprint "${_cmake_arg}")
+    # Replace build-directory-local absolute paths with a stable identity so the
+    # same arguments configured under a different build directory fingerprint
+    # identically. Paths outside the build tree stay verbatim and remain
+    # significant, consistent with the generated-file normalization above.
+    _therock_subproject_fprint_normalize_build_paths(
+      _cmake_arg_normalized "${_cmake_arg}")
+    string(SHA256 _cmake_arg_fprint "${_cmake_arg_normalized}")
     string(APPEND _cmake_args_fprint "${_cmake_arg_fprint}")
   endforeach()
   list(APPEND _fprint_content "CMAKE_ARGS_V1=${_cmake_args_fprint}")
@@ -2225,6 +2231,21 @@ endfunction()
 
 # Identify explicitly typed path values. Opaque flags and command strings must
 # not use this helper. Preserve outside paths and parent traversal verbatim.
+# Replace occurrences of the build directory in a string with a stable "BUILD:"
+# identity, mirroring _therock_subproject_fprint_paths for whole paths. Used to
+# make opaque strings (e.g. CMake arguments) that embed a build-local path
+# fingerprint identically across build directories, while any path outside the
+# build tree is left verbatim and stays significant. The longer (trailing-slash)
+# form is replaced first so the build root itself maps to "BUILD:".
+function(_therock_subproject_fprint_normalize_build_paths out_text text)
+  set(_text "${text}")
+  if(THEROCK_BINARY_DIR)
+    string(REPLACE "${THEROCK_BINARY_DIR}/" "BUILD:" _text "${_text}")
+    string(REPLACE "${THEROCK_BINARY_DIR}" "BUILD:" _text "${_text}")
+  endif()
+  set("${out_text}" "${_text}" PARENT_SCOPE)
+endfunction()
+
 function(_therock_subproject_fprint_paths out_content build_root paths)
   cmake_path(IS_ABSOLUTE build_root _absolute_root)
   cmake_path(GET build_root ROOT_PATH _anchor)

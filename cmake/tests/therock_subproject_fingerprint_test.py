@@ -139,6 +139,39 @@ def write_projects(source_dir: Path) -> None:
     )
 
 
+def write_cmake_args_project(source_dir: Path, *, external: str = "") -> None:
+    """A subproject whose CMAKE_ARGS embed a build-local path and an external one."""
+    write_file(source_dir / "proj" / "payload.txt", "proj\n")
+    write_file(
+        source_dir / "proj" / "CMakeLists.txt",
+        """
+        cmake_minimum_required(VERSION 3.25)
+        project(args_project NONE)
+        install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/payload.txt"
+          DESTINATION lib RENAME proj.txt)
+        """,
+    )
+    external_arg = f"-DEXTERNAL_PATH={external}" if external else ""
+    write_harness(
+        source_dir,
+        f"""
+        therock_cmake_subproject_declare(args_project
+          EXTERNAL_SOURCE_DIR "${{CMAKE_CURRENT_SOURCE_DIR}}/proj"
+          BINARY_DIR "${{CMAKE_CURRENT_BINARY_DIR}}/proj"
+          FPRINT_SOURCE_HASH
+          DISABLE_AMDGPU_TARGETS
+          CMAKE_ARGS
+            # A build-local absolute path: must NOT change the fingerprint across
+            # build directories.
+            "-DBUILD_LOCAL_PATH=${{CMAKE_CURRENT_BINARY_DIR}}/proj/generated"
+            {external_arg}
+        )
+        therock_cmake_subproject_activate(args_project)
+        record_fingerprint(args_project)
+        """,
+    )
+
+
 def write_fetch_project(source_dir: Path) -> None:
     """Exercise ExternalProject metadata without downloading from a server."""
     write_file(
@@ -335,6 +368,23 @@ class SubprojectFingerprintTest(unittest.TestCase):
         self.assertNotEqual(
             fingerprints[0]["fetched_project"], fingerprints[1]["fetched_project"]
         )
+
+    def test_build_local_path_in_cmake_args_is_normalized(self):
+        # A CMAKE_ARGS value containing a build-local absolute path must not make
+        # the fingerprint build-directory-dependent.
+        write_cmake_args_project(self.source)
+        first = self.root / "args-a"
+        second = self.root / "args-b"
+        self.assertEqual(self.configure(first), self.configure(second))
+
+    def test_external_path_in_cmake_args_still_matters(self):
+        # A CMAKE_ARGS value pointing outside the build tree stays significant.
+        write_cmake_args_project(self.source, external=(self.root / "ext-1").as_posix())
+        build = self.root / "build"
+        first = self.configure(build)
+        write_cmake_args_project(self.source, external=(self.root / "ext-2").as_posix())
+        second = self.configure(build)
+        self.assertNotEqual(first["args_project"], second["args_project"])
 
 
 if __name__ == "__main__":
