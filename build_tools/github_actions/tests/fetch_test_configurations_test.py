@@ -941,6 +941,16 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             with self.subTest(stage=stage), patch.dict(os.environ, SKIP_STAGES=stage):
                 self.assertNotIn("hipblaslt-rocjitsu-race", self._selected_names())
 
+    def test_hipblaslt_rocjitsu_race_label_selects_only_race_check(self):
+        os.environ.update(
+            AMDGPU_TARGETS="gfx942",
+            PROJECTS_TO_TEST="*",
+            TEST_LABELS='["test:hipblaslt-rocjitsu-race"]',
+            TEST_RUNS_ON="linux-gpu-test-runner",
+            TEST_RUNS_ON_CPU="linux-cpu-test-runner",
+        )
+        self.assertEqual(self._selected_names(), {"hipblaslt-rocjitsu-race"})
+
     def test_skip_build_variant_only_drops_listed_variants(self):
         self._inject_job("asan-incompatible", skip_build_variant=["asan"])
         os.environ["BUILD_VARIANT"] = "asan"

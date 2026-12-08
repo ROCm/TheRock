@@ -1933,10 +1933,8 @@ def compute_test_configurations(
             )
             continue
 
-        # Key used for test-label / project selection. Split jobs (e.g. the
-        # multi-GPU variants) declare a "base_project" so that selecting the base
-        # component (via `test:hipfft` label or PROJECTS_TO_TEST=hipfft) also picks
-        # up the variant, which otherwise has no matching label of its own.
+        # Split jobs inherit project selection and test labels from their base
+        # component. They can also be selected by a label matching their key.
         selection_key = test_matrix[key].get("base_project", key)
 
         # When there is no projects_to_test scope, the labels are the whole
@@ -1945,6 +1943,7 @@ def compute_test_configurations(
         if (
             key != "sanity"
             and labels_are_the_scope
+            and key not in expanded_test_labels
             and selection_key not in expanded_test_labels
         ):
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
@@ -1983,6 +1982,7 @@ def compute_test_configurations(
             key == "sanity"
             or selection_key in project_array
             or "*" in project_array
+            or key in expanded_test_labels
             or selection_key in expanded_test_labels
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
