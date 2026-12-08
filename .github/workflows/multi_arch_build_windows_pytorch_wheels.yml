@@ -367,11 +367,12 @@ jobs:
             --checkout-dir ${{ env.CHECKOUT_ROOT }}/pytorch_vision \
             --repo-hashtag nightly \
             --no-commit-hipify
-          # pytorch_triton_repo.py reads the pin from
-          # ci_commit_pins/triton-windows.txt. build_prod_wheels.py finds the
-          # checkout under CHECKOUT_ROOT and builds it.
+          # pytorch_triton_repo.py reads the pin from the torch checkout's
+          # .github/ci_commit_pins/triton-windows.txt. build_prod_wheels.py
+          # finds the checkout under CHECKOUT_ROOT and builds it.
           python ./external-builds/pytorch/pytorch_triton_repo.py checkout \
-            --checkout-dir ${{ env.CHECKOUT_ROOT }}/triton
+            --checkout-dir ${{ env.CHECKOUT_ROOT }}/triton \
+            --torch-dir ${{ env.CHECKOUT_ROOT }}/pytorch
 
       - name: Checkout PyTorch source repos (stable)
         if: ${{ inputs.pytorch_git_ref != 'nightly' }}
@@ -402,7 +403,8 @@ jobs:
           if [[ "${PYTORCH_GIT_REF}" =~ ^release/([0-9]+)\.([0-9]+)$ ]] &&
             (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 17) )); then
             python ./external-builds/pytorch/pytorch_triton_repo.py checkout \
-              --checkout-dir ${{ env.CHECKOUT_ROOT }}/triton
+              --checkout-dir ${{ env.CHECKOUT_ROOT }}/triton \
+              --torch-dir ${{ env.CHECKOUT_ROOT }}/pytorch
           fi
 
       # determine_version.py sets optional_build_prod_arguments in

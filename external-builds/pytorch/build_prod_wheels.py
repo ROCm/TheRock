@@ -942,13 +942,6 @@ def build_triton(
     if is_windows:
         print("Building Triton for Windows (using triton-windows repository)")
         add_triton_windows_build_env(env)
-        # The PyPI `triton-windows` package also installs the `triton` module.
-        # Remove it so it cannot shadow the wheel built here.
-        print("+++ Uninstall triton-windows")
-        run_command(
-            [sys.executable, "-m", "pip", "uninstall", "triton-windows", "-y"],
-            cwd=tempfile.gettempdir(),
-        )
     else:
         print("Building Triton for Linux (using ROCm/triton repository)")
 
