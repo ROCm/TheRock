@@ -267,6 +267,7 @@ jobs:
       torch_version: ${{ steps.pytorch-versions.outputs.torch_version }}
       torchaudio_version: ${{ steps.pytorch-versions.outputs.torchaudio_version }}
       torchvision_version: ${{ steps.pytorch-versions.outputs.torchvision_version }}
+      triton_version: ${{ steps.pytorch-versions.outputs.triton_version }}
       package_index_url: ${{ steps.publish-pytorch-wheels.outputs.package_index_url }}
       # Tests resolve the wheel's pinned ROCm version from here when the
       # publish index does not host it (e.g. dev torch against nightly ROCm).
@@ -366,6 +367,11 @@ jobs:
             --checkout-dir ${{ env.CHECKOUT_ROOT }}/pytorch_vision \
             --repo-hashtag nightly \
             --no-commit-hipify
+          # pytorch_triton_repo.py reads the pin from
+          # ci_commit_pins/triton-windows.txt. build_prod_wheels.py finds the
+          # checkout under CHECKOUT_ROOT and builds it.
+          python ./external-builds/pytorch/pytorch_triton_repo.py checkout \
+            --checkout-dir ${{ env.CHECKOUT_ROOT }}/triton
 
       - name: Checkout PyTorch source repos (stable)
         if: ${{ inputs.pytorch_git_ref != 'nightly' }}
@@ -391,6 +397,13 @@ jobs:
             --torch-dir ${{ env.CHECKOUT_ROOT }}/pytorch  \
             --require-related-commit \
             --no-commit-hipify
+          # Windows Triton is built for PyTorch 2.17 and later, matching
+          # is_windows_triton_enabled() in generate_pytorch_source_manifest.py.
+          if [[ "${PYTORCH_GIT_REF}" =~ ^release/([0-9]+)\.([0-9]+)$ ]] &&
+            (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 17) )); then
+            python ./external-builds/pytorch/pytorch_triton_repo.py checkout \
+              --checkout-dir ${{ env.CHECKOUT_ROOT }}/triton
+          fi
 
       # determine_version.py sets optional_build_prod_arguments in
       # GITHUB_ENV (--rocm-sdk-version, --version-suffix).

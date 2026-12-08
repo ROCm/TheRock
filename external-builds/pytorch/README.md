@@ -35,7 +35,7 @@ stable, nightly, and dev release channels.
 | ----------------- | ------------- | ------------------------------------------------------------------------------------------- |
 | torch             | ✅ Supported  | ✅ Supported                                                                                |
 | ↳ aotriton        | ✅ Supported  | ✅ Supported                                                                                |
-| ↳ triton          | ✅ Supported  | 🚧 In progress - [triton-windows#2](https://github.com/triton-lang/triton-windows/issues/2) |
+| ↳ triton          | ✅ Supported  | 🚧 PyTorch nightly builds - [triton-windows](https://github.com/triton-lang/triton-windows) |
 | ↳ FBGEMM GenAI    | ✅ Supported  | ❌ Not supported                                                                            |
 | torchaudio        | ✅ Supported  | ✅ Supported                                                                                |
 | torchvision       | ✅ Supported  | ✅ Supported                                                                                |
