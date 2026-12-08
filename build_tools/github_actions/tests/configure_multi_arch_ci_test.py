@@ -3003,6 +3003,26 @@ class TestExpandBuildConfigs(unittest.TestCase):
         # Windows has no asan variant config at all.
         self.assertIsNone(result.windows)
 
+    def test_debug_variant_builds_gfx94x_with_debug_rocblas_preset(self):
+        """debug: gfx94x builds it with the Debug rocBLAS preset; gfx110x is release-only."""
+        targets = cm.TargetSelection(
+            linux_families=["gfx94x", "gfx110x"],
+            windows_families=["gfx110x"],
+        )
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(build_variant="debug"),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertEqual(
+            result.linux.build_variant_cmake_preset, "linux-release-rocblas-debug"
+        )
+        family_names = [info["amdgpu_family"] for info in result.linux.per_family_info]
+        self.assertEqual(family_names, ["gfx94X-dcgpu"])
+        self.assertIsNone(result.windows)
+
     def test_variant_filters_by_trigger(self):
         """ASAN: based on event type, we run an expected ASAN build variant"""
         targets = cm.TargetSelection(

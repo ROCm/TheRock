@@ -262,6 +262,13 @@ all_build_variants = {
             "build_variant_suffix": "tsan",
             "build_variant_cmake_preset": "linux-release-tsan",
         },
+        # Opt-in Debug pipeline: a release build with rocBLAS built as
+        # CMAKE_BUILD_TYPE=Debug. Not published.
+        "debug": {
+            "build_variant_label": "debug",
+            "build_variant_suffix": "debug",
+            "build_variant_cmake_preset": "linux-release-rocblas-debug",
+        },
     },
     "windows": {
         "release": {
@@ -358,6 +365,7 @@ amdgpu_family_info_matrix = {
                 "host-asan",
                 "host-asan-debug",
                 "tsan",
+                "debug",
             ],
             "builds_on_trigger": [
                 "presubmit",

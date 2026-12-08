@@ -134,6 +134,16 @@
       }
     },
     {
+      "name": "linux-release-rocblas-debug",
+      "displayName": "Linux release build with Debug rocBLAS",
+      "description": "Ninja generator, default compiler, Release with rocBLAS built as Debug, for the opt-in Debug pipeline",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "rocBLAS_BUILD_TYPE": "Debug"
+      }
+    },
+    {
       "name": "windows-base",
       "displayName": "Windows base preset",
       "description": "Ninja generator, MSVC (cl.exe), x64 architecture",
