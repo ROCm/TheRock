@@ -4764,6 +4764,49 @@ class TestMultiLabelRunnerSelection(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+class TestWslNightlyRelease(unittest.TestCase):
+    """Nightly releases test WSL-capable families on their WSL runner, no label needed."""
+
+    def _expand(self, release_type, event_name="schedule"):
+        ci_inputs = cm.CIInputs(
+            run_id="1",
+            event_name=event_name,
+            commit_ref="main",
+            base_ref="HEAD^1",
+            build_variant="release",
+            release_type=release_type,
+            built_rocm_version="10.2.0.dev0+abcdef",
+        )
+        return cm.expand_build_configs(
+            ci_inputs=ci_inputs,
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(linux_families=["gfx110x", "gfx94x"]),
+            jobs=_jobs(test_type="comprehensive"),
+        ).linux
+
+    def test_nightly_adds_wsl_family(self):
+        linux = self._expand("nightly")
+        wsl = {f["amdgpu_family"]: f for f in linux.wsl_per_family_info}
+        # Only families that declare test-runs-on-wsl get a WSL entry.
+        self.assertEqual(list(wsl), ["gfx110X-all"])
+        declared = get_all_families_for_trigger_types([])["gfx110x"]["linux"]
+        self.assertEqual(
+            wsl["gfx110X-all"]["test-runs-on"], declared["test-runs-on-wsl"]
+        )
+        # The regular Linux entry keeps its own runner.
+        linux_entry = next(
+            f for f in linux.per_family_info if f["amdgpu_family"] == "gfx110X-all"
+        )
+        self.assertEqual(linux_entry["test-runs-on"], declared["test-runs-on"])
+
+    def test_other_release_types_have_no_wsl_family(self):
+        for release_type in ("prerelease", "nightly-bkc", "dev"):
+            with self.subTest(release_type=release_type):
+                linux = self._expand(release_type, event_name="workflow_dispatch")
+                self.assertEqual(linux.wsl_per_family_info, [])
+
+
+# ---------------------------------------------------------------------------
 class TestCpuTestOnlyLabel(unittest.TestCase):
     """ci:cpu-test-only label: disable GPU tests, keep CPU-only tests."""
 

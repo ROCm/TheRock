@@ -2028,7 +2028,8 @@ def _expand_build_config_for_platform(
     - test-runs-on: runner label for testing (empty = no test runner available)
     - sanity_check_only_for_family: whether to limit test scope
 
-    Families with a WSL runner (ci:run-wsl) are also listed in wsl_per_family_info.
+    Families with a WSL runner (ci:run-wsl, or a nightly release) are also listed
+    in wsl_per_family_info.
 
     Args:
         build_only_families: Families where tests should be skipped even if
@@ -2201,6 +2202,7 @@ def _expand_build_config_for_platform(
             labels=ci_inputs.pr_labels,
             test_runs_on=test_runs_on,
             build_variant=build_variant,
+            release_type=ci_inputs.release_type,
         )
         if test_runs_on_wsl:
             wsl_family_info = {
