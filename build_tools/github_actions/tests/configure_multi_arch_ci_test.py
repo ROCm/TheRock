@@ -466,9 +466,12 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         )
         query.assert_called_once_with("ROCm/rocm-libraries", 42)
         self.assertFalse(inputs.is_draft_pr)
-        self.assertFalse(inputs.is_skipped_as_draft)
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
-        self.assertFalse(cm.should_skip_ci(inputs, git))
+        outputs = cm.configure(
+            replace(inputs, built_rocm_version="10.2.0.dev0+abcdef"),
+            cm.GitContext(changed_files=["CMakeLists.txt"]),
+        )
+        self.assertTrue(outputs.is_ci_enabled)
+        self.assertEqual(outputs.summary_failure_reason, "")
 
     def test_pull_request_live_draft_state_still_skips_real_drafts(self):
         """A pull request that is still a draft keeps skipping."""
@@ -477,7 +480,9 @@ class TestCIInputsFromEnviron(unittest.TestCase):
             live_pr={"draft": True, "labels": []},
         )
         self.assertTrue(inputs.is_draft_pr)
-        self.assertTrue(inputs.is_skipped_as_draft)
+        outputs = cm.configure(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
+        self.assertFalse(outputs.is_ci_enabled)
+        self.assertEqual(outputs.summary_failure_reason, cm.DRAFT_SKIP_SUMMARY_FAILURE)
 
     def test_pull_request_live_labels_override_stale_payload(self):
         """Labels added after the event fired are honored.
@@ -494,7 +499,11 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         )
         self.assertEqual(inputs.pr_labels, ["test:rocprim", "ci:run-on-draft"])
         self.assertIn("ci:run-on-draft", inputs.linux_test_labels)
-        self.assertFalse(inputs.is_skipped_as_draft)
+        outputs = cm.configure(
+            replace(inputs, built_rocm_version="10.2.0.dev0+abcdef"),
+            cm.GitContext(changed_files=["CMakeLists.txt"]),
+        )
+        self.assertTrue(outputs.is_ci_enabled)
 
     def test_pull_request_lookup_failure_falls_back_to_payload(self):
         """An API error keeps the payload values instead of failing setup."""
@@ -711,15 +720,12 @@ class TestShouldSkipCI(unittest.TestCase):
         git = cm.GitContext(changed_files=["CMakeLists.txt"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
-    def test_draft_pr_skips(self):
-        """Draft PR without ci:run-on-draft skips CI."""
-        inputs = self._inputs(is_draft_pr=True)
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
-        self.assertTrue(cm.should_skip_ci(inputs, git))
+    def test_draft_state_is_not_checked(self):
+        """configure() checks the draft state after this gate, not this gate.
 
-    def test_draft_pr_with_run_on_draft_label_runs(self):
-        """Draft PR with ci:run-on-draft runs CI."""
-        inputs = self._inputs(is_draft_pr=True, pr_labels=["ci:run-on-draft"])
+        The draft skip tests are in TestConfigurePipeline.
+        """
+        inputs = self._inputs(is_draft_pr=True)
         git = cm.GitContext(changed_files=["CMakeLists.txt"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
@@ -3583,10 +3589,7 @@ class TestFormatSummary(unittest.TestCase):
     def test_skip_summary_mentions_failing_check_only_when_it_fails(self):
         """The failing-summary note appears only when the summary will fail."""
         inputs = self._inputs(event_name="pull_request", is_draft_pr=True)
-        failing = format_summary(
-            inputs,
-            cm.CIOutputs.skipped(summary_failure_reason=cm.DRAFT_SKIP_SUMMARY_FAILURE),
-        )
+        failing = format_summary(inputs, cm.CIOutputs.skipped_for_draft())
         passing = format_summary(inputs, cm.CIOutputs.skipped())
 
         self.assertIn("fails", failing)
@@ -3650,9 +3653,7 @@ class TestWriteOutputs(unittest.TestCase):
 
     def test_draft_skip_writes_summary_failure_reason(self):
         """The reason reaches GITHUB_OUTPUT for setup_multi_arch.yml to export."""
-        outputs = cm.CIOutputs.skipped(
-            summary_failure_reason=cm.DRAFT_SKIP_SUMMARY_FAILURE
-        )
+        outputs = cm.CIOutputs.skipped_for_draft()
         github_output, _ = self._write_outputs(outputs)
 
         self.assertIn(
@@ -3854,12 +3855,13 @@ class TestConfigurePipeline(unittest.TestCase):
     def test_draft_with_run_on_draft_label_runs_without_summary_failure(self):
         """ci:run-on-draft runs CI on a draft, so nothing forces a failure."""
         inputs = self._pull_request_inputs(
-            is_draft_pr=True, pr_labels=["ci:run-on-draft"]
+            is_draft_pr=True,
+            pr_labels=["ci:run-on-draft"],
+            built_rocm_version="10.2.0.dev0+abcdef",
         )
-        self.assertFalse(inputs.is_skipped_as_draft)
-        self.assertFalse(
-            cm.should_skip_ci(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
-        )
+        outputs = cm.configure(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
+        self.assertTrue(outputs.is_ci_enabled)
+        self.assertEqual(outputs.summary_failure_reason, "")
 
     @patch(
         "configure_multi_arch_ci.get_latest_python_package_version",

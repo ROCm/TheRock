@@ -100,10 +100,11 @@ def format_summary(
 def _format_skipped_ci(
     lines: list[str], ci_inputs: CIInputs, outputs: CIOutputs
 ) -> str:
-    # Determine skip reason (same priority order as should_skip_ci).
+    # Determine skip reason. 'ci:skip' wins over the draft state, as in
+    # configure(). A draft is named even when it would also skip once ready.
     if "ci:skip" in ci_inputs.pr_labels:
         reason = "`ci:skip` PR label"
-    elif ci_inputs.is_skipped_as_draft:
+    elif ci_inputs.is_draft_pr and RUN_ON_DRAFT_LABEL not in ci_inputs.pr_labels:
         reason = (
             "this pull request is a draft. Add the "
             f"`{RUN_ON_DRAFT_LABEL}` label or mark the pull request ready for "

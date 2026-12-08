@@ -563,18 +563,6 @@ class CIInputs:
         return self.event_name == "workflow_dispatch"
 
     @property
-    def is_skipped_as_draft(self) -> bool:
-        """True when CI is skipped because the pull request is a draft.
-
-        'ci:skip' is checked before the draft state, so it wins when both apply.
-        """
-        return (
-            self.is_draft_pr
-            and RUN_ON_DRAFT_LABEL not in self.pr_labels
-            and "ci:skip" not in self.pr_labels
-        )
-
-    @property
     def contains_ci_exactly_label(self) -> bool:
         """True when ci:exactly should suppress the default GPU families."""
         return EXACTLY_LABEL in self.pr_labels
@@ -1099,10 +1087,15 @@ class CIOutputs:
     summary_failure_reason: str = ""
 
     @staticmethod
-    def skipped(summary_failure_reason: str = "") -> "CIOutputs":
+    def skipped() -> "CIOutputs":
         """Produce empty outputs when CI is skipped."""
+        return CIOutputs(is_ci_enabled=False)
+
+    @staticmethod
+    def skipped_for_draft() -> "CIOutputs":
+        """Produce empty outputs that fail the summary for a draft skip."""
         return CIOutputs(
-            is_ci_enabled=False, summary_failure_reason=summary_failure_reason
+            is_ci_enabled=False, summary_failure_reason=DRAFT_SKIP_SUMMARY_FAILURE
         )
 
 
@@ -1178,12 +1171,14 @@ def should_skip_ci(
 
     Returns True for:
     - 'ci:skip' PR label
-    - Draft PRs without the 'ci:run-on-draft' label
     - Pull requests missing the workflow's opt-in label, or carrying its
       opt-out label (pull_request_opt_in_label / pull_request_opt_out_label)
+    - ASAN builds on PRs without ci:asan or ci:host-asan labels
     - Only skippable files changed (docs, .md, etc.)
     - No files changed
-    - ASAN builds on PRs without ci:asan or ci:host-asan labels
+
+    Does not check the draft state: configure() checks it afterwards, so a
+    draft skip is only reported for a pull request that would otherwise run.
 
     For external repo builds, path filtering uses changed_files and
     skip_ci_patterns from the external_repo JSON (both must be provided).
@@ -1194,18 +1189,7 @@ def should_skip_ci(
         print("  Skipping: 'ci:skip' PR label")
         return True
 
-    # 1b. Draft PRs are usually not ready for review, so builds and tests are
-    #     skipped by default. Marking the PR ready for review re-triggers CI,
-    #     and the opt-in label runs CI on the draft as-is. 'ci:skip' is checked
-    #     first so it wins when both labels are present.
-    if ci_inputs.is_skipped_as_draft:
-        print(
-            f"  Skipping: pull request is a draft (add '{RUN_ON_DRAFT_LABEL}' or mark "
-            "the pull request ready for review to run CI)"
-        )
-        return True
-
-    # 1c. Per-workflow label policy (pull_request events only). Checked before
+    # 1b. Per-workflow label policy (pull_request events only). Checked before
     #     the path filters so a label skip never needs the changed-file lookup.
     #     The opt-out label wins when the PR has both labels.
     if ci_inputs.is_pull_request:
@@ -1218,8 +1202,22 @@ def should_skip_ci(
             print(f"  Skipping: pull request has the opt-out label '{opt_out}'")
             return True
 
-    # 2. Path filter skipping - check before ASAN label logic so we don't print
-    #    "Running: ASAN CI triggered by PR label" when CI will be skipped anyway.
+    # 1c. ASAN skip, also a label check, so it too comes before the path filters.
+    has_asan_label = (
+        "ci:asan" in ci_inputs.pr_labels or "ci:host-asan" in ci_inputs.pr_labels
+    )
+    if (
+        ci_inputs.is_pull_request
+        and ci_inputs.build_variant == "asan"
+        and not has_asan_label
+    ):
+        print(
+            "  Skipping: ASAN PR without enabling label (add 'ci:asan' or 'ci:host-asan' to enable)"
+        )
+        return True
+
+    # 2. Path filter skipping - check before printing "Running: ASAN CI
+    #    triggered by PR label" so we don't print it when CI will be skipped.
 
     # 2a. External repo builds: evaluate the calling repo's diff (fetched once
     # in main()) against the skip patterns from its TOML config. This allows
@@ -1243,50 +1241,10 @@ def should_skip_ci(
             print("  TheRock: CI can be skipped")
             return True
 
-    # 3. ASAN skip - only evaluated if path filtering didn't skip CI
-    has_asan_label = (
-        "ci:asan" in ci_inputs.pr_labels or "ci:host-asan" in ci_inputs.pr_labels
-    )
-    if (
-        ci_inputs.is_pull_request
-        and ci_inputs.build_variant == "asan"
-        and not has_asan_label
-    ):
-        print(
-            "  Skipping: ASAN PR without enabling label (add 'ci:asan' or 'ci:host-asan' to enable)"
-        )
-        return True
-
     if has_asan_label and ci_inputs.build_variant == "asan":
         print("  Running: ASAN CI triggered by PR label")
 
     return False
-
-
-def draft_skip_summary_failure(
-    ci_inputs: CIInputs,
-    git_context: GitContext,
-    external_skip_patterns: list[str] | None = None,
-) -> str:
-    """Return the summary failure message when only the draft state skipped CI.
-
-    Called after should_skip_ci() skipped the run. The summary fails only when
-    the same pull request would run CI once it is ready. If it would skip
-    anyway (a missing opt-in label such as ci:asan, docs-only changes), the
-    summary passes, as it does for those skips on ready pull requests.
-    """
-    if not ci_inputs.is_skipped_as_draft:
-        return ""
-    print("\n=== Checking whether CI would run if the pull request were ready ===")
-    if should_skip_ci(
-        ci_inputs=replace(ci_inputs, is_draft_pr=False),
-        git_context=git_context,
-        external_skip_patterns=external_skip_patterns,
-    ):
-        print("Result: CI would skip anyway, so the summary passes")
-        return ""
-    print("Result: CI would run, so the summary fails until a run builds and tests")
-    return DRAFT_SKIP_SUMMARY_FAILURE
 
 
 # ---------------------------------------------------------------------------
@@ -2744,18 +2702,25 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
     external_skip_patterns = load_external_repo_skip_patterns(ci_inputs)
 
     print("\n=== Checking if CI should run ===")
+    # Checks ci:skip, workflow opt-in/out, ASAN labels, and changed files.
+    # Does not check draft state.
     if should_skip_ci(
         ci_inputs=ci_inputs,
         git_context=git_context,
         external_skip_patterns=external_skip_patterns,
     ):
-        return CIOutputs.skipped(
-            summary_failure_reason=draft_skip_summary_failure(
-                ci_inputs=ci_inputs,
-                git_context=git_context,
-                external_skip_patterns=external_skip_patterns,
-            )
+        return CIOutputs.skipped()
+
+    # Draft PRs are usually not ready for review, so builds and tests are
+    # skipped by default. Marking the PR ready for review re-triggers CI, and
+    # the opt-in label runs CI on the draft as-is. Only a draft that would
+    # otherwise run reaches this check, so only that skip fails the summary.
+    if ci_inputs.is_draft_pr and RUN_ON_DRAFT_LABEL not in ci_inputs.pr_labels:
+        print(
+            f"  Skipping: pull request is a draft (add '{RUN_ON_DRAFT_LABEL}' or mark "
+            "the pull request ready for review to run CI)"
         )
+        return CIOutputs.skipped_for_draft()
     print("Result: CI will run")
 
     print("\n=== Scoping the run to changed projects ===")
