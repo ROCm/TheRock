@@ -248,7 +248,7 @@ class SubprojectFingerprintTest(unittest.TestCase):
         self.assertEqual(fingerprints, self.configure(first))
 
         for build_dir in (first, second):
-            with self.subTest(build_dir=build_dir):
+            with self.subTest(build_dir=str(build_dir)):
                 init = (build_dir / "main" / "_init.cmake").read_text(encoding="utf-8")
                 # These values must remain executable absolute paths on disk.
                 for relative in (
