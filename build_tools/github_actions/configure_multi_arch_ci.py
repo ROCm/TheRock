@@ -367,6 +367,9 @@ EXACTLY_LABEL = "ci:exactly"
 # Draft pull requests skip builds and tests by default: a draft is usually not
 # ready for review. This label opts a draft back in to the normal CI behavior.
 RUN_ON_DRAFT_LABEL = "ci:run-on-draft"
+# Experimental (#8651): look up amd-llvm in the static artifact cache index and
+# restore it in compiler-runtime instead of building it.
+ARTIFACT_CACHE_LABEL = "ci:artifact-cache"
 
 # A draft skip fails the summary job (when the pull request would otherwise run
 # CI) so a run that built and tested nothing can never satisfy a required
@@ -1031,6 +1034,9 @@ class BuildConfig:
     # Families whose Linux build is also tested on WSL (ci:run-wsl). Same shape
     # as per_family_info, with the WSL runner as test-runs-on.
     wsl_per_family_info: list[dict] = field(default_factory=list)
+    # Run the experimental artifact cache job (ci:artifact-cache) before the
+    # stage builds; compiler-runtime restores what it copied.
+    artifact_cache: bool = False
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -2443,6 +2449,16 @@ def _expand_build_config_for_platform(
             )
         print(f"  {platform} framework ROCm package version: {framework_rocm_version}")
 
+    # The artifact cache restores into the compiler-runtime build, so it needs
+    # that stage to run here. CI runs only: release builds always build.
+    artifact_cache = (
+        ARTIFACT_CACHE_LABEL in ci_inputs.pr_labels
+        and ci_inputs.release_type == "ci"
+        and build_rocm
+        and "compiler-runtime" not in jobs.build_rocm.prebuilt_stages
+        and "compiler-runtime" not in jobs.build_rocm.skipped_stages
+    )
+
     return BuildConfig(
         per_family_info=per_family_info,
         wsl_per_family_info=wsl_per_family_info,
@@ -2474,6 +2490,7 @@ def _expand_build_config_for_platform(
         baseline_repository=jobs.build_rocm.baseline_repository,
         rebuild_artifacts=jobs.build_rocm.rebuild_artifacts,
         reusable_artifacts=jobs.build_rocm.reusable_artifacts,
+        artifact_cache=artifact_cache,
     )
 
 

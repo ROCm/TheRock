@@ -4,54 +4,219 @@
 # Experimental: fingerprint-based artifact cache
 # (https://github.com/ROCm/TheRock/issues/8651).
 #
-# Placeholder so this workflow can be dispatched. GitHub only allows
-# `workflow_dispatch` for workflows that exist on the default branch, and then
-# runs the version from the branch selected with `--ref`. The implementation is
-# developed on the users/ammallya/artifact-reuse-integration feature branch;
-# run it with:
+# Configures the compiler-runtime stage so CMake writes artifact fingerprints
+# (build/artifacts/*.fprint), looks them up in the static artifact cache index
+# (build_tools/artifact_cache/prototype_artifact_cache_index.json), and copies
+# the hits into this run (prepare_cached_artifacts.py). The compiler-runtime
+# build then restores them as prebuilt instead of building them
+# (restore_cached_artifacts.py). Only amd-llvm is looked up for now.
 #
-#   gh workflow run multi_arch_setup_artifact_cache.yml \
-#     --ref users/ammallya/artifact-reuse-integration
-#
-# This file is not called by any other workflow.
+# Multi-Arch CI calls it for pull requests labeled `ci:artifact-cache`.
 
 name: Setup Artifact Cache (experimental)
 
 on:
   workflow_dispatch:
     inputs:
-      stage_name:
-        type: string
-        description: "Build stage to configure and look up"
-        default: compiler-runtime
+      platform:
+        type: choice
+        description: "Platform; fingerprints and cached artifacts are per platform"
+        options:
+          - linux
+          - windows
+        default: linux
       dist_amdgpu_families:
         type: string
         description: >-
           Semicolon-separated GPU families for dist targets. Use what the cached
           CI runs used, or fingerprints may not match.
-        default: gfx94X-dcgpu
+        default: gfx94X-dcgpu;gfx110X-all;gfx1151;gfx120X-all;gfx125X-dcgpu
+      cmake_preset:
+        type: string
+        description: >-
+          CMake preset of the build (windows-release on Windows). It sets build
+          flags, so it affects fingerprints.
+        default: ""
       include:
         type: string
-        description: "Space-separated artifact patterns to look up ('.' for all)"
+        description: "Space-separated artifact patterns to look up"
         default: amd-llvm
-      copy_hits:
-        type: boolean
-        description: "Copy checked hits into this run (otherwise only report)"
-        default: false
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        required: true
+      dist_amdgpu_families:
+        type: string
+        required: true
+      cmake_preset:
+        type: string
+        default: ""
+      include:
+        type: string
+        default: amd-llvm
       runs_on:
         type: string
-        description: "Runner label"
-        default: az-linux-scale-rocm-default-prod
+        default: ""
+      release_type:
+        type: string
+        description: "Release type of the calling run, for artifact storage"
+        default: ci
+      repository:
+        type: string
+        default: ""
+      ref:
+        type: string
+        default: ""
+    outputs:
+      reused_artifacts:
+        description: "Comma-separated artifact names copied into this run"
+        value: ${{ jobs.setup_artifact_cache.outputs.reused_artifacts }}
+      reused_fingerprints:
+        description: "JSON object {archive stem: fingerprint} of the copied artifacts"
+        value: ${{ jobs.setup_artifact_cache.outputs.reused_fingerprints }}
 
 permissions:
   contents: read
 
 jobs:
   setup_artifact_cache:
-    name: Setup Artifact Cache (placeholder)
-    runs-on: ubuntu-26.04
+    name: Setup Artifact Cache (${{ inputs.platform }})
+    runs-on: >-
+      ${{ inputs.runs_on || (inputs.platform == 'windows'
+          && 'az-windows-scale-rocm-default-prod'
+          || 'az-linux-scale-rocm-default-prod') }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write # Copy cached artifacts into this run's bucket.
+    # Same container as the Linux stage builds (multi_arch_build_portable_linux_artifacts.yml);
+    # none on Windows (an empty image runs the job on the runner itself).
+    container:
+      image: >-
+        ${{ inputs.platform != 'windows'
+            && 'ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce'
+            || '' }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Not PLATFORM: on Windows, environment names ignore case, and the MSVC
+      # environment sets Platform=x64.
+      CACHE_PLATFORM: ${{ inputs.platform }}
+      # Same build directories as the stage builds: paths end up in toolchain
+      # files, so they affect fingerprints.
+      BUILD_DIR: ${{ inputs.platform == 'windows' && 'B:\build' || 'build' }}
+      CMAKE_PRESET: ${{ inputs.cmake_preset }}
+      DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
+      INCLUDE: ${{ inputs.include }}
+    outputs:
+      reused_artifacts: ${{ steps.prepare.outputs.reused_artifacts }}
+      reused_fingerprints: ${{ steps.prepare.outputs.reused_fingerprints }}
     steps:
-      - name: Explain where the implementation is
+      - name: Checkout TheRock
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
+
+      # The Windows steps below match multi_arch_build_windows_artifacts.yml.
+      - name: Set up Python (Windows)
+        if: ${{ inputs.platform == 'windows' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install python deps
+        run: pip install -r requirements.txt
+
+      - name: Install requirements (Windows)
+        if: ${{ inputs.platform == 'windows' }}
         run: |
-          echo "::notice::This is a placeholder. Dispatch the workflow with" \
-            "--ref users/ammallya/artifact-reuse-integration to run it."
+          choco source disable -n=chocolatey
+          choco source add -n=internal -s http://nexus-service.nexus-ns.svc.cluster.local:8081/repository/choco-group/ --priority=1
+          choco install --no-progress -y ccache
+          choco install --no-progress -y ninja --version 1.13.2
+          choco install --no-progress -y strawberryperl
+          echo "$PATH;C:\Strawberry\c\bin" >> $GITHUB_PATH
+
+      - name: Set up DVC (Windows)
+        if: ${{ inputs.platform == 'windows' }}
+        uses: iterative/setup-dvc@6c05772f52d19792ed73aedb6c2bf65ec92adebb # v3.0.0
+        with:
+          version: '3.62.0'
+
+      # After other installs, so MSVC gets priority in the PATH.
+      - name: Configure MSVC (Windows)
+        if: ${{ inputs.platform == 'windows' }}
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: Adjust git config
+        run: |
+          if [ "${CACHE_PLATFORM}" = windows ]; then
+            git config --global core.symlinks true
+            git config --global core.longpaths true
+          else
+            git config --global --add safe.directory "$PWD"
+          fi
+          git config fetch.parallel 10
+
+      # TODO(#8651): Fetching sources dominates this job; fingerprints only need
+      # git tree IDs, so a checkout without file contents could be much faster.
+      - name: Fetch submodules with fetch_sources.py
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git --hostname github.com
+          python build_tools/fetch_sources.py --stage compiler-runtime --jobs 12 --depth 1
+
+      # Keep the cmake arguments in sync with the Configure step of
+      # multi_arch_build_portable_linux_artifacts.yml and
+      # multi_arch_build_windows_artifacts.yml: the preset sets build flags and
+      # the compiler launchers end up in toolchain files, so both affect
+      # fingerprints. The stage build checks that its fingerprints match before
+      # restoring anything. configure_stage.py prints shell-quoted arguments,
+      # hence the eval.
+      - name: Configure compiler-runtime
+        run: |
+          configure_stage_args=""
+          if [ "${CACHE_PLATFORM}" = linux ]; then
+            configure_stage_args="--manylinux"
+          fi
+          cmake_args="$(python build_tools/configure_stage.py \
+            --stage=compiler-runtime \
+            --platform="${CACHE_PLATFORM}" \
+            --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
+            ${configure_stage_args} --oneline)"
+          eval cmake -B "\"\${BUILD_DIR}\"" -S . -GNinja \
+            ${CMAKE_PRESET:+"--preset=\"\${CMAKE_PRESET}\""} \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
+            "${cmake_args}"
+
+      - name: Configure AWS credentials for artifact uploads
+        uses: ./.github/actions/configure_aws_artifacts_credentials
+        with:
+          release_type: ${{ inputs.release_type || 'ci' }}
+
+      - name: Look up and copy cached artifacts
+        id: prepare
+        run: |
+          python build_tools/artifact_cache/prepare_cached_artifacts.py \
+            --fingerprints-dir "${BUILD_DIR}/artifacts" \
+            --platform "${CACHE_PLATFORM}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --work-dir artifact-cache \
+            ${INCLUDE}
+
+      - name: Upload the plan and result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifact-cache-${{ inputs.platform }}
+          path: artifact-cache/
+          if-no-files-found: ignore

@@ -14,6 +14,8 @@ compilation.
 | File                                  | Purpose                                        |
 | ------------------------------------- | ---------------------------------------------- |
 | `artifact_cache.py`                   | The `record`, `lookup` and `populate` commands |
+| `prepare_cached_artifacts.py`         | CI: look up and copy hits before the stages    |
+| `restore_cached_artifacts.py`         | CI: restore the copies in a stage build        |
 | `prototype_artifact_cache_index.json` | Prototype index of known CI artifacts          |
 | `artifact_cache_test.py`              | Unit tests (no network or AWS access required) |
 
@@ -357,6 +359,32 @@ result is deleted first, so a failed run cannot leave an old `reused` behind.
 cannot populate from S3 into a local directory; it downloads the hits directly
 from the runs that produced them, for example with
 `artifact_manager.py fetch --run-id <source run> --bootstrap`.
+
+### Use in CI with the `ci:artifact-cache` label
+
+Experimental. A pull request labeled `ci:artifact-cache` looks up amd-llvm in the
+checked-in index and, on a hit, does not build it:
+
+1. The `Setup Artifact Cache` job (`multi_arch_setup_artifact_cache.yml`) runs
+   before the stage builds on Linux and Windows. It fetches the compiler-runtime
+   sources, configures that stage like the stage build does, and runs
+   `prepare_cached_artifacts.py`: `lookup`, then `populate` into this run. Its
+   outputs are the copied artifacts (`reused_artifacts`) and their fingerprints
+   (`reused_fingerprints`); the job summary lists every artifact with its result
+   and source run.
+1. The compiler-runtime stage build runs `restore_cached_artifacts.py` after
+   Configure. It checks that its fingerprints are the ones the cache job looked
+   up, unpacks the copies with
+   `artifact_manager.py fetch --artifacts ... --bootstrap`, which writes
+   `.prebuilt` markers, configures again, and requires every fingerprint to be
+   unchanged. CMake then prints `DISABLING BUILD: Marked as pre-built` for the
+   restored subprojects, and the build skips them.
+1. If anything fails or a fingerprint differs, the markers it added are removed
+   and the stage builds from source, as without the label.
+
+Only CI runs use it (`release_type` `ci`), and only when compiler-runtime is
+built in the run. The index must contain an entry recorded from a run with the
+same GPU families as the pull request, or every lookup misses.
 
 ### Local test procedure
 

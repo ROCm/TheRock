@@ -127,6 +127,7 @@ filenames = [
     "multi_arch_ci_linux.yml",
     "multi_arch_ci_windows.yml",
     "multi_arch_ci.yml",
+    "multi_arch_setup_artifact_cache.yml",
     "setup_multi_arch.yml",
     "test_artifacts_structure.yml",
     "test_artifacts.yml",
