@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 
 import os
-import platform
 import sys
 import tempfile
 import unittest
@@ -13,10 +12,6 @@ from unittest import mock
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
 import merge_coverage_report
-
-
-def is_windows() -> bool:
-    return platform.system() == "Windows"
 
 
 class TempDirTestBase(unittest.TestCase):
@@ -61,7 +56,6 @@ class FindProfrawFilesTest(TempDirTestBase):
 
 
 class ResolveObjectsTest(TempDirTestBase):
-    @unittest.skipIf(is_windows(), "symlinks require elevated privileges on Windows")
     def test_versioned_symlinks_collapse_to_one_object(self):
         real = self.touch("lib/libhiprand.so.1.0")
         (self.root / "lib" / "libhiprand.so").symlink_to(real)
