@@ -33,13 +33,6 @@ on:
         type: string
         default: ""
         description: "Extra install_rocm_from_artifacts.py args for the report job"
-      build_stage:
-        type: string
-        default: ""
-        description: >-
-          Build stage owning the project. Its sources are fetched so the HTML
-          report can annotate them; lcov and text outputs don't need them.
-          Empty skips the fetch and the HTML.
       codecov_flag:
         type: string
         default: ""
@@ -209,52 +202,17 @@ jobs:
             --output-dir=${OUTPUT_ARTIFACTS_DIR} \
             ${FETCH_ARTIFACT_ARGS}
 
-      # Only HTML rendering reads source, so fetch after the artifacts are down:
-      # a failure here (e.g. out of disk) costs only the annotated view, leaving
-      # lcov and the text table.
-      - name: Fetch sources for the annotated report
-        if: ${{ inputs.build_stage != '' }}
-        id: fetch_sources
-        timeout-minutes: 30
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STAGE_NAME: ${{ inputs.build_stage }}
-        run: |
-          gh auth setup-git --hostname github.com
-          ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 12 --depth 1
-
       - name: Merge profraw and generate reports
         env:
-          # Sources are recorded at the build container's path, not where they
-          # sit here, so tell llvm-cov how to map between them. Generated files
-          # under build/ are in neither and report as uncovered; the text
-          # summary still counts them.
-          BUILD_WORKSPACE: /__w/${{ github.event.repository.name }}/${{ github.event.repository.name }}
-          HTML_ENABLED: ${{ steps.fetch_sources.outcome == 'success' }}
-          PROJECT_NAME: ${{ inputs.project_name }}
-          AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
           OBJECT_GLOBS: ${{ inputs.object_globs }}
         run: |
-          html_args=()
-          if [[ "${HTML_ENABLED}" == "true" ]]; then
-            html_args=(
-              --html-output="${REPORT_DIR}/html"
-              --project-title="${PROJECT_NAME} (${AMDGPU_FAMILIES})"
-            )
-          else
-            echo "::warning::Sources unavailable; skipping the annotated HTML report."
-          fi
-
           python ./build_tools/github_actions/merge_coverage_report.py \
             --profraw-dir="${PROFRAW_DIR}" \
             --rocm-dir="${OUTPUT_ARTIFACTS_DIR}" \
             --object-globs="${OBJECT_GLOBS}" \
             --profdata-output="${REPORT_DIR}/coverage.profdata" \
             --lcov-output="${REPORT_DIR}/coverage.info" \
-            --summary-output="${REPORT_DIR}/coverage_summary.txt" \
-            --path-equivalence="${BUILD_WORKSPACE},${GITHUB_WORKSPACE}" \
-            "${html_args[@]}"
+            --summary-output="${REPORT_DIR}/coverage_summary.txt"
 
       # Put totals on the run summary page, readable without downloading.
       - name: Publish the summary to the job page
@@ -277,12 +235,10 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: coverage-report-${{ inputs.project_name }}-${{ inputs.amdgpu_families }}
-          # The whole directory: coverage.info for Codecov, coverage_summary.txt
-          # for the numbers, and html/index.html for the annotated report.
+          # coverage.info for Codecov, coverage_summary.txt for the numbers.
           path: |
             ${{ env.REPORT_DIR }}/coverage.info
             ${{ env.REPORT_DIR }}/coverage_summary.txt
-            ${{ env.REPORT_DIR }}/html
           if-no-files-found: warn
 
       # Skip (not fail) when there's no Codecov token, so forks and first-time
@@ -301,6 +257,9 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ env.REPORT_DIR }}/coverage.info
+          # Without this, the uploader also sends any workspace file it takes
+          # for a coverage report.
+          disable_search: true
           flags: ${{ inputs.codecov_flag || inputs.project_name }}
           name: ${{ inputs.project_name }}-${{ inputs.amdgpu_families }}
           fail_ci_if_error: true
