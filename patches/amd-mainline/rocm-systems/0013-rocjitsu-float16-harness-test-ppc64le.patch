@@ -1,0 +1,41 @@
+From 5e2cc39d322f82a5dac21b635cc4ebbbf4127866 Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Tue, 8 Dec 2026 19:56:55 +0000
+Subject: [PATCH] rocjitsu: guard _Float16 in
+ instruction_execution_harness_test on ppc64le
+
+instruction_execution_harness_test.cpp builds an expected fp16 bit pattern via
+std::bit_cast<uint16_t>(_Float16(e4m3)), which ppc64le GCC rejects ("_Float16 is
+not supported on this target"); the resulting parse failure also trips
+-Werror=unused-variable on e4m3.
+
+Guard the conversion with #if defined(__FLT16_MANT_DIG__) -- as the sibling mfma
+tests already do -- and fall back to the portable util::f32_to_f16() on other
+targets. That helper is already in scope here via float_format_reference.h ->
+util/data_types.h, and every finite E4M3 value is exactly representable as half,
+so the fallback is bit-exact. x86_64 keeps native _Float16.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ .../rocjitsu/tests/instruction_execution_harness_test.cpp     | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/emulation/rocjitsu/tests/instruction_execution_harness_test.cpp b/emulation/rocjitsu/tests/instruction_execution_harness_test.cpp
+index 2920dc31852..f4e1ab2f036 100644
+--- a/emulation/rocjitsu/tests/instruction_execution_harness_test.cpp
++++ b/emulation/rocjitsu/tests/instruction_execution_harness_test.cpp
+@@ -7880,7 +7880,11 @@ TEST(Gfx1250CvtFp8Test, F16DecodeAllOcpCodesAndByteSelectors) {
+           const float e4m3 = exponent == 0 ? std::ldexp(float(fraction), -9)
+                                            : std::ldexp(float(8 + fraction), int(exponent) - 10);
+           const uint16_t expected =
++#if defined(__FLT16_MANT_DIG__)
+               bf8 ? (sign | (magnitude << 8)) : (sign | std::bit_cast<uint16_t>(_Float16(e4m3)));
++#else
++              bf8 ? (sign | (magnitude << 8)) : (sign | util::f32_to_f16(e4m3));
++#endif
+           EXPECT_EQ(half, expected);
+         }
+       }
+-- 
+2.52.1
+
