@@ -119,13 +119,20 @@ class BuildCtestCommandTest(unittest.TestCase):
         self.assertEqual(cmd[le_idx + 1], "ex_gpu")
 
     def test_common_params_present(self):
-        cmd = self._build("quick", "", set())
+        with patch.object(test_runner, "use_gtest_only_sharding", False):
+            cmd = self._build("quick", "", set())
         self.assertIn("--output-on-failure", cmd)
         self.assertIn("--parallel", cmd)
         self.assertIn("--timeout", cmd)
         self.assertIn("--test-dir", cmd)
         self.assertIn("-V", cmd)
         self.assertIn("--tests-information", cmd)
+
+    def test_gtest_only_sharding_runs_every_entry(self):
+        """GTEST_ONLY_SHARDING_COMPONENTS shard by gtest case, not by ctest entry."""
+        with patch.object(test_runner, "use_gtest_only_sharding", True):
+            cmd = self._build("comprehensive", "", set())
+        self.assertNotIn("--tests-information", cmd)
 
     def test_category_exclude_label_applied(self):
         exclude_labels = {"quick_exclude", "standard_exclude"}
