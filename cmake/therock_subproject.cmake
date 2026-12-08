@@ -51,6 +51,53 @@ set_property(GLOBAL PROPERTY THEROCK_ALL_PROVIDED_PACKAGES)
 
 set_property(GLOBAL PROPERTY THEROCK_SUBPROJECT_COMPILE_COMMANDS_FILES)
 
+# Reports whether `subproject_name` was named in THEROCK_DEBUG_SUBPROJECTS.
+# Comparison is case-insensitive so callers can use the directory-style name
+# (rocblas) instead of the declared one (rocBLAS), which differ for most
+# subprojects and are an easy thing to get wrong from a CI label.
+function(therock_is_debug_subproject out_var subproject_name)
+  set("${out_var}" OFF PARENT_SCOPE)
+  if(NOT THEROCK_DEBUG_SUBPROJECTS)
+    return()
+  endif()
+  string(TOLOWER "${subproject_name}" _lc_name)
+  foreach(_requested ${THEROCK_DEBUG_SUBPROJECTS})
+    string(TOLOWER "${_requested}" _lc_requested)
+    if(_lc_name STREQUAL _lc_requested)
+      set("${out_var}" ON PARENT_SCOPE)
+      return()
+    endif()
+  endforeach()
+endfunction()
+
+# Reports which THEROCK_DEBUG_SUBPROJECTS entries actually took effect in this
+# configure, so a build log can be checked rather than trusted.
+#
+# Deliberately not an error for unmatched entries: each build stage enables only
+# a subset of features (configure_stage.py emits THEROCK_ENABLE_ALL=OFF plus the
+# stage's features), so a name is legitimately absent from most stages. This
+# message is therefore the only signal that a name took effect anywhere.
+function(therock_report_debug_subprojects)
+  if(NOT THEROCK_DEBUG_SUBPROJECTS)
+    return()
+  endif()
+  get_property(_all_subprojects GLOBAL PROPERTY THEROCK_ALL_SUBPROJECTS)
+  set(_matched)
+  foreach(_subproject ${_all_subprojects})
+    therock_is_debug_subproject(_is_debug "${_subproject}")
+    if(_is_debug)
+      list(APPEND _matched "${_subproject}")
+    endif()
+  endforeach()
+  if(_matched)
+    message(STATUS "Debug subprojects active in this stage: ${_matched}")
+  else()
+    message(STATUS
+      "No subproject in THEROCK_DEBUG_SUBPROJECTS (${THEROCK_DEBUG_SUBPROJECTS}) "
+      "is enabled in this stage")
+  endif()
+endfunction()
+
 if(CMAKE_C_VISIBILITY_PRESET)
   list(APPEND THEROCK_DEFAULT_CMAKE_VARS ${CMAKE_C_VISIBILITY_PRESET})
 endif()
@@ -1016,9 +1063,16 @@ function(therock_cmake_subproject_activate target_name)
   endforeach()
   list(APPEND _fprint_content "CMAKE_ARGS_V1=${_cmake_args_fprint}")
 
-  # Derive the CMAKE_BUILD_TYPE from either {project}_BUILD_TYPE or the global
-  # CMAKE_BUILD_TYPE.
+  # Derive the CMAKE_BUILD_TYPE from {project}_BUILD_TYPE, then membership in
+  # THEROCK_DEBUG_SUBPROJECTS, then the global CMAKE_BUILD_TYPE. An explicit
+  # {project}_BUILD_TYPE wins so a preset can still pin a subproject.
   set(_cmake_build_type "${${target_name}_BUILD_TYPE}")
+  if(NOT _cmake_build_type)
+    therock_is_debug_subproject(_is_debug_subproject "${target_name}")
+    if(_is_debug_subproject)
+      set(_cmake_build_type "Debug")
+    endif()
+  endif()
   if(NOT _cmake_build_type)
     set(_cmake_build_type "${CMAKE_BUILD_TYPE}")
   else()

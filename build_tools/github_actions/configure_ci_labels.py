@@ -191,6 +191,17 @@ CI_LABELS: list[Label] = [
     Label("test_runner:oem", COLOR_TEST_RUNNER, "Run tests on a machine configured with `oem` kernel"),
     # build_variant: labels
     Label("build_variant:asan", COLOR_BUILD_VARIANT, "If enabled, the pull request will run ASAN builds"),
+    # ci:debug: labels (per-subproject debug builds)
+    # The suffix is matched case-insensitively against the declared CMake
+    # subproject name, so it reads as the directory name (rocblas) rather than
+    # the declared one (rocBLAS). A suffix matching no subproject builds
+    # normally rather than failing, so check new entries against
+    # therock_cmake_subproject_declare() before adding them here.
+    Label("ci:debug:rocblas", COLOR_BUILD_VARIANT, "Build rocBLAS with CMAKE_BUILD_TYPE=Debug (asserts enabled, unoptimized); other components build normally"),
+    Label("ci:debug:rocsparse", COLOR_BUILD_VARIANT, "Build rocSPARSE with CMAKE_BUILD_TYPE=Debug (asserts enabled, unoptimized); other components build normally"),
+    Label("ci:debug:rocsolver", COLOR_BUILD_VARIANT, "Build rocSOLVER with CMAKE_BUILD_TYPE=Debug (asserts enabled, unoptimized); other components build normally"),
+    Label("ci:debug:hipfft", COLOR_BUILD_VARIANT, "Build hipFFT with CMAKE_BUILD_TYPE=Debug (asserts enabled, unoptimized); other components build normally"),
+    Label("ci:debug:hipsolver", COLOR_BUILD_VARIANT, "Build hipSOLVER with CMAKE_BUILD_TYPE=Debug (asserts enabled, unoptimized); other components build normally"),
     # ci:packaging labels (opt-in to specific packaging/build jobs)
     Label("ci:build-python-packages", COLOR_CI_PACKAGING, "Opt-in to building Python packages"),
     Label("ci:build-pytorch", COLOR_CI_PACKAGING, "Opt-in to building PyTorch packages"),
