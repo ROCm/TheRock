@@ -994,7 +994,9 @@ test_matrix = {
     "rccl": {
         "job_name": "rccl",
         "fetch_artifact_args": "--rccl --tests",
-        "timeout_minutes": 15,
+        # rccl-UnitTests takes ~14 min on 2-GPU runners and is ~1.7x slower on
+        # the 8-GPU nightly runners (ROCM-35753).
+        "timeout_minutes": 30,
         "test_script": f"pytest {_get_script_path('test_rccl.py')} -v -s --log-cli-level=info",
         "platform": ["linux"],
         "total_shards_dict": {
