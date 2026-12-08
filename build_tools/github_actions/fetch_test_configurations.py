@@ -286,12 +286,16 @@ def _manual_test_runs_on(
     return test_runs_on or ""
 
 
-def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) -> str:
+def _select_multi_gpu_runner(
+    *, job_name: str, pool: str | None, pools: dict, is_asan_build: bool = False
+) -> str:
     """Pick the runner label for a multi-GPU component, or "" if none is configured.
 
     `pools` holds the family's multi-GPU runner pools keyed by config key (see
     MULTI_GPU_RUNNER_KEYS). `pool` is the component's "multi_gpu_pool" (e.g.
-    "2gpu"), or None for the default 8-GPU pool.
+    "2gpu"), or None for the default 8-GPU pool. On ASan builds the "2gpu" tier
+    prefers "test-runs-on-multi-gpu-sandbox", whose machines are the only
+    multi-GPU ones sized for it.
     """
     if pool is not None and pool not in MULTI_GPU_POOL_NAMES:
         # Catch typos here: an unknown pool would otherwise match nothing and
@@ -304,6 +308,11 @@ def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) ->
 
     # e.g. "rccl-2gpu", "rocshmem-multi-gpu"
     context_name = f"{job_name}-{pool or 'multi-gpu'}"
+    if is_asan_build and pool == "2gpu":
+        sandbox_runner = pools.get("test-runs-on-multi-gpu-sandbox")
+        if sandbox_runner:
+            print(f"  {context_name}: selected ASAN sandbox runner: {sandbox_runner}")
+            return sandbox_runner
     labels = pools.get(f"{key}-labels")
     if labels:
         return select_weighted_label(labels, context_name)
@@ -427,7 +436,7 @@ test_matrix = {
         "job_name": "hip-tests",
         "fetch_artifact_args": "--hip-tests --tests",
         "timeout_minutes": 120,
-        "test_script": f"python {_get_script_path('test_runner.py')}",
+        "test_script": f"python {_get_script_path('test_hiptests.py')}",
         # "wsl": the Linux build on a WSL-hosted runner (ci:run-wsl).
         "platform": ["linux", "windows", "wsl"],
         # Advisory on WSL until its results are stable.
@@ -966,7 +975,10 @@ test_matrix = {
     # (the runner sudo-apt-installs cmake/build-essential/libdrm-dev to build rocjitsu).
     "miopen-dbsync": {
         "job_name": "miopen-dbsync",
-        "fetch_artifact_args": "--blas --miopen --rand --tests",
+        # --rocjitsu/--mirage ship the emulator so the runner can use it from the dist instead
+        # of building rocjitsu itself. Until the runner script switches over it still builds its
+        # own copy and ignores these.
+        "fetch_artifact_args": "--blas --miopen --rand --tests --rocjitsu --mirage",
         # Standard/comprehensive/full only: "test_types" makes the framework skip this
         # job entirely on the `quick` tier -- no job is scheduled, so no artifact fetch
         # or rocjitsu build is paid for on quick (the runner script also self-skips on
@@ -991,7 +1003,9 @@ test_matrix = {
     "rccl": {
         "job_name": "rccl",
         "fetch_artifact_args": "--rccl --tests",
-        "timeout_minutes": 15,
+        # rccl-UnitTests takes ~14 min on 2-GPU runners and is ~1.7x slower on
+        # the 8-GPU nightly runners (ROCM-35753).
+        "timeout_minutes": 30,
         "test_script": f"pytest {_get_script_path('test_rccl.py')} -v -s --log-cli-level=info",
         "platform": ["linux"],
         "total_shards_dict": {
@@ -1902,6 +1916,7 @@ def compute_test_configurations(
                 job_name=job_name,
                 pool=pool,
                 pools=multi_gpu_pools,
+                is_asan_build=is_asan_build,
             )
             if not runner:
                 # No matching runner for this family; skip the component rather
