@@ -315,6 +315,94 @@ class ApplyComponentOverridesTest(unittest.TestCase):
         self.assertEqual(env["OPAL_PREFIX"], "/rocm")
         self.assertNotIn("HIP_MEM_POOL_USE_VM", env)
 
+    def test_hip_tests_sets_level_and_runtime_paths(self):
+        # HIP_TEST_LEVEL must follow TEST_TYPE, and discovery needs the HIP
+        # runtime on PATH (Windows DLLs) and LD_LIBRARY_PATH (Linux .so).
+        env = {}
+        test_dir, _ = test_runner.apply_component_overrides(
+            "hip-tests",
+            "quick",
+            Path("/rocm"),
+            Path("/therock"),
+            "/rocm/bin/default",
+            env,
+            1,
+        )
+        self.assertEqual(test_dir, os.path.join("/rocm", "share", "hip", "catch_tests"))
+        self.assertEqual(env["HIP_TEST_LEVEL"], "quick")
+        self.assertEqual(
+            env["PATH"].split(os.pathsep)[:2],
+            [os.path.join("/rocm", "bin"), os.path.join("/rocm", "lib")],
+        )
+        self.assertEqual(
+            env["LD_LIBRARY_PATH"],
+            os.path.join("/rocm", "lib"),
+        )
+
+    def test_prepend_env_paths_uses_os_pathsep(self):
+        # A hardcoded ":" splits Windows PATH entries on the drive-letter colon.
+        existing = f"C:{os.sep}Windows{os.sep}System32"
+        env = {"PATH": existing}
+        test_runner._prepend_env_paths(env, Path("/rocm"), {"PATH": [["bin"]]})
+        self.assertEqual(
+            env["PATH"],
+            os.pathsep.join([os.path.join("/rocm", "bin"), existing]),
+        )
+
+
+class CopyWindowsDllsTest(unittest.TestCase):
+    """Tests for copy_windows_dlls_to_test_dir (Windows DLL placement)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.rocm = Path(self._tmp.name) / "rocm"
+        self.test_dir = self.rocm / "share" / "hip" / "catch_tests"
+        (self.rocm / "bin").mkdir(parents=True)
+        self.test_dir.mkdir(parents=True)
+        for name in (
+            "amdhip64_7.dll",
+            "amd_comgr_3.dll",
+            "hiprtc0718.dll",
+            "rocm_kpack_1.dll",
+            "unrelated.dll",
+        ):
+            (self.rocm / "bin" / name).write_text("x")
+
+    def _copied(self):
+        return sorted(p.name for p in self.test_dir.iterdir())
+
+    def test_windows_copies_hip_runtime_dlls_next_to_exes(self):
+        with patch("test_runner.platform.system", return_value="Windows"):
+            test_runner.copy_windows_dlls_to_test_dir(
+                "hip-tests", self.rocm, self.test_dir
+            )
+        self.assertEqual(
+            self._copied(),
+            ["amd_comgr_3.dll", "amdhip64_7.dll", "hiprtc0718.dll", "rocm_kpack_1.dll"],
+        )
+
+    def test_linux_copies_nothing(self):
+        with patch("test_runner.platform.system", return_value="Linux"):
+            test_runner.copy_windows_dlls_to_test_dir(
+                "hip-tests", self.rocm, self.test_dir
+            )
+        self.assertEqual(self._copied(), [])
+
+    def test_component_without_key_copies_nothing(self):
+        with patch("test_runner.platform.system", return_value="Windows"):
+            test_runner.copy_windows_dlls_to_test_dir(
+                "hipfft", self.rocm, self.test_dir
+            )
+        self.assertEqual(self._copied(), [])
+
+    def test_missing_test_dir_is_not_an_error(self):
+        # check_available_labels() reports a missing test dir with its own message.
+        with patch("test_runner.platform.system", return_value="Windows"):
+            test_runner.copy_windows_dlls_to_test_dir(
+                "hip-tests", self.rocm, self.rocm / "does_not_exist"
+            )
+
 
 class ValidTestCategoriesTest(unittest.TestCase):
     """Tests for VALID_TEST_CATEGORIES and category validation."""

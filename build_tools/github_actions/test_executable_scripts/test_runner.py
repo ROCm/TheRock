@@ -23,6 +23,7 @@ import platform
 
 import logging
 import shlex
+import shutil
 from pathlib import Path
 
 THEROCK_BIN_DIR = os.getenv("THEROCK_BIN_DIR")
@@ -110,9 +111,13 @@ if not test_component_job_name:
     )
     sys.exit(1)
 
-TEST_COMPONENT = COMPONENT_DIR_MAPPING.get(
-    test_component_job_name, test_component_job_name
+# Drop a CI variant suffix such as " (PAL)" so one override covers all variants.
+component_lookup_key = (
+    re.sub(r"\s*\([^)]*\)\s*$", "", test_component_job_name).strip()
+    or test_component_job_name
 )
+
+TEST_COMPONENT = COMPONENT_DIR_MAPPING.get(component_lookup_key, component_lookup_key)
 
 # GTest sharding
 SHARD_INDEX = os.getenv("SHARD_INDEX", 1)
@@ -205,8 +210,7 @@ environ_vars["ROCM_PATH"] = str(ROCM_PATH)
 #   tree, e.g. rocroller.
 #
 # - env: Literal environment variables to set (overwriting any inherited value).
-#   Values are formatted with str.format() and currently support the placeholder
-#   "{rocm_path}", which expands to the absolute ROCM_PATH.
+#   Values may use the placeholders "{rocm_path}" and "{test_type}".
 #
 # - env_linux: Same shape as env, applied only when RUNNER_OS is Linux.
 #   Windows jobs and a local run with RUNNER_OS unset leave these unset.
@@ -223,6 +227,12 @@ environ_vars["ROCM_PATH"] = str(ROCM_PATH)
 #   instrumented-function listings). "--output-on-failure" is always passed, so
 #   failing tests still show their full output; only passing-test noise is
 #   suppressed.
+#
+# - windows_copy_dlls_from_bin: List of glob patterns. On Windows, matching
+#   files in ROCM_PATH/bin are copied into the test directory before ctest
+#   runs. Windows loads DLLs from the exe's folder before PATH, so a test
+#   exe that is not next to the HIP runtime can bind to a different copy.
+#   Linux ignores this key.
 COMPONENT_OVERRIDES = {
     # ctest fragments live under libexec, not bin.
     # ctest_parallel pinned to 1: tests are pytest runs that parallelize
@@ -271,6 +281,28 @@ COMPONENT_OVERRIDES = {
         # function listings, etc). Drop -V to keep CI logs readable;
         # --output-on-failure still surfaces output for any failing test.
         "ctest_verbose": False,
+    },
+    # Catch2 binaries live in share/hip/catch_tests. ctest -L <tier> selects
+    # tests; HIP_TEST_LEVEL=<tier> sets their workload size to match.
+    # Discovery runs the binaries, so HIP must be on PATH (Windows) and
+    # LD_LIBRARY_PATH (Linux).
+    "hip-tests": {
+        "test_dir": ["share", "hip", "catch_tests"],
+        "additional_env_paths": {
+            "PATH": [["bin"], ["lib"]],
+            "LD_LIBRARY_PATH": [["lib"]],
+        },
+        "env": {
+            "HIP_TEST_LEVEL": "{test_type}",
+        },
+        # Without these copies, GraphsTest2.exe can fail discovery with
+        # STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139) on Windows (TheRock#10526).
+        "windows_copy_dlls_from_bin": [
+            "amdhip64*.dll",
+            "amd_comgr*.dll",
+            "hiprtc*.dll",
+            "rocm_kpack*.dll",
+        ],
     },
     # rocwmma installs three independent CTestTestfile.cmake fragments:
     #   bin/rocwmma/             - per-target plain runs + regression_tests
@@ -361,7 +393,8 @@ def _prepend_env_paths(env, base_path, additional_paths_dict):
     for env_key, path_parts_list in additional_paths_dict.items():
         new_paths = [str(base_path.joinpath(*parts)) for parts in path_parts_list]
         existing_path = env.get(env_key, "")
-        env[env_key] = ":".join(filter(None, new_paths + [existing_path]))
+        # os.pathsep: ":" splits Windows PATH entries at "C:".
+        env[env_key] = os.pathsep.join(filter(None, new_paths + [existing_path]))
 
 
 def apply_component_overrides(
@@ -389,7 +422,7 @@ def apply_component_overrides(
       paths to env vars. Used by components like rocroller that load shared
       libraries straight out of the build tree.
     - 'env' sets literal environment variables (str.format() with the
-      "{rocm_path}" placeholder).
+      "{rocm_path}" and "{test_type}" placeholders).
     - 'env_linux' is the same, and is applied only when RUNNER_OS is Linux.
 
     ctest_parallel: per-component ctest -j override; falls back to
@@ -408,21 +441,23 @@ def apply_component_overrides(
 
     _prepend_env_paths(env, rocm_path, overrides.get("additional_env_paths", {}))
     _prepend_env_paths(env, therock_dir, overrides.get("env_prepend_from_therock", {}))
-    _apply_literal_env(env, overrides.get("env", {}), rocm_path)
+    _apply_literal_env(env, overrides.get("env", {}), rocm_path, test_type)
     if os.environ.get("RUNNER_OS", "").lower() == "linux":
-        _apply_literal_env(env, overrides.get("env_linux", {}), rocm_path)
+        _apply_literal_env(env, overrides.get("env_linux", {}), rocm_path, test_type)
     return test_dir, overrides.get("ctest_parallel", default_parallel_count)
 
 
-def _apply_literal_env(env, mapping, rocm_path):
-    """Set literal environment variables. Values may contain {rocm_path}."""
+def _apply_literal_env(env, mapping, rocm_path, test_type):
+    """Set literal env vars; values may use {rocm_path} and {test_type}."""
     for env_key, value_template in mapping.items():
-        env[env_key] = value_template.format(rocm_path=str(rocm_path))
+        env[env_key] = value_template.format(
+            rocm_path=str(rocm_path), test_type=test_type
+        )
 
 
 TEST_DIR = str(Path(THEROCK_BIN_DIR) / TEST_COMPONENT)
 TEST_DIR, ctest_parallel_count = apply_component_overrides(
-    test_component_job_name,
+    component_lookup_key,
     TEST_TYPE,
     ROCM_PATH,
     THEROCK_DIR,
@@ -479,11 +514,13 @@ def check_available_labels():
         sys.exit(1)
 
     try:
+        # Discovery runs the test binaries, so pass the HIP runtime paths.
         list_result = subprocess.run(
             ["ctest", "-N", "--test-dir", str(test_dir)],
             capture_output=True,
             text=True,
             check=True,
+            env=environ_vars,
         )
         total_tests = sum(
             1
@@ -502,6 +539,7 @@ def check_available_labels():
             capture_output=True,
             text=True,
             check=True,
+            env=environ_vars,
         )
 
         gpu_archs = set()
@@ -519,7 +557,12 @@ def check_available_labels():
 
         return gpu_archs, exclude_labels
     except subprocess.CalledProcessError as e:
-        print(f"Error running ctest --print-labels: {e}", file=sys.stderr)
+        # Show ctest's captured output; discovery failures are logged there.
+        print(f"Error running ctest discovery: {e}", file=sys.stderr)
+        if e.stdout:
+            print(f"--- ctest stdout ---\n{e.stdout}", file=sys.stderr)
+        if e.stderr:
+            print(f"--- ctest stderr ---\n{e.stderr}", file=sys.stderr)
         sys.exit(1)
     except FileNotFoundError:
         print(
@@ -692,6 +735,23 @@ def build_ctest_command(
     return cmd
 
 
+def copy_windows_dlls_to_test_dir(job_name, rocm_path, test_dir):
+    """Copy the component's runtime DLLs next to its test exes (Windows only).
+
+    Patterns come from the 'windows_copy_dlls_from_bin' override.
+    """
+    # A missing test dir is reported by check_available_labels().
+    if platform.system() != "Windows" or not Path(test_dir).is_dir():
+        return
+    patterns = COMPONENT_OVERRIDES.get(job_name, {}).get(
+        "windows_copy_dlls_from_bin", []
+    )
+    for pattern in patterns:
+        for dll in (Path(rocm_path) / "bin").glob(pattern):
+            shutil.copy(dll, test_dir)
+            print(f"# Copied {dll.name} to {test_dir}")
+
+
 def main():
     # TEST_TYPE was normalized + validated at module load.
     category = TEST_TYPE
@@ -713,6 +773,9 @@ def main():
     print(f"# TEST_TYPE: {TEST_TYPE} -> Category: {category}")
     print(f"# AMDGPU_FAMILIES: {AMDGPU_FAMILIES} -> GPU Architecture: {gpu_arch}")
     print()
+
+    # Discovery runs the test exes, so their runtime DLLs must be in place first.
+    copy_windows_dlls_to_test_dir(component_lookup_key, ROCM_PATH, TEST_DIR)
 
     # Discover available labels from ctest
     print("# Discovering available test labels...")
