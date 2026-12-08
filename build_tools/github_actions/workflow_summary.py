@@ -39,7 +39,7 @@ Notes:
     the ambiguity of names overlapping.
   * Jobs skipped by "if" conditions are okay - they will not fail here.
   * A job can force this summary to fail, even though it and every other job
-    passed or was skipped, by setting a non-empty ``summary_failure_reason``
+    passed or was skipped, by setting a non-empty `summary_failure_reason`
     output. The message is printed as the reason. For example, Multi-Arch CI
     setup sets it when a draft pull request skips builds and tests, so a run
     that tested nothing never satisfies a required check.

@@ -783,7 +783,7 @@ def gha_query_pull_request(
 
     Uses the GitHub REST API endpoint: /pulls/{pull_number}
 
-    Unlike the ``pull_request`` object in a workflow's event payload, which is
+    Unlike the `pull_request` object in a workflow's event payload, which is
     a snapshot from when the event fired, this returns the pull request as it
     is now (draft state, labels, head SHA, and so on).
 

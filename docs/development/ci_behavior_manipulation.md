@@ -115,12 +115,14 @@ these inputs. They apply only to `pull_request` events and are ignored on
 CI is skipped by the first matching check:
 
 1. The `ci:skip` label is present.
-1. The pull request is a draft without the `ci:run-on-draft` label.
 1. `pull_request_opt_in_label` is set and the pull request lacks it.
 1. `pull_request_opt_out_label` is set and the pull request has it. The opt-out
    label takes precedence over the opt-in label.
-1. Only skippable files changed (see [Pull request](#pull-request)).
 1. The `asan` variant is built without the `ci:asan` or `ci:host-asan` label.
+1. Only skippable files changed (see [Pull request](#pull-request)).
+1. The pull request is a draft without the `ci:run-on-draft` label. This is
+   the only skip that fails the summary check (see
+   [Draft pull requests](#draft-pull-requests)).
 
 For example, with `pull_request_opt_in_label: "ci:asan"`, a pull request
 without the `ci:asan` label is skipped even if it has `ci:gfx...` or

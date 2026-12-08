@@ -831,10 +831,10 @@ class TestShouldSkipCI(unittest.TestCase):
         """Expected outcome for combinations of the label policy and other labels.
 
         Each row is (build_variant, opt_in, opt_out, pr_labels, expect_skip).
-        The label policy is evaluated after ci:skip and the draft check and
-        before the path filters and the "asan" variant label check, so ci:asan
-        never satisfies an opt-in input and the arch labels (ci:gfx*,
-        ci:run-all-archs) do not bypass either input.
+        The label policy is evaluated after ci:skip and before the "asan"
+        variant label check and the path filters, so ci:asan never satisfies
+        an opt-in input and the arch labels (ci:gfx*, ci:run-all-archs) do not
+        bypass either input.
         """
         cases = [
             ("host-asan", "ci:host-asan", "", ["ci:asan"], True),
@@ -3581,10 +3581,21 @@ class TestFormatSummary(unittest.TestCase):
     def test_draft_skip_summary_points_at_opt_in_label(self):
         """A draft skip explains itself and names the opt-in label."""
         inputs = self._inputs(event_name="pull_request", is_draft_pr=True)
-        result = format_summary(inputs, cm.CIOutputs.skipped())
+        result = format_summary(inputs, cm.CIOutputs.skipped_for_draft())
 
         self.assertIn("draft", result)
         self.assertIn("ci:run-on-draft", result)
+
+    def test_passing_draft_skip_does_not_point_at_opt_in_label(self):
+        """A draft that would skip once ready is not told to add the label.
+
+        A docs-only draft skips with a passing summary; ci:run-on-draft would
+        not make it build.
+        """
+        inputs = self._inputs(event_name="pull_request", is_draft_pr=True)
+        result = format_summary(inputs, cm.CIOutputs.skipped())
+
+        self.assertNotIn("ci:run-on-draft", result)
 
     def test_skip_summary_mentions_failing_check_only_when_it_fails(self):
         """The failing-summary note appears only when the summary will fail."""

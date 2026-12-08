@@ -39,7 +39,7 @@ skip, or satisfy with prebuilt outputs.
 
 Inputs:
     GITHUB_EVENT_NAME   : push, pull_request, schedule, workflow_dispatch
-    GITHUB_EVENT_PATH   : JSON file with event payload (inputs, PR labels, etc.)
+    GITHUB_EVENT_PATH   : JSON file with event payload (inputs, PR number, etc.)
     GITHUB_REF_NAME     : Branch name
     GITHUB_OUTPUT       : Path to write workflow output variables
     GITHUB_STEP_SUMMARY : Path to write workflow summary
@@ -157,9 +157,9 @@ def _resolve_pull_request_state(event: dict) -> tuple[bool, list[str]]:
     """Return the pull request's (is_draft, labels), read live when possible.
 
     The event payload is a snapshot from when the event fired, and GitHub does
-    not guarantee the order in which runs start. A ``synchronize`` run for a
+    not guarantee the order in which runs start. A `synchronize` run for a
     push made while the pull request was a draft can start after the
-    ``ready_for_review`` run that followed it, still carrying ``draft: true``,
+    `ready_for_review` run that followed it, still carrying `draft: true`,
     and cancel that run through the concurrency group. Labels added right
     after a push have the same problem. Both decide whether CI runs at all, so
     read them from the API and fall back to the payload only when the lookup
