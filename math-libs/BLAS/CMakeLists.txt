@@ -174,9 +174,9 @@ therock_cmake_subproject_declare(hipBLASLt
     -DHIPBLASLT_ENABLE_ROCROLLER=${_enable_rocRoller}
     -DHIPBLASLT_ENABLE_FETCH=OFF
     -DHIPBLASLT_ENABLE_THEROCK=ON
-    # hipBLASLt reports the ROCm version as its own version, and the package
-    # version plus git revision from hipblasLtGetBuildVersion ("git" in local
-    # builds means a dev identity).
+    # hipBLASLt computes its version from ROCM_VERSION (its version-keyframes.txt)
+    # and stamps THEROCK_PACKAGE_VERSION into its build identity and TensileLite
+    # wheels ("git" in local builds means a dev identity).
     "-DROCM_VERSION=${ROCM_MAJOR_VERSION}.${ROCM_MINOR_VERSION}.${ROCM_PATCH_VERSION}"
     -DTHEROCK_PACKAGE_VERSION=${THEROCK_PACKAGE_VERSION}
   CMAKE_INCLUDES
