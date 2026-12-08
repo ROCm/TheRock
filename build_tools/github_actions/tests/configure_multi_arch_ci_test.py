@@ -4765,7 +4765,9 @@ class TestMultiLabelRunnerSelection(unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 class TestWslNightlyRelease(unittest.TestCase):
-    """Nightly releases test WSL-capable families on their WSL runner, no label needed."""
+    """Nightly releases also test every WSL-capable Linux family on its WSL runner."""
+
+    FAMILIES = get_all_families_for_trigger_types([])
 
     def _expand(self, release_type, event_name="schedule"):
         ci_inputs = cm.CIInputs(
@@ -4777,33 +4779,46 @@ class TestWslNightlyRelease(unittest.TestCase):
             release_type=release_type,
             built_rocm_version="10.2.0.dev0+abcdef",
         )
+        targets = cm.TargetSelection(
+            linux_families=sorted(k for k, v in self.FAMILIES.items() if "linux" in v),
+            windows_families=sorted(
+                k for k, v in self.FAMILIES.items() if "windows" in v
+            ),
+        )
         return cm.expand_build_configs(
             ci_inputs=ci_inputs,
             git_context=cm.GitContext(),
-            targets=cm.TargetSelection(linux_families=["gfx110x", "gfx94x"]),
+            targets=targets,
             jobs=_jobs(test_type="comprehensive"),
-        ).linux
-
-    def test_nightly_adds_wsl_family(self):
-        linux = self._expand("nightly")
-        wsl = {f["amdgpu_family"]: f for f in linux.wsl_per_family_info}
-        # Only families that declare test-runs-on-wsl get a WSL entry.
-        self.assertEqual(list(wsl), ["gfx110X-all"])
-        declared = get_all_families_for_trigger_types([])["gfx110x"]["linux"]
-        self.assertEqual(
-            wsl["gfx110X-all"]["test-runs-on"], declared["test-runs-on-wsl"]
         )
-        # The regular Linux entry keeps its own runner.
-        linux_entry = next(
-            f for f in linux.per_family_info if f["amdgpu_family"] == "gfx110X-all"
-        )
-        self.assertEqual(linux_entry["test-runs-on"], declared["test-runs-on"])
 
-    def test_other_release_types_have_no_wsl_family(self):
+    def test_nightly_tests_wsl_capable_families_on_their_wsl_runner(self):
+        builds = self._expand("nightly")
+        tested = {
+            f["amdgpu_family"]
+            for f in builds.linux.per_family_info
+            if f["test-runs-on"]
+        }
+        expected = {
+            v["linux"]["family"]: v["linux"]["test-runs-on-wsl"]
+            for v in self.FAMILIES.values()
+            if "linux" in v
+            and v["linux"].get("test-runs-on-wsl")
+            and v["linux"]["family"] in tested
+        }
+        self.assertTrue(expected, "expected at least one WSL-capable family")
+        actual = {
+            f["amdgpu_family"]: f["test-runs-on"]
+            for f in builds.linux.wsl_per_family_info
+        }
+        self.assertEqual(actual, expected)
+        self.assertEqual(builds.windows.wsl_per_family_info, [])
+
+    def test_other_release_types_have_no_wsl_tests(self):
         for release_type in ("prerelease", "nightly-bkc", "dev"):
             with self.subTest(release_type=release_type):
-                linux = self._expand(release_type, event_name="workflow_dispatch")
-                self.assertEqual(linux.wsl_per_family_info, [])
+                builds = self._expand(release_type, event_name="workflow_dispatch")
+                self.assertEqual(builds.linux.wsl_per_family_info, [])
 
 
 # ---------------------------------------------------------------------------

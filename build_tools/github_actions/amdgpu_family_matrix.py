@@ -1049,9 +1049,6 @@ VALID_DISABLED_FRAMEWORK_TESTS = frozenset(["pytorch", "jax"])
 # Opt-in label for also testing a family's Linux build on its test-runs-on-wsl runner.
 WSL_RUN_LABEL = "ci:run-wsl"
 
-# Release types that test on WSL runners without the label, for continuous coverage.
-WSL_RELEASE_TYPES = frozenset(["nightly"])
-
 # Artifacts that CI control labels need beyond the components' own artifacts.
 # Tests on WSL also install the WSL libhsakmt (see install_rocm_from_artifacts),
 # so a narrowed build adds the stage that produces it.
@@ -1066,16 +1063,16 @@ def get_wsl_test_runner(
     labels: list[str],
     test_runs_on: str,
     build_variant: str,
-    release_type: str = "ci",
+    release_type: str,
 ) -> str:
     """WSL runner that also tests a family's Linux build, or "" for none.
 
     platform_info is the family's "linux" entry, with runners from the CI config.
     WSL reuses the Linux artifacts, so it follows the family's Linux GPU test
-    decision (test_runs_on) and needs ci:run-wsl or a WSL_RELEASE_TYPES release.
-    ASAN builds are not tested on WSL.
+    decision (test_runs_on). It is requested by ci:run-wsl, and by nightly releases
+    for continuous coverage. ASAN builds are not tested on WSL.
     """
-    requested = WSL_RUN_LABEL in labels or release_type in WSL_RELEASE_TYPES
+    requested = WSL_RUN_LABEL in labels or release_type == "nightly"
     if not requested or not test_runs_on or "asan" in build_variant:
         return ""
     return platform_info.get("test-runs-on-wsl", "")

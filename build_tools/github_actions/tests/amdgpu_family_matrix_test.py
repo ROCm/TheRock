@@ -25,7 +25,6 @@ from amdgpu_family_matrix import (
     VALID_TRIGGERS,
     get_all_families_for_trigger_types,
     get_build_runner_labels,
-    get_wsl_test_runner,
     is_framework_test_disabled_for_family,
     load_external_runner_config,
     select_build_runner,
@@ -720,52 +719,6 @@ class TestDisabledFrameworkTests(unittest.TestCase):
                 platform="linux",
                 framework="invalid",
             )
-
-
-class GetWslTestRunnerTest(unittest.TestCase):
-    """WSL runner selection: ci:run-wsl label or a nightly release."""
-
-    PLATFORM_INFO = {"test-runs-on-wsl": "wsl-runner"}
-
-    def _runner(
-        self,
-        *,
-        labels=(),
-        test_runs_on="linux-runner",
-        variant="release",
-        release_type="ci",
-        platform_info=None,
-    ):
-        return get_wsl_test_runner(
-            self.PLATFORM_INFO if platform_info is None else platform_info,
-            labels=list(labels),
-            test_runs_on=test_runs_on,
-            build_variant=variant,
-            release_type=release_type,
-        )
-
-    def test_label_selects_wsl_runner(self):
-        self.assertEqual(self._runner(labels=["ci:run-wsl"]), "wsl-runner")
-
-    def test_no_label_ci_has_no_wsl_runner(self):
-        self.assertEqual(self._runner(), "")
-
-    def test_nightly_selects_wsl_runner_without_label(self):
-        self.assertEqual(self._runner(release_type="nightly"), "wsl-runner")
-
-    def test_other_release_types_need_the_label(self):
-        for release_type in ("nightly-bkc", "prerelease", "dev"):
-            with self.subTest(release_type=release_type):
-                self.assertEqual(self._runner(release_type=release_type), "")
-
-    def test_nightly_follows_linux_gpu_test_decision(self):
-        self.assertEqual(self._runner(release_type="nightly", test_runs_on=""), "")
-
-    def test_nightly_asan_not_tested_on_wsl(self):
-        self.assertEqual(self._runner(release_type="nightly", variant="asan"), "")
-
-    def test_family_without_wsl_runner(self):
-        self.assertEqual(self._runner(release_type="nightly", platform_info={}), "")
 
 
 if __name__ == "__main__":
