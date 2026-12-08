@@ -32,35 +32,18 @@ class TempDirTestBase(unittest.TestCase):
         return path
 
 
-class FindLlvmToolTest(TempDirTestBase):
-    def test_prefers_the_rocm_distribution_copy(self):
-        bin_dir = self.root / "lib" / "llvm" / "bin"
-        bin_dir.mkdir(parents=True)
-        expected = bin_dir / f"llvm-cov{merge_coverage_report.EXECUTABLE_SUFFIX}"
-        expected.touch()
+class RunCommandTest(unittest.TestCase):
+    def test_logs_the_command_before_running_it(self):
+        command = ["/llvm/llvm-cov", "export", "/build dir/libhiprand.so"]
 
-        with mock.patch("shutil.which", return_value="/usr/bin/llvm-cov"):
-            self.assertEqual(
-                merge_coverage_report.find_llvm_tool(bin_dir, "llvm-cov"), expected
-            )
+        with mock.patch("subprocess.run") as run, self.assertLogs() as logs:
+            merge_coverage_report.run_command(command)
 
-    def test_falls_back_to_path(self):
-        bin_dir = self.root / "empty"
-        bin_dir.mkdir()
-
-        with mock.patch("shutil.which", return_value="/usr/bin/llvm-cov"):
-            self.assertEqual(
-                merge_coverage_report.find_llvm_tool(bin_dir, "llvm-cov"),
-                Path("/usr/bin/llvm-cov"),
-            )
-
-    def test_raises_when_the_tool_is_missing_everywhere(self):
-        bin_dir = self.root / "empty"
-        bin_dir.mkdir()
-
-        with mock.patch("shutil.which", return_value=None):
-            with self.assertRaises(FileNotFoundError):
-                merge_coverage_report.find_llvm_tool(bin_dir, "llvm-cov")
+        self.assertEqual(
+            logs.output,
+            ["INFO:root:++ Exec: /llvm/llvm-cov export '/build dir/libhiprand.so'"],
+        )
+        run.assert_called_once_with(command, check=True)
 
 
 class FindProfrawFilesTest(TempDirTestBase):
@@ -157,51 +140,6 @@ class CommandConstructionTest(TempDirTestBase):
         self.assertEqual(run.call_args.args[0][1], "report")
         self.assertEqual(output.read_text(), table)
 
-    def test_html_renders_into_a_directory(self):
-        objects = [self.touch("lib/a.so")]
-        output_dir = self.root / "out" / "html"
-
-        with mock.patch("subprocess.run") as run:
-            merge_coverage_report.write_html(
-                Path("/llvm/llvm-cov"),
-                Path("/tmp/c.profdata"),
-                objects,
-                output_dir,
-                project_title="hiprand",
-                demangler=Path("/llvm/llvm-cxxfilt"),
-            )
-
-        command = run.call_args.args[0]
-        self.assertEqual(command[1], "show")
-        self.assertIn("--format=html", command)
-        self.assertIn(f"-output-dir={output_dir}", command)
-        self.assertIn("--project-title=hiprand", command)
-        self.assertIn(f"-Xdemangler={Path('/llvm/llvm-cxxfilt')}", command)
-
-    def test_path_equivalence_reaches_every_rendering(self):
-        objects = [self.touch("lib/a.so")]
-        remap = "/__w/TheRock/TheRock,/home/runner/work"
-
-        for build in (
-            lambda: merge_coverage_report.export_lcov(
-                Path("/llvm/llvm-cov"),
-                Path("/tmp/c.profdata"),
-                objects,
-                self.root / "out" / "coverage.info",
-                remap,
-            ),
-            lambda: merge_coverage_report.write_html(
-                Path("/llvm/llvm-cov"),
-                Path("/tmp/c.profdata"),
-                objects,
-                self.root / "out" / "html",
-                remap,
-            ),
-        ):
-            with mock.patch("subprocess.run") as run:
-                build()
-            self.assertIn(f"-path-equivalence={remap}", run.call_args.args[0])
-
 
 class MainTest(TempDirTestBase):
     def _argv(self, *extra: str) -> list[str]:
@@ -227,20 +165,12 @@ class MainTest(TempDirTestBase):
 
     def test_unmatched_object_globs_fail(self):
         self.touch("profraw/a.profraw")
-        llvm_bin_dir = self.root / "rocm" / "lib" / "llvm" / "bin"
-        llvm_bin_dir.mkdir(parents=True)
-        for tool in ("llvm-profdata", "llvm-cov"):
-            (llvm_bin_dir / f"{tool}{merge_coverage_report.EXECUTABLE_SUFFIX}").touch()
 
         self.assertEqual(merge_coverage_report.main(self._argv()), 1)
 
     def test_happy_path_invokes_both_llvm_tools(self):
         self.touch("profraw/shard0/a.profraw")
         self.touch("rocm/lib/libhiprand.so")
-        llvm_bin_dir = self.root / "rocm" / "lib" / "llvm" / "bin"
-        llvm_bin_dir.mkdir(parents=True)
-        for tool in ("llvm-profdata", "llvm-cov"):
-            (llvm_bin_dir / f"{tool}{merge_coverage_report.EXECUTABLE_SUFFIX}").touch()
 
         with mock.patch("subprocess.run") as run:
             exit_code = merge_coverage_report.main(
@@ -254,22 +184,16 @@ class MainTest(TempDirTestBase):
 
         self.assertEqual(exit_code, 0)
         self.assertEqual(run.call_count, 2)
-        invoked = [Path(call.args[0][0]).name for call in run.call_args_list]
+        llvm_bin_dir = self.root / "rocm" / "lib" / "llvm" / "bin"
+        invoked = [call.args[0][0] for call in run.call_args_list]
         self.assertEqual(
             invoked,
-            [
-                f"llvm-profdata{merge_coverage_report.EXECUTABLE_SUFFIX}",
-                f"llvm-cov{merge_coverage_report.EXECUTABLE_SUFFIX}",
-            ],
+            [str(llvm_bin_dir / "llvm-profdata"), str(llvm_bin_dir / "llvm-cov")],
         )
 
-    def test_summary_and_html_are_opt_in(self):
+    def test_summary_is_opt_in(self):
         self.touch("profraw/shard0/a.profraw")
         self.touch("rocm/lib/libhiprand.so")
-        llvm_bin_dir = self.root / "rocm" / "lib" / "llvm" / "bin"
-        llvm_bin_dir.mkdir(parents=True)
-        for tool in ("llvm-profdata", "llvm-cov"):
-            (llvm_bin_dir / f"{tool}{merge_coverage_report.EXECUTABLE_SUFFIX}").touch()
 
         with mock.patch("subprocess.run", return_value=mock.Mock(stdout="")) as run:
             exit_code = merge_coverage_report.main(
@@ -280,15 +204,13 @@ class MainTest(TempDirTestBase):
                     os.fspath(self.root / "out" / "coverage.info"),
                     "--summary-output",
                     os.fspath(self.root / "out" / "coverage_summary.txt"),
-                    "--html-output",
-                    os.fspath(self.root / "out" / "html"),
                 )
             )
 
         self.assertEqual(exit_code, 0)
-        # merge, then export, report and show off the one index.
+        # merge, then export and report off the one index.
         subcommands = [call.args[0][1] for call in run.call_args_list]
-        self.assertEqual(subcommands, ["merge", "export", "report", "show"])
+        self.assertEqual(subcommands, ["merge", "export", "report"])
 
 
 if __name__ == "__main__":
