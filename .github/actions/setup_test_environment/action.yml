@@ -19,8 +19,15 @@ inputs:
     description: (string) Comma-separated individual GPU targets for fetching split artifacts (e.g. `gfx942`)
     default: ""
   ARTIFACT_RUN_ID:
-    description: (string) Run ID to download artifacts from (`env.ARTIFACT_RUN_ID` or a value like `19716407405`)
+    description: (string) Run ID to download artifacts from (`env.ARTIFACT_RUN_ID` or a value like `19716407405`). Ignored when USE_LATEST_RELEASE is true.
     required: true
+  USE_LATEST_RELEASE:
+    description: >-
+      (boolean) Install the latest published nightly release tarball for
+      ARTIFACT_GROUP instead of artifacts from ARTIFACT_RUN_ID. The release path
+      ships whole tarballs, so FETCH_ARTIFACT_ARGS is not used for artifact
+      selection; the tests tarball is always fetched alongside the SDK.
+    default: "false"
   FETCH_ARTIFACT_ARGS:
     description: (string) Extra arguments to install_rocm_from_artifacts.py (e.g. `--blas --tests`)
   RELEASE_TYPE:
@@ -56,6 +63,7 @@ runs:
         uv pip freeze
 
     - name: Download and Unpack Artifacts
+      if: ${{ inputs.USE_LATEST_RELEASE != 'true' }}
       shell: bash
       env:
         OUTPUT_ARTIFACTS_DIR: ${{ inputs.OUTPUT_ARTIFACTS_DIR }}
@@ -74,3 +82,21 @@ runs:
           --amdgpu-targets=${AMDGPU_TARGETS} \
           --output-dir=${OUTPUT_ARTIFACTS_DIR} \
           ${FETCH_ARTIFACT_ARGS}
+
+    # The release path resolves a published tarball by GPU family, so it takes
+    # neither a run id nor per-artifact selection flags. --tests pulls the
+    # matching tests tarball, which component tests need.
+    - name: Download and Unpack Latest Release
+      if: ${{ inputs.USE_LATEST_RELEASE == 'true' }}
+      shell: bash
+      env:
+        OUTPUT_ARTIFACTS_DIR: ${{ inputs.OUTPUT_ARTIFACTS_DIR }}
+        ARTIFACT_GROUP: ${{ inputs.ARTIFACT_GROUP }}
+        STEP_NAME: "Download and Unpack Latest Release"
+        STEP_TIMEOUT_TOLERANCE: "2"
+      run: |
+        python ./build_tools/install_rocm_from_artifacts.py \
+          --latest-release \
+          --tests \
+          --amdgpu-family=${ARTIFACT_GROUP} \
+          --output-dir=${OUTPUT_ARTIFACTS_DIR}

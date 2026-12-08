@@ -22,6 +22,12 @@ on:
           only runs tests and has no build artifacts of its own.
         type: string
         required: true
+      use_latest_release:
+        description: >-
+          Test the latest published nightly release tarball instead of
+          artifact_run_id's build artifacts.
+        type: boolean
+        default: false
       amdgpu_families:
         description: >-
           GPU family group to test (e.g., "gfx94X-dcgpu", "gfx110X-all",
@@ -121,6 +127,9 @@ on:
       artifact_run_id:
         type: string
         default: ""
+      use_latest_release:
+        type: boolean
+        default: false
       amdgpu_families:
         type: string
       amdgpu_targets:
@@ -259,6 +268,7 @@ jobs:
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
       artifact_run_id: ${{ inputs.artifact_run_id }}
+      use_latest_release: ${{ inputs.use_latest_release }}
       artifact_group: ${{ inputs.artifact_group }}
       amdgpu_families: ${{ inputs.amdgpu_families }}
       amdgpu_targets: ${{ inputs.amdgpu_targets }}
@@ -298,6 +308,7 @@ jobs:
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
       artifact_run_id: ${{ inputs.artifact_run_id }}
+      use_latest_release: ${{ inputs.use_latest_release }}
       artifact_group: ${{ inputs.artifact_group }}
       amdgpu_families: ${{ inputs.amdgpu_families }}
       amdgpu_targets: ${{ inputs.amdgpu_targets }}
