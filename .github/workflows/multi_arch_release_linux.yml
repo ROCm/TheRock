@@ -277,8 +277,8 @@ jobs:
   # The same Linux build tested on WSL-hosted runners, for the families that
   # configure_multi_arch_ci.py gave a WSL runner (nightly releases). Fire-and-forget
   # like the job above, and kept out of notify_quartz_completed's needs, so a WSL
-  # test result never affects the release. No quartz_tracking_id: the WSL run is
-  # informational and must not be counted as the family's release test run.
+  # test result never affects the release. The dispatched run's name includes the
+  # WSL runner label, which tells it apart from the family's regular test run.
   trigger_test_artifacts_wsl_per_family:
     needs: [build_artifacts]
     name: Trigger Test Artifacts (${{ matrix.family_info.amdgpu_family }}, WSL)
@@ -305,7 +305,8 @@ jobs:
               "release_type": "${{ inputs.release_type }}",
               "repository": "${{ inputs.repository }}",
               "ref": "${{ inputs.ref }}",
-              "build_variant": "${{ inputs.build_variant }}"
+              "build_variant": "${{ inputs.build_variant }}",
+              "quartz_tracking_id": "${{ inputs.quartz_tracking_id }}"
             }
 
   # Install tests are dispatched asynchronously (sanity) so publish
