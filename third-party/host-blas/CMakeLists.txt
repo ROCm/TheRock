@@ -51,18 +51,21 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # libomp broke the cblas symbol exports of OpenBLAS's ctest programs
     # (found in #2875). OpenBLAS builds ctest and utest whenever CBLAS is on,
     # even with BUILD_TESTING=OFF, which only drops LAPACK's own test suite.
+    # The variables hold values only; the keywords stay written out in the
+    # declarations below, where build_tools' static consumer-graph parser
+    # finds them. Empty on Windows, they pass nothing.
     if(NOT WIN32)
-      set(_host_blas_compiler_toolchain COMPILER_TOOLCHAIN amd-llvm)
+      set(_host_blas_compiler_toolchain amd-llvm)
       # librocm-openblas.so is built with amdclang and USE_OPENMP=ON, so it
       # has a runtime dependency on libomp.so from therock-amd-llvm. Declaring
       # that here propagates therock-amd-llvm's INTERFACE_LINK_DIRS (lib/llvm/lib)
       # transitively to all consumers, providing the correct -rpath-link at
       # their link time so the linker can resolve libomp.so transitively.
-      set(_host_blas_runtime_deps RUNTIME_DEPS amd-llvm)
+      set(_host_blas_runtime_deps amd-llvm)
       # libomp.so (from amdclang) lives in lib/llvm/lib. TheRock's RPATH
       # infrastructure will compute the correct $ORIGIN-relative path from
       # lib/host-math/lib (i.e. $ORIGIN/../../llvm/lib).
-      set(_host_blas_rpath_dirs INSTALL_RPATH_DIRS "lib/llvm/lib")
+      set(_host_blas_rpath_dirs "lib/llvm/lib")
       set(_host_blas_openmp_cmake_args -DUSE_OPENMP=ON -DNOFORTRAN=1)
     else()
       set(_host_blas_compiler_toolchain)
@@ -89,7 +92,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       INSTALL_RPATH_EXECUTABLE_DIR "lib/host-math/bin"
       INSTALL_RPATH_LIBRARY_DIR "lib/host-math/lib"
       INTERFACE_INSTALL_RPATH_DIRS "lib/host-math/lib"
-      ${_host_blas_rpath_dirs}
+      INSTALL_RPATH_DIRS ${_host_blas_rpath_dirs}
       CMAKE_ARGS
         "-DSOURCE_DIR=${_source_dir}"
         -DBUILD_SHARED_LIBS=ON
@@ -102,8 +105,8 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         -DDYNAMIC_ARCH=${_enable_dynamicArch}
         -DBUILD_TESTING=OFF
         ${_host_blas_openmp_cmake_args}
-      ${_host_blas_compiler_toolchain}
-      ${_host_blas_runtime_deps}
+      COMPILER_TOOLCHAIN ${_host_blas_compiler_toolchain}
+      RUNTIME_DEPS ${_host_blas_runtime_deps}
       EXTRA_DEPENDS
         "${_download_stamp}"
     )
@@ -135,7 +138,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       INSTALL_RPATH_EXECUTABLE_DIR "lib/host-math/bin"
       INSTALL_RPATH_LIBRARY_DIR "lib/host-math/lib"
       INTERFACE_INSTALL_RPATH_DIRS "lib/host-math/lib"
-      ${_host_blas_rpath_dirs}
+      INSTALL_RPATH_DIRS ${_host_blas_rpath_dirs}
       CMAKE_ARGS
         "-DSOURCE_DIR=${_source_dir}"
         -DBUILD_SHARED_LIBS=ON
@@ -149,8 +152,8 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         -DBUILD_TESTING=OFF
         -DINTERFACE64=1
         ${_host_blas_openmp_cmake_args}
-      ${_host_blas_compiler_toolchain}
-      ${_host_blas_runtime_deps}
+      COMPILER_TOOLCHAIN ${_host_blas_compiler_toolchain}
+      RUNTIME_DEPS ${_host_blas_runtime_deps}
       EXTRA_DEPENDS
         "${_download_stamp}"
     )
