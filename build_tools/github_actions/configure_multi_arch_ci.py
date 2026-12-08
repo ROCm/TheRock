@@ -532,7 +532,11 @@ class CIInputs:
 
             # The merge commit's first parent is the PR base.
             base_ref = "HEAD^"
-        elif event_name == "workflow_dispatch":
+        elif event_name in ("workflow_dispatch", "schedule"):
+            # Scheduled wrappers (e.g. test_weekly.yml) pass labels the same way
+            # a manual dispatch does, so a cron can select a test tier with
+            # test_filter:*. Arch labels still do not apply on schedule; see
+            # _apply_arch_labels().
             pr_labels = _parse_comma_list(os.environ.get("PR_LABELS", ""))
         elif event_name == "push":
             before_ref = event.get("before")
@@ -1226,7 +1230,9 @@ def _apply_arch_labels(
     windows_test_only: list[str] = []
 
     # Arch labels come from the PR payload or the workflow_dispatch pr_labels
-    # input; push/schedule have no labels to apply.
+    # input. Scheduled runs may carry labels too (test_filter:*), but they
+    # select families through the *_amdgpu_families inputs, so arch labels do
+    # not apply to them. Pushes have no labels at all.
     if not (ci_inputs.is_pull_request or ci_inputs.is_workflow_dispatch):
         return linux_build_only, windows_build_only, linux_test_only, windows_test_only
 
