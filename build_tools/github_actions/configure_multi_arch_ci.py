@@ -532,7 +532,7 @@ class CIInputs:
 
             # The merge commit's first parent is the PR base.
             base_ref = "HEAD^"
-        elif event_name in ("workflow_dispatch", "schedule"):
+        elif event_name == "workflow_dispatch":
             pr_labels = _parse_comma_list(os.environ.get("PR_LABELS", ""))
         elif event_name == "push":
             before_ref = event.get("before")

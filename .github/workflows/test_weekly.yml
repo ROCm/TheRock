@@ -4,13 +4,14 @@
 # Weekend-long "full" test sweep.
 #
 # The "full" test tier is too slow for presubmit or postsubmit, so nothing
-# normally runs it. This is a thin scheduled wrapper around multi_arch_ci.yml
-# that builds and tests a small set of families at that tier, starting Friday
-# night and running into the weekend.
+# normally runs it. This builds nothing: it picks an earlier multi_arch_ci.yml
+# run whose artifacts are still intact and re-tests them at the deepest tier,
+# starting Friday night and running into the weekend.
 #
-# multi_arch_ci.yml has no test_type input: the tier is chosen by
-# configure_multi_arch_ci.py, and `test_filter:full` is the documented override
-# (see docs/development/test_filtering.md).
+# Notes on security:
+#   * No secrets are forwarded to child workflows. The Quartz steps in
+#     test_artifacts.yml are gated on vars.NOTIFY_QUARTZ_ENABLED and no-op
+#     without them.
 
 name: Test Weekly
 
@@ -21,6 +22,12 @@ on:
     - cron: "0 6 * * 6"
   workflow_dispatch:
     inputs:
+      artifact_run_id:
+        description: >-
+          Run ID to test artifacts from. Empty resolves the newest healthy
+          multi_arch_ci.yml run on main. Applies to both platforms.
+        type: string
+        default: ""
       linux_amdgpu_families:
         description: 'Comma-separated Linux GPU families. "all" = all, "none" = skip.'
         type: string
@@ -29,17 +36,25 @@ on:
         description: 'Comma-separated Windows GPU families. "all" = all, "none" = skip.'
         type: string
         default: "gfx110X"
-      pr_labels:
+      test_type:
+        description: "Test tier. Running 'full' is the point of this workflow."
+        type: choice
+        options:
+          - quick
+          - standard
+          - comprehensive
+          - full
+        default: full
+      test_labels:
         description: >-
-          Comma-separated CI labels. Keep test_filter:full; running the deepest
-          test tier is the entire reason this workflow exists.
+          Restrict to specific components, e.g. "test:rocblas,test:hipblas".
+          Empty runs every component.
         type: string
-        default: "test_filter:full"
+        default: ""
 
 permissions:
   contents: read
-  actions: read # multi_arch_ci.yml queries past runs for stage reuse
-  id-token: write # Build jobs assume an AWS role to upload artifacts
+  actions: read # Required to query past workflow runs for a baseline
 
 concurrency:
   # A full-tier sweep can span the whole weekend. Never stack a second one on
@@ -48,24 +63,121 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  weekly_full_tests:
-    name: Weekly
-    uses: ./.github/workflows/multi_arch_ci.yml
+  # Called only for its family/runner matrix (per_family_info) and
+  # artifact_group. Every build flag is off: this workflow only tests.
+  setup:
+    name: Setup
+    uses: ./.github/workflows/setup_multi_arch.yml
     with:
-      # Pinned rather than left to the schedule default (which selects every
-      # family, including ones with no test runners configured).
+      build_variant: "release"
+      release_type: ci
+      # Pinned rather than left to the schedule default, which would select
+      # every family including ones no CI run builds artifacts for.
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx94X' }}
       windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || 'gfx110X' }}
-      pr_labels: ${{ inputs.pr_labels || 'test_filter:full' }}
       run_rocm_tests: true
-      # Frameworks and packaging have their own pipelines. This sweep is only
-      # about ROCm component test depth.
       build_python_packages: false
       build_pytorch: false
       build_jax: false
       build_native_linux: false
       build_native_windows: false
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
+      # Nothing is built here, so there is no stage to reuse.
+      stage_reuse_mode: "off"
+
+  resolve_baseline:
+    name: Resolve baseline run
+    needs: setup
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      linux_run_id: ${{ inputs.artifact_run_id || steps.linux.outputs.run_id }}
+      windows_run_id: ${{ inputs.artifact_run_id || steps.windows.outputs.run_id }}
+    steps:
+      - name: Checking out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Setting up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12
+
+      # Artifact availability is checked by listing the S3 bucket. No AWS
+      # credentials are configured, so boto3 falls back to unsigned reads.
+      - name: Install artifact manager dependencies
+        run: pip install boto3==1.39.15
+
+      - name: Resolve Linux baseline
+        id: linux
+        if: ${{ inputs.artifact_run_id == '' && needs.setup.outputs.linux_build_config != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AMDGPU_TARGETS: ${{ join(fromJSON(needs.setup.outputs.linux_build_config).per_family_info.*.amdgpu_targets, ',') }}
+          CURRENT_SHA: ${{ needs.setup.outputs.ref }}
+        run: |
+          python ./build_tools/github_actions/resolve_test_baseline_run.py \
+            --platform=linux \
+            --amdgpu-targets="${AMDGPU_TARGETS}" \
+            --current-commit-sha="${CURRENT_SHA}"
+
+      - name: Resolve Windows baseline
+        id: windows
+        if: ${{ inputs.artifact_run_id == '' && needs.setup.outputs.windows_build_config != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AMDGPU_TARGETS: ${{ join(fromJSON(needs.setup.outputs.windows_build_config).per_family_info.*.amdgpu_targets, ',') }}
+          CURRENT_SHA: ${{ needs.setup.outputs.ref }}
+        run: |
+          python ./build_tools/github_actions/resolve_test_baseline_run.py \
+            --platform=windows \
+            --amdgpu-targets="${AMDGPU_TARGETS}" \
+            --current-commit-sha="${CURRENT_SHA}"
+
+  test_linux:
+    name: Linux::Test ${{ matrix.family_info.amdgpu_family }}
+    needs: [setup, resolve_baseline]
+    if: ${{ needs.resolve_baseline.outputs.linux_run_id != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        family_info: ${{ fromJSON(needs.setup.outputs.linux_build_config).per_family_info }}
+    uses: ./.github/workflows/test_artifacts.yml
+    with:
+      artifact_run_id: ${{ needs.resolve_baseline.outputs.linux_run_id }}
+      artifact_group: ${{ fromJSON(needs.setup.outputs.linux_build_config).artifact_group }}
+      amdgpu_families: ${{ matrix.family_info.amdgpu_family }}
+      amdgpu_targets: ${{ matrix.family_info.amdgpu_targets }}
+      test_runs_on: ${{ matrix.family_info.test-runs-on }}
+      test_runs_on_cpu: ${{ matrix.family_info.test-runs-on-cpu }}
+      tests_enabled: ${{ matrix.family_info.tests_enabled }}
+      test_type: ${{ inputs.test_type || 'full' }}
+      test_labels: ${{ inputs.test_labels || '' }}
+      sanity_check_only_for_family: ${{ matrix.family_info.sanity_check_only_for_family }}
+      release_type: ci
+      build_variant: ${{ fromJSON(needs.setup.outputs.linux_build_config).build_variant_label }}
+
+  test_windows:
+    name: Windows::Test ${{ matrix.family_info.amdgpu_family }}
+    needs: [setup, resolve_baseline]
+    if: ${{ needs.resolve_baseline.outputs.windows_run_id != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        family_info: ${{ fromJSON(needs.setup.outputs.windows_build_config).per_family_info }}
+    uses: ./.github/workflows/test_artifacts.yml
+    with:
+      artifact_run_id: ${{ needs.resolve_baseline.outputs.windows_run_id }}
+      # Windows publishes per-arch artifact groups, unlike the single
+      # multi-arch group Linux uses. Keep in sync with multi_arch_ci_windows.yml.
+      artifact_group: ${{ matrix.family_info.amdgpu_family }}
+      amdgpu_families: ${{ matrix.family_info.amdgpu_family }}
+      amdgpu_targets: ${{ matrix.family_info.amdgpu_targets }}
+      test_runs_on: ${{ matrix.family_info.test-runs-on }}
+      test_runs_on_cpu: ${{ matrix.family_info.test-runs-on-cpu }}
+      tests_enabled: ${{ matrix.family_info.tests_enabled }}
+      test_type: ${{ inputs.test_type || 'full' }}
+      test_labels: ${{ inputs.test_labels || '' }}
+      sanity_check_only_for_family: ${{ matrix.family_info.sanity_check_only_for_family }}
+      release_type: ci
