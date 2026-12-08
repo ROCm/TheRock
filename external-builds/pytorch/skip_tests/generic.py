@@ -143,4 +143,11 @@ skip_tests = {
             "test_grad_scaling_unscale_sparse_cuda_float32",
         ],
     },
+    "windows-gfx1151": {
+        "torch": [
+            # A single 56.25 GiB hipMalloc fails on some runners with 80+ GiB
+            # free; cause unknown. See #8886.
+            "test_int64_upsample3d_cuda_bfloat16",
+        ],
+    },
 }
