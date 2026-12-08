@@ -1,0 +1,172 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Weekend-long "full" test sweep.
+#
+# This workflow builds nothing. It picks up artifacts from an earlier CI build
+# run and re-tests them at the deepest tier (test_type: full), which is far too
+# slow for presubmit or postsubmit. It starts Friday night and is expected to
+# still be running through the weekend.
+#
+# Notes on security:
+#   * No secrets are forwarded to child workflows; the Quartz notification steps
+#     in test_artifacts.yml are gated on vars.NOTIFY_QUARTZ_ENABLED and become
+#     no-ops without them.
+
+name: Test Weekly
+
+on:
+  schedule:
+    # Friday 22:00 America/Los_Angeles. GitHub cron is UTC and does not follow
+    # DST, so this fires at 22:00 PST (23:00 PDT) = Saturday 06:00 UTC.
+    - cron: "0 6 * * 6"
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: >-
+          Workflow run ID to retrieve build artifacts from. Leave empty to use
+          the newest run of artifact_workflow with healthy build jobs.
+        type: string
+        default: ""
+      artifact_workflow:
+        description: "Workflow filename whose runs produce the artifacts to test."
+        type: string
+        default: "multi_arch_ci.yml"
+      artifact_branch:
+        description: "Branch whose artifact_workflow runs are considered."
+        type: string
+        default: "main"
+      linux_amdgpu_families:
+        description: 'Comma-separated Linux GPU families. "all" = all, "none" = skip.'
+        type: string
+        default: "gfx94X"
+      windows_amdgpu_families:
+        description: 'Comma-separated Windows GPU families. "all" = all, "none" = skip.'
+        type: string
+        default: "gfx110X"
+      test_labels:
+        description: >-
+          Restrict to specific test components, e.g. "test:rocblas,test:hipblas".
+          Empty runs every component.
+        type: string
+        default: ""
+      test_type:
+        description: "Test tier. The point of this workflow is 'full'."
+        type: choice
+        options:
+          - quick
+          - standard
+          - comprehensive
+          - full
+        default: full
+
+permissions:
+  contents: read
+  actions: read # Required to query past workflow runs for artifact_run_id
+
+concurrency:
+  # A single sweep can span the whole weekend. Never start a second one on top
+  # of a run that is still going, and never cancel one that is making progress.
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  resolve_artifact_run:
+    name: Resolve artifact run
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    outputs:
+      artifact_run_id: ${{ inputs.artifact_run_id || steps.resolve.outputs.run_id }}
+    steps:
+      - name: Checking out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Setting up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12
+
+      - name: Resolve newest run with healthy build jobs
+        id: resolve
+        if: ${{ inputs.artifact_run_id == '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_WORKFLOW: ${{ inputs.artifact_workflow || 'multi_arch_ci.yml' }}
+          ARTIFACT_BRANCH: ${{ inputs.artifact_branch || 'main' }}
+        run: |
+          python ./build_tools/github_actions/resolve_artifact_run_id.py \
+            --workflow-name="${ARTIFACT_WORKFLOW}" \
+            --branch="${ARTIFACT_BRANCH}"
+
+  # Reused purely for its family/runner matrix (per_family_info) and
+  # artifact_group. Every build flag is off: this workflow only tests.
+  setup:
+    name: Setup
+    uses: ./.github/workflows/setup_multi_arch.yml
+    with:
+      build_variant: "release"
+      release_type: ci
+      # Pinned rather than left to the schedule default (which would select
+      # every family, including nightly-only ones that the push-triggered
+      # multi_arch_ci.yml run never built artifacts for).
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx94X' }}
+      windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || 'gfx110X' }}
+      run_rocm_tests: true
+      build_python_packages: false
+      build_pytorch: false
+      build_jax: false
+      build_native_linux: false
+      build_native_windows: false
+      # Nothing is built here, so there is no stage to reuse and no reason to
+      # pay for the baseline lookup.
+      stage_reuse_mode: "off"
+
+  test_linux:
+    name: Linux::Test ${{ matrix.family_info.amdgpu_family }}
+    needs: [resolve_artifact_run, setup]
+    if: ${{ needs.setup.outputs.linux_build_config != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        family_info: ${{ fromJSON(needs.setup.outputs.linux_build_config).per_family_info }}
+    uses: ./.github/workflows/test_artifacts.yml
+    with:
+      artifact_run_id: ${{ needs.resolve_artifact_run.outputs.artifact_run_id }}
+      artifact_group: ${{ fromJSON(needs.setup.outputs.linux_build_config).artifact_group }}
+      amdgpu_families: ${{ matrix.family_info.amdgpu_family }}
+      amdgpu_targets: ${{ matrix.family_info.amdgpu_targets }}
+      test_runs_on: ${{ matrix.family_info.test-runs-on }}
+      test_runs_on_cpu: ${{ matrix.family_info.test-runs-on-cpu }}
+      tests_enabled: ${{ matrix.family_info.tests_enabled }}
+      test_type: ${{ inputs.test_type || 'full' }}
+      test_labels: ${{ inputs.test_labels || '' }}
+      sanity_check_only_for_family: ${{ matrix.family_info.sanity_check_only_for_family }}
+      release_type: ci
+      build_variant: ${{ fromJSON(needs.setup.outputs.linux_build_config).build_variant_label }}
+
+  test_windows:
+    name: Windows::Test ${{ matrix.family_info.amdgpu_family }}
+    needs: [resolve_artifact_run, setup]
+    if: ${{ needs.setup.outputs.windows_build_config != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        family_info: ${{ fromJSON(needs.setup.outputs.windows_build_config).per_family_info }}
+    uses: ./.github/workflows/test_artifacts.yml
+    with:
+      artifact_run_id: ${{ needs.resolve_artifact_run.outputs.artifact_run_id }}
+      # Windows publishes per-arch artifact groups, unlike the single
+      # multi-arch group Linux uses. Keep in sync with multi_arch_ci_windows.yml.
+      artifact_group: ${{ matrix.family_info.amdgpu_family }}
+      amdgpu_families: ${{ matrix.family_info.amdgpu_family }}
+      amdgpu_targets: ${{ matrix.family_info.amdgpu_targets }}
+      test_runs_on: ${{ matrix.family_info.test-runs-on }}
+      test_runs_on_cpu: ${{ matrix.family_info.test-runs-on-cpu }}
+      tests_enabled: ${{ matrix.family_info.tests_enabled }}
+      test_type: ${{ inputs.test_type || 'full' }}
+      test_labels: ${{ inputs.test_labels || '' }}
+      sanity_check_only_for_family: ${{ matrix.family_info.sanity_check_only_for_family }}
+      release_type: ci
