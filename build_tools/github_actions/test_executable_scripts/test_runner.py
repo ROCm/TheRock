@@ -41,6 +41,11 @@ VALID_TEST_CATEGORIES = {
     # emulation categories (AM/rocjitsu)
     "emu-fast",
     "emu-full",
+    # rocjitsu-tuned categories, chosen by a component's rocjitsu test_categories
+    "rocjitsu-quick",
+    "rocjitsu-standard",
+    "rocjitsu-comprehensive",
+    "rocjitsu-full",
 }
 # Normalize + validate TEST_TYPE once at module load so all downstream
 # consumers (apply_component_overrides at import time, main() at run

@@ -67,8 +67,8 @@ https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/test_execut
 ## Slow runners: `ROCM_TEST_TIMEOUT_MULTIPLIER`
 
 Some runners run the same tests many times slower than a GPU, such as the
-rocjitsu emulator in `ci:rj:gfx...` jobs (see
-[Emulated (rj) Test Lanes](./rocjitsu_test_lanes.md)).
+rocjitsu emulator in `<component> (rocjitsu)` jobs (see
+[Emulated (rocjitsu) Tests](./rocjitsu_emulated_tests.md)).
 Their jobs set `ROCM_TEST_TIMEOUT_MULTIPLIER` to a positive integer, the factor
 by which test timeouts should stretch. Unset means 1.
 

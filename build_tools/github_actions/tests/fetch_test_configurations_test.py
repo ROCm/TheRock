@@ -1623,33 +1623,33 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             self.assertFalse(job["expect_failure"], job["job_name"])
 
     # -----------------------
-    # rocjitsu platform (rj: the Linux build under the GPU emulator on a CPU runner)
+    # Emulated jobs: "<component> (rocjitsu)" on a CPU runner (ROCJITSU_EMULATE)
     # -----------------------
 
-    _RJ_RUNNER = "aws-linux-scale-rocm-large"
-    _RJ_PROBE_SCRIPT = "python probe.py --flag 'a b' && echo \"done\""
+    _ROCJITSU_RUNNER = "aws-linux-scale-rocm-large"
+    _PROBE_SCRIPT = "python probe.py --flag 'a b' && echo \"done\""
 
-    def _run_rj(
+    def _run_emulated(
         self,
         family_linux=None,
         timeout_minutes=30,
-        total_shards_dict=None,
+        block=None,
         test_type="quick",
+        test_runs_on="",
         **probe_settings,
     ):
-        if total_shards_dict is None:
-            total_shards_dict = {"rocjitsu": 20}
-        sys.argv = ["fetch_test_configurations.py", "--platform=rocjitsu"]
+        """Run for gfx125X-dcgpu with emulation on; GPU tests gated by default."""
         os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
-        os.environ["TEST_RUNS_ON"] = self._RJ_RUNNER
+        os.environ["TEST_RUNS_ON"] = test_runs_on
         os.environ["TEST_TYPE"] = test_type
-        fetch_test_configurations.test_matrix["rj-probe"] = {
-            "job_name": "rj-probe",
+        os.environ["ROCJITSU_EMULATE"] = "true"
+        fetch_test_configurations.test_matrix["probe"] = {
+            "job_name": "probe",
             "fetch_artifact_args": "--blas --tests",
             "timeout_minutes": timeout_minutes,
-            "test_script": self._RJ_PROBE_SCRIPT,
-            "platform": ["linux", "rocjitsu"],
-            "total_shards_dict": total_shards_dict,
+            "test_script": self._PROBE_SCRIPT,
+            "platform": ["linux"],
+            "rocjitsu": {"total_shards": 20} if block is None else block,
             **probe_settings,
         }
         if family_linux is None:
@@ -1663,20 +1663,29 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         fetch_test_configurations.run()
         return {job["job_name"]: job for job in self._get_components()}
 
-    def test_rj_selects_components_listing_rocjitsu(self):
-        jobs = self._run_rj()
+    def test_emulated_jobs_for_components_with_a_rocjitsu_block(self):
+        jobs = self._run_emulated()
         expected = {
-            name
-            for name, job in fetch_test_configurations.test_matrix.items()
-            if "rocjitsu" in job["platform"]
+            f"{job['job_name']} (rocjitsu)"
+            for job in fetch_test_configurations.test_matrix.values()
+            if "rocjitsu" in job
         }
-        self.assertEqual(set(jobs), expected)
-        self.assertEqual(self.gha_output["platform"], "rocjitsu")
-        self.assertIsNone(json.loads(self.gha_output["sanity_component"]))
+        self.assertTrue(expected)
+        self.assertLessEqual(expected, set(jobs))
+        self.assertEqual(self.gha_output["platform"], "linux")
 
-    def test_rj_job_runs_under_the_emulator(self):
-        probe = self._run_rj()["rj-probe"]
-        self.assertEqual(probe["test_runner"], self._RJ_RUNNER)
+    def test_no_emulated_jobs_unless_requested(self):
+        os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
+        os.environ["TEST_RUNS_ON"] = ""
+        fetch_test_configurations.run()
+        names = {job["job_name"] for job in self._get_components()}
+        self.assertFalse([n for n in names if n.endswith("(rocjitsu)")], names)
+
+    def test_emulated_job_runs_under_the_emulator(self):
+        probe = self._run_emulated()["probe (rocjitsu)"]
+        self.assertEqual(probe["test_component"], "probe")
+        self.assertTrue(probe["linux_cpu_runner"])
+        self.assertEqual(probe["test_runner"], self._ROCJITSU_RUNNER)
         self.assertTrue(probe["expect_failure"])
         self.assertEqual(probe["shard_arr"], list(range(1, 21)))
         self.assertEqual(probe["fetch_artifact_args"], "--blas --tests --rocjitsu")
@@ -1703,107 +1712,159 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 "--time-budget-minutes",
                 "25",
                 "--script",
-                self._RJ_PROBE_SCRIPT,
+                self._PROBE_SCRIPT,
             ],
         )
 
-    def test_rj_family_timeout_multiplier_overrides_default(self):
-        probe = self._run_rj(
+    def test_emulated_job_runs_alongside_the_real_one(self):
+        jobs = self._run_emulated(test_runs_on="linux-mi455-gpu-rocm")
+        self.assertIn("probe", jobs)
+        self.assertIn("probe (rocjitsu)", jobs)
+        self.assertNotIn("rocjitsu", jobs["probe"]["test_script"])
+        self.assertNotIn("rocjitsu_config", jobs["probe"])
+        self.assertFalse(jobs["probe"].get("expect_failure"))
+
+    def test_family_timeout_multiplier_overrides_default(self):
+        probe = self._run_emulated(
             family_linux={
                 "test-runs-on": "linux-mi455-gpu-rocm",
                 "rocjitsu-config": "gfx1250_mi455x.json",
                 "rocjitsu-timeout-multiplier": 3,
             }
-        )["rj-probe"]
+        )["probe (rocjitsu)"]
         # Only test timeouts stretch; shards and the step timeout stay put.
         self.assertEqual(probe["total_shards"], 20)
         self.assertEqual(probe["timeout_minutes"], 30)
         argv = shlex.split(probe["test_script"])
         self.assertEqual(argv[argv.index("--timeout-multiplier") + 1], "3")
 
-    def test_rj_jobs_are_advisory_by_default(self):
-        """Even when expect_failure does not list the family being emulated."""
-        probe = self._run_rj(expect_failure={"linux": ["gfx950"]})["rj-probe"]
+    def test_emulated_jobs_are_advisory_by_default(self):
+        """Even when the component's own expect_failure does not list the family."""
+        probe = self._run_emulated(expect_failure={"linux": ["gfx950"]})[
+            "probe (rocjitsu)"
+        ]
         self.assertTrue(probe["expect_failure"])
 
-    def test_rj_trusted_component_is_blocking(self):
-        probe = self._run_rj(rocjitsu_trusted=True)["rj-probe"]
+    def test_gating_component_is_blocking(self):
+        probe = self._run_emulated(block={"total_shards": 20, "gating": True})[
+            "probe (rocjitsu)"
+        ]
         self.assertFalse(probe["expect_failure"])
 
-    def test_rj_trusted_component_keeps_listed_families_advisory(self):
-        probe = self._run_rj(
-            rocjitsu_trusted=True, expect_failure={"rocjitsu": ["gfx125X-dcgpu"]}
-        )["rj-probe"]
-        self.assertTrue(probe["expect_failure"])
+    def test_requires_explicit_shard_count(self):
+        with self.assertRaisesRegex(ValueError, "no total_shards for the quick tier"):
+            self._run_emulated(block={})
 
-    def test_rj_shard_count_comes_from_rocjitsu_entry(self):
-        probe = self._run_rj(total_shards_dict={"linux": 4, "rocjitsu": 7})["rj-probe"]
-        self.assertEqual(probe["total_shards"], 7)
-
-    def test_rj_requires_explicit_shard_count(self):
-        with self.assertRaisesRegex(ValueError, 'no "rocjitsu" shard count'):
-            self._run_rj(total_shards_dict={"linux": 4})
-
-    def test_rj_runs_quick_unless_the_component_allows_more(self):
-        probe = self._run_rj(test_type="comprehensive")["rj-probe"]
+    def test_runs_quick_unless_the_component_allows_more(self):
+        probe = self._run_emulated(test_type="comprehensive")["probe (rocjitsu)"]
         self.assertEqual(probe["test_type"], "quick")
 
-    def test_rj_runs_the_deepest_allowed_tier_up_to_the_run_tier(self):
-        probe = self._run_rj(
+    def test_runs_the_deepest_allowed_tier_up_to_the_run_tier(self):
+        probe = self._run_emulated(
             test_type="full",
-            rocjitsu_test_types=["quick", "standard"],
-            total_shards_dict={"rocjitsu": {"quick": 2, "standard": 9}},
-        )["rj-probe"]
+            block={
+                "test_types": ["quick", "standard"],
+                "total_shards": {"quick": 2, "standard": 9},
+            },
+        )["probe (rocjitsu)"]
         self.assertEqual(probe["test_type"], "standard")
         self.assertEqual(probe["total_shards"], 9)
 
-    def test_rj_skips_a_component_with_no_tier_at_or_below_the_run(self):
-        jobs = self._run_rj(
-            rocjitsu_test_types=["standard"],
-            total_shards_dict={"rocjitsu": {"standard": 9}},
-        )
-        self.assertNotIn("rj-probe", jobs)
+    def test_tier_maps_to_the_component_category(self):
+        probe = self._run_emulated(
+            test_type="standard",
+            block={
+                "test_types": ["quick", "standard"],
+                "total_shards": {"quick": 2, "standard": 9},
+                "test_categories": {"standard": "rocjitsu-standard"},
+            },
+        )["probe (rocjitsu)"]
+        self.assertEqual(probe["test_type"], "rocjitsu-standard")
 
-    def test_rj_requires_a_shard_count_for_the_tier(self):
+    def test_skips_a_component_with_no_tier_at_or_below_the_run(self):
+        jobs = self._run_emulated(
+            block={"test_types": ["standard"], "total_shards": {"standard": 9}}
+        )
+        self.assertNotIn("probe (rocjitsu)", jobs)
+
+    def test_requires_a_shard_count_for_the_tier(self):
         with self.assertRaisesRegex(ValueError, "for the standard tier"):
-            self._run_rj(
+            self._run_emulated(
                 test_type="standard",
-                rocjitsu_test_types=["quick", "standard"],
-                total_shards_dict={"rocjitsu": {"quick": 2}},
+                block={
+                    "test_types": ["quick", "standard"],
+                    "total_shards": {"quick": 2},
+                },
             )
 
-    def test_rj_rejects_unknown_tiers(self):
-        with self.assertRaisesRegex(ValueError, "unknown rocjitsu_test_types"):
-            self._run_rj(rocjitsu_test_types=["nightly"])
+    def test_rejects_unknown_tiers(self):
+        with self.assertRaisesRegex(ValueError, "unknown rocjitsu test_types"):
+            self._run_emulated(block={"test_types": ["nightly"], "total_shards": 1})
 
-    def test_rj_ignores_the_family_hardware_tier_override(self):
-        probe = self._run_rj(
+    def test_ignores_the_family_hardware_tier_override(self):
+        probe = self._run_emulated(
             family_linux={
                 "test-runs-on": "linux-mi455-gpu-rocm",
                 "rocjitsu-config": "gfx1250_mi455x.json",
                 "test_type_for_family": "quick",
             },
             test_type="standard",
-            rocjitsu_test_types=["quick", "standard"],
-            total_shards_dict={"rocjitsu": {"quick": 2, "standard": 9}},
-        )["rj-probe"]
+            block={
+                "test_types": ["quick", "standard"],
+                "total_shards": {"quick": 2, "standard": 9},
+            },
+        )["probe (rocjitsu)"]
         self.assertEqual(probe["test_type"], "standard")
 
-    def test_rj_ignores_linux_family_filters(self):
-        """rj jobs are platform rocjitsu, so a Linux exclude does not drop them."""
-        probe = self._run_rj(exclude_family={"linux": ["gfx125X-dcgpu"]})["rj-probe"]
-        self.assertEqual(probe["total_shards"], 20)
+    def test_ignores_linux_family_filters(self):
+        """A hardware exclude does not drop the emulated job."""
+        jobs = self._run_emulated(
+            test_runs_on="linux-mi455-gpu-rocm",
+            exclude_family={"linux": ["gfx125X-dcgpu"]},
+        )
+        self.assertNotIn("probe", jobs)
+        self.assertIn("probe (rocjitsu)", jobs)
 
-    def test_rj_honors_rocjitsu_family_filters(self):
-        jobs = self._run_rj(exclude_family={"rocjitsu": ["gfx125X-dcgpu"]})
-        self.assertNotIn("rj-probe", jobs)
+    def test_honors_block_family_filters(self):
+        jobs = self._run_emulated(
+            block={"total_shards": 20, "exclude_family": ["gfx125X-dcgpu"]}
+        )
+        self.assertNotIn("probe (rocjitsu)", jobs)
 
-    def test_rj_quick_keeps_component_shards(self):
-        """rj runs are always quick, but emulation still needs the shards."""
-        hipblaslt = self._run_rj()["hipblaslt"]
+    def test_honors_test_labels(self):
+        os.environ["TEST_LABELS"] = json.dumps(["test:hipblaslt"])
+        jobs = self._run_emulated()
+        self.assertIn("hipblaslt (rocjitsu)", jobs)
+        self.assertNotIn("probe (rocjitsu)", jobs)
+
+    def test_cpu_runner_pool_overrides_the_family_runner(self):
+        probe = self._run_emulated(
+            block={"total_shards": 20, "cpu_runner_pool": "big-cpu"}
+        )["probe (rocjitsu)"]
+        self.assertEqual(probe["test_runner"], "big-cpu")
+
+    def test_block_test_script_override(self):
+        probe = self._run_emulated(
+            block={"total_shards": 20, "test_script": "python launcher.py"}
+        )["probe (rocjitsu)"]
+        argv = shlex.split(probe["test_script"])
+        self.assertEqual(argv[argv.index("--script") + 1], "python launcher.py")
+
+    def test_no_emulated_jobs_without_rocjitsu_config_or_for_asan(self):
+        jobs = self._run_emulated(family_linux={"test-runs-on": "linux-mi455-gpu-rocm"})
+        self.assertNotIn("probe (rocjitsu)", jobs)
+        os.environ["BUILD_VARIANT"] = "host-asan"
+        jobs = self._run_emulated()
+        self.assertNotIn("probe (rocjitsu)", jobs)
+
+    def test_hipblaslt_emulated_job(self):
+        """Quick under emulation still needs the shards, run in parallel batches."""
+        hipblaslt = self._run_emulated()["hipblaslt (rocjitsu)"]
         self.assertEqual(hipblaslt["shard_arr"], [1, 2, 3])
-        self.assertEqual(hipblaslt["total_shards"], 3)
         self.assertTrue(hipblaslt["expect_failure"])
+        argv = shlex.split(hipblaslt["test_script"])
+        self.assertEqual(argv[argv.index("--batches") + 1], "130")
+        self.assertEqual(argv[argv.index("--parallel") + 1], "8")
 
     def test_linux_quick_still_runs_one_shard(self):
         os.environ["AMDGPU_FAMILIES"] = "gfx950-dcgpu"
@@ -1814,37 +1875,11 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(jobs["hipblaslt"]["shard_arr"], [1])
         self.assertFalse(jobs["hipblaslt"].get("expect_failure"))
 
-    def test_rj_hipblaslt_runs_in_batches(self):
-        hipblaslt = self._run_rj()["hipblaslt"]
-        argv = shlex.split(hipblaslt["test_script"])
-        self.assertEqual(argv[argv.index("--batches") + 1], "130")
-        self.assertEqual(argv[argv.index("--parallel") + 1], "8")
-
-    def test_rj_keeps_component_step_timeout(self):
-        probe = self._run_rj(timeout_minutes=120)["rj-probe"]
+    def test_keeps_component_step_timeout(self):
+        probe = self._run_emulated(timeout_minutes=120)["probe (rocjitsu)"]
         self.assertEqual(probe["timeout_minutes"], 120)
         argv = shlex.split(probe["test_script"])
         self.assertEqual(argv[argv.index("--time-budget-minutes") + 1], "115")
-
-    def test_rj_requires_rocjitsu_config(self):
-        with self.assertRaisesRegex(ValueError, "no rocjitsu-config"):
-            self._run_rj(family_linux={"test-runs-on": "linux-mi455-gpu-rocm"})
-
-    def test_rj_expect_failure_does_not_leak_into_linux(self):
-        fetch_test_configurations.test_matrix["rj-probe"] = {
-            "job_name": "rj-probe",
-            "fetch_artifact_args": "--blas --tests",
-            "timeout_minutes": 30,
-            "test_script": self._RJ_PROBE_SCRIPT,
-            "platform": ["linux", "rocjitsu"],
-            "expect_failure": {"rocjitsu": ["gfx94X-dcgpu"]},
-            "total_shards_dict": {"linux": 1, "rocjitsu": 20},
-        }
-        fetch_test_configurations.run()
-        probe = {job["job_name"]: job for job in self._get_components()}["rj-probe"]
-        self.assertFalse(probe["expect_failure"])
-        self.assertNotIn("rocjitsu", probe["test_script"])
-        self.assertNotIn("rocjitsu_config", probe)
 
     # -----------------------
     # ASAN sandbox runner selection

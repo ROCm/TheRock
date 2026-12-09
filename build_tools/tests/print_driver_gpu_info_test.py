@@ -29,7 +29,7 @@ class ImportTest(unittest.TestCase):
 
 
 class CheckEmulatedGpuTest(unittest.TestCase):
-    """The rj sanity check on the GPU agents the rocjitsu emulator presents."""
+    """The emulated-GPU sanity check on the GPU agents the rocjitsu emulator presents."""
 
     def check(self, output, targets):
         import print_driver_gpu_info

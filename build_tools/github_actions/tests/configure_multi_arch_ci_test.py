@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
+import amdgpu_family_matrix
 import configure_multi_arch_ci as cm
 import configure_pytorch_release_matrix as pytorch_release_matrix
 from amdgpu_family_matrix import (
@@ -4008,15 +4009,13 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
         python_fields = {f.name for f in fields(cm.BuildConfig)}
         # build_native_linux is Linux-only. JAX builds are release-only and
         # Linux-only for now, so Windows CI workflows do not consume them.
-        # WSL and rj test the Linux build, so wsl_per_family_info and
-        # rocjitsu_per_family_info are Linux-only too.
+        # WSL tests the Linux build, so wsl_per_family_info is Linux-only too.
         # Tarballs are release-only.
         unused_fields = {
             "build_native_linux",
             "build_jax",
             "jax_build_matrix",
             "wsl_per_family_info",
-            "rocjitsu_per_family_info",
             "build_runs_on_tarballs",
             "build_runs_on_native_package",
         }
@@ -4825,8 +4824,8 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-class TestRjLabels(unittest.TestCase):
-    """ci:rj:gfx* labels: per-family rocjitsu-emulated test lanes."""
+class TestRocjitsuLabels(unittest.TestCase):
+    """ci:rocjitsu:<family>, ci:run-rocjitsu and triggers: emulated test jobs."""
 
     def _inputs(self, labels, event_name="pull_request", **kwargs):
         return cm.CIInputs(
@@ -4840,145 +4839,156 @@ class TestRjLabels(unittest.TestCase):
             **kwargs,
         )
 
-    def _rj_info(self, targets, *, build_variant="release", jobs=None):
+    def _linux_config(
+        self, targets, *, build_variant="release", jobs=None, event_name="pull_request"
+    ):
         result = cm.expand_build_configs(
-            ci_inputs=self._inputs([], build_variant=build_variant),
+            ci_inputs=self._inputs(
+                [], build_variant=build_variant, event_name=event_name
+            ),
             git_context=cm.GitContext(),
             targets=targets,
             jobs=jobs or _jobs(),
         )
         return result.linux
 
-    def test_real_gfx950_plus_rj_gfx1250(self):
-        """rj and real tests are independent switches over the same builds."""
-        result = cm.select_targets(self._inputs(["ci:gfx950", "ci:rj:gfx125x"]))
+    @staticmethod
+    def _emulated(config):
+        return [
+            i["amdgpu_family"]
+            for i in config.per_family_info
+            if i.get("rocjitsu_emulate")
+        ]
+
+    def test_real_gfx950_plus_emulated_gfx1250(self):
+        """Emulated and real tests are independent switches over the same builds."""
+        result = cm.select_targets(self._inputs(["ci:gfx950", "ci:rocjitsu:gfx125x"]))
         self.assertIn("gfx950", result.linux_families)
         self.assertIn("gfx125x", result.linux_families)
-        self.assertEqual(result.linux_rj_families, ["gfx125x"])
+        self.assertEqual(result.linux_rocjitsu_families, ["gfx125x"])
         self.assertIn("gfx950", result.linux_test_only_families)
         self.assertNotIn("gfx125x", result.linux_test_only_families)
 
-    def test_real_and_rj_same_family(self):
-        result = cm.select_targets(self._inputs(["ci:gfx125x", "ci:rj:gfx125x"]))
-        self.assertEqual(result.linux_rj_families, ["gfx125x"])
+    def test_real_and_emulated_same_family(self):
+        result = cm.select_targets(self._inputs(["ci:gfx125x", "ci:rocjitsu:gfx125x"]))
+        self.assertEqual(result.linux_rocjitsu_families, ["gfx125x"])
         self.assertIn("gfx125x", result.linux_test_only_families)
 
-    def test_exactly_with_only_rj_label(self):
-        inputs = self._inputs(["ci:exactly", "ci:rj:gfx125X-dcgpu"])
+    def test_run_rocjitsu_selects_the_default_families(self):
+        result = cm.select_targets(self._inputs(["ci:exactly", "ci:run-rocjitsu"]))
+        self.assertEqual(result.linux_families, ["gfx125x"])
+        self.assertEqual(result.linux_rocjitsu_families, ["gfx125x"])
+
+    def test_exactly_with_only_rocjitsu_label(self):
+        inputs = self._inputs(["ci:exactly", "ci:rocjitsu:gfx125X-dcgpu"])
         inputs.validate()
         result = cm.select_targets(inputs)
         self.assertEqual(result.linux_families, ["gfx125x"])
         self.assertEqual(result.windows_families, [])
-        self.assertEqual(result.linux_rj_families, ["gfx125x"])
+        self.assertEqual(result.linux_rocjitsu_families, ["gfx125x"])
         self.assertEqual(result.linux_test_only_families, [])
 
-    def test_rj_with_build_only(self):
+    def test_exactly_with_run_rocjitsu_validates(self):
+        self._inputs(["ci:exactly", "ci:run-rocjitsu"]).validate()
+
+    def test_rocjitsu_with_build_only(self):
         result = cm.select_targets(
-            self._inputs(["ci:exactly", "ci:build:gfx94x", "ci:rj:gfx94x"])
+            self._inputs(["ci:exactly", "ci:build:gfx125x", "ci:rocjitsu:gfx125x"])
         )
-        self.assertEqual(result.linux_families, ["gfx94x"])
-        self.assertEqual(result.linux_build_only_families, ["gfx94x"])
-        self.assertEqual(result.linux_rj_families, ["gfx94x"])
+        self.assertEqual(result.linux_families, ["gfx125x"])
+        self.assertEqual(result.linux_build_only_families, ["gfx125x"])
+        self.assertEqual(result.linux_rocjitsu_families, ["gfx125x"])
 
     def test_family_without_rocjitsu_config_raises(self):
-        with self.assertRaisesRegex(ValueError, "no rocjitsu emulation config"):
-            cm.select_targets(self._inputs(["ci:rj:gfx1151"]))
+        with self.assertRaisesRegex(ValueError, "no rocjitsu-config"):
+            cm.select_targets(self._inputs(["ci:rocjitsu:gfx1151"]))
 
     def test_unknown_family_raises(self):
         with self.assertRaisesRegex(ValueError, "unknown family 'gfx9999'"):
-            cm.select_targets(self._inputs(["ci:rj:gfx9999"]))
+            cm.select_targets(self._inputs(["ci:rocjitsu:gfx9999"]))
 
-    def test_rj_label_ignored_on_push(self):
-        result = cm.select_targets(self._inputs(["ci:rj:gfx125x"], event_name="push"))
-        self.assertEqual(result.linux_rj_families, [])
+    def test_rocjitsu_label_ignored_on_push(self):
+        result = cm.select_targets(
+            self._inputs(["ci:rocjitsu:gfx125x"], event_name="push")
+        )
+        self.assertEqual(result.linux_rocjitsu_families, [])
 
-    def test_rj_label_on_workflow_dispatch(self):
+    def test_rocjitsu_label_on_workflow_dispatch(self):
         result = cm.select_targets(
             self._inputs(
-                ["ci:rj:gfx950"],
+                ["ci:rocjitsu:gfx125x"],
                 event_name="workflow_dispatch",
                 linux_amdgpu_families=["gfx94x"],
             )
         )
-        self.assertEqual(sorted(result.linux_families), ["gfx94x", "gfx950"])
-        self.assertEqual(result.linux_rj_families, ["gfx950"])
+        self.assertEqual(sorted(result.linux_families), ["gfx125x", "gfx94x"])
+        self.assertEqual(result.linux_rocjitsu_families, ["gfx125x"])
 
-    def test_windows_only_platform_drops_rj(self):
+    def test_windows_only_platform_drops_emulation(self):
         result = cm.select_targets(
-            self._inputs(["ci:rj:gfx125x", "ci:platform:windows"])
+            self._inputs(["ci:rocjitsu:gfx125x", "ci:platform:windows"])
         )
         self.assertEqual(result.linux_families, [])
-        self.assertEqual(result.linux_rj_families, [])
+        self.assertEqual(result.linux_rocjitsu_families, [])
 
-    def test_rj_lane_ignores_real_test_gating(self):
-        """gfx125x's real tests are nightly-only, but the rj lane still runs."""
-        config = self._rj_info(
+    def test_emulation_ignores_real_test_gating(self):
+        """gfx125x's real tests are nightly-only, but its emulated jobs still run."""
+        config = self._linux_config(
             cm.TargetSelection(
-                linux_families=["gfx125x"], linux_rj_families=["gfx125x"]
+                linux_families=["gfx125x"], linux_rocjitsu_families=["gfx125x"]
             )
         )
-        real = config.per_family_info[0]
-        self.assertEqual(real["test-runs-on"], "")
-        self.assertEqual(
-            config.rocjitsu_per_family_info,
-            [
-                {
-                    "amdgpu_family": "gfx125X-dcgpu",
-                    "amdgpu_targets": "gfx1250",
-                    "test-runs-on": "aws-linux-scale-rocm-large",
-                    "tests_enabled": True,
-                    "test_type": "quick",
-                    "sanity_check_only_for_family": False,
-                }
-            ],
-        )
+        info = config.per_family_info[0]
+        self.assertEqual(info["test-runs-on"], "")
+        self.assertTrue(info["rocjitsu_emulate"])
+        self.assertTrue(info["tests_enabled"])
+        self.assertTrue(info["test-runs-on-cpu"])
 
-    def test_rj_lane_takes_the_run_test_type(self):
-        """gfx125x forces quick on hardware; the rj lane follows the run instead."""
-        config = self._rj_info(
+    def test_emulation_with_build_only_family(self):
+        config = self._linux_config(
             cm.TargetSelection(
-                linux_families=["gfx125x"], linux_rj_families=["gfx125x"]
-            ),
-            jobs=_jobs(test_type="comprehensive"),
-        )
-        self.assertEqual(
-            config.rocjitsu_per_family_info[0]["test_type"], "comprehensive"
-        )
-
-    def test_rj_lane_with_build_only_family(self):
-        config = self._rj_info(
-            cm.TargetSelection(
-                linux_families=["gfx94x"],
-                linux_build_only_families=["gfx94x"],
-                linux_rj_families=["gfx94x"],
+                linux_families=["gfx125x"],
+                linux_build_only_families=["gfx125x"],
+                linux_rocjitsu_families=["gfx125x"],
             )
         )
         self.assertEqual(config.per_family_info[0]["test-runs-on"], "")
-        self.assertEqual(
-            [i["amdgpu_family"] for i in config.rocjitsu_per_family_info],
-            ["gfx94X-dcgpu"],
-        )
+        self.assertEqual(self._emulated(config), ["gfx125X-dcgpu"])
 
-    def test_no_rj_lane_without_label(self):
-        config = self._rj_info(cm.TargetSelection(linux_families=["gfx125x"]))
-        self.assertEqual(config.rocjitsu_per_family_info, [])
+    def test_no_emulation_without_label_or_trigger(self):
+        config = self._linux_config(cm.TargetSelection(linux_families=["gfx125x"]))
+        self.assertEqual(self._emulated(config), [])
 
-    def test_no_rj_lane_for_asan_or_skipped_tests(self):
+    def test_trigger_enables_emulation(self):
+        """rocjitsu-tests-on-trigger emulates a family on unlabeled runs."""
+        info = amdgpu_family_matrix.amdgpu_family_info_matrix["gfx125x"]["linux"]
+        targets = cm.TargetSelection(linux_families=["gfx125x"])
+        with patch.dict(info, {"rocjitsu-tests-on-trigger": ["nightly"]}):
+            nightly = self._linux_config(targets, event_name="schedule")
+            presubmit = self._linux_config(targets)
+        self.assertEqual(self._emulated(nightly), ["gfx125X-dcgpu"])
+        self.assertEqual(self._emulated(presubmit), [])
+
+    def test_no_emulation_for_asan_or_skipped_tests(self):
         targets = cm.TargetSelection(
-            linux_families=["gfx94x"], linux_rj_families=["gfx94x"]
+            linux_families=["gfx125x"], linux_rocjitsu_families=["gfx125x"]
         )
-        with self.subTest("asan"):
-            config = self._rj_info(targets, build_variant="asan")
-            self.assertEqual(config.rocjitsu_per_family_info, [])
+        with self.subTest("host-asan"):
+            config = self._linux_config(targets, build_variant="host-asan")
+            self.assertEqual(self._emulated(config), [])
         with self.subTest("run_rocm_tests=false"):
-            config = self._rj_info(
+            config = self._linux_config(
                 targets, jobs=_jobs(test_rocm_action=cm.JobAction.SKIP)
             )
-            self.assertEqual(config.rocjitsu_per_family_info, [])
+            self.assertEqual(self._emulated(config), [])
 
-    def test_rj_label_adds_emulation_stage_to_partial_build(self):
-        """A narrowed build still builds the emulator the rj jobs run on."""
-        for labels, expect_emulation in ((["ci:rj:gfx94x"], True), ([], False)):
+    def test_rocjitsu_label_adds_emulation_stage_to_partial_build(self):
+        """A narrowed build still builds the emulator the emulated jobs run on."""
+        for labels, expect_emulation in (
+            (["ci:rocjitsu:gfx125x"], True),
+            (["ci:run-rocjitsu"], True),
+            ([], False),
+        ):
             with self.subTest(labels=labels):
                 inputs = self._inputs(
                     labels, build_stages=["compiler-runtime", "math-libs"]
