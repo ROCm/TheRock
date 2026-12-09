@@ -63,6 +63,8 @@ from pathlib import Path
 from typing import IO
 
 THEROCK_DIR = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(THEROCK_DIR / "build_tools"))
+from _therock_utils.rocjitsu import RocjitsuLauncher, emulator_env  # noqa: E402
 
 # gtest's end-of-run summary, e.g. "[==========] 10 tests from 3 test suites ran."
 # ctest -V prefixes it with the ctest test number.
@@ -94,21 +96,6 @@ def sub_shards(
         (shard_index + total_shards * batch, total_shards * batches)
         for batch in range(batches)
     ]
-
-
-def emulator_env(base: dict[str, str], timeout_multiplier: int = 1) -> dict[str, str]:
-    """The environment for a process that runs on the emulated GPU.
-
-    HSA_ENABLE_DXG_DETECTION=0 keeps the runtime off the WSL /dev/dxg path,
-    which would bypass the emulator's /dev/kfd interposer. HSA_HOTSWAP_ENABLE is
-    removed so the HSA hotswap tool never rewrites code objects: emulated tests run
-    them as built.
-    """
-    env = dict(base)
-    env.pop("HSA_HOTSWAP_ENABLE", None)
-    env["HSA_ENABLE_DXG_DETECTION"] = "0"
-    env["ROCM_TEST_TIMEOUT_MULTIPLIER"] = str(timeout_multiplier)
-    return env
 
 
 def gtest_tests_run(output: bytes) -> int | None:
@@ -205,28 +192,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--time-budget-minutes must be positive")
 
     bin_dir = Path(os.environ.get("THEROCK_BIN_DIR", THEROCK_DIR / "build" / "bin"))
-    config = Path(args.config)
-    if not config.is_absolute():
-        # Same location print_driver_gpu_info.py --rocjitsu-config uses.
-        config = bin_dir.parent / "share" / "rocjitsu" / "configs" / config
-    launcher = bin_dir / "rocjitsu"
-    for path in (launcher, config):
-        if not path.exists():
-            print(f"error: {path} not found", file=sys.stderr)
-            return 1
+    rocjitsu = RocjitsuLauncher.from_install(bin_dir, args.config)
+    for path in rocjitsu.missing():
+        print(f"error: {path} not found", file=sys.stderr)
+        return 1
 
     shard_index = int(os.environ.get("SHARD_INDEX") or 1)
     total_shards = int(os.environ.get("TOTAL_SHARDS") or 1)
-    command = [
-        str(launcher),
-        "--daemon",
-        "--config",
-        str(config),
-        "--",
-        "bash",
-        "-c",
-        args.script,
-    ]
+    command = rocjitsu.command("bash", "-c", args.script)
 
     batches = sub_shards(shard_index, total_shards, args.batches)
     waves = math.ceil(len(batches) / args.parallel)

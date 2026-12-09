@@ -173,7 +173,9 @@ def _rocjitsu_total_shards(block: dict, test_type: str, job_name: str) -> int:
     """Shards for an emulated job: the block's total_shards for this tier.
 
     total_shards is a count, or a map from tier to count when deeper tiers need
-    more shards. There is no derived default: a test script that ignores
+    more shards. Unlike hardware jobs, quick may use several: emulated shards
+    run on elastic CPU runners, not scarce GPUs, and each still fits the quick
+    time budget. There is no derived default: a test script that ignores
     SHARD_INDEX and TOTAL_SHARDS would run its whole suite in every shard. See
     "Opting in a component" in docs/development/rocjitsu_emulated_tests.md.
     """
@@ -231,9 +233,11 @@ def _derive_rocjitsu_job(
     """
     block = component["rocjitsu"]
     job_name = component["job_name"]
-    runner = get_rocjitsu_test_runner(family_info, build_variant=build_variant)
-    if runner:
-        runner = block.get("cpu_runner_pool", runner)
+    runner = get_rocjitsu_test_runner(
+        family_info,
+        build_variant=build_variant,
+        pool=block.get("cpu_runner_pool", "sanitizer"),
+    )
     tier = _rocjitsu_test_type(block, run_test_type, job_name)
     if not runner or tier is None:
         return None
@@ -433,12 +437,16 @@ def _manual_test_runs_on(
     return test_runs_on or ""
 
 
-def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) -> str:
+def _select_multi_gpu_runner(
+    *, job_name: str, pool: str | None, pools: dict, is_asan_build: bool = False
+) -> str:
     """Pick the runner label for a multi-GPU component, or "" if none is configured.
 
     `pools` holds the family's multi-GPU runner pools keyed by config key (see
     MULTI_GPU_RUNNER_KEYS). `pool` is the component's "multi_gpu_pool" (e.g.
-    "2gpu"), or None for the default 8-GPU pool.
+    "2gpu"), or None for the default 8-GPU pool. On ASan builds the "2gpu" tier
+    prefers "test-runs-on-multi-gpu-sandbox", whose machines are the only
+    multi-GPU ones sized for it.
     """
     if pool is not None and pool not in MULTI_GPU_POOL_NAMES:
         # Catch typos here: an unknown pool would otherwise match nothing and
@@ -451,6 +459,11 @@ def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) ->
 
     # e.g. "rccl-2gpu", "rocshmem-multi-gpu"
     context_name = f"{job_name}-{pool or 'multi-gpu'}"
+    if is_asan_build and pool == "2gpu":
+        sandbox_runner = pools.get("test-runs-on-multi-gpu-sandbox")
+        if sandbox_runner:
+            print(f"  {context_name}: selected ASAN sandbox runner: {sandbox_runner}")
+            return sandbox_runner
     labels = pools.get(f"{key}-labels")
     if labels:
         return select_weighted_label(labels, context_name)
@@ -554,7 +567,8 @@ _rocgdb_common = {
 # emulated (ci:rocjitsu:<family>, ci:run-rocjitsu, or rocjitsu-tests-on-trigger in
 # the family matrix), each such component also gets a "<component> (rocjitsu)" job
 # on a CPU runner, beside any real-hardware job. Block keys:
-#   "total_shards": required; a count, or a map from tier to count.
+#   "total_shards": required; a count, or a map from tier to count. Quick may
+#       use several shards here, since they run on CPU runners.
 #   "test_types": tiers allowed under emulation (default ["quick"]). The job runs
 #       the run's tier capped to these, so a deeper tier runs only once listed.
 #   "test_categories": optional map from tier to the test category to run, e.g.
@@ -563,8 +577,8 @@ _rocgdb_common = {
 #       memory is host RAM); "parallel": run that many at once, each with its own
 #       emulator.
 #   "gating": True makes the job blocking; it is advisory until then.
-#   "cpu_runner_pool": optional runner label, in place of the family's emulation
-#       runner (test-runs-on-rocjitsu, else the large CPU pool).
+#   "cpu_runner_pool": the Linux CPU runner pool (default "sanitizer", the
+#       many-core runners ASAN tests use).
 #   "include_family"/"exclude_family": lists of emulated families. The
 #       component's "linux" family lists do not apply: hipBLASLt excludes gfx1250
 #       on Linux hardware but runs under gfx1250 emulation, which models the
@@ -1148,7 +1162,10 @@ test_matrix = {
     # (the runner sudo-apt-installs cmake/build-essential/libdrm-dev to build rocjitsu).
     "miopen-dbsync": {
         "job_name": "miopen-dbsync",
-        "fetch_artifact_args": "--blas --miopen --rand --tests",
+        # --rocjitsu/--mirage ship the emulator so the runner can use it from the dist instead
+        # of building rocjitsu itself. Until the runner script switches over it still builds its
+        # own copy and ignores these.
+        "fetch_artifact_args": "--blas --miopen --rand --tests --rocjitsu --mirage",
         # Standard/comprehensive/full only: "test_types" makes the framework skip this
         # job entirely on the `quick` tier -- no job is scheduled, so no artifact fetch
         # or rocjitsu build is paid for on quick (the runner script also self-skips on
@@ -1173,7 +1190,9 @@ test_matrix = {
     "rccl": {
         "job_name": "rccl",
         "fetch_artifact_args": "--rccl --tests",
-        "timeout_minutes": 15,
+        # rccl-UnitTests takes ~14 min on 2-GPU runners and is ~1.7x slower on
+        # the 8-GPU nightly runners (ROCM-35753).
+        "timeout_minutes": 30,
         "test_script": f"pytest {_get_script_path('test_rccl.py')} -v -s --log-cli-level=info",
         "platform": ["linux"],
         "total_shards_dict": {
@@ -2178,6 +2197,7 @@ def compute_test_configurations(
                 job_name=job_name,
                 pool=pool,
                 pools=multi_gpu_pools,
+                is_asan_build=is_asan_build,
             )
             if not runner:
                 # No matching runner for this family; skip the component rather

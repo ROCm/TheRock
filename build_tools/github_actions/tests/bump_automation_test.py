@@ -1637,7 +1637,47 @@ class ReleaseBumpTest(unittest.TestCase):
         self.assertIn("&base=release%2Ftherock-10.2", endpoint)
         self.assertIn("bump-rocm-libraries-release%2Ftherock-10.2-aaaaaaa", endpoint)
         run.assert_any_call(["git", "-C", "rocm-libraries", "checkout", "a" * 40])
-        self.assertIn("bump-pr:release", api.call_args_list[3].kwargs["data"]["labels"])
+        self.assertCountEqual(
+            api.call_args_list[3].kwargs["data"]["labels"],
+            [
+                "ci:run-all-archs",
+                "ci:asan",
+                "gfx950-dcgpu",
+                "gfx125X-dcgpu",
+                "bump-pr:release",
+            ],
+        )
+
+    def test_bkc_bump_labels_select_only_linux_gfx125x(self):
+        # BKC labels replace the normal all-arch/ASAN labels for both submodules.
+        for submodule in ("rocm-libraries", "rocm-systems"):
+            with self.subTest(submodule=submodule):
+
+                def git_output(cmd: list[str]) -> str:
+                    if cmd[1] == "clone":
+                        Path(cmd[-1]).mkdir()
+                    if cmd[1] == "ls-tree":
+                        return f"160000 commit {'b' * 40}\t{submodule}"
+                    return ""
+
+                with patch(
+                    "bump_automation.gh_api",
+                    side_effect=[[{"sha": "a" * 40}], [], {"number": 12}, {}],
+                ) as api, patch("bump_automation.run", side_effect=git_output):
+                    create_therock_bump(
+                        submodule, "token", "release/bkc/therock-10.3-20261117"
+                    )
+
+                self.assertCountEqual(
+                    api.call_args_list[3].kwargs["data"]["labels"],
+                    [
+                        "bump-pr:bkc",
+                        "ci:platform:linux",
+                        "ci:exactly",
+                        "ci:gfx125X",
+                        "ci:skip-jax",
+                    ],
+                )
 
     def test_release_submodule_selection(self):
         target = "release/bkc/therock-10.2"

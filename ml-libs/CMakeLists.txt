@@ -108,6 +108,16 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
     list(APPEND optional_miopen_build_deps hipDNN)
   endif()
 
+  # The packaged miopen-dbsync test uses these tools at test runtime.
+  # See test_tools/test_policies.toml for emulator-only test selection.
+  set(optional_miopen_runtime_deps)
+  if(THEROCK_ENABLE_ROCJITSU)
+    list(APPEND optional_miopen_runtime_deps rocjitsu)
+  endif()
+  if(THEROCK_ENABLE_MIRAGE)
+    list(APPEND optional_miopen_runtime_deps mirage)
+  endif()
+
   # Translate the generic <comp_name>_SANITIZER preset convention (e.g.
   # amd-llvm_SANITIZER) into hipconv's own HIPCONV_DISABLE_ASAN option (see
   # projects/miopen/src/hipconv/CMakeLists.txt): hipconv is a subdirectory of
@@ -148,6 +158,7 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
       therock-FunctionalPlus
       ${optional_miopen_build_deps}
     RUNTIME_DEPS
+      ${optional_miopen_runtime_deps}
       hipBLAS-common
       hip-clr
       hipBLAS

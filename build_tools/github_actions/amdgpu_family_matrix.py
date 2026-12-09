@@ -42,11 +42,17 @@ MULTI_GPU_POOL_NAMES = frozenset(["2gpu", "4gpu"])
 
 # Family keys holding a multi-GPU runner pool: the default pool
 # ("test-runs-on-multi-gpu") and each named pool above, each with an optional
-# "-labels" weighted list variant. When adding a pool, add it to both this list
-# and MULTI_GPU_POOL_NAMES or its key will not be forwarded to the test matrix.
+# "-labels" weighted list variant, plus "test-runs-on-multi-gpu-sandbox", the
+# ASan counterpart of "test-runs-on-sandbox". The config publishes one sandbox
+# pool per family rather than one per GPU-count tier, and its machines hold two
+# GPUs, so only the "2gpu" pool draws it (see _select_multi_gpu_runner());
+# larger tiers would not fit and keep their regular runners. When adding a
+# pool, add it to both this list and MULTI_GPU_POOL_NAMES or its key will not
+# be forwarded to the test matrix.
 MULTI_GPU_RUNNER_KEYS = [
     "test-runs-on-multi-gpu",
     "test-runs-on-multi-gpu-labels",
+    "test-runs-on-multi-gpu-sandbox",
     "test-runs-on-2gpu",
     "test-runs-on-2gpu-labels",
     "test-runs-on-4gpu",
@@ -287,6 +293,10 @@ amdgpu_family_info_matrix dictionary fields:
     "multi_gpu_pool" in fetch_test_configurations.py. Pools never fall back to one another: a
     family without the named pool skips those components, so 2-GPU-capable jobs stay off the
     scarce 8-GPU nodes and jobs needing 8 GPUs never land on a 2-GPU node.
+- test-runs-on-multi-gpu-sandbox: (optional) ASan sandbox runner shared by multi-GPU jobs, the
+    counterpart of test-runs-on-sandbox. These machines hold 2 GPUs, so only the "2gpu" pool
+    draws them; ASan builds prefer it over test-runs-on-2gpu, and absent or blank they fall back
+    to that regular pool.
 - test-runs-on-apptainer-labels / test-runs-on-multi-gpu-apptainer-labels: (optional) Apptainer
     runner pools (e.g. Crusoe), same format as test-runs-on-labels. Only component tests draw
     them, joined to test-runs-on-labels / test-runs-on-multi-gpu-labels; they get Apptainer
@@ -306,8 +316,6 @@ amdgpu_family_info_matrix dictionary fields:
     shorthand.
 - rocjitsu-tests-on-trigger: (optional, linux only) triggers (as in tests_on_trigger) on which the
     family's emulated tests run without a label. Empty or absent means on request only.
-- test-runs-on-rocjitsu: (optional, linux only) CPU runner label for emulated tests. Defaults to the
-    Linux "sanitizer" runner (the large-memory pool ASAN tests use), else the default runner.
 - rocjitsu-timeout-multiplier: (optional, linux only) how many times longer tests take under
     emulation than on the family's GPU (default ROCJITSU_DEFAULT_TIMEOUT_MULTIPLIER). Emulated jobs
     export it to tests as ROCM_TEST_TIMEOUT_MULTIPLIER. It does not change shard counts or the
@@ -865,7 +873,6 @@ def _extract_runner_labels_from_v1(external_config: dict) -> dict:
         *MULTI_GPU_RUNNER_KEYS,
         "test-runs-on-kernel",
         "test-runs-on-wsl",
-        "test-runs-on-rocjitsu",
     }
 
     for _trigger, families in gpu_families.items():
@@ -958,9 +965,10 @@ def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
     ):
         for family in ("gfx94x", "gfx950"):
             runners = result.get(family, {}).get("linux", {})
-            if "test-runs-on-sandbox" in runners:
-                runners["test-runs-on-sandbox"] = ""
-                runners["test-runs-on-sandbox-labels"] = []
+            for key in ("test-runs-on-sandbox", "test-runs-on-multi-gpu-sandbox"):
+                if key in runners:
+                    runners[key] = ""
+                    runners[f"{key}-labels"] = []
 
     _withhold_onboarding_runners(result, os.environ.get("GITHUB_REPOSITORY"))
     return result
@@ -1120,19 +1128,20 @@ def get_ci_label_required_artifacts(labels: list[str]) -> list[str]:
     return sorted(required)
 
 
-def get_rocjitsu_test_runner(platform_info: dict, *, build_variant: str) -> str:
+def get_rocjitsu_test_runner(
+    platform_info: dict, *, build_variant: str, pool: str = "sanitizer"
+) -> str:
     """CPU runner for a family's emulated (rocjitsu) test jobs, or "" for none.
 
     platform_info is the family's "linux" entry. A family needs a rocjitsu-config
-    to be emulated, and ASAN builds are not tested under the emulator.
+    to be emulated, and ASAN builds are not tested under the emulator. The runner
+    comes from the named Linux CPU pool, by default "sanitizer" (the large-memory,
+    many-core runners ASAN tests use), else the default pool.
     """
     if not platform_info.get("rocjitsu-config") or "asan" in build_variant:
         return ""
-    runner = platform_info.get("test-runs-on-rocjitsu", "")
-    if runner:
-        return runner
     linux_runners = get_build_runner_labels().get("linux", {})
-    labels_config = linux_runners.get("sanitizer") or linux_runners.get("default")
+    labels_config = linux_runners.get(pool) or linux_runners.get("default")
     if not labels_config:
         return ""
     return select_weighted_label(labels_config, "rocjitsu-test-runner (linux)")

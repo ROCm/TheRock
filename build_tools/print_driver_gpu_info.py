@@ -44,6 +44,8 @@ import subprocess
 import sys
 from typing import List, Optional, Tuple
 
+from _therock_utils.rocjitsu import RocjitsuLauncher, emulator_env
+
 
 # AMDKFD_IOC_GET_VERSION = _IOR('K', 0x01, struct { u32 major; u32 minor; })
 # _IOR: direction=0x80, size=8, type='K'=0x4b, nr=0x01 -> 0x80084b01
@@ -65,10 +67,16 @@ _AMDSMI_EXCLUDED_FAMILIES = ["gfx125X-dcgpu"]
 # nonzero ASIC revision.
 _SHIPPING_REVISION_TARGETS = {"gfx1250"}
 
-# hsa_agent_info_t values (hsa.h, hsa_ext_amd.h).
+# Constants from the HSA runtime headers, for querying GPU agents through ctypes
+# (--print-hsa-gpu-agents) without the HSA Python bindings.
+# hsa_agent_info_t HSA_AGENT_INFO_NAME (hsa.h): the agent's name, e.g. "gfx1250".
 _HSA_AGENT_INFO_NAME = 0
+# hsa_agent_info_t HSA_AGENT_INFO_DEVICE (hsa.h): the agent's hsa_device_type_t.
 _HSA_AGENT_INFO_DEVICE = 17
+# hsa_device_type_t HSA_DEVICE_TYPE_GPU (hsa.h).
 _HSA_DEVICE_TYPE_GPU = 1
+# hsa_amd_agent_info_t HSA_AMD_AGENT_INFO_ASIC_REVISION (hsa_ext_amd.h): the
+# ASIC revision, checked against _SHIPPING_REVISION_TARGETS.
 _HSA_AMD_AGENT_INFO_ASIC_REVISION = 0xA012
 
 
@@ -316,31 +324,22 @@ def run_rocjitsu_sanity(rocjitsu_config: str) -> int:
     THIS_SCRIPT_DIR = Path(__file__).resolve().parent
     THEROCK_DIR = THIS_SCRIPT_DIR.parent
     bin_dir = Path(os.getenv("THEROCK_BIN_DIR", THEROCK_DIR / "build" / "bin"))
-    config = Path(rocjitsu_config)
-    if not config.is_absolute():
-        config = bin_dir.parent / "share" / "rocjitsu" / "configs" / config
-    launcher = bin_dir / "rocjitsu"
+    rocjitsu = RocjitsuLauncher.from_install(bin_dir, rocjitsu_config)
 
     log("=== Sanity check: emulated GPU (rocjitsu) ===")
     hotswap = os.getenv("HSA_HOTSWAP_ENABLE", "")
     if hotswap not in ("", "0"):
         log(f"error: HSA_HOTSWAP_ENABLE={hotswap!r} must not be set in emulated jobs")
         return 1
-    for path in (launcher, config):
-        if not path.exists():
-            log(f"error: {path} not found (is the rocjitsu artifact installed?)")
-            return 1
+    for path in rocjitsu.missing():
+        log(f"error: {path} not found (is the rocjitsu artifact installed?)")
+        return 1
 
-    env = dict(os.environ)
-    # Without this the runtime takes the WSL /dev/dxg path when it exists and
-    # bypasses the emulator's /dev/kfd interposer. Keep in sync with
-    # emulator_env() in github_actions/test_executable_scripts/run_under_rocjitsu.py.
-    env["HSA_ENABLE_DXG_DETECTION"] = "0"
-    emulate = [str(launcher), "--daemon", "--config", str(config), "--"]
+    env = emulator_env(dict(os.environ))
 
-    log(f"\n=== rocminfo (emulated, {config.name}) ===")
+    log(f"\n=== rocminfo (emulated, {rocjitsu.config.name}) ===")
     rocminfo = subprocess.run(
-        emulate + [str(bin_dir / "rocminfo")],
+        rocjitsu.command(str(bin_dir / "rocminfo")),
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -351,13 +350,12 @@ def run_rocjitsu_sanity(rocjitsu_config: str) -> int:
 
     log("\n=== Emulated GPU agents ===")
     agents = subprocess.run(
-        emulate
-        + [
+        rocjitsu.command(
             sys.executable,
             str(Path(__file__).resolve()),
             "--print-hsa-gpu-agents",
             str(bin_dir.parent / "lib" / "libhsa-runtime64.so"),
-        ],
+        ),
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
