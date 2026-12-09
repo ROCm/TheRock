@@ -25,27 +25,6 @@ on:
         type: string
         description: "Branch, tag, or SHA of the source to build (empty = the ref this workflow was dispatched from)"
         default: ""
-      build_variant:
-        description: "Build variant (windows-driver builds only Comgr and runtimes)."
-        type: choice
-        default: release
-        options:
-          - release
-          - windows-driver
-      comgr_dll_name:
-        description: "Comgr DLL filename for the Windows driver variant."
-        type: string
-        default: "amd_comgr.dll"
-      llvm_sha:
-        description: "Optional Windows driver compiler gitlink override; supply all three SHAs together."
-        type: string
-        default: ""
-      hipify_sha:
-        type: string
-        default: ""
-      spirv_sha:
-        type: string
-        default: ""
       # --- Build targets ---
       linux_amdgpu_families:
         type: string
@@ -127,28 +106,11 @@ on:
   workflow_call:
     inputs:
       build_variant:
+        description: "Build variant from amdgpu_family_matrix.py (e.g. windows-driver)."
         type: string
         default: release
-      comgr_dll_name:
-        description: "Comgr DLL filename for the Windows driver variant."
-        type: string
-        default: "amd_comgr.dll"
-      llvm_sha:
-        description: "Optional Windows driver compiler gitlink override; supply all three SHAs together."
-        type: string
-        default: ""
-      hipify_sha:
-        type: string
-        default: ""
-      spirv_sha:
-        type: string
-        default: ""
-      release_type:
-        description: "Release type used for package versioning and ccache."
-        type: string
-        default: ci
-      rocm_package_version:
-        description: "Optional Windows driver package version override."
+      pull_request_opt_in_label:
+        description: "PR label required for pull_request runs (empty = always run)."
         type: string
         default: ""
       linux_amdgpu_families:
@@ -206,17 +168,6 @@ on:
         description: "Branch, tag, or SHA of the source to build (empty = the caller's commit)"
         type: string
         default: ""
-    outputs:
-      comgr_artifact_url:
-        description: "Driver Comgr download."
-        value: ${{ jobs.windows_build_and_test.outputs.comgr_artifact_url }}
-      runtime_artifact_url:
-        description: "Driver HIP/OpenCL runtime download."
-        value: ${{ jobs.windows_build_and_test.outputs.runtime_artifact_url }}
-      logs_artifact_url:
-        description: "Driver build logs."
-        value: ${{ jobs.windows_build_and_test.outputs.logs_artifact_url }}
-
   pull_request:
     types:
       - labeled
@@ -250,13 +201,13 @@ jobs:
     uses: ./.github/workflows/setup_multi_arch.yml
     with:
       build_variant: ${{ inputs.build_variant || 'release' }}
-      release_type: ${{ inputs.release_type || 'ci' }}
       ref: ${{ inputs.ref || '' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
-      # Driver coverage is opt-in on PRs; standard release CI always runs.
-      pull_request_opt_in_label: ${{ inputs.build_variant == 'windows-driver' && 'ci:windows-driver' || '' }}
+      # Callers may require an opt-in label; there is no opt-out label (only
+      # ci:skip skips).
+      pull_request_opt_in_label: ${{ inputs.pull_request_opt_in_label || '' }}
       pull_request_opt_out_label: ""
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
@@ -283,7 +234,6 @@ jobs:
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
       test_labels: ${{ needs.setup.outputs.linux_test_labels }}
-      release_type: ${{ inputs.release_type || 'ci' }}
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
@@ -306,14 +256,9 @@ jobs:
       }}
     uses: ./.github/workflows/multi_arch_ci_windows.yml
     with:
-      comgr_dll_name: ${{ inputs.comgr_dll_name }}
-      llvm_sha: ${{ inputs.build_variant == 'windows-driver' && inputs.llvm_sha || '' }}
-      hipify_sha: ${{ inputs.build_variant == 'windows-driver' && inputs.hipify_sha || '' }}
-      spirv_sha: ${{ inputs.build_variant == 'windows-driver' && inputs.spirv_sha || '' }}
       build_config: ${{ needs.setup.outputs.windows_build_config }}
       test_labels: ${{ needs.setup.outputs.windows_test_labels }}
-      release_type: ${{ inputs.release_type || 'ci' }}
-      rocm_package_version: ${{ inputs.build_variant == 'windows-driver' && inputs.rocm_package_version || needs.setup.outputs.rocm_package_version }}
+      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       changed_projects: ${{ inputs.changed_projects || '' }}
@@ -326,7 +271,7 @@ jobs:
     name: Manifest Diff
     # Refs are auto-derived from push / pull_request events only.
     # For manual runs, dispatch manifest-diff.yml directly with explicit refs.
-    if: ${{ inputs.build_variant != 'windows-driver' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+    if: ${{ (inputs.build_variant || 'release') == 'release' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     uses: ./.github/workflows/manifest-diff.yml
     permissions:
       contents: read

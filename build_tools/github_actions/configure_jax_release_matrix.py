@@ -70,6 +70,13 @@ JAX_REF_CONFIGS = {
         # JAX dropped Python 3.11 support in 0.11.0.
         "exclude_python_versions": ["3.11"],
     },
+    "rocm-jaxlib-v0.12.1": {
+        "jax_ref": "rocm-jaxlib-v0.12.1",
+        "jax_repository": "ROCm/jax",
+        "gfx_arch": "device-all",
+        # JAX dropped Python 3.11 support in 0.11.0.
+        "exclude_python_versions": ["3.11"],
+    },
     # Upstream JAX at its moving tip, built against the ROCm of the same run
     # (tip vs tip), the way PyTorch's "nightly" ref is a row of its release
     # matrix.
@@ -84,9 +91,12 @@ JAX_REF_CONFIGS = {
         # main has no release on PyPI, so jax and jaxlib are built from the same
         # checkout and dated from its HEAD commit (see resolve_jax_version.py).
         "wheel_type": "nightly",
-        # Built nightly for the signal, but not published or tested until
-        # whl-next routes jax and jaxlib, which the tests install from.
-        "publish": False,
+        # Published to rocm/jax/whl-next for these alone: publication to the
+        # bkc stream fails for every JAX row today.
+        "publish_release_types": ["dev", "nightly"],
+        # The tests install jax and jaxlib from the aggregate whl-next, which
+        # does not route them yet (rocm_whl_next_ownership.yaml).
+        "run_tests": False,
         # JAX dropped Python 3.11 support in 0.11.0.
         "exclude_python_versions": ["3.11"],
     },
@@ -101,6 +111,7 @@ RELEASE_STABLE_JAX_REFS = {
         "rocm-jaxlib-v0.11.1",
         "rocm-jaxlib-v0.11.2",
         "rocm-jaxlib-v0.12.0",
+        "rocm-jaxlib-v0.12.1",
     ],
 }
 
@@ -114,9 +125,14 @@ RELEASE_JAX_REFS = {
 # rather than every release version. Additional refs can be opted in as needed.
 CI_JAX_REFS = {
     "linux": [
-        "rocm-jaxlib-v0.12.0",
+        "rocm-jaxlib-v0.12.1",
     ],
 }
+
+# XLA tests do not depend on the Python version or the JAX build, so they run
+# in exactly one release matrix cell.
+XLA_TEST_PYTHON_VERSION = "3.12"
+XLA_TEST_JAX_REF = "rocm-jaxlib-v0.11.2"
 
 
 def _split_values(raw: str) -> list[str]:
@@ -144,6 +160,7 @@ def _default_jax_refs(*, release_type: str, platform: str) -> list[str]:
 
 def generate_jax_matrix(
     *,
+    release_type: str,
     jax_refs: list[str],
     python_versions: list[str],
 ) -> list[dict[str, str | bool]]:
@@ -180,9 +197,15 @@ def generate_jax_matrix(
                     # "release" builds the plugin for a ref on PyPI; "nightly"
                     # also builds jax and jaxlib, for refs with no release.
                     "wheel_type": ref_cfg.get("wheel_type", "release"),
-                    # Whether the release build uploads and then tests the
-                    # wheels; CI uploads to run-scoped artifacts either way.
-                    "publish": ref_cfg.get("publish", True),
+                    # Whether the release build uploads the wheels; testing is
+                    # run_tests. CI uploads to run-scoped artifacts either way.
+                    "publish": release_type
+                    in ref_cfg.get("publish_release_types", RELEASE_TYPES),
+                    # Whether the release build tests what it published.
+                    "run_tests": ref_cfg.get("run_tests", True),
+                    "trigger_xla_tests": (
+                        py == XLA_TEST_PYTHON_VERSION and ref == XLA_TEST_JAX_REF
+                    ),
                 }
             )
 
@@ -220,6 +243,7 @@ def generate_jax_matrix_for_release_type(
         raise ValueError(f"Unknown JAX refs: {unknown_refs!r}")
 
     return generate_jax_matrix(
+        release_type=release_type,
         jax_refs=refs,
         python_versions=versions,
     )

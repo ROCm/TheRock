@@ -39,7 +39,7 @@ skip, or satisfy with prebuilt outputs.
 
 Inputs:
     GITHUB_EVENT_NAME   : push, pull_request, schedule, workflow_dispatch
-    GITHUB_EVENT_PATH   : JSON file with event payload (inputs, PR labels, etc.)
+    GITHUB_EVENT_PATH   : JSON file with event payload (inputs, PR number, etc.)
     GITHUB_REF_NAME     : Branch name
     GITHUB_OUTPUT       : Path to write workflow output variables
     GITHUB_STEP_SUMMARY : Path to write workflow summary
@@ -50,6 +50,9 @@ Outputs (written to GITHUB_OUTPUT):
     windows_build_config  : JSON object with build config, or "" if skipped
     enable_build_jobs     : "true" or "false"
     test_type             : "quick", "standard", "comprehensive", or "full"
+    changed_projects      : Comma-separated project scope, or "" for every project
+    summary_failure_reason: Message that fails the workflow summary job (set
+                            for draft skips), or "" otherwise
 """
 
 import enum
@@ -66,7 +69,12 @@ _BUILD_TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 sys.path.insert(0, str(_BUILD_TOOLS_DIR / "packaging" / "python"))
 from _therock_utils.build_topology import get_topology
-from _therock_utils.external_repo_config import parse_external_repo
+from _therock_utils.external_repo_config import (
+    REPOS_CONFIG_PATH,
+    load_repos_config,
+    parse_external_repo,
+    subtree_prefixes,
+)
 from _therock_utils.workflow_outputs import WorkflowOutputRoot
 
 from amdgpu_family_matrix import (
@@ -79,6 +87,8 @@ from amdgpu_family_matrix import (
     select_build_runner,
 )
 from configure_ci_path_filters import (
+    EXTERNAL_REPO_CONFIG_DIR,
+    determine_changed_projects,
     get_changed_files_for_external_repo,
     get_jobs_for_changes,
     get_git_commit_hash,
@@ -92,13 +102,15 @@ from configure_jax_release_matrix import generate_jax_matrix_for_release_type
 from configure_pytorch_release_matrix import generate_pytorch_matrix_for_release_type
 from configure_rocm_python_test_matrix import build_rocm_python_test_matrix
 from github_actions_api import (
+    GitHubAPIError,
     gha_append_step_summary,
     gha_load_github_event,
+    gha_query_pull_request,
     gha_set_output,
     str2bool,
 )
 from get_latest_python_package_version import get_latest_python_package_version
-from stage_impact import analyze_artifact_impact_from_projects
+from stage_impact import stages_affected_by_subprojects
 from stage_reuse_decision import (
     AutoStageReuse,
     StageReuseMode,
@@ -107,6 +119,10 @@ from stage_reuse_decision import (
 )
 
 _NULL_GIT_SHA = "0" * 40
+
+# Artifacts built by the windows-driver variant. configure_stage.py enables
+# only these and their dependencies, matching the windows-release-driver preset.
+WINDOWS_DRIVER_ARTIFACTS = ("amd-llvm", "core-hip", "core-ocl")
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +148,68 @@ def _parse_comma_list(raw: str) -> list[str]:
     return [name.strip().lower() for name in raw.split(",") if name.strip()]
 
 
+def _label_names(pr_obj: dict) -> list[str]:
+    """Extract label name strings from a pull request object's label objects.
+
+    Sample input:  {"labels": [{"name": "ci:skip", "color": "fff", ...}, ...]}
+    Sample output: ["ci:skip", ...]
+    """
+    return [label["name"] for label in pr_obj.get("labels", [])]
+
+
+def _resolve_pull_request_state(event: dict) -> tuple[bool, list[str]]:
+    """Return the pull request's (is_draft, labels), read live when possible.
+
+    The event payload is a snapshot from when the event fired, and GitHub does
+    not guarantee the order in which runs start. A `synchronize` run for a
+    push made while the pull request was a draft can start after the
+    `ready_for_review` run that followed it, still carrying `draft: true`,
+    and cancel that run through the concurrency group. Labels added right
+    after a push have the same problem. Both decide whether CI runs at all, so
+    read them from the API and fall back to the payload only when the lookup
+    is not possible.
+    """
+    pr_obj = event.get("pull_request", {})
+    payload_draft = bool(pr_obj.get("draft", False))
+    payload_labels = _label_names(pr_obj)
+
+    # GITHUB_REPOSITORY is the repository whose event started the run, which
+    # is the caller (e.g. ROCm/rocm-libraries) when another repository calls
+    # these workflows.
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    pr_number = pr_obj.get("number") or event.get("number")
+    if not repository or not pr_number:
+        print(
+            "  Pull request state: from the event payload (no repository or pull "
+            "request number to look up)"
+        )
+        return payload_draft, payload_labels
+
+    try:
+        live_pr = gha_query_pull_request(repository, pr_number)
+    except GitHubAPIError as e:
+        print(
+            f"  Pull request state: from the event payload (live lookup of "
+            f"{repository}#{pr_number} failed: {e})"
+        )
+        return payload_draft, payload_labels
+
+    is_draft = bool(live_pr.get("draft", False))
+    labels = _label_names(live_pr)
+    print(f"  Pull request state: read live from {repository}#{pr_number}")
+    if is_draft != payload_draft:
+        print(
+            f"  Draft state changed after the event fired: draft={payload_draft} "
+            f"in the event payload, draft={is_draft} now. Using the live value."
+        )
+    if sorted(labels) != sorted(payload_labels):
+        print(
+            f"  Labels changed after the event fired: {sorted(payload_labels)} in "
+            f"the event payload, {sorted(labels)} now. Using the live labels."
+        )
+    return is_draft, labels
+
+
 def _parse_prebuilt_stages(raw: str) -> list[str]:
     """Parse prebuilt_stages input, expanding 'all' to all available stages.
 
@@ -145,6 +223,47 @@ def _parse_prebuilt_stages(raw: str) -> list[str]:
     if "all" in stages:
         return _get_all_build_stages()
     return stages
+
+
+def _drop_stages_affected_by_changed_projects(
+    prebuilt_stages: list[str],
+    changed_projects: list[str],
+    repo_projects: list[str],
+) -> list[str]:
+    """Remove prebuilt stages that a changed subproject compiles into.
+
+    A caller's prebuilt_stages list names the stages its repository never
+    affects, so copying them from a baseline is safe. That premise breaks for a
+    monorepo whose subprojects span several stages: rocm-libraries holds RPP in
+    cv-libs and everything else in math-libs/ml-libs, so a run that changes RPP
+    must not copy cv-libs or it ships an RPP that does not match the run.
+
+    An empty changed_projects means the scope could not be narrowed, not that
+    nothing changed, so it cannot be read as "no stage was invalidated" -- a
+    diff touching RPP and one unattributable path lands here, and honoring the
+    caller's list would copy cv-libs and ship the wrong RPP. repo_projects, the
+    full registry of subprojects in the calling repository, is the sound upper
+    bound on what such a run may have changed, so it stands in for the scope.
+
+    TODO(#8651): a caller should not have to name its prebuilt stages at all.
+    The dynamic job graph already records which stages a run affects, so under
+    a generalized artifact cache this filtering stops being a correction
+    applied to a static caller-supplied list and becomes a property of the
+    cache lookup itself.
+    """
+    affected = stages_affected_by_subprojects(changed_projects or repo_projects)
+    dropped = [stage for stage in prebuilt_stages if stage in affected]
+    if dropped:
+        logging.info(
+            "[STAGE-REUSE] rebuilding %s: affected by %s",
+            ", ".join(dropped),
+            (
+                f"changed projects {', '.join(changed_projects)}"
+                if changed_projects
+                else "the calling repo, whose scope could not be narrowed"
+            ),
+        )
+    return [stage for stage in prebuilt_stages if stage not in affected]
 
 
 def _resolve_skipped_stages(build_stages: list[str]) -> list[str]:
@@ -253,6 +372,19 @@ EXACTLY_LABEL = "ci:exactly"
 # ready for review. This label opts a draft back in to the normal CI behavior.
 RUN_ON_DRAFT_LABEL = "ci:run-on-draft"
 
+# A draft skip fails the summary job (when the pull request would otherwise run
+# CI) so a run that built and tested nothing can never satisfy a required
+# check. Callers splice the summary_failure_reason output into single-quoted
+# shell strings via toJSON(needs), so this message must not contain single
+# quotes or apostrophes.
+DRAFT_SKIP_SUMMARY_FAILURE = (
+    "Builds and tests were skipped because the pull request is a draft, so this "
+    "run tested nothing. Mark the pull request ready for review, or add the "
+    f"{RUN_ON_DRAFT_LABEL} label, to start a run that builds and tests. "
+    "After the pull request is ready, Re-run all jobs on this run also works. "
+    "Re-run failed jobs does not, because it keeps the setup result that skipped."
+)
+
 
 def _apply_stage_test_labels(
     platform: str,
@@ -312,14 +444,15 @@ class CIInputs:
     build_native_windows: bool = True
     python_versions: list[str] = field(default_factory=list)
 
-    # Labels from the PR event payload or workflow_dispatch pr_labels input.
+    # Labels from the pull request (read live, falling back to the event
+    # payload) or the workflow_dispatch pr_labels input.
     pr_labels: list[str] = field(default_factory=list)
     pull_request_opt_in_label: str = ""  # Skip PRs lacking this label; "" disables
     pull_request_opt_out_label: str = ""  # Skip PRs with this label; "" disables
     pr_base_ref: str = ""  # PR target branch, distinct from the git diff base_ref
     checkout_ref: str = ""  # Source ref used for TheRock (CI code and scripts)
     checkout_commit: str = ""  # Resolved TheRock commit from actions/checkout
-    is_draft_pr: bool = False  # pull_request.draft from the event payload
+    is_draft_pr: bool = False  # Live pull request draft state (payload fallback)
 
     # Per-platform GPU family selections parsed from reusable workflow inputs.
     linux_amdgpu_families: list[str] = field(default_factory=list)
@@ -449,8 +582,9 @@ class CIInputs:
         event = gha_load_github_event()
 
         # Workflow inputs are passed as environment variables by
-        # setup_multi_arch.yml. GitHub-specific context (PR labels,
-        # push before-commit) comes from the event payload.
+        # setup_multi_arch.yml. GitHub-specific context (PR base ref, push
+        # before-commit) comes from the event payload. PR draft state and
+        # labels are read live (see _resolve_pull_request_state).
         build_variant = os.environ.get("BUILD_VARIANT", "release")
         release_type = os.environ.get("RELEASE_TYPE", "ci")
         # str2bool("") is False, so an unset variable must default to "true".
@@ -473,13 +607,9 @@ class CIInputs:
         is_draft_pr = False
         base_ref: str | None = "HEAD^1"
         if event_name == "pull_request":
-            # Extract label name strings from the event payload's label objects:
-            #   Sample input:  [{"name": "ci:skip", "color": "fff", ...}, ...]
-            #   Sample output: ["ci:skip", ...]
             pr_obj = event.get("pull_request", {})
-            pr_labels = [label["name"] for label in pr_obj.get("labels", [])]
             pr_base_ref = pr_obj.get("base", {}).get("ref", "")
-            is_draft_pr = bool(pr_obj.get("draft", False))
+            is_draft_pr, pr_labels = _resolve_pull_request_state(event)
 
             # The merge commit's first parent is the PR base.
             base_ref = "HEAD^"
@@ -949,11 +1079,28 @@ class CIOutputs:
     # and PR test:* labels.
     linux_test_labels: list[str] = field(default_factory=list)
     windows_test_labels: list[str] = field(default_factory=list)
+    # Project paths this run is scoped to, for external repo runs. Empty means
+    # downstream test selection covers every project.
+    # TODO: this should not be limited to external repo runs. Per RFC0013, a
+    # submodule-bump PR in TheRock that only moves rocm-libraries should scope
+    # to the projects that submodule contributes, ideally to the individual
+    # subprojects the bump touches rather than the whole repository.
+    changed_projects: list[str] = field(default_factory=list)
+    # Non-empty when the workflow's summary job must fail even though every job
+    # passed or was skipped. Read by workflow_summary.py.
+    summary_failure_reason: str = ""
 
     @staticmethod
     def skipped() -> "CIOutputs":
         """Produce empty outputs when CI is skipped."""
         return CIOutputs(is_ci_enabled=False)
+
+    @staticmethod
+    def skipped_for_draft() -> "CIOutputs":
+        """Produce empty outputs that fail the summary for a draft skip."""
+        return CIOutputs(
+            is_ci_enabled=False, summary_failure_reason=DRAFT_SKIP_SUMMARY_FAILURE
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -964,8 +1111,9 @@ class CIOutputs:
 def load_external_repo_skip_patterns(ci_inputs: CIInputs) -> list[str] | None:
     """Skip-CI patterns from the calling repo's TOML config, if any.
 
-    Resolved once per run and shared by skip-CI evaluation and test-depth
-    selection, both of which must agree on which paths are docs-only noise.
+    Resolved once per run and shared by skip-CI evaluation, test-depth selection
+    and project scoping, all of which must agree on which paths are docs-only
+    noise.
     """
     if not ci_inputs.external_repo:
         return None
@@ -973,6 +1121,49 @@ def load_external_repo_skip_patterns(ci_inputs: CIInputs) -> list[str] | None:
     if not skip_ci_config:
         return None
     return load_skip_ci_patterns_for_external_repo(skip_ci_config)
+
+
+def resolve_repo_projects(ci_inputs: CIInputs) -> list[str]:
+    """Every subproject the calling repository contains.
+
+    The upper bound on what one of its runs can change, so it stands in for
+    changed_projects wherever a run could not be narrowed. setup_multi_arch.yml
+    sparse-checks out the caller's .github directory, which carries this subtree
+    registry alongside the skip-CI config.
+
+    TODO(#7782): stop reading this registry, and delete the repo config files
+    from the component repositories. The build system already knows which paths
+    belong to which subprojects and which artifacts those subprojects feed, so
+    this second source of truth only adds a way for the two to disagree.
+    """
+    if not ci_inputs.external_repo:
+        return []
+    return sorted(
+        subtree_prefixes(
+            load_repos_config(Path(EXTERNAL_REPO_CONFIG_DIR) / REPOS_CONFIG_PATH)
+        )
+    )
+
+
+def resolve_changed_projects(
+    ci_inputs: CIInputs,
+    git_context: GitContext,
+    external_skip_patterns: list[str] | None,
+    repo_projects: list[str],
+) -> list[str]:
+    """Project scope for this run, derived from the calling repo's diff.
+
+    Deciding breadth here keeps it on the same diff and the same skip-CI
+    patterns that depth selection reads, both already resolved for this run. An
+    explicitly supplied changed_projects input still wins, so a caller can pin
+    the scope.
+    """
+    if not ci_inputs.external_repo or ci_inputs.changed_projects:
+        return ci_inputs.changed_projects
+
+    return determine_changed_projects(
+        git_context.external_changed_files, set(repo_projects), external_skip_patterns
+    )
 
 
 def should_skip_ci(
@@ -984,12 +1175,14 @@ def should_skip_ci(
 
     Returns True for:
     - 'ci:skip' PR label
-    - Draft PRs without the 'ci:run-on-draft' label
     - Pull requests missing the workflow's opt-in label, or carrying its
       opt-out label (pull_request_opt_in_label / pull_request_opt_out_label)
+    - ASAN builds on PRs without ci:asan or ci:host-asan labels
     - Only skippable files changed (docs, .md, etc.)
     - No files changed
-    - ASAN builds on PRs without ci:asan or ci:host-asan labels
+
+    Does not check the draft state: configure() checks it afterwards, so a
+    draft skip is only reported for a pull request that would otherwise run.
 
     For external repo builds, path filtering uses changed_files and
     skip_ci_patterns from the external_repo JSON (both must be provided).
@@ -1000,18 +1193,7 @@ def should_skip_ci(
         print("  Skipping: 'ci:skip' PR label")
         return True
 
-    # 1b. Draft PRs are usually not ready for review, so builds and tests are
-    #     skipped by default. Marking the PR ready for review re-triggers CI,
-    #     and the opt-in label runs CI on the draft as-is. 'ci:skip' is checked
-    #     first so it wins when both labels are present.
-    if ci_inputs.is_draft_pr and RUN_ON_DRAFT_LABEL not in ci_inputs.pr_labels:
-        print(
-            f"  Skipping: pull request is a draft (add '{RUN_ON_DRAFT_LABEL}' or mark "
-            "the pull request ready for review to run CI)"
-        )
-        return True
-
-    # 1c. Per-workflow label policy (pull_request events only). Checked before
+    # 1b. Per-workflow label policy (pull_request events only). Checked before
     #     the path filters so a label skip never needs the changed-file lookup.
     #     The opt-out label wins when the PR has both labels.
     if ci_inputs.is_pull_request:
@@ -1024,8 +1206,22 @@ def should_skip_ci(
             print(f"  Skipping: pull request has the opt-out label '{opt_out}'")
             return True
 
-    # 2. Path filter skipping - check before ASAN label logic so we don't print
-    #    "Running: ASAN CI triggered by PR label" when CI will be skipped anyway.
+    # 1c. ASAN skip, also a label check, so it too comes before the path filters.
+    has_asan_label = (
+        "ci:asan" in ci_inputs.pr_labels or "ci:host-asan" in ci_inputs.pr_labels
+    )
+    if (
+        ci_inputs.is_pull_request
+        and ci_inputs.build_variant == "asan"
+        and not has_asan_label
+    ):
+        print(
+            "  Skipping: ASAN PR without enabling label (add 'ci:asan' or 'ci:host-asan' to enable)"
+        )
+        return True
+
+    # 2. Path filter skipping - check before printing "Running: ASAN CI
+    #    triggered by PR label" so we don't print it when CI will be skipped.
 
     # 2a. External repo builds: evaluate the calling repo's diff (fetched once
     # in main()) against the skip patterns from its TOML config. This allows
@@ -1048,20 +1244,6 @@ def should_skip_ci(
         if not is_ci_run_required(git_context.changed_files):
             print("  TheRock: CI can be skipped")
             return True
-
-    # 3. ASAN skip - only evaluated if path filtering didn't skip CI
-    has_asan_label = (
-        "ci:asan" in ci_inputs.pr_labels or "ci:host-asan" in ci_inputs.pr_labels
-    )
-    if (
-        ci_inputs.is_pull_request
-        and ci_inputs.build_variant == "asan"
-        and not has_asan_label
-    ):
-        print(
-            "  Skipping: ASAN PR without enabling label (add 'ci:asan' or 'ci:host-asan' to enable)"
-        )
-        return True
 
     if has_asan_label and ci_inputs.build_variant == "asan":
         print("  Running: ASAN CI triggered by PR label")
@@ -1503,10 +1685,10 @@ def _determine_test_type(
     # Confined is the operative word. A diff that edits CI plumbing *and*
     # library source is not eligible: it falls through to Priority 5 and keeps
     # "standard" depth, because the source change still needs real testing.
-    # (Such a diff does widen the run to every project, since the CI edit
-    # cannot be attributed to a subset -- but that breadth is decided by the
-    # calling repo's configure_external_repo_ci.py, and widening breadth is
-    # not a reason to shrink depth.)
+    # determine_changed_projects() reads the same diff and narrows such a run to
+    # the projects that source belongs to, so the two decisions compose into
+    # "every project, quick" or "the changed projects, standard" -- never the
+    # prohibitive "every project, standard".
     #
     # This check must precede the submodule check below because
     # from_external_repo() synthesizes changed_files=[repo_name] and
@@ -1579,12 +1761,17 @@ def decide_jobs(
     git_context: GitContext,
     targets: TargetSelection,
     external_skip_patterns: list[str] | None = None,
+    changed_projects: list[str] | None = None,
+    repo_projects: list[str] | None = None,
 ) -> JobDecisions:
     """Determine which job groups to run, skip, or satisfy with prebuilt files.
     ``targets`` (the per-platform family selection from ``select_targets()``)
     scopes automatic stage reuse to the platforms and families actually being
     built, so a stage is only reused when its artifacts exist for every one of
     those platforms.
+    ``changed_projects`` is the resolved project scope from
+    ``resolve_changed_projects()``, and ``repo_projects`` the calling repo's
+    full subproject registry that stands in for it when it is empty.
     """
 
     pr_labels = ci_inputs.pr_labels
@@ -1646,8 +1833,12 @@ def decide_jobs(
 
     if ci_inputs.build_variant == "windows-driver":
         # Driver binaries use different build settings from standard stage
-        # artifacts. Always rebuild them and leave distribution jobs off.
-        print("  Windows driver build: compiler-runtime only, without stage reuse")
+        # artifacts. Always rebuild only the artifacts drivers ship, and leave
+        # distribution jobs off.
+        print(
+            "  Windows driver build: "
+            f"{', '.join(WINDOWS_DRIVER_ARTIFACTS)} only, without stage reuse"
+        )
         return JobDecisions(
             build_rocm=BuildRocmDecision(
                 action=JobAction.RUN,
@@ -1657,6 +1848,7 @@ def decide_jobs(
                     )
                     for stage in _get_all_build_stages()
                 },
+                rebuild_artifacts=list(WINDOWS_DRIVER_ARTIFACTS),
             ),
             test_rocm=TestRocmDecision(
                 action=JobAction.SKIP,
@@ -1715,7 +1907,14 @@ def decide_jobs(
         stage_decisions = {}
         explicit_prebuilt_stages: list[str] = []
         if ci_inputs.prebuilt_stages:
-            explicit_prebuilt_stages = _parse_prebuilt_stages(ci_inputs.prebuilt_stages)
+            requested_prebuilt_stages = _parse_prebuilt_stages(
+                ci_inputs.prebuilt_stages
+            )
+            explicit_prebuilt_stages = _drop_stages_affected_by_changed_projects(
+                requested_prebuilt_stages,
+                changed_projects or [],
+                repo_projects or [],
+            )
             for stage in explicit_prebuilt_stages:
                 stage_decisions[stage] = JobAction.PREBUILT
 
@@ -1771,23 +1970,19 @@ def decide_jobs(
         for stage in skipped_stages:
             stage_decisions[stage] = JobAction.SKIP
 
-    # For external repos, use changed_projects to determine artifact-level reuse.
-    # This handles the case where SKIP_PATH_FILTERS=true disables the normal
-    # changed-file analysis.
+    # Artifact reuse is a build decision (RFC0013 step 3), so it comes solely
+    # from compute_auto_stage_reuse(), which derives it from the changed files
+    # and the build graph that relates artifacts to their consumers.
+    # changed_projects answers the separate question of which projects this run
+    # tests (RFC0013 step 2) and carries no consumer information, so it is not
+    # an input here.
+    # TODO(#3399): make reuse artifact-granular rather than stage-granular.
     rebuild_artifacts: list[str] = (
         list(auto_stage_reuse.rebuild_artifacts) if auto_stage_reuse else []
     )
     reusable_artifacts: list[str] = (
         list(auto_stage_reuse.reusable_artifacts) if auto_stage_reuse else []
     )
-    if (
-        stage_reuse_mode is not StageReuseMode.OFF
-        and ci_inputs.changed_projects
-        and not rebuild_artifacts
-    ):
-        rebuild_artifacts, reusable_artifacts = analyze_artifact_impact_from_projects(
-            ci_inputs.changed_projects
-        )
 
     build_rocm = BuildRocmDecision(
         action=JobAction.RUN,
@@ -2497,6 +2692,8 @@ def write_outputs(
         "test_type": test_type,
         "linux_test_labels": outputs.linux_test_labels,
         "windows_test_labels": outputs.windows_test_labels,
+        "changed_projects": ",".join(outputs.changed_projects),
+        "summary_failure_reason": outputs.summary_failure_reason,
     }
     gha_set_output(output_vars)
 
@@ -2538,13 +2735,34 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
     external_skip_patterns = load_external_repo_skip_patterns(ci_inputs)
 
     print("\n=== Checking if CI should run ===")
+    # Checks ci:skip, workflow opt-in/out, ASAN labels, and changed files.
+    # Does not check draft state.
     if should_skip_ci(
         ci_inputs=ci_inputs,
         git_context=git_context,
         external_skip_patterns=external_skip_patterns,
     ):
         return CIOutputs.skipped()
+
+    # Draft PRs are usually not ready for review, so builds and tests are
+    # skipped by default. Marking the PR ready for review re-triggers CI, and
+    # the opt-in label runs CI on the draft as-is. Only a draft that would
+    # otherwise run reaches this check, so only that skip fails the summary.
+    if ci_inputs.is_draft_pr and RUN_ON_DRAFT_LABEL not in ci_inputs.pr_labels:
+        print(
+            f"  Skipping: pull request is a draft (add '{RUN_ON_DRAFT_LABEL}' or mark "
+            "the pull request ready for review to run CI)"
+        )
+        return CIOutputs.skipped_for_draft()
     print("Result: CI will run")
+
+    print("\n=== Scoping the run to changed projects ===")
+    # The caller's full subproject registry backs both the narrowing itself and
+    # the prebuilt-stage fallback for when narrowing fails.
+    repo_projects = resolve_repo_projects(ci_inputs)
+    changed_projects = resolve_changed_projects(
+        ci_inputs, git_context, external_skip_patterns, repo_projects
+    )
 
     print("\n=== Selecting GPU target families ===")
     targets = select_targets(ci_inputs)
@@ -2558,6 +2776,8 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
         git_context=git_context,
         targets=targets,
         external_skip_patterns=external_skip_patterns,
+        changed_projects=changed_projects,
+        repo_projects=repo_projects,
     )
     jobs.log()
 
@@ -2576,6 +2796,7 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
         jobs=jobs,
         linux_test_labels=ci_inputs.linux_test_labels,
         windows_test_labels=ci_inputs.windows_test_labels,
+        changed_projects=changed_projects,
     )
 
 

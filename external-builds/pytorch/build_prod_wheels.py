@@ -94,7 +94,15 @@ python build_prod_wheels.py build ^
     --pytorch-vision-dir C:/b/vision
 ```
 
-4. Compiler caching (optional):
+## Optimization options
+
+### Device offloading parallelism
+
+On Linux, HIP compilation defaults to four device offloading jobs per compiler invocation
+to speed up multi-target builds. Set `TORCH_HIP_OFFLOAD_JOBS` to override this
+default, for example `TORCH_HIP_OFFLOAD_JOBS=1` to disable device offloading parallelism.
+
+### Compiler caching
 
 ```
 # Use ccache:
@@ -1207,6 +1215,13 @@ def do_build_pytorch(
     env["USE_CUDA"] = "OFF"
     env["USE_MPI"] = "OFF"
     env["USE_NUMA"] = "OFF"
+    # Parallelize device offloading for Linux multi-target builds, allowing overrides.
+    # TODO: Re-enable the Windows default once nightly's offload-jobs compiler check
+    # works with the Windows toolchain. Mixed clang-cl/clang++ frontend variants
+    # currently cause false failures: https://github.com/pytorch/pytorch/issues/207648
+    # Switching HIP to clang-cl should resolve this: https://github.com/pytorch/pytorch/pull/207665
+    if not is_windows:
+        env["TORCH_HIP_OFFLOAD_JOBS"] = os.environ.get("TORCH_HIP_OFFLOAD_JOBS", "4")
     env["PYTORCH_BUILD_VERSION"] = pytorch_build_version
     env["PYTORCH_BUILD_NUMBER"] = args.pytorch_build_number
 
@@ -1367,8 +1382,10 @@ def do_build_pytorch(
         # making progress and 1.13.0 has an MSVC link.exe RSP-file regression
         # (ninja-build/ninja#2616). Some PyTorch branches still pin
         # ninja==1.13.0 in requirements-build.txt, so upgrade past it.
+        # CMake 4.5 rejects HIP's GNU-style clang alongside clang-cl C/C++
+        # ("mixed frontend variants"); PyTorch main leaves cmake unpinned.
         run_command(
-            [sys.executable, "-m", "pip", "install", "ninja>=1.13.2"]
+            [sys.executable, "-m", "pip", "install", "ninja>=1.13.2", "cmake<4.5"]
             + pip_install_args,
             cwd=pytorch_dir,
         )
