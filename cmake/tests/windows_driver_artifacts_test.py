@@ -116,8 +116,9 @@ def configure_cmake_fixture(
     windows: bool = True,
     driver: bool = True,
 ) -> Path:
-    if shutil.which("cmake") is None or shutil.which("ctest") is None:
-        pytest.skip("cmake and ctest are required for CMake integration tests")
+    for tool in ("cmake", "ctest", "ninja"):
+        if shutil.which(tool) is None:
+            pytest.skip(f"{tool} is required for CMake integration tests")
 
     source_dir = tmp_path / "source"
     build_dir = tmp_path / "build"
@@ -152,8 +153,9 @@ def configure_cmake_fixture(
         ),
         encoding="utf-8",
     )
+    # Ninja is single-config like TheRock builds, so ctest needs no -C option.
     configured = subprocess.run(
-        ["cmake", "-S", str(source_dir), "-B", str(build_dir)],
+        ["cmake", "-S", str(source_dir), "-B", str(build_dir), "-G", "Ninja"],
         capture_output=True,
         text=True,
     )
