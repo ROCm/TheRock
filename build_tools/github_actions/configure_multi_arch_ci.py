@@ -390,6 +390,19 @@ DRAFT_SKIP_SUMMARY_FAILURE = (
 )
 
 
+def _expand_test_label(label: str) -> list[str]:
+    """Expand a test label into the matrix jobs it selects, as the matrix does.
+
+    A group label names no job of its own -- test:rocgdb stands for rocgdb-cpu
+    and rocgdb-gpu -- so checking the bare name against a stage's jobs would
+    reject a label the matrix goes on to expand and run.
+    """
+    import fetch_test_configurations  # sibling module, imports nothing from here
+
+    component = label.replace("test:", "")
+    return fetch_test_configurations.TEST_LABEL_GROUPS.get(component, [component])
+
+
 def _apply_stage_test_labels(
     platform: str,
     labels: list[str],
@@ -402,6 +415,10 @@ def _apply_stage_test_labels(
     ci:run-multi-gpu, ...) are passed through untouched. Asking for a component
     the build did not produce is a mistake worth failing on, so it raises.
 
+    A label is satisfiable once any job it expands to was built, which is what
+    the matrix does with it: the matrix expands the group and then drops the
+    members the allowlist excludes, so a partly available group still runs.
+
     Keeping a partial build from scheduling tests for components it did not build
     is a separate concern, handled by the stage_test_allowlist output rather than
     by inventing labels here: a label means someone asked for a test, and nothing
@@ -411,7 +428,7 @@ def _apply_stage_test_labels(
     invalid = [
         lbl
         for lbl in component_labels
-        if lbl.replace("test:", "") not in allowed_labels
+        if not any(member in allowed_labels for member in _expand_test_label(lbl))
     ]
     if invalid:
         raise ValueError(

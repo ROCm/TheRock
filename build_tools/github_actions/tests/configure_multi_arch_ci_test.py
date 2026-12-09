@@ -227,6 +227,36 @@ class TestCIInputs(unittest.TestCase):
         # Validation should pass without raising - ci:run-multi-gpu is a control label
         inputs.validate()
 
+    def test_build_stages_validates_a_group_label_by_its_members(self):
+        """A group label is judged by the jobs it expands to, not by its name.
+
+        test:rocgdb names no test job of its own: the matrix expands it to
+        rocgdb-cpu and rocgdb-gpu, both built by debug-tools. Checking the bare
+        name here would reject a label the matrix goes on to run.
+        https://github.com/ROCm/TheRock/pull/10434#pullrequestreview-6264937419
+        """
+        allowed = cm._get_allowed_test_labels_for_stages(["debug-tools"])
+        self.assertNotIn("rocgdb", allowed)
+        self.assertTrue(
+            set(fetch_test_configurations.TEST_LABEL_GROUPS["rocgdb"]) <= set(allowed)
+        )
+
+        inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="HEAD^",
+            build_variant="release",
+            build_stages=["debug-tools"],
+            linux_test_labels=["test:rocgdb"],
+        )
+        inputs.validate()
+
+        # The group is still unsatisfiable when no stage of the build produces
+        # any of its members, so expansion widens nothing it should not.
+        with self.assertRaisesRegex(ValueError, "test:rocgdb"):
+            replace(inputs, build_stages=["math-libs"]).validate()
+
     def test_build_stages_bound_tests_without_inventing_labels(self):
         """A partial build bounds tests to what it built via stage_test_allowlist.
 

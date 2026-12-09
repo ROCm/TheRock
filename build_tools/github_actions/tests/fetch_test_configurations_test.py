@@ -244,6 +244,25 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
         self.assertEqual(self._get_components(), [])
 
+    def test_group_label_runs_every_member_its_stage_built(self):
+        # test:rocgdb selects no job by that name: it expands to rocgdb-cpu and
+        # rocgdb-gpu, both built by debug-tools. Setup validates the label the
+        # same way, so the two sides agree on what the label means.
+        # https://github.com/ROCm/TheRock/pull/10434#pullrequestreview-6264937419
+        allowlist = _stage_allowlist("debug-tools")
+        self.assertNotIn("rocgdb", allowlist)
+
+        os.environ["PROJECTS_TO_TEST"] = "rocblas"
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocgdb"])
+        os.environ["STAGE_TEST_ALLOWLIST"] = ",".join(allowlist)
+
+        fetch_test_configurations.run()
+
+        self.assertEqual(
+            {c["job_name"] for c in self._get_components()},
+            {"rocgdb-cpu", "rocgdb-gpu"},
+        )
+
     def test_sanity_follows_skipped_stages(self):
         # The same stage allowlist must apply to sanity even when project and
         # label filters select unrelated component tests.
