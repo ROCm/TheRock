@@ -1,16 +1,17 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-# Per-variant host-ASAN workflow, manual dispatch only.
+# Per-variant host-ASAN workflow: manual dispatch, plus pull requests labeled
+# ci:host-asan (added to rocm-systems/rocm-libraries submodule bump PRs).
 #
 # Policy lives in this file's `with:` block rather than in
 # configure_multi_arch_ci.py: the variant and the GPU families are stated
 # explicitly here. See the sanitizer enablement plan in
 # https://github.com/ROCm/TheRock/issues/9366.
 #
-# Pull requests are deliberately not a trigger. To opt a pull request into
-# host-ASAN, add a `pull_request` trigger here along with
-# `pull_request_opt_in_label: "ci:host-asan"` in the setup job.
+# Pull requests run only with the ci:host-asan label
+# (`pull_request_opt_in_label`). They build gfx90a plus any families added
+# by arch labels (e.g. ci:run-all-archs on bump PRs) and test only gfx90a.
 #
 # Host-ASAN instruments host code only (`-Xarch_host -fsanitize=address`). It
 # leaves GPU_TARGETS untouched and needs no xnack+ device instrumentation
@@ -19,8 +20,9 @@
 # asan-debug nightly testing remains blocked on sandbox runner capacity.
 #
 # Notes on security:
-#   * Runs only from the higher-trust `workflow_dispatch` event on this
-#     repository, so no secrets are forwarded to child workflows.
+#   * Runs from the higher-trust `workflow_dispatch` event and from lower
+#     trust `pull_request` events, so no secrets are forwarded to child
+#     workflows.
 
 name: Multi-Arch CI host-ASAN
 
@@ -43,15 +45,23 @@ on:
         type: string
         default: ""
         description: "Workflow run ID to copy prebuilt stage artifacts from; required when prebuilt_stages is set"
+  pull_request:
+    types:
+      - labeled
+      - opened
+      - synchronize
+      - ready_for_review
+      - converted_to_draft
 
 permissions:
   contents: read
   actions: read # Required for stage reuse feature to query workflow runs
 
 concurrency:
-  # One host-ASAN run at a time per ref; a newer run supersedes an in-flight
-  # one so a manual dispatch is not queued behind an earlier run.
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # One host-ASAN run at a time per ref (per branch for pull requests); a
+  # newer run supersedes an in-flight one so a manual dispatch is not queued
+  # behind an earlier run.
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -63,6 +73,9 @@ jobs:
       # (https://github.com/ROCm/TheRock/issues/9366). Other families opt in
       # through `build_variants` and `tests_on_trigger` once capacity allows.
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
+      # Pull requests test only gfx90a, even when arch labels add families.
+      linux_test_amdgpu_families: ${{ github.event_name == 'pull_request' && 'gfx90a' || '' }}
+      pull_request_opt_in_label: "ci:host-asan"
       pr_labels: ${{ inputs.pr_labels || '' }}
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}

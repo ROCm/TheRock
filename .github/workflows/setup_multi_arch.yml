@@ -28,6 +28,10 @@ on:
         description: 'Comma-separated Windows GPU families. "all" = all, "none" or empty = skip.'
         type: string
         default: ""
+      linux_test_amdgpu_families:
+        description: 'Comma-separated Linux GPU families to test; others are build-only. Empty = no restriction.'
+        type: string
+        default: ""
       pr_labels:
         type: string
         description: "Comma-separated PR labels (e.g. ci:skip-pytorch,test:rocprim,test_filter:quick)."
@@ -327,6 +331,7 @@ jobs:
           PYTHON_VERSION: ${{ inputs.python_version }}
           LINUX_AMDGPU_FAMILIES: ${{ inputs.linux_amdgpu_families }}
           WINDOWS_AMDGPU_FAMILIES: ${{ inputs.windows_amdgpu_families }}
+          LINUX_TEST_AMDGPU_FAMILIES: ${{ inputs.linux_test_amdgpu_families }}
           PR_LABELS: ${{ inputs.pr_labels }}
           PULL_REQUEST_OPT_IN_LABEL: ${{ inputs.pull_request_opt_in_label }}
           PULL_REQUEST_OPT_OUT_LABEL: ${{ inputs.pull_request_opt_out_label }}
