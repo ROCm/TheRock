@@ -278,6 +278,10 @@ jobs:
   # configure_multi_arch_ci.py gave a WSL runner (nightly releases). Fire-and-forget
   # like the job above: the dispatched run's results never feed back into this
   # workflow, and its run name includes the WSL runner label.
+  # quartz_tracking_id is deliberately not forwarded: Quartz classifies any
+  # non-Windows test_runs_on as "linux", so a tracked WSL run would share the
+  # native Linux slot for the family and a WSL success could hide a native Linux
+  # failure. Untracked runs are skipped by Quartz's status.json rollup.
   trigger_test_artifacts_wsl_per_family:
     needs: [build_artifacts]
     name: Trigger Test Artifacts (${{ matrix.family_info.amdgpu_family }}, WSL)
@@ -304,8 +308,7 @@ jobs:
               "release_type": "${{ inputs.release_type }}",
               "repository": "${{ inputs.repository }}",
               "ref": "${{ inputs.ref }}",
-              "build_variant": "${{ inputs.build_variant }}",
-              "quartz_tracking_id": "${{ inputs.quartz_tracking_id }}"
+              "build_variant": "${{ inputs.build_variant }}"
             }
 
   # Install tests are dispatched asynchronously (sanity) so publish

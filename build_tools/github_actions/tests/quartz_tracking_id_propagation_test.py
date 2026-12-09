@@ -35,6 +35,19 @@ from workflow_utils import (
 QUARTZ_INPUT = "quartz_tracking_id"
 ROOT_WORKFLOW = "multi_arch_release.yml"
 
+# (source, target, label) of edges that must NOT forward the tracking id.
+# WSL test runs: Quartz classifies any non-Windows `test_runs_on` as "linux", so
+# a tracked WSL run would share the native Linux result slot for its family and
+# a WSL success could hide a native Linux failure. Untracked runs stay out of the
+# release rollup. Remove once Quartz has a separate WSL slot.
+UNTRACKED_EDGES = {
+    (
+        "multi_arch_release_linux.yml",
+        "test_artifacts.yml",
+        "Trigger test_artifacts (WSL)",
+    ),
+}
+
 _NODES, _EDGES = get_transitive_workflow_graph([ROOT_WORKFLOW])
 
 
@@ -74,13 +87,25 @@ class QuartzTrackingIdPropagationTest(unittest.TestCase):
         """Every reusable and dispatch edge forwards the input to its target."""
         errors = []
         for edge in _EDGES:
-            if QUARTZ_INPUT not in edge.passed_inputs:
+            untracked = (edge.source, edge.target, edge.label) in UNTRACKED_EDGES
+            if untracked and QUARTZ_INPUT in edge.passed_inputs:
+                errors.append(
+                    f"{edge.kind} edge '{edge.source}' -> '{edge.target}' "
+                    f"(via '{edge.label}') is listed in UNTRACKED_EDGES but "
+                    f"forwards '{QUARTZ_INPUT}'"
+                )
+            elif not untracked and QUARTZ_INPUT not in edge.passed_inputs:
                 errors.append(
                     f"{edge.kind} edge '{edge.source}' -> '{edge.target}' "
                     f"(via '{edge.label}') does not forward '{QUARTZ_INPUT}'"
                 )
         if errors:
             self.fail("\n".join(errors))
+
+    def test_untracked_edges_exist(self):
+        """Every UNTRACKED_EDGES entry still matches an edge in the graph."""
+        edges = {(e.source, e.target, e.label) for e in _EDGES}
+        self.assertEqual(UNTRACKED_EDGES - edges, set())
 
 
 if __name__ == "__main__":
