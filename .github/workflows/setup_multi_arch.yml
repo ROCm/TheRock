@@ -131,10 +131,13 @@ on:
         default: ""
       changed_projects:
         description: >-
-          Comma-separated list of changed project paths from external repos
-          (e.g., 'projects/rocprim'). These project directory names are mapped
-          to artifact names via BUILD_TOPOLOGY.toml source_paths for granular
-          artifact-level reuse (e.g., 'rocprim' -> 'prim' artifact).
+          Comma-separated list of changed project paths (e.g.
+          'projects/rocprim'), pinning the project scope of the run. Leave empty
+          for external repo runs: setup derives the scope from the caller's own
+          diff and repos-config.json, and reports it as the changed_projects
+          output. These project directory names are mapped to artifact names via
+          BUILD_TOPOLOGY.toml source_paths for granular artifact-level reuse
+          (e.g., 'rocprim' -> 'prim' artifact).
         type: string
         default: ""
       quartz_tracking_id:
@@ -157,12 +160,26 @@ on:
       test_type:
         description: "The test type to run (quick, standard, comprehensive, full)."
         value: ${{ jobs.setup.outputs.test_type }}
+      changed_projects:
+        description: >-
+          Comma-separated project paths this run is scoped to. For external repo
+          runs this is derived from the caller's diff; empty means test
+          selection covers every project. Pass this to multi_arch_ci_linux.yml /
+          multi_arch_ci_windows.yml.
+        value: ${{ jobs.setup.outputs.changed_projects }}
       linux_test_labels:
         description: ROCm projects to run Linux tests on. Optional filter.
         value: ${{ jobs.setup.outputs.linux_test_labels }}
       windows_test_labels:
         description: ROCm projects to run Windows tests on. Optional filter.
         value: ${{ jobs.setup.outputs.windows_test_labels }}
+      summary_failure_reason:
+        description: >-
+          Non-empty when the caller's summary job must fail even though no job
+          failed (set when a draft pull request skips builds and tests).
+          workflow_summary.py reads it from toJSON(needs), so callers that pass
+          their needs context to that script need no changes.
+        value: ${{ jobs.setup.outputs.summary_failure_reason }}
       rocm_package_version:
         description: ROCm package version (primarily for Python packages).
         value: ${{ jobs.setup.outputs.rocm_package_version }}
@@ -200,8 +217,10 @@ jobs:
       linux_build_config: ${{ steps.configure.outputs.linux_build_config }}
       windows_build_config: ${{ steps.configure.outputs.windows_build_config }}
       test_type: ${{ steps.configure.outputs.test_type }}
+      changed_projects: ${{ steps.configure.outputs.changed_projects }}
       linux_test_labels: ${{ steps.configure.outputs.linux_test_labels }}
       windows_test_labels: ${{ steps.configure.outputs.windows_test_labels }}
+      summary_failure_reason: ${{ steps.configure.outputs.summary_failure_reason }}
       rocm_package_version: ${{ steps.rocm_package_version.outputs.rocm_package_version }}
       rocm_deb_package_version: ${{ steps.rocm_package_version.outputs.rocm_deb_package_version }}
       rocm_rpm_package_version: ${{ steps.rocm_package_version.outputs.rocm_rpm_package_version }}
@@ -287,10 +306,12 @@ jobs:
             --override-git-sha="${CHECKOUT_COMMIT}" \
             --build-variant="${BUILD_VARIANT}"
 
-      # Note: the script reads PR labels, the base ref, etc. from the event
-      # payload (GITHUB_EVENT_PATH). That is the original event that started
-      # the workflow run, which may not directly map to the "inputs" on
-      # the "workflow_call" trigger for this file.
+      # Note: the script reads the base ref, etc. from the event payload
+      # (GITHUB_EVENT_PATH). That is the original event that started the
+      # workflow run, which may not directly map to the "inputs" on the
+      # "workflow_call" trigger for this file. Pull request draft state and
+      # labels are read live from the GitHub API (with GITHUB_TOKEN below)
+      # because the payload can be stale by the time the run starts.
       - name: Configuring CI options
         id: configure
         env:

@@ -14,34 +14,41 @@
 The MSI has no graphical UI and is intended for scripted and enterprise
 deployment. All `msiexec` commands must be run from an elevated prompt.
 
+The filename carries the ROCm version: `amdrocm-runtime-10.3.0.msi` for a
+release, `amdrocm-runtime-10.3.0rc1.msi` for a release candidate,
+`amdrocm-runtime-10.3.0a20261202.msi` for a nightly, and
+`amdrocm-runtime-10.3.0.dev-57fb8b55.msi` for a developer build, where the
+`+<git-sha>` tag of the developer version is replaced by `-<short-sha>` because
+`+` is unsafe in `msiexec` paths. The examples below use the release form.
+
 **Silent install (default location):**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn
+msiexec /i amdrocm-runtime-10.3.0.msi /qn
 ```
 
 **Silent install with a log file:**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn /l*v "%TEMP%\rocm-install.log"
+msiexec /i amdrocm-runtime-10.3.0.msi /qn /l*v "%TEMP%\rocm-install.log"
 ```
 
 **Silent install to a custom directory:**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn INSTALLFOLDER="D:\ROCm\"
+msiexec /i amdrocm-runtime-10.3.0.msi /qn INSTALLFOLDER="D:\ROCm\"
 ```
 
 **Silent install with long-path support disabled:**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn ENABLE_LONG_PATHS=0
+msiexec /i amdrocm-runtime-10.3.0.msi /qn ENABLE_LONG_PATHS=0
 ```
 
 **Silent install with legacy System32 DLLs enabled:**
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn LEGACY_SYSTEM32_INSTALL=1
+msiexec /i amdrocm-runtime-10.3.0.msi /qn LEGACY_SYSTEM32_INSTALL=1
 ```
 
 ## What Gets Installed
@@ -51,7 +58,13 @@ msiexec /i amdrocm-runtime.msi /qn LEGACY_SYSTEM32_INSTALL=1
 | Runtime DLLs and executables | `C:\Program Files\AMD\ROCm\runtime-<version>\bin\`                             |
 | Import libraries (`.lib`)    | `C:\Program Files\AMD\ROCm\runtime-<version>\lib\`                             |
 | System PATH entry            | `...\bin` appended to the machine-wide PATH (default install only — see below) |
-| SDK-discovery registry key   | `HKLM\Software\AMD\ROCm\<X.Y>` (`InstallDir`, `Version`)                       |
+| SDK-discovery registry key   | `HKLM\Software\AMD\ROCm\<X.Y>` (`InstallDir`, `Version` = `X.Y.Z`)             |
+
+In Apps / Installed apps the entry shows the installer's dated build number
+(for example `10.3.3895.0`) as its version, because Windows always displays the
+MSI `ProductVersion` there. The ROCm release version is in the entry's Comments
+(`ROCm 10.3.0 (build 10.3.3895.0)`) and in the registry key above. See
+[versioning.md](/docs/packaging/versioning.md#native-windows-package-versions).
 
 The machine PATH entry is added **only when installing to the default location**
 (`C:\Program Files\AMD\ROCm\...`), which is admin-write-only. Installing to a
@@ -105,14 +118,15 @@ To instead install those DLLs **into** `System32` (for applications that load
 ROCm DLLs from `System32` rather than from `PATH`), pass `LEGACY_SYSTEM32_INSTALL=1`:
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn LEGACY_SYSTEM32_INSTALL=1
+msiexec /i amdrocm-runtime-10.3.0.msi /qn LEGACY_SYSTEM32_INSTALL=1
 ```
 
 This copies the same five DLLs into `System32` and skips the cleanup. The two
 behaviors are mutually exclusive — a given install either scrubs the System32
 names (default) or populates them (`LEGACY_SYSTEM32_INSTALL=1`), never both. The System32
-copies written by `LEGACY_SYSTEM32_INSTALL=1` are shared, reference-counted components and
-are **not** removed when that install is later uninstalled.
+copies written by `LEGACY_SYSTEM32_INSTALL=1` are removed again when that install is
+uninstalled (unless another installed ROCm package still references them) or
+when it is replaced by a default install, which scrubs them.
 
 ## Upgrade
 
@@ -130,7 +144,7 @@ version first if a downgrade is needed.
 **Using the MSI file:**
 
 ```bat
-msiexec /x amdrocm-runtime.msi /qn
+msiexec /x amdrocm-runtime-10.3.0.msi /qn
 ```
 
 **Using the product code (when the MSI file is unavailable):**
@@ -167,7 +181,7 @@ echo %PATH%
 Capture a verbose log and check the last error:
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn /l*v "%TEMP%\rocm-install.log"
+msiexec /i amdrocm-runtime-10.3.0.msi /qn /l*v "%TEMP%\rocm-install.log"
 findstr /i "error" "%TEMP%\rocm-install.log"
 ```
 
@@ -176,7 +190,7 @@ findstr /i "error" "%TEMP%\rocm-install.log"
 Long-path support is enabled by default. If it was explicitly disabled, re-enable it:
 
 ```bat
-msiexec /i amdrocm-runtime.msi /qn ENABLE_LONG_PATHS=1
+msiexec /i amdrocm-runtime-10.3.0.msi /qn ENABLE_LONG_PATHS=1
 ```
 
 Or set the registry key manually and reboot:
@@ -194,12 +208,12 @@ removes these names from `System32` automatically (see
 clears a stale copy:
 
 ```bat
-msiexec /fvomus amdrocm-runtime.msi /qn
+msiexec /fvomus amdrocm-runtime-10.3.0.msi /qn
 ```
 
-A System32 copy only persists intentionally when it was placed by
-`LEGACY_SYSTEM32_INSTALL=1` (those are left in place on uninstall). To confirm what is
-present:
+A System32 copy persists only while an install made with
+`LEGACY_SYSTEM32_INSTALL=1` is present; uninstalling it removes the copies. To
+confirm what is present:
 
 ```bat
 dir C:\Windows\System32\amdhip64_*.dll
