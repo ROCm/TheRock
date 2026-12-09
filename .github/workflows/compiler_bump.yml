@@ -13,7 +13,7 @@
 # - Builds ALL architectures (release + ASAN)
 # - Tests gfx90a, gfx94x, gfx950, gfx1151 (Linux) and gfx110x (Windows) with quick/standard test type
 # - No ASAN tests (build only for downstream consumption)
-# - Separate Windows driver Comgr and runtime artifacts attached to this run
+# - Builds Windows driver Comgr and runtime artifacts from the bump branch
 
 # Notes on security:
 #   * Higher-trust entry point: manually triggered by maintainers.
@@ -90,9 +90,6 @@ jobs:
     outputs:
       branch_name: ${{ steps.create-branch.outputs.branch_name }}
       rocm_system_ref: ${{ steps.rocm-systems-ref.outputs.sha }}
-      llvm_sha: ${{ steps.update-submodules.outputs.llvm_sha }}
-      hipify_sha: ${{ steps.update-submodules.outputs.hipify_sha }}
-      spirv_sha: ${{ steps.update-submodules.outputs.spirv_sha }}
     steps:
       - name: Generate branch name
         id: branch-name
@@ -141,7 +138,6 @@ jobs:
           git fetch origin "${LLVM_REF}"
           git checkout FETCH_HEAD
           LLVM_SHA=$(git rev-parse HEAD)
-          echo "llvm_sha=${LLVM_SHA}" >> "$GITHUB_OUTPUT"
           echo "| llvm-project | ${LLVM_REF} | \`${LLVM_SHA:0:12}\` |" >> "$GITHUB_STEP_SUMMARY"
           cd ../..
 
@@ -150,7 +146,6 @@ jobs:
           git fetch origin "${HIPIFY_REF}"
           git checkout FETCH_HEAD
           HIPIFY_SHA=$(git rev-parse HEAD)
-          echo "hipify_sha=${HIPIFY_SHA}" >> "$GITHUB_OUTPUT"
           echo "| HIPIFY | ${HIPIFY_REF} | \`${HIPIFY_SHA:0:12}\` |" >> "$GITHUB_STEP_SUMMARY"
           cd ../..
 
@@ -159,7 +154,6 @@ jobs:
           git fetch origin "${SPIRV_REF}"
           git checkout FETCH_HEAD
           SPIRV_SHA=$(git rev-parse HEAD)
-          echo "spirv_sha=${SPIRV_SHA}" >> "$GITHUB_OUTPUT"
           echo "| SPIRV-LLVM-Translator | ${SPIRV_REF} | \`${SPIRV_SHA:0:12}\` |" >> "$GITHUB_STEP_SUMMARY"
           cd ../..
 
@@ -461,7 +455,8 @@ jobs:
       repository: ${{ github.repository }}
       ref: ${{ needs.setup-windows.outputs.ref }}
 
-  # Keep build scripts at the workflow revision and apply only compiler bumps.
+  # Comgr and the HIP/OpenCL runtimes built with the windows-release-driver
+  # preset. Uploads to the CI bucket under this run's ID.
   build-windows-driver:
     name: Build Windows Driver Comgr and Runtime
     needs: [create-branch, setup-windows]
@@ -469,16 +464,11 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write
+      id-token: write # Authenticate to AWS for build artifacts.
     uses: ./.github/workflows/multi_arch_ci_windows_driver.yml
     with:
       windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || 'all' }}
-      rocm_package_version: ${{ needs.setup-windows.outputs.rocm_package_version }}
-      release_type: dev
-      comgr_dll_name: amd_comgr_3.dll
-      llvm_sha: ${{ needs.create-branch.outputs.llvm_sha }}
-      hipify_sha: ${{ needs.create-branch.outputs.hipify_sha }}
-      spirv_sha: ${{ needs.create-branch.outputs.spirv_sha }}
+      ref: ${{ needs.setup-windows.outputs.ref }}
 
   build-windows-tarballs:
     permissions:
@@ -926,6 +916,15 @@ jobs:
               print(f'{platform}_artifact_url={root.artifact_index().https_url}')
               print(f'{platform}_log_url={root.log_root_index().https_url}')
               print(f'{platform}_manifest_url={root.manifests_index().https_url}')
+
+          # Windows driver builds run through CI workflows, so they use the CI bucket.
+          driver_root = WorkflowOutputRoot.from_workflow_run(
+              run_id=run_id,
+              platform='windows',
+              release_type='ci'
+          )
+          print(f'windows_driver_artifact_url={driver_root.artifact_index().https_url}')
+          print(f'windows_driver_log_url={driver_root.log_root_index().https_url}')
           " | grep '=' >> "$GITHUB_OUTPUT"
 
       - name: Generate summary
@@ -940,9 +939,8 @@ jobs:
           WINDOWS_ARTIFACT_URL: ${{ steps.artifact-urls.outputs.windows_artifact_url }}
           WINDOWS_LOG_URL: ${{ steps.artifact-urls.outputs.windows_log_url }}
           WINDOWS_MANIFEST_URL: ${{ steps.artifact-urls.outputs.windows_manifest_url }}
-          WINDOWS_DRIVER_COMGR_URL: ${{ needs.build-windows-driver.outputs.comgr_artifact_url }}
-          WINDOWS_DRIVER_RUNTIME_URL: ${{ needs.build-windows-driver.outputs.runtime_artifact_url }}
-          WINDOWS_DRIVER_LOGS_URL: ${{ needs.build-windows-driver.outputs.logs_artifact_url }}
+          WINDOWS_DRIVER_ARTIFACT_URL: ${{ steps.artifact-urls.outputs.windows_driver_artifact_url }}
+          WINDOWS_DRIVER_LOG_URL: ${{ steps.artifact-urls.outputs.windows_driver_log_url }}
         run: |
           echo "## Workflow Results" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
@@ -1026,16 +1024,13 @@ jobs:
             echo "- :fast_forward: Build skipped" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-          # Windows driver artifacts are downloaded directly from this run.
+          # Windows driver Comgr and runtimes
           if [ "${{ needs.build-windows-driver.result }}" == "success" ]; then
-            echo "- :white_check_mark: Driver artifacts: [Comgr](${WINDOWS_DRIVER_COMGR_URL}) | [Runtime](${WINDOWS_DRIVER_RUNTIME_URL})" >> "$GITHUB_STEP_SUMMARY"
+            echo "- :white_check_mark: Driver Comgr and runtimes: [Artifacts](${WINDOWS_DRIVER_ARTIFACT_URL}) | [Logs](${WINDOWS_DRIVER_LOG_URL})" >> "$GITHUB_STEP_SUMMARY"
           elif [ "${{ needs.build-windows-driver.result }}" == "failure" ]; then
-            echo "- :x: Driver build failed" >> "$GITHUB_STEP_SUMMARY"
+            echo "- :x: Driver build failed: [Logs](${WINDOWS_DRIVER_LOG_URL})" >> "$GITHUB_STEP_SUMMARY"
           elif [ "${{ needs.build-windows-driver.result }}" == "skipped" ]; then
             echo "- :fast_forward: Driver build skipped" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -n "${WINDOWS_DRIVER_LOGS_URL}" ]; then
-            echo "- [Driver build logs](${WINDOWS_DRIVER_LOGS_URL})" >> "$GITHUB_STEP_SUMMARY"
           fi
 
           # Windows packaging
@@ -1154,6 +1149,7 @@ jobs:
           echo "|----------|-----------|------|-----------|" >> "$GITHUB_STEP_SUMMARY"
           echo "| Linux | ${LINUX_ARTIFACT_URL} | ${LINUX_LOG_URL} | ${LINUX_MANIFEST_URL} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| Windows | ${WINDOWS_ARTIFACT_URL} | ${WINDOWS_LOG_URL} | ${WINDOWS_MANIFEST_URL} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Windows driver | ${WINDOWS_DRIVER_ARTIFACT_URL} | ${WINDOWS_DRIVER_LOG_URL} | - |" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "> **Tip:** Use \`gh run download ${{ github.run_id }}\` to download artifacts locally." >> "$GITHUB_STEP_SUMMARY"
 
