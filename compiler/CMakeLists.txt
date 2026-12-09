@@ -265,6 +265,11 @@ if(THEROCK_ENABLE_COMPILER)
     list(APPEND _comgr_debug_info_cmake_args -DCMAKE_POLICY_DEFAULT_CMP0141=NEW)
   endif()
 
+  set(_comgr_lit_cmake_args)
+  if(DEFINED LLVM_LIT_TOOLS_DIR)
+    list(APPEND _comgr_lit_cmake_args "-DLLVM_LIT_TOOLS_DIR=${LLVM_LIT_TOOLS_DIR}")
+  endif()
+
   therock_cmake_subproject_declare(amd-comgr
     USE_DIST_AMDGPU_TARGETS
     NO_INSTALL_RPATH  # See manual handling in the pre_hook.
@@ -282,6 +287,7 @@ if(THEROCK_ENABLE_COMPILER)
       -DLLVM_ENABLE_SYMBOL_VERSIONING=ON
       ${_comgr_dll_name_cmake_args}
       ${_comgr_debug_info_cmake_args}
+      ${_comgr_lit_cmake_args}
       ${_driver_msvc_runtime_cmake_args}
     BUILD_DEPS
       rocm-cmake
@@ -298,15 +304,11 @@ if(THEROCK_ENABLE_COMPILER)
   therock_cmake_subproject_activate(amd-comgr)
 
   if(THEROCK_BUILD_COMGR_TESTS)
-    if(WIN32)
-      set(_llvm_lit_script "${CMAKE_BINARY_DIR}/compiler/amd-llvm/build/bin/llvm-lit.py")
-    else()
-      set(_llvm_lit_script "${CMAKE_BINARY_DIR}/compiler/amd-llvm/build/bin/llvm-lit")
-    endif()
     therock_cmake_subproject_build_test(amd-comgr
       COMMAND
-        "${Python3_EXECUTABLE}" "${_llvm_lit_script}"
-        "${CMAKE_BINARY_DIR}/compiler/amd-comgr/build/test-lit" -v
+        "${CMAKE_COMMAND}"
+        --build "${CMAKE_BINARY_DIR}/compiler/amd-comgr/build"
+        --target test-lit
       COMMAND
         "${CMAKE_CTEST_COMMAND}"
         --test-dir "${CMAKE_BINARY_DIR}/compiler/amd-comgr/build"
