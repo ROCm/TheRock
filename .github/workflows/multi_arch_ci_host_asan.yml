@@ -11,9 +11,10 @@
 # and pull request surface. See the sanitizer enablement plan in
 # https://github.com/ROCm/TheRock/issues/9366.
 #
-# Pull requests run only with the ci:host-asan label. They build gfx90a plus
-# any families added by arch labels (e.g. ci:run-all-archs on bump PRs) and
-# test only gfx90a.
+# Pull requests run only with the ci:host-asan label
+# (`pull_request_opt_in_label`) and ignore PR arch labels. The optional
+# HOST_ASAN_BUILD_FAMILIES / HOST_ASAN_TEST_FAMILIES repository variables pick
+# their families (default: build all host-asan archs, test gfx90a).
 #
 # Host-ASAN instruments host code only (`-Xarch_host -fsanitize=address`). It
 # leaves GPU_TARGETS untouched and needs no xnack+ device instrumentation
@@ -73,9 +74,11 @@ jobs:
       # gfx90a is the host-ASAN target in the sanitizer enablement plan
       # (https://github.com/ROCm/TheRock/issues/9366). Other families opt in
       # through `build_variants` and `tests_on_trigger` once capacity allows.
-      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
-      # Pull requests test only gfx90a, even when arch labels add families.
-      linux_test_amdgpu_families: ${{ github.event_name == 'pull_request' && 'gfx90a' || '' }}
+      # Pull requests ignore arch labels and use the repository variables
+      # (default: build all host-asan archs, test gfx90a).
+      ignore_pr_arch_labels: ${{ github.event_name == 'pull_request' }}
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || (github.event_name == 'pull_request' && (vars.HOST_ASAN_BUILD_FAMILIES || 'all')) || 'gfx90a' }}
+      linux_test_amdgpu_families: ${{ github.event_name == 'pull_request' && (vars.HOST_ASAN_TEST_FAMILIES || 'gfx90a') || '' }}
       pull_request_opt_in_label: "ci:host-asan"
       pr_labels: ${{ inputs.pr_labels || '' }}
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}

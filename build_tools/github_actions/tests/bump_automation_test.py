@@ -1876,6 +1876,15 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
                     ],
                 )
 
+    def test_bump_asan_label_override(self) -> None:
+        # BUMP_ASAN_LABEL replaces the default ci:host-asan label.
+        with patch.dict(os.environ, {"BUMP_ASAN_LABEL": "ci:asan"}):
+            api = self.bump("rocm-systems", self.NEW_SHA)
+        self.assertCountEqual(
+            api.call_args_list[3].kwargs["data"]["labels"],
+            ["ci:run-all-archs", "ci:asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
+        )
+
     def test_noop_leaves_base_and_remote_unchanged(self) -> None:
         refs = self.git(self.remote, "show-ref")
         cwd = Path.cwd()

@@ -356,6 +356,8 @@ class TestCIInputsFromEnviron(unittest.TestCase):
                 "THEROCK_CHECKOUT_COMMIT": "a" * 40,
                 "PULL_REQUEST_OPT_IN_LABEL": "ci:host-asan",
                 "PULL_REQUEST_OPT_OUT_LABEL": "ci:no-host-asan",
+                "LINUX_TEST_AMDGPU_FAMILIES": "gfx90a, gfx950",
+                "IGNORE_PR_ARCH_LABELS": "true",
             },
         )
         self.assertEqual(inputs.linux_amdgpu_families, ["gfx94x", "gfx120x"])
@@ -387,6 +389,8 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         self.assertEqual(inputs.checkout_commit, "a" * 40)
         self.assertEqual(inputs.pull_request_opt_in_label, "ci:host-asan")
         self.assertEqual(inputs.pull_request_opt_out_label, "ci:no-host-asan")
+        self.assertEqual(inputs.linux_test_amdgpu_families, ["gfx90a", "gfx950"])
+        self.assertTrue(inputs.ignore_pr_arch_labels)
 
     def test_pull_request_extracts_labels(self):
         """PR labels are extracted from event.pull_request.labels."""
@@ -4540,6 +4544,21 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                 if f["test-runs-on-cpu"]
             ]
             self.assertEqual(cpu_tested, ["mock-nightly-only"])
+
+            # ignore_pr_arch_labels: ci:run-all-archs no longer widens the
+            # build; linux_amdgpu_families alone selects families.
+            outputs = cm.configure(
+                replace(
+                    ci_inputs,
+                    ignore_pr_arch_labels=True,
+                    linux_amdgpu_families=["mock-primary", "mock-nightly-only"],
+                ),
+                cm.GitContext.empty(),
+            )
+            self.assertEqual(
+                self._get_built_families(outputs), ["mock-primary", "mock-nightly-only"]
+            )
+            self.assertEqual(self._get_tested_families(outputs), ["mock-nightly-only"])
 
     def test_submodule_changes_enable_submodule_tests(self):
         """Submodule changes activate submodule_bump trigger for tests."""
