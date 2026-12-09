@@ -110,13 +110,9 @@ if not test_component_job_name:
     )
     sys.exit(1)
 
-# Drop a CI variant suffix such as " (PAL)" so one override covers all variants.
-component_lookup_key = (
-    re.sub(r"\s*\([^)]*\)\s*$", "", test_component_job_name).strip()
-    or test_component_job_name
+TEST_COMPONENT = COMPONENT_DIR_MAPPING.get(
+    test_component_job_name, test_component_job_name
 )
-
-TEST_COMPONENT = COMPONENT_DIR_MAPPING.get(component_lookup_key, component_lookup_key)
 
 # GTest sharding
 SHARD_INDEX = os.getenv("SHARD_INDEX", 1)
@@ -207,7 +203,8 @@ environ_vars["ROCM_PATH"] = str(ROCM_PATH)
 #   tree, e.g. rocroller.
 #
 # - env: Literal environment variables to set (overwriting any inherited value).
-#   Values may use the placeholders "{rocm_path}" and "{test_type}".
+#   Values are formatted with str.format() and currently support the placeholder
+#   "{rocm_path}", which expands to the absolute ROCM_PATH.
 #
 # - env_linux: Same shape as env, applied only when RUNNER_OS is Linux.
 #   Windows jobs and a local run with RUNNER_OS unset leave these unset.
@@ -272,20 +269,6 @@ COMPONENT_OVERRIDES = {
         # function listings, etc). Drop -V to keep CI logs readable;
         # --output-on-failure still surfaces output for any failing test.
         "ctest_verbose": False,
-    },
-    # Catch2 binaries live in share/hip/catch_tests. ctest -L <tier> selects
-    # tests; HIP_TEST_LEVEL=<tier> sets their workload size to match.
-    # Discovery runs the binaries, so HIP must be on PATH (Windows) and
-    # LD_LIBRARY_PATH (Linux).
-    "hip-tests": {
-        "test_dir": ["share", "hip", "catch_tests"],
-        "additional_env_paths": {
-            "PATH": [["bin"], ["lib"]],
-            "LD_LIBRARY_PATH": [["lib"]],
-        },
-        "env": {
-            "HIP_TEST_LEVEL": "{test_type}",
-        },
     },
     # rocwmma installs three independent CTestTestfile.cmake fragments:
     #   bin/rocwmma/             - per-target plain runs + regression_tests
@@ -376,8 +359,7 @@ def _prepend_env_paths(env, base_path, additional_paths_dict):
     for env_key, path_parts_list in additional_paths_dict.items():
         new_paths = [str(base_path.joinpath(*parts)) for parts in path_parts_list]
         existing_path = env.get(env_key, "")
-        # os.pathsep: ":" splits Windows PATH entries at "C:".
-        env[env_key] = os.pathsep.join(filter(None, new_paths + [existing_path]))
+        env[env_key] = ":".join(filter(None, new_paths + [existing_path]))
 
 
 def apply_component_overrides(
@@ -405,7 +387,7 @@ def apply_component_overrides(
       paths to env vars. Used by components like rocroller that load shared
       libraries straight out of the build tree.
     - 'env' sets literal environment variables (str.format() with the
-      "{rocm_path}" and "{test_type}" placeholders).
+      "{rocm_path}" placeholder).
     - 'env_linux' is the same, and is applied only when RUNNER_OS is Linux.
 
     ctest_parallel: per-component ctest -j override; falls back to
@@ -424,23 +406,21 @@ def apply_component_overrides(
 
     _prepend_env_paths(env, rocm_path, overrides.get("additional_env_paths", {}))
     _prepend_env_paths(env, therock_dir, overrides.get("env_prepend_from_therock", {}))
-    _apply_literal_env(env, overrides.get("env", {}), rocm_path, test_type)
+    _apply_literal_env(env, overrides.get("env", {}), rocm_path)
     if os.environ.get("RUNNER_OS", "").lower() == "linux":
-        _apply_literal_env(env, overrides.get("env_linux", {}), rocm_path, test_type)
+        _apply_literal_env(env, overrides.get("env_linux", {}), rocm_path)
     return test_dir, overrides.get("ctest_parallel", default_parallel_count)
 
 
-def _apply_literal_env(env, mapping, rocm_path, test_type):
-    """Set literal env vars; values may use {rocm_path} and {test_type}."""
+def _apply_literal_env(env, mapping, rocm_path):
+    """Set literal environment variables. Values may contain {rocm_path}."""
     for env_key, value_template in mapping.items():
-        env[env_key] = value_template.format(
-            rocm_path=str(rocm_path), test_type=test_type
-        )
+        env[env_key] = value_template.format(rocm_path=str(rocm_path))
 
 
 TEST_DIR = str(Path(THEROCK_BIN_DIR) / TEST_COMPONENT)
 TEST_DIR, ctest_parallel_count = apply_component_overrides(
-    component_lookup_key,
+    test_component_job_name,
     TEST_TYPE,
     ROCM_PATH,
     THEROCK_DIR,
@@ -497,13 +477,11 @@ def check_available_labels():
         sys.exit(1)
 
     try:
-        # Discovery runs the test binaries, so pass the HIP runtime paths.
         list_result = subprocess.run(
             ["ctest", "-N", "--test-dir", str(test_dir)],
             capture_output=True,
             text=True,
             check=True,
-            env=environ_vars,
         )
         total_tests = sum(
             1
@@ -522,7 +500,6 @@ def check_available_labels():
             capture_output=True,
             text=True,
             check=True,
-            env=environ_vars,
         )
 
         gpu_archs = set()
@@ -540,12 +517,7 @@ def check_available_labels():
 
         return gpu_archs, exclude_labels
     except subprocess.CalledProcessError as e:
-        # Show ctest's captured output; discovery failures are logged there.
-        print(f"Error running ctest discovery: {e}", file=sys.stderr)
-        if e.stdout:
-            print(f"--- ctest stdout ---\n{e.stdout}", file=sys.stderr)
-        if e.stderr:
-            print(f"--- ctest stderr ---\n{e.stderr}", file=sys.stderr)
+        print(f"Error running ctest --print-labels: {e}", file=sys.stderr)
         sys.exit(1)
     except FileNotFoundError:
         print(
