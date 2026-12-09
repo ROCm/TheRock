@@ -1681,21 +1681,24 @@ def compute_test_configurations(
         for member in TEST_LABEL_GROUPS.get(label, [label])
     ]
 
-    # A label is a request for something the diff did not already cover. When
-    # every labelled component is inside the project scope the label says
-    # nothing new, so the scope stands: labelling test:rocblas on a rocblas PR
-    # should not shrink that PR's nine suites down to one. When a label falls
-    # outside the scope it is a deliberate override, and then the labels are
-    # the whole selection -- test:rccl on a rocm-libraries bump runs rccl, not
-    # rccl plus every suite the bump already selected.
+    # A label adds to the project scope, it does not replace it. test:rccl on a
+    # rocBLAS change runs rccl *and* the suites that change already selected:
+    # asking for one more component is not a statement that the component the
+    # diff actually touched no longer needs testing. Subtracting instead cost
+    # real coverage -- a rocBLAS PR carrying test:rccl dropped all nine of its
+    # own suites across five matrices, four of which then tested nothing at all
+    # and still reported green.
+    # https://github.com/ROCm/rocm-libraries/actions/runs/48187791972
+    #
+    # "*" is the exception, because it is not a scope: it means no scope was
+    # computed, so there is nothing to add to and a union would select
+    # everything. There the labels are the whole selection.
     scope_is_known = "*" not in project_array
-    labels_select_exactly = bool(expanded_test_labels) and not (
-        scope_is_known and all(c in project_array for c in expanded_test_labels)
-    )
-    if expanded_test_labels and not labels_select_exactly:
+    labels_are_the_scope = bool(expanded_test_labels) and not scope_is_known
+    if expanded_test_labels and not labels_are_the_scope:
         logging.info(
-            f"Test labels {sorted(set(expanded_test_labels))} are already within "
-            "the project scope; keeping the scope's selection"
+            f"Test labels {sorted(set(expanded_test_labels))} are added to the "
+            f"project scope {sorted(project_array)}"
         )
 
     all_components = []
@@ -1764,11 +1767,11 @@ def compute_test_configurations(
         # up the variant, which otherwise has no matching label of its own.
         selection_key = test_matrix[key].get("base_project", key)
 
-        # When the labels are the selection, nothing outside them runs.
-        # Benchmarks never use test_labels (always empty list).
+        # Only when there is no scope to add to do the labels become the whole
+        # selection. Benchmarks never use test_labels (always empty list).
         if (
             key != "sanity"
-            and labels_select_exactly
+            and labels_are_the_scope
             and selection_key not in expanded_test_labels
         ):
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
@@ -1809,16 +1812,17 @@ def compute_test_configurations(
         # into its own sanity_component GHA output after the loop (see gha_set_output below).
         # Split jobs match via selection_key (base_project) so PROJECTS_TO_TEST=hipfft
         # also selects hipfft-multi-gpu.
-        # A matching test:* label selects the job on its own. PROJECTS_TO_TEST says
-        # what this diff could have broken; a label is a maintainer asking for the
-        # job anyway, and the graph has no standing to overrule that. The gates
-        # above still apply, including the allowlist: a request cannot conjure
-        # artifacts the build never produced.
+        # A matching test:* label selects the job on its own, alongside whatever
+        # the scope already selected. PROJECTS_TO_TEST says what this diff could
+        # have broken; a label is a maintainer asking for one more job, and the
+        # graph has no standing to overrule that -- nor the label to overrule the
+        # graph. The gates above still apply, including the allowlist: a request
+        # cannot conjure artifacts the build never produced.
         if platform in test_matrix[key]["platform"] and (
             key == "sanity"
             or selection_key in project_array
             or "*" in project_array
-            or (labels_select_exactly and selection_key in expanded_test_labels)
+            or selection_key in expanded_test_labels
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
 

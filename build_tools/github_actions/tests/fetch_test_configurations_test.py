@@ -154,11 +154,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(len(components), 1)
         self.assertEqual(components[0]["job_name"], "hipblas")
 
-    def test_explicit_test_label_wins_over_monorepo_scope(self):
+    def test_explicit_test_label_adds_to_the_scope(self):
         # A TheRock PR that only bumps rocm-libraries scopes the matrix away from
         # rocm-systems, where RCCL lives, so the graph-derived selection leaves
         # rccl out. An explicit test:rccl label is a maintainer asking for that
-        # job anyway, and it must still be scheduled.
+        # job anyway, and it must still be scheduled -- *alongside* the scope,
+        # not instead of it. Asking for one more component says nothing about
+        # the components the diff actually touched.
         # https://github.com/ROCm/TheRock/pull/10434#discussion_r4832525004
         projects = _monorepo_projects_to_test("rocm-libraries")
         self.assertNotIn("rccl", projects.split(","))
@@ -168,7 +170,30 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
         fetch_test_configurations.run()
 
-        self.assertEqual({c["job_name"] for c in self._get_components()}, {"rccl"})
+        jobs = {c["job_name"] for c in self._get_components()}
+        self.assertIn("rccl", jobs)
+        self.assertIn("rocblas", jobs)
+
+    def test_out_of_scope_label_does_not_subtract_the_scope(self):
+        # The regression this pins: test:rccl on a rocBLAS change used to delete
+        # all nine of rocBLAS's own suites, and on four of five matrices left
+        # nothing to run at all while still reporting green.
+        # https://github.com/ROCm/rocm-libraries/actions/runs/48187791972
+        scope = _projects_to_test("rocblas")
+        self.assertNotIn("rccl", scope.split(","))
+
+        os.environ["PROJECTS_TO_TEST"] = scope
+        os.environ["TEST_LABELS"] = json.dumps(["test:rccl"])
+
+        fetch_test_configurations.run()
+        jobs = {c["job_name"] for c in self._get_components()}
+
+        os.environ["TEST_LABELS"] = "[]"
+        self.gha_output.clear()
+        fetch_test_configurations.run()
+        unlabelled = {c["job_name"] for c in self._get_components()}
+
+        self.assertEqual(jobs, unlabelled | {"rccl"})
 
     def test_label_inside_the_scope_does_not_shrink_it(self):
         # test:rocblas on a rocblas change says nothing the diff did not already
@@ -232,17 +257,18 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(jobs, {"rocdecode"})
 
     def test_stage_allowlist_bounds_an_explicit_label(self):
-        # A test:* label overrides the project scope but not the allowlist: no
-        # label can conjure artifacts the build never produced. rccl is built by
-        # comm-libs, so a math-libs build has nothing to run it against. Setup
-        # rejects this combination outright; this is the layer behind that.
+        # A test:* label adds to the project scope but cannot reach past the
+        # allowlist: no label conjures artifacts the build never produced. rccl
+        # is built by comm-libs, so a math-libs build has nothing to run it
+        # against. The label drops out and the scope it was added to survives --
+        # an unsatisfiable request must not cost the run its real coverage.
         os.environ["PROJECTS_TO_TEST"] = "rocblas"
         os.environ["TEST_LABELS"] = json.dumps(["test:rccl"])
         os.environ["STAGE_TEST_ALLOWLIST"] = ",".join(_stage_allowlist("math-libs"))
 
         fetch_test_configurations.run()
 
-        self.assertEqual(self._get_components(), [])
+        self.assertEqual({c["job_name"] for c in self._get_components()}, {"rocblas"})
 
     def test_group_label_runs_every_member_its_stage_built(self):
         # test:rocgdb selects no job by that name: it expands to rocgdb-cpu and
