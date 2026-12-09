@@ -1641,7 +1641,7 @@ class ReleaseBumpTest(unittest.TestCase):
             api.call_args_list[3].kwargs["data"]["labels"],
             [
                 "ci:run-all-archs",
-                "ci:asan",
+                "ci:host-asan",
                 "gfx950-dcgpu",
                 "gfx125X-dcgpu",
                 "bump-pr:release",
