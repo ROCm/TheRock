@@ -634,10 +634,9 @@ and the Comgr DLL and PDB were staged. It is registered even when
 Add `ci:windows-driver` to a pull request to run
 [`multi_arch_ci_windows_driver.yml`](../../.github/workflows/multi_arch_ci_windows_driver.yml).
 It calls the main Multi-Arch CI workflow with `build_variant: windows-driver`,
-which builds only the `amd-llvm`, `core-hip`, and `core-ocl` artifacts of the
-compiler-runtime stage with the driver preset. Other stages, artifact reuse,
-GPU tests, packages, and frameworks are disabled even if other PR labels
-request them. Architecture labels select the Windows GPU families as usual.
+which builds the compiler-runtime stage with the driver preset. Other stages,
+artifact reuse, GPU tests, packages, and frameworks are disabled even if other
+PR labels request them. Architecture labels select the Windows GPU families as usual.
 
 The workflow can also be dispatched manually or called from another workflow
 with `windows_amdgpu_families` and a source `ref`, for example a branch with

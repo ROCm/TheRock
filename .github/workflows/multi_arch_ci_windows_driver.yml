@@ -47,7 +47,7 @@ jobs:
     uses: ./.github/workflows/multi_arch_ci.yml
     permissions:
       contents: read
-      actions: read # Required for stage reuse feature to query workflow runs
+      actions: read # Required by multi_arch_ci.yml
       id-token: write # Authenticate to AWS for build artifacts
     with:
       build_variant: windows-driver

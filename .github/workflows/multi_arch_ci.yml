@@ -193,7 +193,7 @@ concurrency:
   # `github.workflow`: each workflow gets its own concurrency group
   # `github.head_ref`: the branch name (only defined for pull_request events)
   # `github.run_id`  : fallback, unique for each run
-  group: ${{ github.workflow }}-${{ inputs.build_variant || 'release' }}-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
