@@ -13,9 +13,10 @@ The host file ``hip-host-test.cpp`` includes the installed HIP headers. Those
 headers need a compiler newer than RHEL 8's GCC 8, so the host compile uses
 the prefix Clang unless ``--cxx-compiler`` is set.
 
-The example enables the HIP language. Without ``--hip-architecture``, CMake
-looks for a GPU on the machine at configure time. Pass a device target such as
-``gfx942`` so the run does not depend on the runner having a GPU.
+The example enables the HIP language. Without an architecture, CMake looks for
+a GPU on the machine at configure time. Pass ``--artifact-group`` (the CI
+artifact group, such as ``gfx94X-dcgpu``) so the run does not depend on the
+runner having a GPU.
 """
 
 import argparse
@@ -27,16 +28,24 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Add build_tools to the import path for the shared AMDGPU target helpers.
+BUILD_TOOLS_DIR = Path(__file__).resolve().parent.parent.parent
+if str(BUILD_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(BUILD_TOOLS_DIR))
+
+from _therock_utils.cmake_amdgpu_targets import amdgpu_family_map, expand_families
+from _therock_utils.package_metadata import package_owner
+
 
 def _repo_root() -> Path | None:
-    """Return the checkout root when this file lives under ``build_tools/``.
+    """Return the checkout root, derived from this file's location.
 
     ``build_tools/packaging/linux/<this file>`` is four levels below the
-    checkout. A copy placed somewhere shallower, such as ``/tmp``, has no
-    checkout root; callers then pass ``--source-dir`` and ``--driver``.
+    checkout root.
 
     Returns:
-        The checkout root, or None when this file is not inside one.
+        The checkout root, or None when the path has too few parent
+        directories.
     """
     try:
         return Path(__file__).resolve().parents[3]
@@ -101,6 +110,30 @@ def host_cxx_compiler(prefix: Path, override: str | None = None) -> str | None:
     if clangxx.is_file():
         return _cmake_path(clangxx)
     return None
+
+
+def hip_architecture_for_artifact_group(artifact_group: str) -> str:
+    """Pick the device target to pin for ``CMAKE_HIP_ARCHITECTURES``.
+
+    The install job knows its AMDGPU families as a CI artifact group, such as
+    ``gfx94X-dcgpu``. This expands the families to device targets with the
+    shared family map, takes the first target, and maps a build variant such as
+    ``gfx1250-strict`` to the target the compiler accepts (``gfx1250``).
+
+    Args:
+        artifact_group: Semicolon-separated AMDGPU families.
+
+    Returns:
+        The device target of the first expanded family.
+
+    Raises:
+        ValueError: A family is unknown, or the group selects no target.
+    """
+    families = [item.strip() for item in artifact_group.split(";") if item.strip()]
+    targets = expand_families(families, amdgpu_family_map())
+    if not targets:
+        raise ValueError("Artifact group must select at least one AMDGPU target")
+    return package_owner(targets[0])
 
 
 def build_command(
@@ -282,12 +315,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--hip-architecture",
+        "--artifact-group",
         type=_nonempty_text,
         help=(
-            "Device target for CMAKE_HIP_ARCHITECTURES, such as gfx942. Use a "
-            "device target, not a family such as gfx94X. Omit to let CMake "
-            "detect a GPU, which needs one on the machine."
+            "CI artifact group, such as gfx94X-dcgpu. The first family's first "
+            "device target is pinned as CMAKE_HIP_ARCHITECTURES. Omit to let "
+            "CMake detect a GPU, which needs one on the machine."
         ),
     )
     return parser.parse_args(argv)
@@ -301,9 +334,9 @@ def main(argv: list[str] | None = None) -> int:
 
     Returns:
         Zero when the existing CMake driver passes. One when the prefix, the
-        project path, cmake, or an explicit compiler is unusable, or when cmake
-        cannot be started. The driver's own exit code when CMake runs and
-        fails.
+        project path, cmake, an explicit compiler, or the artifact group is
+        unusable, or when cmake cannot be started. The driver's own exit code
+        when CMake runs and fails.
     """
     args = parse_args(argv)
     binary_dir = args.binary_dir
@@ -311,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         binary_dir = Path(tempfile.mkdtemp(prefix="cpp-sdk-user-"))
     source_dir = args.source_dir
     driver = args.driver
+    hip_architecture = None
     try:
         validate_layout(
             prefix=args.prefix,
@@ -320,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         cmake = resolve_cmake(args.cmake)
         cxx_compiler = host_cxx_compiler(args.prefix, args.cxx_compiler)
+        if args.artifact_group:
+            hip_architecture = hip_architecture_for_artifact_group(args.artifact_group)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -327,8 +363,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Installed cpp-sdk-user prefix: {args.prefix}", flush=True)
     if cxx_compiler:
         print(f"CMAKE_CXX_COMPILER={cxx_compiler}", flush=True)
-    if args.hip_architecture:
-        print(f"CMAKE_HIP_ARCHITECTURES={args.hip_architecture}", flush=True)
+    if hip_architecture:
+        print(f"CMAKE_HIP_ARCHITECTURES={hip_architecture}", flush=True)
     command = build_command(
         cmake=cmake,
         source_dir=source_dir,
@@ -336,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
         driver=driver,
         prefix=args.prefix,
         cxx_compiler=cxx_compiler,
-        hip_architecture=args.hip_architecture,
+        hip_architecture=hip_architecture,
     )
     print("Running:", shlex.join(command), flush=True)
     try:
