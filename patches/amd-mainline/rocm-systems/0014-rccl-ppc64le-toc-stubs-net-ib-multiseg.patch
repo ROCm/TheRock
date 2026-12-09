@@ -1,4 +1,4 @@
-From 6f3e047efaef5396648f4c6906a8d6d4f3dbe9b5 Mon Sep 17 00:00:00 2001
+From ec040db244f68d98571d6ec7313cd8a0f6f27e10 Mon Sep 17 00:00:00 2001
 From: benrichard-amd <ben.richard@amd.com>
 Date: Wed, 9 Dec 2026 03:31:01 +0000
 Subject: [PATCH] rccl: extend ppc64le TOC weak stubs for net_ib_multiseg
@@ -29,26 +29,27 @@ TOC stubs, generalized to the symbols exposed by the single-MR test.
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
- projects/rccl/test/common/toc_compat_stubs.cc | 30 +++++++++++++++++++
- 1 file changed, 30 insertions(+)
+ projects/rccl/test/common/toc_compat_stubs.cc | 20 +++++++++++++++++++
+ 1 file changed, 20 insertions(+)
 
 diff --git a/projects/rccl/test/common/toc_compat_stubs.cc b/projects/rccl/test/common/toc_compat_stubs.cc
-index 5085f9536d8..211f362f351 100644
+index 5085f9536d8..563605df350 100644
 --- a/projects/rccl/test/common/toc_compat_stubs.cc
 +++ b/projects/rccl/test/common/toc_compat_stubs.cc
-@@ -25,4 +25,34 @@ __attribute__((weak)) struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU
+@@ -15,6 +15,8 @@
+ 
+ #include "dev_runtime.h"  // struct ncclDevCommCompat
+ #include "alloc.h"        // struct allocationTracker, MAX_ALLOC_TRACK_NGPU
++#include "param/param.h"  // ncclParam<>
++#include "transport/net_ib_multiseg/common_mseg.h"  // IbMsegDev, MAX_IB_DEVS, decls
+ 
+ __attribute__((weak)) struct ncclDevCommCompat ncclDevCommCompat_v22902 = {};
+ __attribute__((weak)) struct ncclDevCommCompat ncclDevCommCompat_v22907 = {};
+@@ -25,4 +27,22 @@ __attribute__((weak)) struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU
  __attribute__((weak)) std::uint32_t ncclDebugLevelMask = 0;
  __attribute__((weak)) std::uint64_t ncclDebugMask = 0;
  
-+// net_ib_multiseg: the RMA single-MR transport microtest links only the
-+// single-MR registration path and relies on --gc-sections to discard the rest
-+// of the Mseg implementation (common.cc / connect.cc / p2p.cc / init.cc). On
-+// ppc64le the dead references survive in the .toc, so these symbols must still
-+// resolve at link time. The real definitions are strong and override these
-+// weak fallbacks wherever the implementation is actually linked.
-+#include "net_ib_multiseg/common_mseg.h"  // IbMsegDev, MAX_IB_DEVS, decls
-+#include "param/param.h"                   // ncclParam<>
-+
++// net_ib_multiseg symbols the RMA single-MR microtest references only from dead code.
 +__attribute__((weak)) int IbMsegNDevs = -1;
 +__attribute__((weak)) struct IbMsegDev IbMsegDevs[MAX_IB_DEVS] = {};
 +__attribute__((weak)) const char* IbMsegReqTypeStr[] = {nullptr};
@@ -57,16 +58,12 @@ index 5085f9536d8..211f362f351 100644
 +  return ncclInternalError;
 +}
 +
-+__attribute__((weak)) ncclResult_t IbMsegGetGidIndex(struct ibv_context*, uint8_t, struct ibv_port_attr*,
-+                                                     int*) {
++__attribute__((weak)) ncclResult_t IbMsegGetGidIndex(struct ibv_context*, uint8_t, struct ibv_port_attr*, int*) {
 +  return ncclInternalError;
 +}
 +
-+// ncclParamIbTc is a ncclParam<int32_t> object defined in net_ib/connect.cc via
-+// DEFINE_NCCL_PARAM. The .toc reference is dead here, so provide weak, properly
-+// sized/aligned raw storage rather than a constructed object -- that avoids
-+// pulling in the param-registry constructor machinery. The strong definition
-+// overrides this wherever net_ib is linked.
++// ncclParamIbTc is a ncclParam<int32_t> object; weak raw storage resolves the
++// dead reference without running the param-registry constructor.
 +alignas(ncclParam<std::int32_t>) __attribute__((weak))
 +unsigned char ncclParamIbTc[sizeof(ncclParam<std::int32_t>)] = {};
 +
