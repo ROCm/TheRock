@@ -36,6 +36,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -45,6 +46,8 @@ import uuid
 import xml.etree.ElementTree as ET  # nosec B405
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from packaging.version import InvalidVersion, Version
 
 # Add build_tools/ to sys.path so _therock_utils can be imported.
 BUILD_TOOLS_DIR = Path(__file__).resolve().parent.parent.parent
@@ -505,7 +508,7 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Destination path for the generated .wxs file. Names a single file, "
             "so it cannot be combined with --output-dir or multiple packages. "
-            "Default: <script-dir>/<output-stem>.wxs"
+            "Default: <script-dir>/<output-stem>-<version>.wxs"
         ),
     )
     parser.add_argument(
@@ -515,8 +518,9 @@ def parse_args() -> argparse.Namespace:
         metavar="DIR",
         help=(
             "Directory to write generated .wxs files into, each named "
-            "<output-stem>.wxs from the package definition (so callers need not "
-            "compute the filename). Mutually exclusive with --output; required "
+            "<output-stem>-<version>.wxs from the package definition and "
+            "--display-version (so callers need not compute the filename). "
+            "Mutually exclusive with --output; required "
             "when generating more than one package."
         ),
     )
@@ -555,10 +559,11 @@ def parse_args() -> argparse.Namespace:
         default=default_version,
         metavar="X.Y.Z",
         help=(
-            "Marketing version shown in Add/Remove Programs (ARPDISPLAYVERSION). "
-            f"Default: {default_version} (from version.json). Unlike "
-            "--package-version, this is not required to be a numeric MSI version; "
-            "it is the human-facing ROCm version."
+            "Human-facing ROCm version (e.g. 10.3.0rc1 or 10.3.0.dev0+<sha>). "
+            "Names the output file; only its release segment X.Y.Z is written "
+            "inside the MSI (summary, Add/Remove Programs comments, discovery "
+            f"registry key). Default: {default_version} (from version.json). "
+            "Unlike --package-version it need not be a numeric MSI version."
         ),
     )
 
@@ -674,15 +679,49 @@ def upgrade_code_for(package: PackageDef, version: str) -> str:
     return "{" + str(derived).upper() + "}"
 
 
-def expected_msi_filename(package: str) -> str:
-    """Return the MSI filename the generator writes for ``package``.
+def msi_file_version(display_version: str) -> str:
+    """Return a filename-safe version string from a display version.
 
-    The generator names each package's output ``<output_stem>.msi``; the install
-    test imports this so it looks for the same filename the build produced,
-    without duplicating the stem-to-filename rule.
+    PEP 440 local identifiers (the ``+<sha>`` suffix) contain characters that
+    can confuse msiexec path parsing. For dev builds this converts
+    ``10.3.0.dev0+57fb8b55d6ed...`` to ``10.3.0.dev-57fb8b55`` (short SHA,
+    dash-separated). Release and nightly versions are returned unchanged.
+    """
+    if "+" not in display_version:
+        return display_version
+    base, local = display_version.split("+", 1)
+    # Strip trailing numeric suffix from the pre-release tag (e.g. .dev0 -> .dev)
+    base = re.sub(r"\.dev\d+$", ".dev", base)
+    return f"{base}-{local[:8]}"
+
+
+def base_version(display_version: str) -> str:
+    """Return the release segment (``X.Y.Z``) of a ROCm display version.
+
+    Strips pre-release, dev, and local tags: ``10.3.0rc1``, ``10.3.0a20261202``
+    and ``10.3.0.dev0+<sha>`` all give ``10.3.0``. Besides the numeric
+    ProductVersion this is the only version string written INSIDE the MSI, so a
+    release candidate and the release promoted from it are byte-identical and
+    promotion is a filename rename. The flavour lives in the filename only (see
+    msi_file_version). Raises ValueError for a string that is not PEP 440.
     """
     try:
-        return f"{PACKAGES[package].output_stem}.msi"
+        return Version(display_version).base_version
+    except InvalidVersion as e:
+        raise ValueError(
+            f"display version is not a PEP 440 version: {display_version!r}"
+        ) from e
+
+
+def expected_msi_filename(package: str, version: str) -> str:
+    """Return the MSI filename the generator writes for ``package``.
+
+    The generator names each package's output ``<output_stem>-<version>.msi``;
+    the install test and download script import this so they look for the same
+    filename the build produced, without duplicating the stem-to-filename rule.
+    """
+    try:
+        return f"{PACKAGES[package].output_stem}-{msi_file_version(version)}.msi"
     except KeyError as e:
         raise ValueError(
             f"unknown package {package!r}; choose from {', '.join(PACKAGES)}"
@@ -843,9 +882,10 @@ def create_wix_document(
     INSTALLFOLDER redirect.
 
     ``version`` is the numeric MSI ProductVersion (major.minor.<build-date>.0);
-    ``display_version`` is the human-facing marketing version (e.g. 10.2.0)
-    surfaced in Add/Remove Programs via ARPDISPLAYVERSION, since ProductVersion
-    carries a date in its third field rather than the marketing patch.
+    ``display_version`` is the human-facing ROCm version (e.g. 10.2.0rc1). Only
+    its release segment (base_version, e.g. 10.2.0) is written into the package,
+    so the contents do not depend on the release flavour; the flavour is carried
+    by the filename alone.
     """
     root = ET.Element(_tag("Wix"))
     pkg = ET.SubElement(
@@ -867,20 +907,33 @@ def create_wix_document(
     # x64`, not here (WiX v4 has no Package/@Platform attribute). x64 is
     # required so SystemFolder resolves to C:\Windows\System32 rather than the
     # WOW64-redirected SysWOW64, and so the 64-bit DLLs install correctly.
+    release_version = base_version(display_version)
     ET.SubElement(
         pkg,
         _tag("SummaryInformation"),
         Keywords="ROCm AMD GPU",
-        Description=f"{package.product_name} {display_version}",
+        Description=f"{package.product_name} {release_version}",
     )
-    # Show the marketing version (e.g. 10.2.0) in Add/Remove Programs; the
-    # numeric ProductVersion above carries the build date, not the patch.
+    # Add/Remove Programs always shows ProductVersion (the dated build number)
+    # as the version; Windows Installer has no property that overrides that
+    # field. ARPCOMMENTS is the one free-text field it does display, so record
+    # the release version there alongside the build number.
     ET.SubElement(
         pkg,
         _tag("Property"),
-        Id="ARPDISPLAYVERSION",
-        Value=display_version,
-        Secure="yes",
+        Id="ARPCOMMENTS",
+        Value=f"ROCm {release_version} (build {version})",
+    )
+    # Record the resolved install directory as InstallLocation in the Uninstall
+    # key. Scheduled before InstallValidate so it runs after CostFinalize and
+    # after the INSTALLFOLDER redirect below has been applied.
+    ET.SubElement(
+        pkg,
+        _tag("SetProperty"),
+        Id="ARPINSTALLLOCATION",
+        Value="[InstallDir]",
+        Before="InstallValidate",
+        Sequence="execute",
     )
     # AllowSameVersionUpgrades: two builds on the same day share the third
     # ProductVersion field (the date). Without this, Windows Installer would let
@@ -1113,7 +1166,9 @@ def add_discovery_registry(
         # The marketing version (e.g. 10.2.0), not the dated MSI ProductVersion:
         # tools discovering ROCm via this key want the human-facing version.
         Name="Version",
-        Value=layout.display_version,
+        # Release segment only (10.3.0, never 10.3.0rc1): the key must not
+        # depend on the release flavour. See base_version.
+        Value=base_version(layout.display_version),
         Type="string",
     )
     ET.SubElement(feature, _tag("ComponentRef"), Id="RocmDiscovery")
@@ -1170,9 +1225,14 @@ def add_long_paths_feature(doc: WixDocument, package: PackageDef) -> None:
         Level="1",
     )
     # Turn the feature off when ENABLE_LONG_PATHS=0. Default property value
-    # is "1", so the feature is enabled unless explicitly disabled.
+    # is "1", so the feature is enabled unless explicitly disabled. Guarded by
+    # NOT Installed so the override only applies on first install; see the
+    # Level-condition rule in add_legacy_system32_feature.
     ET.SubElement(
-        feature, _tag("Level"), Value="0", Condition='ENABLE_LONG_PATHS = "0"'
+        feature,
+        _tag("Level"),
+        Value="0",
+        Condition='NOT Installed AND ENABLE_LONG_PATHS = "0"',
     )
     ET.SubElement(feature, _tag("ComponentRef"), Id="LongPathsEnable")
 
@@ -1213,6 +1273,15 @@ def add_legacy_system32_feature(
     No file is both installed and removed by a single install because exactly one
     of the two features is active for any given LEGACY_SYSTEM32_INSTALL value.
 
+    Level-condition rule: Windows Installer re-evaluates feature <Level>
+    conditions on every transaction (uninstall, repair, major upgrade), where
+    the command-line property is absent and so holds its default. A condition
+    that RAISES a level must therefore stay true once the product is Installed,
+    and one that LOWERS a level must become false once Installed. Otherwise the
+    feature falls back to Level 0 during uninstall, REMOVE=ALL skips level-0
+    features, its components are orphaned, and the product stays registered in
+    Add/Remove Programs with the install directory already gone.
+
     No-op when the package declares no legacy DLLs.
     """
     if not legacy_dlls:
@@ -1228,9 +1297,15 @@ def add_legacy_system32_feature(
     )
     # Turn the feature on when LEGACY_SYSTEM32_INSTALL=1. Default feature Level is 0
     # (not installed) and the default property value is "0", so System32 copies
-    # are opt-in and installed only when explicitly requested.
+    # are opt-in and installed only when explicitly requested. "Installed OR"
+    # keeps the feature at Level 1 on uninstall/repair/upgrade, when the property
+    # is not on the command line, so REMOVE=ALL removes it and the product is
+    # fully unregistered (see the Level-condition rule in the docstring).
     ET.SubElement(
-        feature, _tag("Level"), Value="1", Condition='LEGACY_SYSTEM32_INSTALL = "1"'
+        feature,
+        _tag("Level"),
+        Value="1",
+        Condition='Installed OR LEGACY_SYSTEM32_INSTALL = "1"',
     )
     for dll_name, source in legacy_dlls:
         install_rel = Path("System32") / dll_name
@@ -1276,9 +1351,14 @@ def add_legacy_system32_cleanup_feature(
     )
     # Mirror image of LegacyInstall: drop this feature to Level 0 when the user
     # opted into the System32 install, so the same install never both places and
-    # removes a DLL.
+    # removes a DLL. "NOT Installed AND" limits the override to first install,
+    # so passing LEGACY_SYSTEM32_INSTALL=1 on a later uninstall cannot orphan an
+    # installed cleanup feature (see the Level-condition rule above).
     ET.SubElement(
-        feature, _tag("Level"), Value="0", Condition='LEGACY_SYSTEM32_INSTALL = "1"'
+        feature,
+        _tag("Level"),
+        Value="0",
+        Condition='NOT Installed AND LEGACY_SYSTEM32_INSTALL = "1"',
     )
 
     component = ET.SubElement(
@@ -1376,7 +1456,8 @@ def build_all(args: argparse.Namespace) -> None:
                 if args.output_dir is not None
                 else args.default_output_dir
             )
-            args.output = out_dir / f"{PACKAGES[pkg_name].output_stem}.wxs"
+            stem = f"{PACKAGES[pkg_name].output_stem}-{msi_file_version(args.display_version)}"
+            args.output = out_dir / f"{stem}.wxs"
         build_wxs(args, artifact_dir)
 
 

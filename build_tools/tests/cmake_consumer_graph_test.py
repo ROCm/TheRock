@@ -92,6 +92,35 @@ therock_cmake_subproject_declare(client
     assert graph["hip-clr"]["consumers"] == ["client"]
 
 
+def test_host_gnu_toolchain_implies_no_dep(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "CMakeLists.txt",
+        """
+therock_cmake_subproject_declare(amd-llvm)
+set(client_toolchain amd-llvm)
+if(WIN32)
+  set(client_toolchain host-gnu)
+endif()
+therock_cmake_subproject_declare(client
+  COMPILER_TOOLCHAIN ${client_toolchain}
+  EXTERNAL_C_COMPILER "C:/msys64/ucrt64/bin/gcc.exe"
+  EXTERNAL_CXX_COMPILER "C:/msys64/ucrt64/bin/g++.exe"
+  RUNTIME_DEPS amd-llvm)
+therock_cmake_subproject_declare(gnu-only
+  COMPILER_TOOLCHAIN host-gnu
+  EXTERNAL_C_COMPILER "C:/msys64/ucrt64/bin/gcc.exe")
+""",
+    )
+    tracked = {Path("CMakeLists.txt")}
+
+    result = RepositoryAnalyzer(tmp_path, tracked_cmake_files=tracked).analyze()
+    graph = result.build_consumer_graph()
+
+    assert result.subprojects["client"].compiler_toolchains == {"amd-llvm", "host-gnu"}
+    assert result.subprojects["gnu-only"].all_deps == set()
+    assert graph["amd-llvm"]["consumers"] == ["client"]
+
+
 def test_unresolved_dep_var_raises(tmp_path: Path) -> None:
     _write(
         tmp_path / "CMakeLists.txt",
@@ -104,6 +133,32 @@ therock_cmake_subproject_declare(client
 
     with pytest.raises(AnalysisError, match="unknown_dependency_list"):
         RepositoryAnalyzer(tmp_path, tracked_cmake_files=tracked).analyze()
+
+
+def test_source_directories_do_not_become_subproject_edges(tmp_path: Path) -> None:
+    # ADDITIONAL_SOURCE_INPUTS sits between BUILD_DEPS and RUNTIME_DEPS.
+    # If the parser did not know the keyword, its directories would be
+    # read as more BUILD_DEPS and turn into graph edges.
+    _write(
+        tmp_path / "CMakeLists.txt",
+        """
+therock_cmake_subproject_declare(builder)
+therock_cmake_subproject_declare(runtime)
+therock_cmake_subproject_declare(client
+  BUILD_DEPS builder
+  ADDITIONAL_SOURCE_INPUTS compiler/spirv-llvm-translator headers/hsa
+  RUNTIME_DEPS runtime)
+""",
+    )
+    result = RepositoryAnalyzer(
+        tmp_path, tracked_cmake_files={Path("CMakeLists.txt")}
+    ).analyze()
+    assert result.subprojects["client"].build_deps == {"builder"}
+    assert result.subprojects["client"].runtime_deps == {"runtime"}
+    graph = result.build_consumer_graph()
+    assert set(graph) == {"builder", "runtime", "client"}
+    assert graph["builder"]["consumers"] == ["client"]
+    assert graph["runtime"]["consumers"] == ["client"]
 
 
 def test_graph_comparison_edge_direction() -> None:
@@ -410,3 +465,64 @@ def test_subtree_map_covers_direct_source_dirs() -> None:
     missing = sorted(s for s in expected if s not in subtree_map)
     assert missing == [], f"subtree_map missing direct subtrees: {missing}"
     assert len(subtree_map) >= len(expected)
+
+
+def test_superrepo_map_attributes_each_key(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "CMakeLists.txt",
+        """
+set(THEROCK_ROCM_LIBRARIES_SOURCE_DIR "${THEROCK_SOURCE_DIR}/rocm-libraries")
+set(THEROCK_ROCM_SYSTEMS_SOURCE_DIR "${THEROCK_SOURCE_DIR}/rocm-systems")
+therock_cmake_subproject_declare(hip-clr
+  EXTERNAL_SOURCE_DIR ${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/clr)
+therock_cmake_subproject_declare(ocl-clr
+  EXTERNAL_SOURCE_DIR ${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/clr)
+therock_cmake_subproject_declare(rocroller
+  EXTERNAL_SOURCE_DIR ${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/rocroller)
+therock_cmake_subproject_declare(straddler
+  EXTERNAL_SOURCE_DIR ${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/a)
+therock_cmake_subproject_declare(straddler
+  EXTERNAL_SOURCE_DIR ${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/b)
+therock_cmake_subproject_declare(variable-sourced
+  EXTERNAL_SOURCE_DIR ${THEROCK_UNMODELED_SOURCE_DIR}/projects/x)
+""",
+    )
+
+    result = RepositoryAnalyzer(
+        tmp_path, tracked_cmake_files={Path("CMakeLists.txt")}
+    ).analyze()
+
+    assert result.build_superrepo_map() == {
+        "hip-clr": ["rocm-systems"],
+        "ocl-clr": ["rocm-systems"],
+        "rocroller": ["rocm-libraries"],
+        "straddler": ["rocm-libraries", "rocm-systems"],
+    }
+
+
+def test_superrepo_map_on_real_tree() -> None:
+    """Anchor real-tree attribution and pin the monorepos' one-way dependency."""
+    repo_root = Path(__file__).resolve().parents[2]
+    if not ((repo_root / ".git").exists() and (repo_root / "CMakeLists.txt").exists()):
+        pytest.skip("not a TheRock git checkout")
+
+    result = RepositoryAnalyzer(repo_root).analyze()
+    superrepo_map = result.build_superrepo_map()
+
+    assert superrepo_map.get("rocblas") == ["rocm-libraries"]
+    assert superrepo_map.get("miopen") == ["rocm-libraries"]
+    assert superrepo_map.get("hip-tests") == ["rocm-systems"]
+    assert superrepo_map.get("hip-clr") == ["rocm-systems"]
+    assert "amd-llvm" not in superrepo_map
+
+    offenders = [
+        f"{producer} -> {consumer}"
+        for producer, node in result.build_consumer_graph().items()
+        if superrepo_map.get(producer) == ["rocm-libraries"]
+        for consumer in node["consumers"]
+        if superrepo_map.get(consumer) == ["rocm-systems"]
+    ]
+    assert offenders == [], (
+        "rocm-systems now consumes rocm-libraries; scoped selection would "
+        f"under-test these consumers: {offenders}"
+    )
