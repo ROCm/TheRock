@@ -257,7 +257,8 @@ Enable it for a branch through `BRANCH_CONFIG.json`:
 The native build records the same flag in its distribution manifest. An explicit
 `-DTHEROCK_FLAG_ORIGAMI_PYTHON_BINDINGS=ON` in an external CI source configuration
 also selects the jobs. Enabling the flag requires an SDK built from a Libraries
-revision containing Python 3.11 support and the fixed ranking test inputs.
+revision containing Python 3.11 support. The ranking test reliability fix is
+reviewed separately; CPU validation remains required before publication.
 
 For Linux release builds, CI selects the jobs when Origami or its binding changes.
 Nightly and prerelease builds select them for every enabled SDK build. A selected
