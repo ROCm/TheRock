@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -552,7 +553,19 @@ def cancel_pr_workflow_runs(pr: dict[str, Any], actions_token: str) -> list[str]
             )
             print(f"[INFO] Cancelled workflow run {run_id} for PR #{number}")
         except RuntimeError as e:
+            error = str(e)
             message = f"Could not cancel workflow run {run_id} for PR #{number}: {e}"
+            conflict_prefix = "GitHub API failed: 409 "
+            if error.startswith(conflict_prefix):
+                try:
+                    response = json.loads(error.removeprefix(conflict_prefix))
+                except (ValueError, RecursionError):
+                    response = None
+                if isinstance(response, dict) and response.get("message") == (
+                    "Cannot cancel a workflow run that has not been queued yet."
+                ):
+                    print(f"[WARN] {message}; ignoring unscheduled workflow run")
+                    continue
             print(f"[WARN] {message}")
             errors.append(message)
     return errors
