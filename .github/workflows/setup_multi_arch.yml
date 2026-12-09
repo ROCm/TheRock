@@ -32,6 +32,10 @@ on:
         description: 'Comma-separated Linux GPU families to test; others are build-only. Empty = no restriction.'
         type: string
         default: ""
+      ignore_pr_arch_labels:
+        description: "Ignore PR arch labels (ci:run-all-archs, ci:gfx*, ...); the *_amdgpu_families inputs alone select families."
+        type: boolean
+        default: false
       pr_labels:
         type: string
         description: "Comma-separated PR labels (e.g. ci:skip-pytorch,test:rocprim,test_filter:quick)."
@@ -332,6 +336,7 @@ jobs:
           LINUX_AMDGPU_FAMILIES: ${{ inputs.linux_amdgpu_families }}
           WINDOWS_AMDGPU_FAMILIES: ${{ inputs.windows_amdgpu_families }}
           LINUX_TEST_AMDGPU_FAMILIES: ${{ inputs.linux_test_amdgpu_families }}
+          IGNORE_PR_ARCH_LABELS: ${{ inputs.ignore_pr_arch_labels }}
           PR_LABELS: ${{ inputs.pr_labels }}
           PULL_REQUEST_OPT_IN_LABEL: ${{ inputs.pull_request_opt_in_label }}
           PULL_REQUEST_OPT_OUT_LABEL: ${{ inputs.pull_request_opt_out_label }}

@@ -51,6 +51,8 @@ jobs:
     env:
       TARGET_BRANCH: ${{ inputs.target_branch || 'main' }}
       INPUT_SUBMODULE: ${{ github.event.inputs.submodule || 'all' }}
+      # Optional repository variable replacing ci:host-asan on bump PRs.
+      BUMP_ASAN_LABEL: ${{ vars.BUMP_ASAN_LABEL }}
 
     steps:
       - name: Checkout ROCm/TheRock
