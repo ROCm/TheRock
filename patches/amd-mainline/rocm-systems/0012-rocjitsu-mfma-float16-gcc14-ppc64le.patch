@@ -1,4 +1,4 @@
-From 7a6d758317ae238718c728c13d0050c13e8fcc5f Mon Sep 17 00:00:00 2001
+From a83fe67a2530f83354077d75d7f1e3a797ca6730 Mon Sep 17 00:00:00 2001
 From: benrichard-amd <ben.richard@amd.com>
 Date: Fri, 4 Dec 2026 15:19:45 +0000
 Subject: [PATCH] rocjitsu: ppc64le build fixes for mfma tests and GCC 14
@@ -13,38 +13,60 @@ Two ppc64le / GCC-14 build breaks surfaced by a rocm-systems bump:
    half_bits() (already in scope via half_reference.h) and util::f32_to_f16()
    respectively. x86_64 keeps native _Float16.
 
-2. GCC 14 array-bounds. The -Wno-error=maybe-uninitialized / (ppc64)
-   -Wno-error=array-bounds suppression in rj_configure_target.cmake was gated on
-   GCC >= 15, but GCC 14 trips the same libstdc++ std::uninitialized_* SIMD
-   false positive. Extend the gate to GCC >= 14.
+2. GCC 14 array-bounds (ppc64le only). rocjitsu's SIMD/vector code trips a
+   libstdc++ std::uninitialized_* array-bounds false positive on ppc64 that
+   x86_64 does not hit. The existing -Wno-error=array-bounds demotion in
+   rj_configure_target.cmake was gated on GCC >= 15; lower that to GCC >= 14 for
+   ppc64 targets only. maybe-uninitialized is left at GCC >= 15: the top-level
+   CMake already disables it on ppc64 for GCC >= 14, and demoting it on x86_64
+   GCC 14 would mask real -Werror diagnostics.
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
- emulation/rocjitsu/cmake/rj_configure_target.cmake           | 4 ++--
- .../rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp     | 4 ++++
- .../tests/simd_correctness/mfma_register_paths_test.cpp      | 5 +++++
- 3 files changed, 11 insertions(+), 2 deletions(-)
+ .../rocjitsu/cmake/rj_configure_target.cmake  | 28 +++++++++++--------
+ .../arith/tests/mfma/mfma_floating_test.cpp   |  4 +++
+ .../mfma_register_paths_test.cpp              |  5 ++++
+ 3 files changed, 26 insertions(+), 11 deletions(-)
 
 diff --git a/emulation/rocjitsu/cmake/rj_configure_target.cmake b/emulation/rocjitsu/cmake/rj_configure_target.cmake
-index e25f961a595..3af513ca2cb 100644
+index e25f961a595..2f9bba691c9 100644
 --- a/emulation/rocjitsu/cmake/rj_configure_target.cmake
 +++ b/emulation/rocjitsu/cmake/rj_configure_target.cmake
-@@ -86,13 +86,13 @@ function(rj_configure_target target)
-             )
-             if(
-                 CMAKE_CXX_COMPILER_ID MATCHES "GNU"
--                AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15
-+                AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14
-             )
-                 target_compile_options(
+@@ -92,17 +92,23 @@ function(rj_configure_target target)
                      ${target}
                      PRIVATE -Wno-error=maybe-uninitialized
                  )
 -                # ppc64le only: GCC 15's array-bounds analysis trips a
-+                # ppc64le only: GCC 14/15 array-bounds analysis trips a
-                 # false positive in libstdc++ std::uninitialized_* inlining
-                 # of rocjitsu's SIMD/vector code (util::native<T>), which
-                 # x86_64 does not hit. Demote from error on ppc64 targets
+-                # false positive in libstdc++ std::uninitialized_* inlining
+-                # of rocjitsu's SIMD/vector code (util::native<T>), which
+-                # x86_64 does not hit. Demote from error on ppc64 targets
+-                # only; the warning stays visible.
+-                if(CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64")
+-                    target_compile_options(
+-                        ${target}
+-                        PRIVATE -Wno-error=array-bounds
+-                    )
+-                endif()
++            endif()
++            # ppc64le only: GCC 14/15 array-bounds analysis trips a false
++            # positive in libstdc++ std::uninitialized_* inlining of rocjitsu's
++            # SIMD/vector code (util::native<T>), which x86_64 does not hit.
++            # Demote from error on ppc64 targets only; the warning stays
++            # visible. maybe-uninitialized is left at GCC >= 15: the top-level
++            # CMake already disables it on ppc64 for GCC >= 14, and it should
++            # stay a hard error on x86_64.
++            if(
++                CMAKE_CXX_COMPILER_ID MATCHES "GNU"
++                AND CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64"
++                AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14
++            )
++                target_compile_options(
++                    ${target}
++                    PRIVATE -Wno-error=array-bounds
++                )
+             endif()
+         endif()
+     endif()
 diff --git a/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp b/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp
 index cc260ef696b..8c104c7c675 100644
 --- a/emulation/rocjitsu/lib/arith/tests/mfma/mfma_floating_test.cpp

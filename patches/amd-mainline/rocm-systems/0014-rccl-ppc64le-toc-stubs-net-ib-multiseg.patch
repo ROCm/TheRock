@@ -1,0 +1,76 @@
+From 6f3e047efaef5396648f4c6906a8d6d4f3dbe9b5 Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Wed, 9 Dec 2026 03:31:01 +0000
+Subject: [PATCH] rccl: extend ppc64le TOC weak stubs for net_ib_multiseg
+ microtest
+
+The net_ib_multiseg RMA single-MR host microtest
+(rccl-UnitTestsMicroTransportNetIbMsegRmaSingleMr) links only the single-MR
+registration path and relies on -ffunction-sections/-fdata-sections +
+-Wl,--gc-sections to discard the rest of the Mseg implementation (common.cc,
+connect.cc, p2p.cc, init.cc). On ppc64le the .toc entries for those dead
+references survive --gc-sections, so the test fails to link with undefined
+IbMsegNDevs, IbMsegDevs, IbMsegReqTypeStr,
+IbMsegGetProperties(int, ncclNetProperties_t*),
+IbMsegGetGidIndex(ibv_context*, uint8_t, ibv_port_attr*, int*) and the
+ncclParamIbTc parameter object. x86 is unaffected: its relocation model lets
+--gc-sections eliminate the dead references entirely.
+
+Extend the existing ppc64le weak-stub TU (test/common/toc_compat_stubs.cc,
+already linked into every host microtest on POWER) with weak fallback
+definitions for these symbols. ncclParamIbTc is provided as weak, correctly
+sized/aligned raw storage rather than a constructed ncclParam<int32_t>, so the
+dead reference resolves without dragging in the param-registry constructor.
+Where a test links the real definitions they are strong and override the weak
+stubs, so behavior is unchanged; x86 link lines are unaffected.
+
+This follows the same approach as the earlier net_ib_multiseg host-microtest
+TOC stubs, generalized to the symbols exposed by the single-MR test.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ projects/rccl/test/common/toc_compat_stubs.cc | 30 +++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/projects/rccl/test/common/toc_compat_stubs.cc b/projects/rccl/test/common/toc_compat_stubs.cc
+index 5085f9536d8..211f362f351 100644
+--- a/projects/rccl/test/common/toc_compat_stubs.cc
++++ b/projects/rccl/test/common/toc_compat_stubs.cc
+@@ -25,4 +25,34 @@ __attribute__((weak)) struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU
+ __attribute__((weak)) std::uint32_t ncclDebugLevelMask = 0;
+ __attribute__((weak)) std::uint64_t ncclDebugMask = 0;
+ 
++// net_ib_multiseg: the RMA single-MR transport microtest links only the
++// single-MR registration path and relies on --gc-sections to discard the rest
++// of the Mseg implementation (common.cc / connect.cc / p2p.cc / init.cc). On
++// ppc64le the dead references survive in the .toc, so these symbols must still
++// resolve at link time. The real definitions are strong and override these
++// weak fallbacks wherever the implementation is actually linked.
++#include "net_ib_multiseg/common_mseg.h"  // IbMsegDev, MAX_IB_DEVS, decls
++#include "param/param.h"                   // ncclParam<>
++
++__attribute__((weak)) int IbMsegNDevs = -1;
++__attribute__((weak)) struct IbMsegDev IbMsegDevs[MAX_IB_DEVS] = {};
++__attribute__((weak)) const char* IbMsegReqTypeStr[] = {nullptr};
++
++__attribute__((weak)) ncclResult_t IbMsegGetProperties(int, ncclNetProperties_t*) {
++  return ncclInternalError;
++}
++
++__attribute__((weak)) ncclResult_t IbMsegGetGidIndex(struct ibv_context*, uint8_t, struct ibv_port_attr*,
++                                                     int*) {
++  return ncclInternalError;
++}
++
++// ncclParamIbTc is a ncclParam<int32_t> object defined in net_ib/connect.cc via
++// DEFINE_NCCL_PARAM. The .toc reference is dead here, so provide weak, properly
++// sized/aligned raw storage rather than a constructed object -- that avoids
++// pulling in the param-registry constructor machinery. The strong definition
++// overrides this wherever net_ib is linked.
++alignas(ncclParam<std::int32_t>) __attribute__((weak))
++unsigned char ncclParamIbTc[sizeof(ncclParam<std::int32_t>)] = {};
++
+ #endif  // ppc64le
+-- 
+2.52.1
+
