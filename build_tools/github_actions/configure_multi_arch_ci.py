@@ -453,6 +453,8 @@ class CIInputs:
     # Per-platform GPU family selections parsed from reusable workflow inputs.
     linux_amdgpu_families: list[str] = field(default_factory=list)
     windows_amdgpu_families: list[str] = field(default_factory=list)
+    # Linux families allowed to run tests; empty means no restriction.
+    linux_test_amdgpu_families: list[str] = field(default_factory=list)
     linux_test_labels: list[str] = field(default_factory=list)
     windows_test_labels: list[str] = field(default_factory=list)
 
@@ -670,6 +672,9 @@ class CIInputs:
             ),
             windows_amdgpu_families=_parse_comma_list(
                 os.environ.get("WINDOWS_AMDGPU_FAMILIES", "")
+            ),
+            linux_test_amdgpu_families=_parse_comma_list(
+                os.environ.get("LINUX_TEST_AMDGPU_FAMILIES", "")
             ),
             linux_test_labels=linux_test_labels,
             windows_test_labels=windows_test_labels,
@@ -2119,6 +2124,12 @@ def _expand_build_config_for_platform(
         build_only_families = []
     if test_only_families is None:
         test_only_families = []
+    # linux_test_amdgpu_families: test only the listed families, like
+    # ci:test:gfx*; all others are build-only, even with ci:run-all-archs.
+    test_families = ci_inputs.linux_test_amdgpu_families if platform == "linux" else []
+    if test_families:
+        test_only_families = test_families
+        build_only_families = [f for f in families if f not in test_families]
     build_variant = variant_config["build_variant_label"]
 
     # Extract kernel type from test_runner:<kernel> PR label (e.g. "oem").
@@ -2240,6 +2251,7 @@ def _expand_build_config_for_platform(
         test_runs_on_cpu = (
             ""
             if jobs.test_rocm.action == JobAction.SKIP
+            or (test_families and family_name not in test_families)
             else get_cpu_test_runner(platform)
         )
 

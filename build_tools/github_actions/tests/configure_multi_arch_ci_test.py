@@ -4515,6 +4515,32 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
             ]:
                 self.assertIn(f, tested, f"{f} should be tested with ci:run-all-archs")
 
+    def test_linux_test_amdgpu_families_limits_tests(self):
+        """Only listed families test (GPU and CPU), even with ci:run-all-archs."""
+        with patch(
+            "configure_multi_arch_ci.get_all_families_for_trigger_types",
+            side_effect=self._mock_get_all_families,
+        ):
+            ci_inputs = cm.CIInputs(
+                run_id="12345",
+                event_name="pull_request",
+                commit_ref="feature",
+                base_ref="main",
+                build_variant="release",
+                pr_labels=["ci:run-all-archs"],
+                linux_test_amdgpu_families=["mock-nightly-only"],
+                built_rocm_version="10.2.0.dev0+abcdef",
+            )
+            outputs = cm.configure(ci_inputs, cm.GitContext.empty())
+            self.assertEqual(len(self._get_built_families(outputs)), 4)
+            self.assertEqual(self._get_tested_families(outputs), ["mock-nightly-only"])
+            cpu_tested = [
+                f["amdgpu_family"]
+                for f in outputs.builds.linux.per_family_info
+                if f["test-runs-on-cpu"]
+            ]
+            self.assertEqual(cpu_tested, ["mock-nightly-only"])
+
     def test_submodule_changes_enable_submodule_tests(self):
         """Submodule changes activate submodule_bump trigger for tests."""
         with patch(
