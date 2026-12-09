@@ -430,6 +430,7 @@ if(THEROCK_ENABLE_HIP_RUNTIME AND _hip_clr_enabled)
         dev
         doc
         run
+        test
       SUBPROJECT_DEPS
         hrr
     )

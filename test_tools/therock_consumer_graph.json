@@ -568,6 +568,7 @@
   "therock-catch2": {
     "consumers": [
       "hip-tests",
+      "hrr",
       "origami",
       "rocroller"
     ]
