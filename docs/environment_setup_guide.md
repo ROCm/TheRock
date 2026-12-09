@@ -47,6 +47,18 @@ cargo --version
 
 If `rustup` is already installed, only `rustup install 1.95` is needed.
 
+### rocddi runtime prerequisites
+
+Building the optional rocddi runtimes on Linux requires the Rust toolchain pinned in `rocm-systems/runtimes/rust-toolchain.toml`.
+
+With `rustup` and Cargo on `PATH`, run this command from the TheRock source directory to use the pinned toolchain and fetch the locked dependencies.
+
+```bash
+(cd rocm-systems/runtimes && cargo fetch --locked)
+```
+
+The runtime build uses Cargo offline. Pass the same Cargo home to CMake as in the [rocddi build example](development/development_guide.md#building-rocddi-runtimes).
+
 ## Alternative Configurations
 
 ### Manylinux x86-64
