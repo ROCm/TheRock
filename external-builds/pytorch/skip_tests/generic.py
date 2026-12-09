@@ -68,6 +68,11 @@ skip_tests = {
             # For Python 3.11, this fails with
             #   torch.AcceleratorError: HIP error: operation not permitted when stream is capturing
             "test_cuda_graph_tensor_item_not_allowed",
+            # JIT-compiles dummy_allocator, but the runners have no MSVC (cl), so
+            # the extension is never built and loading it fails:
+            #   OSError: Could not load this library: ...\dummy_allocator.pyd
+            # Passes on Linux. See #10600.
+            "test_deleted_mempool_not_used_on_oom",
             # *** Test hang (see above) ***
             "test_graph_error",
             # This test conflicts with how our test script and runners are
