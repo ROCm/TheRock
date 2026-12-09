@@ -120,6 +120,10 @@ from stage_reuse_decision import (
 
 _NULL_GIT_SHA = "0" * 40
 
+# Artifacts built by the windows-driver variant. configure_stage.py enables
+# only these and their dependencies, matching the windows-release-driver preset.
+WINDOWS_DRIVER_ARTIFACTS = ("amd-llvm", "core-hip", "core-ocl")
+
 
 # ---------------------------------------------------------------------------
 # Input parsing helpers
@@ -1829,8 +1833,12 @@ def decide_jobs(
 
     if ci_inputs.build_variant == "windows-driver":
         # Driver binaries use different build settings from standard stage
-        # artifacts. Always rebuild them and leave distribution jobs off.
-        print("  Windows driver build: compiler-runtime only, without stage reuse")
+        # artifacts. Always rebuild only the artifacts drivers ship, and leave
+        # distribution jobs off.
+        print(
+            "  Windows driver build: "
+            f"{', '.join(WINDOWS_DRIVER_ARTIFACTS)} only, without stage reuse"
+        )
         return JobDecisions(
             build_rocm=BuildRocmDecision(
                 action=JobAction.RUN,
@@ -1840,6 +1848,7 @@ def decide_jobs(
                     )
                     for stage in _get_all_build_stages()
                 },
+                rebuild_artifacts=list(WINDOWS_DRIVER_ARTIFACTS),
             ),
             test_rocm=TestRocmDecision(
                 action=JobAction.SKIP,
