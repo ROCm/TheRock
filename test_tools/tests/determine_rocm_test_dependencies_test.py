@@ -7,7 +7,8 @@ These tests target the CURRENT design (committed consumer graph + hand-maintaine
 ``test_policies.toml`` + hop-distance selection), NOT the superseded dynamic
 build-stage-cut / BUILD_TOPOLOGY-override design.
 
-Every test is hermetic: it builds a self-contained ``--therock-dir`` on disk
+Every test except those in ``TestRealCommittedPolicies`` is hermetic: it builds a
+self-contained ``--therock-dir`` on disk
 carrying
 
   * ``test_tools/therock_consumer_graph.json`` — the committed consumer graph the
@@ -16,9 +17,11 @@ carrying
     (``[component.<name>]`` tables with ``level`` / ``test_include`` /
     ``test_exclude``).
 
-No test depends on the repo's real committed graph/policy. The fixture graph
-below is small and purpose-built to exercise each selection rule, including the
-amdsmi -> rdc cross-stage regression case and the finding-#8 (no build/ dir) case.
+``TestRealCommittedPolicies`` is the exception: it runs the tool against the repo's
+real committed graph and policy, to guard the shipped policy entries (a fixture
+cannot notice a deleted entry). The fixture graph below is small and
+purpose-built to exercise each selection rule, including the amdsmi -> rdc
+cross-stage regression case and the finding-#8 (no build/ dir) case.
 """
 
 import io

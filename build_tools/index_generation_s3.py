@@ -12,9 +12,9 @@ This script can be used in two ways:
    (re)generate an index after uploading or deleting artifacts.
 
 Two kinds of index pages are supported:
- * Artifact indexes list the files directly under a prefix, such as
-   `.tar.gz` tarballs or `.msi` Windows installers, with sorting and,
-   optionally, a GPU-family filter.
+ * File indexes list the files directly under a prefix, such as
+   `.tar.gz` tarballs, `.msi` Windows installers, or `.deb` and `.rpm`
+   packages, with sorting and, optionally, a GPU-family filter.
  * Directory indexes list the direct child "directories" under a prefix
    (S3 has no real directories, so objects are grouped by common prefix).
    This is useful for browsing between different builds or versions.
@@ -164,7 +164,7 @@ def _publish_html(
 class _S3IndexGenerator:
     """Shared plumbing for building and publishing an S3 index.html page.
 
-    Subclasses collect the entries to list (artifact files, child
+    Subclasses collect the entries to list (files, child
     directories, ...) and call `_render_page()` / `_publish()` to produce and
     upload the resulting index.html.
     """
@@ -212,38 +212,40 @@ class _S3IndexGenerator:
         )
 
 
-class ArtifactIndexGenerator(_S3IndexGenerator):
+class FileIndexGenerator(_S3IndexGenerator):
     """Builds an index.html listing the files (not subfolders) under a prefix.
 
-    For example, it lists every .tar.gz tarball or every .msi Windows
-    installer directly under a prefix. The file suffix to match, the page
-    title, and whether to show the GPU-family filter are all configurable,
-    so the same class is reused for different artifact types.
+    For example, it lists every .tar.gz tarball, every .msi Windows
+    installer, or every .deb and .rpm package directly under a prefix. The
+    file suffixes to match, the page title, and whether to show the
+    GPU-family filter are all configurable, so the same class is reused for
+    different file types.
     """
 
     def __init__(
         self,
         s3_client: botocore.client.BaseClient,
         bucket_name: str,
-        artifact_suffix: str,
+        file_suffixes: tuple[str, ...],
         show_filter: bool,
-        base_title: str = "Artifact index",
+        base_title: str = "File index",
     ) -> None:
         """
         Args:
             s3_client: boto3 S3 client used to list and upload objects.
             bucket_name: Name of the S3 bucket to read from and write to.
-            artifact_suffix: File ending that marks a file as a match, e.g.
-                ".tar.gz" or ".msi". Only files ending in this suffix are
-                listed; everything else under the prefix is ignored.
+            file_suffixes: File endings that mark a file as a match, e.g.
+                (".tar.gz",) or (".deb", ".rpm"). Only files ending in one of
+                these suffixes are listed; everything else under the prefix
+                is ignored.
             show_filter: Whether to show the GPU-family dropdown filter on
-                the page. Set to False for artifact types (like Windows
+                the page. Set to False for file types (like Windows
                 installers) that aren't split by GPU family.
-            base_title: Artifact-type label used to build the default page
+            base_title: File-type label used to build the default page
                 title, e.g. "Tarball index". See `_resolve_page_title()`.
         """
         super().__init__(s3_client, bucket_name)
-        self.artifact_suffix = artifact_suffix
+        self.file_suffixes = file_suffixes
         self.show_filter = show_filter
         self.base_title = base_title
 
@@ -268,9 +270,9 @@ class ArtifactIndexGenerator(_S3IndexGenerator):
         upload: bool = False,
         allow_empty: bool = False,
         page_title: str | None = None,
-        empty_message: str = "No artifacts available.",
+        empty_message: str = "No files available.",
     ) -> str:
-        """Generate index.html for direct-child artifacts at s3://bucket_name/prefix.
+        """Generate index.html for direct-child files at s3://bucket_name/prefix.
 
         With upload=True the index is PUT to s3://bucket_name/<prefix>/index.html
         and the HTTPS URL is returned. Otherwise the index is written to
@@ -294,7 +296,7 @@ class ArtifactIndexGenerator(_S3IndexGenerator):
         for page in page_iterator:
             for obj in page.get("Contents", []):
                 key = obj["Key"]
-                if key.endswith(self.artifact_suffix):
+                if key.endswith(self.file_suffixes):
                     # Only append the filename without the full path.
                     files.append(
                         (
@@ -305,7 +307,7 @@ class ArtifactIndexGenerator(_S3IndexGenerator):
 
         if not files and not allow_empty:
             raise FileNotFoundError(
-                f"No {self.artifact_suffix} files found in bucket {self.bucket_name} "
+                f"No {'/'.join(self.file_suffixes)} files found in bucket {self.bucket_name} "
                 f"under prefix '{prefix}'."
             )
 
@@ -330,7 +332,7 @@ class ArtifactIndexGenerator(_S3IndexGenerator):
         log.info(
             "Found %d %s files in bucket '%s'.",
             len(files),
-            self.artifact_suffix,
+            "/".join(self.file_suffixes),
             self.bucket_name,
         )
 
@@ -509,10 +511,10 @@ def generate_tarball_index_s3(
     empty_message: str = "No tarballs available.",
 ) -> str:
     """Generate index.html listing .tar.gz tarballs at s3://bucket_name/prefix."""
-    return ArtifactIndexGenerator(
+    return FileIndexGenerator(
         s3_client,
         bucket_name,
-        artifact_suffix=".tar.gz",
+        file_suffixes=(".tar.gz",),
         show_filter=True,
         base_title="Tarball index",
     ).generate(
@@ -534,12 +536,37 @@ def generate_windows_installer_index_s3(
     empty_message: str = "No Windows installers available.",
 ) -> str:
     """Generate index.html listing .msi Windows installers at s3://bucket_name/prefix."""
-    return ArtifactIndexGenerator(
+    return FileIndexGenerator(
         s3_client,
         bucket_name,
-        artifact_suffix=".msi",
+        file_suffixes=(".msi",),
         show_filter=False,
         base_title="Windows Installers",
+    ).generate(
+        prefix,
+        upload=upload,
+        allow_empty=allow_empty,
+        page_title=page_title,
+        empty_message=empty_message,
+    )
+
+
+def generate_linux_native_package_index_s3(
+    s3_client: botocore.client.BaseClient,
+    bucket_name: str,
+    prefix: str,
+    upload: bool = False,
+    allow_empty: bool = False,
+    page_title: str | None = None,
+    empty_message: str = "No packages available.",
+) -> str:
+    """Generate index.html listing native Linux .deb and .rpm packages at s3://bucket_name/prefix."""
+    return FileIndexGenerator(
+        s3_client,
+        bucket_name,
+        file_suffixes=(".deb", ".rpm"),
+        show_filter=False,
+        base_title="Package index",
     ).generate(
         prefix,
         upload=upload,
@@ -594,6 +621,11 @@ examples:
     ./index_generation_s3.py --bucket therock-repo-amd-stable-staging-extras-rocoptiq \\
         --directory v5/rocm/extras/rocoptiq/windows-installers/win11 \\
         --windows-installer-index --upload
+
+  Generate index.html for native Linux packages (.deb and .rpm) under a prefix:
+    ./index_generation_s3.py --bucket therock-repo-amd-nightly-core \\
+        --directory v5/amd-repo-setup/ubuntu2404 \\
+        --linux-native-package-index --upload
 """,
     )
     parser.add_argument(
@@ -641,6 +673,14 @@ examples:
             ".tar.gz tarballs (default: list tarballs)."
         ),
     )
+    index_type_group.add_argument(
+        "--linux-native-package-index",
+        action="store_true",
+        help=(
+            "List native Linux .deb and .rpm packages under --directory instead of "
+            ".tar.gz tarballs (default: list tarballs)."
+        ),
+    )
     args = parser.parse_args(argv)
     s3 = boto3.client("s3", region_name=args.region)
     if args.directory_index:
@@ -653,6 +693,14 @@ examples:
         )
     elif args.windows_installer_index:
         generate_windows_installer_index_s3(
+            s3_client=s3,
+            bucket_name=args.bucket,
+            prefix=args.directory,
+            upload=args.upload,
+            page_title=args.page_title,
+        )
+    elif args.linux_native_package_index:
+        generate_linux_native_package_index_s3(
             s3_client=s3,
             bucket_name=args.bucket,
             prefix=args.directory,
