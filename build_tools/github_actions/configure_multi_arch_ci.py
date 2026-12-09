@@ -39,7 +39,7 @@ skip, or satisfy with prebuilt outputs.
 
 Inputs:
     GITHUB_EVENT_NAME   : push, pull_request, schedule, workflow_dispatch
-    GITHUB_EVENT_PATH   : JSON file with event payload (inputs, PR labels, etc.)
+    GITHUB_EVENT_PATH   : JSON file with event payload (inputs, PR number, etc.)
     GITHUB_REF_NAME     : Branch name
     GITHUB_OUTPUT       : Path to write workflow output variables
     GITHUB_STEP_SUMMARY : Path to write workflow summary
@@ -51,6 +51,8 @@ Outputs (written to GITHUB_OUTPUT):
     enable_build_jobs     : "true" or "false"
     test_type             : "quick", "standard", "comprehensive", or "full"
     changed_projects      : Comma-separated project scope, or "" for every project
+    summary_failure_reason: Message that fails the workflow summary job (set
+                            for draft skips), or "" otherwise
 """
 
 import enum
@@ -100,8 +102,10 @@ from configure_jax_release_matrix import generate_jax_matrix_for_release_type
 from configure_pytorch_release_matrix import generate_pytorch_matrix_for_release_type
 from configure_rocm_python_test_matrix import build_rocm_python_test_matrix
 from github_actions_api import (
+    GitHubAPIError,
     gha_append_step_summary,
     gha_load_github_event,
+    gha_query_pull_request,
     gha_set_output,
     str2bool,
 )
@@ -138,6 +142,68 @@ def _parse_comma_list(raw: str) -> list[str]:
     Example: "gfx94X, gfx120X" → ["gfx94x", "gfx120x"]
     """
     return [name.strip().lower() for name in raw.split(",") if name.strip()]
+
+
+def _label_names(pr_obj: dict) -> list[str]:
+    """Extract label name strings from a pull request object's label objects.
+
+    Sample input:  {"labels": [{"name": "ci:skip", "color": "fff", ...}, ...]}
+    Sample output: ["ci:skip", ...]
+    """
+    return [label["name"] for label in pr_obj.get("labels", [])]
+
+
+def _resolve_pull_request_state(event: dict) -> tuple[bool, list[str]]:
+    """Return the pull request's (is_draft, labels), read live when possible.
+
+    The event payload is a snapshot from when the event fired, and GitHub does
+    not guarantee the order in which runs start. A `synchronize` run for a
+    push made while the pull request was a draft can start after the
+    `ready_for_review` run that followed it, still carrying `draft: true`,
+    and cancel that run through the concurrency group. Labels added right
+    after a push have the same problem. Both decide whether CI runs at all, so
+    read them from the API and fall back to the payload only when the lookup
+    is not possible.
+    """
+    pr_obj = event.get("pull_request", {})
+    payload_draft = bool(pr_obj.get("draft", False))
+    payload_labels = _label_names(pr_obj)
+
+    # GITHUB_REPOSITORY is the repository whose event started the run, which
+    # is the caller (e.g. ROCm/rocm-libraries) when another repository calls
+    # these workflows.
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    pr_number = pr_obj.get("number") or event.get("number")
+    if not repository or not pr_number:
+        print(
+            "  Pull request state: from the event payload (no repository or pull "
+            "request number to look up)"
+        )
+        return payload_draft, payload_labels
+
+    try:
+        live_pr = gha_query_pull_request(repository, pr_number)
+    except GitHubAPIError as e:
+        print(
+            f"  Pull request state: from the event payload (live lookup of "
+            f"{repository}#{pr_number} failed: {e})"
+        )
+        return payload_draft, payload_labels
+
+    is_draft = bool(live_pr.get("draft", False))
+    labels = _label_names(live_pr)
+    print(f"  Pull request state: read live from {repository}#{pr_number}")
+    if is_draft != payload_draft:
+        print(
+            f"  Draft state changed after the event fired: draft={payload_draft} "
+            f"in the event payload, draft={is_draft} now. Using the live value."
+        )
+    if sorted(labels) != sorted(payload_labels):
+        print(
+            f"  Labels changed after the event fired: {sorted(payload_labels)} in "
+            f"the event payload, {sorted(labels)} now. Using the live labels."
+        )
+    return is_draft, labels
 
 
 def _parse_prebuilt_stages(raw: str) -> list[str]:
@@ -302,6 +368,19 @@ EXACTLY_LABEL = "ci:exactly"
 # ready for review. This label opts a draft back in to the normal CI behavior.
 RUN_ON_DRAFT_LABEL = "ci:run-on-draft"
 
+# A draft skip fails the summary job (when the pull request would otherwise run
+# CI) so a run that built and tested nothing can never satisfy a required
+# check. Callers splice the summary_failure_reason output into single-quoted
+# shell strings via toJSON(needs), so this message must not contain single
+# quotes or apostrophes.
+DRAFT_SKIP_SUMMARY_FAILURE = (
+    "Builds and tests were skipped because the pull request is a draft, so this "
+    "run tested nothing. Mark the pull request ready for review, or add the "
+    f"{RUN_ON_DRAFT_LABEL} label, to start a run that builds and tests. "
+    "After the pull request is ready, Re-run all jobs on this run also works. "
+    "Re-run failed jobs does not, because it keeps the setup result that skipped."
+)
+
 # Testing PyTorch wheels costs a GPU runner on top of the build, so it stays
 # opt-in. Use it when a change is expected to reach PyTorch, so breakage
 # surfaces here instead of in a later bump PR. Implies ci:build-pytorch.
@@ -409,14 +488,15 @@ class CIInputs:
     build_native_windows: bool = True
     python_versions: list[str] = field(default_factory=list)
 
-    # Labels from the PR event payload or workflow_dispatch pr_labels input.
+    # Labels from the pull request (read live, falling back to the event
+    # payload) or the workflow_dispatch pr_labels input.
     pr_labels: list[str] = field(default_factory=list)
     pull_request_opt_in_label: str = ""  # Skip PRs lacking this label; "" disables
     pull_request_opt_out_label: str = ""  # Skip PRs with this label; "" disables
     pr_base_ref: str = ""  # PR target branch, distinct from the git diff base_ref
     checkout_ref: str = ""  # Source ref used for TheRock (CI code and scripts)
     checkout_commit: str = ""  # Resolved TheRock commit from actions/checkout
-    is_draft_pr: bool = False  # pull_request.draft from the event payload
+    is_draft_pr: bool = False  # Live pull request draft state (payload fallback)
 
     # Per-platform GPU family selections parsed from reusable workflow inputs.
     linux_amdgpu_families: list[str] = field(default_factory=list)
@@ -557,8 +637,9 @@ class CIInputs:
         event = gha_load_github_event()
 
         # Workflow inputs are passed as environment variables by
-        # setup_multi_arch.yml. GitHub-specific context (PR labels,
-        # push before-commit) comes from the event payload.
+        # setup_multi_arch.yml. GitHub-specific context (PR base ref, push
+        # before-commit) comes from the event payload. PR draft state and
+        # labels are read live (see _resolve_pull_request_state).
         build_variant = os.environ.get("BUILD_VARIANT", "release")
         release_type = os.environ.get("RELEASE_TYPE", "ci")
         # str2bool("") is False, so an unset variable must default to "true".
@@ -581,13 +662,9 @@ class CIInputs:
         is_draft_pr = False
         base_ref: str | None = "HEAD^1"
         if event_name == "pull_request":
-            # Extract label name strings from the event payload's label objects:
-            #   Sample input:  [{"name": "ci:skip", "color": "fff", ...}, ...]
-            #   Sample output: ["ci:skip", ...]
             pr_obj = event.get("pull_request", {})
-            pr_labels = [label["name"] for label in pr_obj.get("labels", [])]
             pr_base_ref = pr_obj.get("base", {}).get("ref", "")
-            is_draft_pr = bool(pr_obj.get("draft", False))
+            is_draft_pr, pr_labels = _resolve_pull_request_state(event)
 
             # The merge commit's first parent is the PR base.
             base_ref = "HEAD^"
@@ -1073,11 +1150,21 @@ class CIOutputs:
     # to the projects that submodule contributes, ideally to the individual
     # subprojects the bump touches rather than the whole repository.
     changed_projects: list[str] = field(default_factory=list)
+    # Non-empty when the workflow's summary job must fail even though every job
+    # passed or was skipped. Read by workflow_summary.py.
+    summary_failure_reason: str = ""
 
     @staticmethod
     def skipped() -> "CIOutputs":
         """Produce empty outputs when CI is skipped."""
         return CIOutputs(is_ci_enabled=False)
+
+    @staticmethod
+    def skipped_for_draft() -> "CIOutputs":
+        """Produce empty outputs that fail the summary for a draft skip."""
+        return CIOutputs(
+            is_ci_enabled=False, summary_failure_reason=DRAFT_SKIP_SUMMARY_FAILURE
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1152,12 +1239,14 @@ def should_skip_ci(
 
     Returns True for:
     - 'ci:skip' PR label
-    - Draft PRs without the 'ci:run-on-draft' label
     - Pull requests missing the workflow's opt-in label, or carrying its
       opt-out label (pull_request_opt_in_label / pull_request_opt_out_label)
+    - ASAN builds on PRs without ci:asan or ci:host-asan labels
     - Only skippable files changed (docs, .md, etc.)
     - No files changed
-    - ASAN builds on PRs without ci:asan or ci:host-asan labels
+
+    Does not check the draft state: configure() checks it afterwards, so a
+    draft skip is only reported for a pull request that would otherwise run.
 
     For external repo builds, path filtering uses changed_files and
     skip_ci_patterns from the external_repo JSON (both must be provided).
@@ -1168,18 +1257,7 @@ def should_skip_ci(
         print("  Skipping: 'ci:skip' PR label")
         return True
 
-    # 1b. Draft PRs are usually not ready for review, so builds and tests are
-    #     skipped by default. Marking the PR ready for review re-triggers CI,
-    #     and the opt-in label runs CI on the draft as-is. 'ci:skip' is checked
-    #     first so it wins when both labels are present.
-    if ci_inputs.is_draft_pr and RUN_ON_DRAFT_LABEL not in ci_inputs.pr_labels:
-        print(
-            f"  Skipping: pull request is a draft (add '{RUN_ON_DRAFT_LABEL}' or mark "
-            "the pull request ready for review to run CI)"
-        )
-        return True
-
-    # 1c. Per-workflow label policy (pull_request events only). Checked before
+    # 1b. Per-workflow label policy (pull_request events only). Checked before
     #     the path filters so a label skip never needs the changed-file lookup.
     #     The opt-out label wins when the PR has both labels.
     if ci_inputs.is_pull_request:
@@ -1192,8 +1270,22 @@ def should_skip_ci(
             print(f"  Skipping: pull request has the opt-out label '{opt_out}'")
             return True
 
-    # 2. Path filter skipping - check before ASAN label logic so we don't print
-    #    "Running: ASAN CI triggered by PR label" when CI will be skipped anyway.
+    # 1c. ASAN skip, also a label check, so it too comes before the path filters.
+    has_asan_label = (
+        "ci:asan" in ci_inputs.pr_labels or "ci:host-asan" in ci_inputs.pr_labels
+    )
+    if (
+        ci_inputs.is_pull_request
+        and ci_inputs.build_variant == "asan"
+        and not has_asan_label
+    ):
+        print(
+            "  Skipping: ASAN PR without enabling label (add 'ci:asan' or 'ci:host-asan' to enable)"
+        )
+        return True
+
+    # 2. Path filter skipping - check before printing "Running: ASAN CI
+    #    triggered by PR label" so we don't print it when CI will be skipped.
 
     # 2a. External repo builds: evaluate the calling repo's diff (fetched once
     # in main()) against the skip patterns from its TOML config. This allows
@@ -1216,20 +1308,6 @@ def should_skip_ci(
         if not is_ci_run_required(git_context.changed_files):
             print("  TheRock: CI can be skipped")
             return True
-
-    # 3. ASAN skip - only evaluated if path filtering didn't skip CI
-    has_asan_label = (
-        "ci:asan" in ci_inputs.pr_labels or "ci:host-asan" in ci_inputs.pr_labels
-    )
-    if (
-        ci_inputs.is_pull_request
-        and ci_inputs.build_variant == "asan"
-        and not has_asan_label
-    ):
-        print(
-            "  Skipping: ASAN PR without enabling label (add 'ci:asan' or 'ci:host-asan' to enable)"
-        )
-        return True
 
     if has_asan_label and ci_inputs.build_variant == "asan":
         print("  Running: ASAN CI triggered by PR label")
@@ -2677,6 +2755,7 @@ def write_outputs(
         "linux_test_labels": outputs.linux_test_labels,
         "windows_test_labels": outputs.windows_test_labels,
         "changed_projects": ",".join(outputs.changed_projects),
+        "summary_failure_reason": outputs.summary_failure_reason,
     }
     gha_set_output(output_vars)
 
@@ -2718,12 +2797,25 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
     external_skip_patterns = load_external_repo_skip_patterns(ci_inputs)
 
     print("\n=== Checking if CI should run ===")
+    # Checks ci:skip, workflow opt-in/out, ASAN labels, and changed files.
+    # Does not check draft state.
     if should_skip_ci(
         ci_inputs=ci_inputs,
         git_context=git_context,
         external_skip_patterns=external_skip_patterns,
     ):
         return CIOutputs.skipped()
+
+    # Draft PRs are usually not ready for review, so builds and tests are
+    # skipped by default. Marking the PR ready for review re-triggers CI, and
+    # the opt-in label runs CI on the draft as-is. Only a draft that would
+    # otherwise run reaches this check, so only that skip fails the summary.
+    if ci_inputs.is_draft_pr and RUN_ON_DRAFT_LABEL not in ci_inputs.pr_labels:
+        print(
+            f"  Skipping: pull request is a draft (add '{RUN_ON_DRAFT_LABEL}' or mark "
+            "the pull request ready for review to run CI)"
+        )
+        return CIOutputs.skipped_for_draft()
     print("Result: CI will run")
 
     print("\n=== Scoping the run to changed projects ===")
