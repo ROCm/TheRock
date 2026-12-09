@@ -8,9 +8,13 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     therock_subproject_fetch(therock-libdrm-sources
       SOURCE_DIR "${_source_dir}"
-      # Originally mirrored from: "https://gitlab.freedesktop.org/mesa/libdrm/-/archive/libdrm-2.4.134/libdrm-libdrm-2.4.134.tar.bz2"
-      URL "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/libdrm-libdrm-2.4.134.tar.bz2"
-      URL_HASH "SHA256=D77E5AF336B6491F9E2427378244912EF5295C3C034AF76846C0FCFFE2EB869C"
+      # TEST ONLY -- not for production. Pinned directly to a snapshot of
+      # libdrm's main branch (fetched 2026-12-08) to test against upstream
+      # HEAD instead of the pinned 2.4.134 release. Re-fetch and recompute
+      # the hash to test against a newer snapshot; this URL is NOT
+      # immutable and will fail the hash check once main moves again.
+      URL "https://gitlab.freedesktop.org/mesa/libdrm/-/archive/main/libdrm-main.tar.gz?ref_type=heads"
+      URL_HASH "SHA256=d35aa21c3cb2939e85499716bbe155a0f95c9c0ebe9568bd6f90bdc542147b63"
       TOUCH "${_download_stamp}"
     )
 
