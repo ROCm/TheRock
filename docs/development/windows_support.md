@@ -228,7 +228,7 @@ If you prefer to install tools manually, you will need:
   - Comgr's build-tree tests use LLVM lit's discovery of Git for Windows tools.
     To select tools explicitly, configure with
     `-DLLVM_LIT_TOOLS_DIR="C:/Program Files/Git/usr/bin"` (or MSYS2's `usr/bin`).
-    The build copies its Comgr DLL beside the test executables so they load it
+    Comgr copies its DLL beside the test executables so they load it
     ahead of an older driver-installed `amd_comgr.dll` in System32; adding the
     build directory to `PATH` alone does not override that DLL.
 
