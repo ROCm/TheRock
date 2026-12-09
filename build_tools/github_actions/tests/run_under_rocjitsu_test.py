@@ -67,6 +67,15 @@ class BatchTimeLimitTest(unittest.TestCase):
         self.assertGreaterEqual(first_batch, 300)
 
 
+class CappedParallelTest(unittest.TestCase):
+    def test_one_emulator_per_16_cores(self):
+        capped = run_under_rocjitsu.capped_parallel
+        self.assertEqual(capped(8, 128), 8)
+        self.assertEqual(capped(8, 32), 2)
+        self.assertEqual(capped(8, 4), 1)
+        self.assertEqual(capped(1, 128), 1)
+
+
 class EmulatorEnvTest(unittest.TestCase):
     def test_hotswap_removed_and_dxg_detection_off(self):
         env = run_under_rocjitsu.emulator_env(
@@ -76,6 +85,7 @@ class EmulatorEnvTest(unittest.TestCase):
         self.assertEqual(env["HSA_ENABLE_DXG_DETECTION"], "0")
         self.assertEqual(env["KEEP"], "x")
         self.assertNotIn("ROCM_TEST_TIMEOUT_MULTIPLIER", env)
+        self.assertEqual(env["ROCM_TEST_EMULATION"], "1")
 
     def test_timeout_multiplier_exported(self):
         env = run_under_rocjitsu.emulator_env({}, timeout_multiplier=20)
@@ -110,6 +120,7 @@ class MainTest(unittest.TestCase):
         timeout_multiplier=1,
         time_budget_minutes=None,
         parallel=1,
+        cores=128,
         **env,
     ):
         environ = {
@@ -134,7 +145,10 @@ class MainTest(unittest.TestCase):
         if time_budget_minutes is not None:
             argv += ["--time-budget-minutes", str(time_budget_minutes)]
         self.messages = io.StringIO()
-        with mock.patch.dict(os.environ, environ, clear=True):
+        # 128 cores by default, so the test machine does not cap --parallel.
+        with mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(
+            run_under_rocjitsu, "host_cpu_count", return_value=cores
+        ):
             with contextlib.redirect_stdout(self.messages):
                 with contextlib.redirect_stderr(io.StringIO()):
                     rc = run_under_rocjitsu.main(argv)
@@ -212,6 +226,14 @@ class MainTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(sorted(lines), ["1/4", "2/4", "3/4", "4/4"])
         self.assertLess(time.monotonic() - begun, 3)
+
+    def test_parallel_capped_on_a_small_host(self):
+        rc, _ = self.run_main(f"echo x >> {self.out}", batches=4, parallel=4, cores=16)
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "--parallel 4 capped to 1 for 16 host cores", self.messages.getvalue()
+        )
+        self.assertIn("4 batches, 1 at a time", self.messages.getvalue())
 
     def test_parallel_batch_output_is_printed_whole(self):
         rc, _ = self.run_main(

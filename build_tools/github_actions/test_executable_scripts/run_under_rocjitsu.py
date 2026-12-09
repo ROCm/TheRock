@@ -22,7 +22,9 @@ fails if the batches' gtest summaries add up to 0 tests. A script that prints no
 gtest summary gets a warning instead.
 
 One emulator keeps only a few host cores busy most of the time, so --parallel N
-runs up to N batches at once, each with its own emulator. At the end, the
+runs up to N batches at once, each with its own emulator. N is capped at one
+batch per CORES_PER_EMULATOR host cores, so a component tuned for a large runner
+does not overload a smaller one. At the end, the
 container's CPU use (from its cgroup) is reported, to show how busy the runner
 was.
 
@@ -124,6 +126,16 @@ def cgroup_cpu_seconds() -> float | None:
     return None
 
 
+# Host cores to allow per emulator when capping --parallel: 8 emulators on a
+# 128-core runner kept about 95 cores busy for hipBLASLt.
+CORES_PER_EMULATOR = 16
+
+
+def capped_parallel(requested: int, cpu_count: int) -> int:
+    """Batches to run at once: requested, at most one per CORES_PER_EMULATOR cores."""
+    return max(1, min(requested, cpu_count // CORES_PER_EMULATOR))
+
+
 def host_cpu_count() -> int:
     try:
         return len(os.sched_getaffinity(0))
@@ -201,8 +213,15 @@ def main(argv: list[str] | None = None) -> int:
     total_shards = int(os.environ.get("TOTAL_SHARDS") or 1)
     command = rocjitsu.command("bash", "-c", args.script)
 
+    parallel = capped_parallel(args.parallel, host_cpu_count())
+    if parallel < args.parallel:
+        print(
+            f"--parallel {args.parallel} capped to {parallel} for "
+            f"{host_cpu_count()} host cores",
+            flush=True,
+        )
     batches = sub_shards(shard_index, total_shards, args.batches)
-    waves = math.ceil(len(batches) / args.parallel)
+    waves = math.ceil(len(batches) / parallel)
     start = time.monotonic()
     start_cpu = cgroup_cpu_seconds()
     deadline = reserve = None
@@ -225,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         kill_at = None
         if deadline is not None:
             # Leave a reserve for each wave of batches still waiting after this one.
-            waves_after = math.ceil(len(pending) / args.parallel)
+            waves_after = math.ceil(len(pending) / parallel)
             limit = batch_time_limit(deadline - time.monotonic(), waves_after, reserve)
             if limit <= 0:
                 print(f"error: {label} not run: time budget used up", flush=True)
@@ -279,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     failed, timed_out, not_run = [], [], []
     try:
         while pending or running:
-            while pending and len(running) < args.parallel:
+            while pending and len(running) < parallel:
                 number, (index, total) = pending.pop(0)
                 start_batch(number, index, total)
             for batch in list(running):
@@ -305,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"rocjitsu CPU use: {cpu:.0f} CPU-seconds in {wall:.0f} s, "
             f"{cpu / wall:.1f} of {host_cpu_count()} cores busy on average "
-            f"({len(batches)} batches, {args.parallel} at a time)",
+            f"({len(batches)} batches, {parallel} at a time)",
             flush=True,
         )
 

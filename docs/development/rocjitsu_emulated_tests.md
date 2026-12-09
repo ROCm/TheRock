@@ -51,9 +51,14 @@ beside the family's other test jobs as `<component> (rocjitsu)`.
 
 Tests run many times slower under emulation. The family's
 `rocjitsu-timeout-multiplier` (default `ROCJITSU_DEFAULT_TIMEOUT_MULTIPLIER`,
-20\) is exported as `ROCM_TEST_TIMEOUT_MULTIPLIER`, which stretches per-test
+5\) is exported as `ROCM_TEST_TIMEOUT_MULTIPLIER`, which stretches per-test
 timeouts: see
 [Test Filtering](test_filtering.md#slow-runners-rocm_test_timeout_multiplier).
+One emulator runs a test about 18 times slower than a GPU, but with batches each
+test process runs only a small slice of a suite, so a much smaller stretch is
+enough. Raise it for a family whose tests need more. Emulated jobs also set
+`ROCM_TEST_EMULATION=1`, so tests and test runners can leave out hardware-only
+tests.
 
 Each emulated job keeps the component's step timeout, so it is bounded by the
 same per-job limit as on a GPU. The work is split over more shards instead. A
@@ -106,7 +111,8 @@ its own emulator, and prints each batch's output whole when it ends. Each
 emulated job ends with a `rocjitsu CPU use:` line giving the average busy cores,
 read from the container's cgroup. For hipBLASLt on 128-core CI runners, 8 at a
 time kept about 95 cores busy and cut a shard's time to about a quarter. Peak
-memory is about the parallel count times one batch's peak.
+memory is about the parallel count times one batch's peak. On a smaller runner,
+`run_under_rocjitsu.py` caps the count at one batch per 16 host cores.
 
 ### Advisory until gating
 
@@ -210,7 +216,7 @@ python build_tools/print_driver_gpu_info.py --rocjitsu-config gfx1250_mi455x.jso
 SHARD_INDEX=1 TOTAL_SHARDS=10 TEST_COMPONENT=hipblaslt TEST_TYPE=quick \
 AMDGPU_FAMILIES=gfx125X-dcgpu \
 python build_tools/github_actions/test_executable_scripts/run_under_rocjitsu.py \
-  --config gfx1250_mi455x.json --batches 40 --timeout-multiplier 20 \
+  --config gfx1250_mi455x.json --batches 40 --timeout-multiplier 5 \
   --script "python build_tools/github_actions/test_executable_scripts/test_runner.py"
 ```
 
