@@ -17,7 +17,7 @@ On Linux inside WSL (kernel release contains "microsoft"):
 On Windows:
   - run "hipInfo.exe"
 
-With --rocjitsu-config (rj jobs, Linux build under the rocjitsu GPU emulator on
+With --rocjitsu-config (emulated jobs, Linux build under the rocjitsu GPU emulator on
 a CPU runner, so there is no amdgpu driver or amd-smi):
   - run "rocminfo" under the emulator, for the log only
   - check that the emulator presents a GPU agent for one of AMDGPU_TARGETS, and
@@ -61,7 +61,7 @@ _ROCMINFO_EXCLUDED_FAMILIES = ["gfx125X-dcgpu"]
 # access to /dev/hsmp or /dev/cpu/*/msr -- the GPU itself is fine and reachable.
 _AMDSMI_EXCLUDED_FAMILIES = ["gfx125X-dcgpu"]
 
-# rj tests must emulate the revision of these targets that ships, which is any
+# Emulated tests must emulate the revision of these targets that ships, which is any
 # nonzero ASIC revision.
 _SHIPPING_REVISION_TARGETS = {"gfx1250"}
 
@@ -324,7 +324,7 @@ def run_rocjitsu_sanity(rocjitsu_config: str) -> int:
     log("=== Sanity check: emulated GPU (rocjitsu) ===")
     hotswap = os.getenv("HSA_HOTSWAP_ENABLE", "")
     if hotswap not in ("", "0"):
-        log(f"error: HSA_HOTSWAP_ENABLE={hotswap!r} must not be set in rj jobs")
+        log(f"error: HSA_HOTSWAP_ENABLE={hotswap!r} must not be set in emulated jobs")
         return 1
     for path in (launcher, config):
         if not path.exists():

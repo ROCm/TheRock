@@ -183,7 +183,9 @@ class MainTest(unittest.TestCase):
             rc, lines = self.run_main(script, batches=3, time_budget_minutes=4 / 60)
         self.assertEqual(rc, 1)
         self.assertEqual(lines, ["1", "2", "3"])
-        self.assertIn("rj batch 2 (shard 2 of 3) timed out", self.messages.getvalue())
+        self.assertIn(
+            "rocjitsu batch 2 (shard 2 of 3) timed out", self.messages.getvalue()
+        )
         sleeper = int(pid_file.read_text())
         with self.assertRaises(ProcessLookupError):
             os.kill(sleeper, 0)
@@ -197,8 +199,8 @@ class MainTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(lines, ["1"])
         messages = self.messages.getvalue()
-        self.assertIn("rj batch 1 (shard 1 of 2) timed out", messages)
-        self.assertIn("rj batch 2 (shard 2 of 2) not run", messages)
+        self.assertIn("rocjitsu batch 1 (shard 1 of 2) timed out", messages)
+        self.assertIn("rocjitsu batch 2 (shard 2 of 2) not run", messages)
 
     def test_parallel_batches_run_at_once(self):
         begun = time.monotonic()
@@ -240,8 +242,8 @@ class MainTest(unittest.TestCase):
         rc, _ = self.run_main(script, batches=3, parallel=3)
         self.assertEqual(rc, 0)
         messages = self.messages.getvalue()
-        self.assertIn("rj tests run: 7", messages)
-        self.assertIn("rj batch 2 (shard 2 of 3) passed in", messages)
+        self.assertIn("rocjitsu tests run: 7", messages)
+        self.assertIn("rocjitsu batch 2 (shard 2 of 3) passed in", messages)
         self.assertIn(", 7 tests", messages)
 
     def test_script_without_gtest_summary_only_warns(self):
@@ -261,8 +263,8 @@ class MainTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(sorted(lines), ["1", "2", "3", "4"])
         messages = self.messages.getvalue()
-        self.assertIn("rj batch 2 (shard 2 of 4) exited with 3", messages)
-        self.assertIn("rj batch 3 (shard 3 of 4) timed out", messages)
+        self.assertIn("rocjitsu batch 2 (shard 2 of 4) exited with 3", messages)
+        self.assertIn("rocjitsu batch 3 (shard 3 of 4) timed out", messages)
 
     def test_missing_config_fails_without_running(self):
         environ = {

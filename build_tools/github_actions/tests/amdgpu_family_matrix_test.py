@@ -743,32 +743,50 @@ def _json_values(node, key):
             yield from _json_values(item, key)
 
 
-class TestRocjitsuLanes(unittest.TestCase):
-    """rj (rocjitsu-emulated) test lane helpers and per-family configs."""
+class TestRocjitsuFamilies(unittest.TestCase):
+    """Emulated (rocjitsu) test helpers and per-family settings."""
 
-    def test_parse_rj_label(self):
+    def test_family_from_label(self):
+        prefix = amdgpu_family_matrix.ROCJITSU_LABEL_PREFIX
         cases = {
-            "ci:rj:gfx125x": "gfx125x",
-            "ci:rj:gfx125X-dcgpu": "gfx125x",
-            "ci:rj:gfx950": "gfx950",
+            "ci:rocjitsu:gfx125x": "gfx125x",
+            "ci:rocjitsu:gfx125X-dcgpu": "gfx125x",
+            "ci:rocjitsu:gfx950": "gfx950",
             "ci:gfx950": None,
             "ci:test:gfx950": None,
-            "ci:rj:": None,
+            "ci:rocjitsu:": None,
+            "ci:run-rocjitsu": None,
             "test:rocblas": None,
         }
         for label, expected in cases.items():
             with self.subTest(label=label):
-                self.assertEqual(amdgpu_family_matrix.parse_rj_label(label), expected)
+                self.assertEqual(
+                    amdgpu_family_matrix.family_from_label(label, prefix), expected
+                )
 
     def test_required_artifacts(self):
         required = amdgpu_family_matrix.get_ci_label_required_artifacts
         self.assertEqual(required([]), [])
         self.assertEqual(required(["ci:gfx950"]), [])
-        self.assertEqual(required(["ci:rj:gfx125x"]), ["rocjitsu"])
+        self.assertEqual(required(["ci:rocjitsu:gfx125x"]), ["rocjitsu"])
+        self.assertEqual(required(["ci:run-rocjitsu"]), ["rocjitsu"])
         self.assertEqual(
-            required(["ci:run-wsl", "ci:rj:gfx950", "ci:rj:gfx94x"]),
+            required(["ci:run-wsl", "ci:rocjitsu:gfx125x"]),
             ["rocjitsu", "wsl-rocdxg"],
         )
+
+    def test_rocjitsu_settings_need_a_config(self):
+        """rocjitsu-default and rocjitsu-tests-on-trigger only make sense with a config."""
+        triggers = {"presubmit", "postsubmit", "submodule_bump", "nightly"}
+        for name, family in _get_all_families_local_only().items():
+            info = family.get("linux", {})
+            with self.subTest(family=name):
+                if not info.get("rocjitsu-config"):
+                    self.assertNotIn("rocjitsu-default", info)
+                    self.assertNotIn("rocjitsu-tests-on-trigger", info)
+                self.assertLessEqual(
+                    set(info.get("rocjitsu-tests-on-trigger", [])), triggers
+                )
 
     def test_rocjitsu_runner(self):
         runner = amdgpu_family_matrix.get_rocjitsu_test_runner
@@ -776,7 +794,7 @@ class TestRocjitsuLanes(unittest.TestCase):
             self.assertEqual(
                 runner({"test-runs-on": "gpu"}, build_variant="release"), ""
             )
-        with self.subTest("ASAN is not tested under rj"):
+        with self.subTest("ASAN is not emulated"):
             info = {"rocjitsu-config": "x.json"}
             self.assertEqual(runner(info, build_variant="host-asan"), "")
         with self.subTest("configured pool"):
@@ -788,8 +806,8 @@ class TestRocjitsuLanes(unittest.TestCase):
                 runner(info, build_variant="release"), "aws-linux-scale-rocm-large"
             )
 
-    def test_rj_families_are_linux_only_and_not_explicit_only(self):
-        """rj tests use the Linux build; explicit-only families get no rj lane."""
+    def test_emulated_families_are_linux_only_and_not_explicit_only(self):
+        """Emulated tests use the Linux build; explicit-only families get none."""
         for name, family in _get_all_families_local_only().items():
             for platform, info in family.items():
                 if platform != "linux":
@@ -811,7 +829,7 @@ class TestRocjitsuLanes(unittest.TestCase):
                     self.assertTrue((ROCJITSU_CONFIGS_DIR / config).is_file(), config)
 
     def test_emulated_gfx1250_matches_shipping_revision(self):
-        """The gfx125x rj config emulates the gfx1250 that ships (nonzero revision)."""
+        """The gfx125x rocjitsu config emulates the gfx1250 that ships (nonzero revision)."""
         if not ROCJITSU_CONFIGS_DIR.is_dir():
             self.skipTest("rocm-systems submodule not checked out")
         config = _get_all_families_local_only()["gfx125x"]["linux"]["rocjitsu-config"]

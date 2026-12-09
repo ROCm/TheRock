@@ -298,15 +298,20 @@ amdgpu_family_info_matrix dictionary fields:
 - test-runs-on-wsl: (optional, linux only) GitHub runner label for WSL-hosted GPU runners. With the
     ci:run-wsl label, the Linux build is also tested there, for components listing "wsl" in their platform.
 - rocjitsu-config: (optional, linux only) rocjitsu emulator config (a file in share/rocjitsu/configs)
-    that emulates this family's GPU. Its presence makes the family "rj"-capable: a ci:rj:<family>
-    label also tests the Linux build under the emulator on a CPU runner, for components listing
-    "rocjitsu" in their platform, independently of the family's real-hardware tests.
-- test-runs-on-rocjitsu: (optional, linux only) CPU runner label for rj tests. Defaults to the
+    that emulates this family's GPU. Its presence makes the family emulatable: a generated
+    ci:rocjitsu:<family> label (or the family's triggers below) adds "<component> (rocjitsu)"
+    CPU-runner test jobs for components with a "rocjitsu" block, independently of the family's
+    real-hardware tests.
+- rocjitsu-default: (optional, linux only) True to include the family in the ci:run-rocjitsu
+    shorthand.
+- rocjitsu-tests-on-trigger: (optional, linux only) triggers (as in tests_on_trigger) on which the
+    family's emulated tests run without a label. Empty or absent means on request only.
+- test-runs-on-rocjitsu: (optional, linux only) CPU runner label for emulated tests. Defaults to the
     Linux "sanitizer" runner (the large-memory pool ASAN tests use), else the default runner.
 - rocjitsu-timeout-multiplier: (optional, linux only) how many times longer tests take under
-    emulation than on the family's GPU (default RJ_DEFAULT_TIMEOUT_MULTIPLIER). rj jobs export it
-    to tests as ROCM_TEST_TIMEOUT_MULTIPLIER. It does not change shard counts or the component's
-    step timeout; components set their rj shard count in total_shards_dict["rocjitsu"].
+    emulation than on the family's GPU (default ROCJITSU_DEFAULT_TIMEOUT_MULTIPLIER). Emulated jobs
+    export it to tests as ROCM_TEST_TIMEOUT_MULTIPLIER. It does not change shard counts or the
+    component's step timeout.
 - family: (required) AMD GPU family name, used for test selection and artifact fetching
 - fetch-gfx-targets: (required) list of gfx targets to fetch split test artifacts for (e.g. ["gfx942", "gfx942:xnack+"])
 - build_variants: (optional) list of build variants to build for this architecture (e.g. ["release", "asan"])
@@ -357,7 +362,6 @@ amdgpu_family_info_matrix = {
             "test-runs-on-4gpu-labels": [
                 {"label": "linux-gfx942-4gpu-ossci-rocm", "count": 2},
             ],
-            "rocjitsu-config": "gfx942_cdna3_kmd.json",
             "family": "gfx94X-dcgpu",
             # Individual GPU target(s) on the test runner, for fetching split artifacts.
             # TODO(#3444): ASAN variants may need xnack suffix expansion (e.g. gfx942:xnack+).
@@ -496,6 +500,8 @@ amdgpu_family_info_matrix = {
             # Must emulate the shipping gfx1250 revision (nonzero revision_id);
             # amdgpu_family_matrix_test.py checks the config.
             "rocjitsu-config": "gfx1250_mi455x.json",
+            "rocjitsu-default": True,
+            "rocjitsu-tests-on-trigger": [],
             "family": "gfx125X-dcgpu",
             "fetch-gfx-targets": ["gfx1250"],
             # gfx1250 has xnack enabled by default and is not in the
@@ -524,7 +530,6 @@ amdgpu_family_info_matrix = {
     "gfx90a": {
         "linux": {
             "test-runs-on": "linux-gfx90a-1gpu-ossci-rocm",
-            "rocjitsu-config": "gfx90a_mi210_kmd.json",
             "family": "gfx90a",
             "fetch-gfx-targets": ["gfx90a"],
             "build_variants": ["release", "asan-debug", "host-asan"],
@@ -556,7 +561,6 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "linux-gfx950-1gpu-ccs-ossci-rocm",
             "test-runs-on-sandbox": "linux-gfx950-1gpu-asan-sandbox-rocm",
             "test-runs-on-multi-gpu": "linux-gfx950-8gpu-ccs-ossci-rocm",
-            "rocjitsu-config": "gfx950_mi355x_kmd.json",
             # No 2-GPU pool yet, so components asking for one (rccl) are skipped
             # on this family rather than taking an 8-GPU node.
             "family": "gfx950-dcgpu",
@@ -1074,26 +1078,34 @@ CI_LABEL_REQUIRED_ARTIFACTS: dict[str, list[str]] = {
 }
 
 # Per-family opt-in label prefix for testing a family's Linux build under the
-# rocjitsu GPU emulator ("rj"), e.g. ci:rj:gfx125x. The family part is trimmed
-# like the other arch labels (ci:rj:gfx125X-dcgpu -> gfx125x).
-RJ_LABEL_PREFIX = "ci:rj:"
+# rocjitsu GPU emulator, e.g. ci:rocjitsu:gfx125x. The family part is trimmed
+# like the other arch labels (ci:rocjitsu:gfx125X-dcgpu -> gfx125x). One label is
+# generated per family with a rocjitsu-config (see configure_ci_labels.py).
+ROCJITSU_LABEL_PREFIX = "ci:rocjitsu:"
 
-# The rj test jobs install and run the emulator from these artifacts.
-RJ_REQUIRED_ARTIFACTS = ["rocjitsu"]
+# Shorthand for the families marked rocjitsu-default.
+ROCJITSU_RUN_LABEL = "ci:run-rocjitsu"
+
+# Emulated test jobs install and run the emulator from these artifacts.
+ROCJITSU_REQUIRED_ARTIFACTS = ["rocjitsu"]
 
 # How many times longer a test takes under rocjitsu emulation than on a GPU, for
 # families without their own rocjitsu-timeout-multiplier. hipBLASLt's quick
 # suite took ~85 min of test time under gfx1250 emulation on CI CPU runners and
 # 291 s on gfx942 hardware (~18x).
-RJ_DEFAULT_TIMEOUT_MULTIPLIER = 20
+ROCJITSU_DEFAULT_TIMEOUT_MULTIPLIER = 20
 
 
-def parse_rj_label(label: str) -> str | None:
-    """Family key named by a ci:rj:<family> label, or None for other labels."""
+def family_from_label(label: str, prefix: str) -> str | None:
+    """Family key named by a <prefix><family> label (e.g. ci:build:gfx94x), or None.
+
+    The family part is lower-cased and trimmed at the first "-", the way the
+    ci:gfx*, ci:build:gfx* and ci:test:gfx* labels are read.
+    """
     lowered = label.lower()
-    if not lowered.startswith(RJ_LABEL_PREFIX + "gfx"):
+    if not lowered.startswith(prefix + "gfx"):
         return None
-    return lowered.removeprefix(RJ_LABEL_PREFIX).split("-")[0]
+    return lowered.removeprefix(prefix).split("-")[0]
 
 
 def get_ci_label_required_artifacts(labels: list[str]) -> list[str]:
@@ -1101,18 +1113,18 @@ def get_ci_label_required_artifacts(labels: list[str]) -> list[str]:
     required = {
         a for label in labels for a in CI_LABEL_REQUIRED_ARTIFACTS.get(label, [])
     }
-    if any(parse_rj_label(label) for label in labels):
-        required.update(RJ_REQUIRED_ARTIFACTS)
+    if ROCJITSU_RUN_LABEL in labels or any(
+        family_from_label(label, ROCJITSU_LABEL_PREFIX) for label in labels
+    ):
+        required.update(ROCJITSU_REQUIRED_ARTIFACTS)
     return sorted(required)
 
 
 def get_rocjitsu_test_runner(platform_info: dict, *, build_variant: str) -> str:
-    """CPU runner for a family's rj (rocjitsu-emulated) tests, or "" for none.
+    """CPU runner for a family's emulated (rocjitsu) test jobs, or "" for none.
 
-    platform_info is the family's "linux" entry. Unlike WSL, rj tests do not
-    follow the family's real-hardware test decision: they supplement it, and
-    run on CPU-only runners whether or not the family's GPU tests run. A family
-    needs a rocjitsu-config to be rj-capable. ASAN builds are not tested under rj.
+    platform_info is the family's "linux" entry. A family needs a rocjitsu-config
+    to be emulated, and ASAN builds are not tested under the emulator.
     """
     if not platform_info.get("rocjitsu-config") or "asan" in build_variant:
         return ""

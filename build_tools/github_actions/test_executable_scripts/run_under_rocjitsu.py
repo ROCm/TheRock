@@ -4,7 +4,7 @@
 
 """Run a component's test script on a GPU emulated by rocjitsu.
 
-rj test jobs (platform "rocjitsu" in fetch_test_configurations.py) wrap each
+Emulated "<component> (rocjitsu)" jobs in fetch_test_configurations.py wrap each
 component's test script with this. The rocjitsu launcher, in daemon mode, makes
 the script and every process it starts (ctest, test executables) see one
 emulated GPU, as configured by a file in share/rocjitsu/configs.
@@ -101,7 +101,7 @@ def emulator_env(base: dict[str, str], timeout_multiplier: int = 1) -> dict[str,
 
     HSA_ENABLE_DXG_DETECTION=0 keeps the runtime off the WSL /dev/dxg path,
     which would bypass the emulator's /dev/kfd interposer. HSA_HOTSWAP_ENABLE is
-    removed so the HSA hotswap tool never rewrites code objects: rj tests run
+    removed so the HSA hotswap tool never rewrites code objects: emulated tests run
     them as built.
     """
     env = dict(base)
@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit(128 + signum)
 
     def start_batch(number: int, index: int, total: int) -> None:
-        label = f"rj batch {number} (shard {index} of {total})"
+        label = f"rocjitsu batch {number} (shard {index} of {total})"
         kill_at = None
         if deadline is not None:
             # Leave a reserve for each wave of batches still waiting after this one.
@@ -262,7 +262,9 @@ def main(argv: list[str] | None = None) -> int:
         env = emulator_env(dict(os.environ), args.timeout_multiplier)
         env["SHARD_INDEX"] = str(index)
         env["TOTAL_SHARDS"] = str(total)
-        header = f"::group::rj batch {number}/{len(batches)}: shard {index} of {total}"
+        header = (
+            f"::group::rocjitsu batch {number}/{len(batches)}: shard {index} of {total}"
+        )
         log = tempfile.TemporaryFile()
         log.write(f"{header}\n".encode())
         log.flush()
@@ -328,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     if start_cpu is not None and end_cpu is not None and wall > 0:
         cpu = end_cpu - start_cpu
         print(
-            f"rj CPU use: {cpu:.0f} CPU-seconds in {wall:.0f} s, "
+            f"rocjitsu CPU use: {cpu:.0f} CPU-seconds in {wall:.0f} s, "
             f"{cpu / wall:.1f} of {host_cpu_count()} cores busy on average "
             f"({len(batches)} batches, {args.parallel} at a time)",
             flush=True,
@@ -342,15 +344,17 @@ def main(argv: list[str] | None = None) -> int:
     for numbers, reason in problems:
         if numbers:
             print(
-                f"error: {len(numbers)} of {len(batches)} rj batches {reason}: "
+                f"error: {len(numbers)} of {len(batches)} rocjitsu batches {reason}: "
                 f"{numbers}",
                 flush=True,
             )
     no_tests = bool(tests_run) and sum(tests_run) == 0
     if no_tests:
-        print("error: the rj batches ran 0 tests in total", flush=True)
+        print("error: the rocjitsu batches ran 0 tests in total", flush=True)
     elif tests_run:
-        print(f"rj tests run: {sum(tests_run)} (from gtest summaries)", flush=True)
+        print(
+            f"rocjitsu tests run: {sum(tests_run)} (from gtest summaries)", flush=True
+        )
     else:
         print("warning: no gtest summary found; cannot confirm tests ran", flush=True)
     return 1 if failed or timed_out or not_run or no_tests else 0
