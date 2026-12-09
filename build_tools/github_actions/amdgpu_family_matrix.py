@@ -262,8 +262,8 @@ all_build_variants = {
             "build_variant_suffix": "tsan",
             "build_variant_cmake_preset": "linux-release-tsan",
         },
-        # CI only: a release build with rocFFT linked against the bundled OpenMPI,
-        # for the rocfft-mpi multi-process tests. Not published.
+        # CI only: a release build with MPI enabled and rocFFT linked against the
+        # bundled OpenMPI, for the rocfft-mpi multi-process tests. Not published.
         "rocfft-mpi": {
             "build_variant_label": "rocfft-mpi",
             "build_variant_suffix": "rocfft-mpi",

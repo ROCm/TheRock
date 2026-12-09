@@ -121,10 +121,11 @@ cmake_dependent_option(THEROCK_ENABLE_MPI
   OFF "NOT WIN32" OFF)
 
 # CI only: rocFFT linked against the bundled OpenMPI, for its multi-process
-# tests. Independent of THEROCK_ENABLE_MPI so other components stay non-MPI.
+# tests. Requires THEROCK_ENABLE_MPI, which builds OpenMPI and declares it for
+# every component that looks for MPI.
 cmake_dependent_option(THEROCK_ROCFFT_ENABLE_MPI
   "Builds rocFFT with MPI support for CI (not for release packages)"
-  OFF "NOT WIN32" OFF)
+  OFF "THEROCK_ENABLE_MPI" OFF)
 
 option(THEROCK_BUILD_LLVM_TOOLS "Enables building all LLVM tools (not just minimum required)" OFF)
 option(THEROCK_BUILD_LLVM_TESTS "Enables building LLVM LIT tests" OFF)

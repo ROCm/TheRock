@@ -136,10 +136,11 @@
     {
       "name": "linux-release-rocfft-mpi",
       "displayName": "Linux release build with MPI rocFFT",
-      "description": "Ninja generator, default compiler, Release with rocFFT built against the bundled OpenMPI, for CI multi-process tests",
+      "description": "Ninja generator, default compiler, Release with MPI enabled and rocFFT built against the bundled OpenMPI, for CI multi-process tests",
       "generator": "Ninja",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "THEROCK_ENABLE_MPI": "ON",
         "THEROCK_ROCFFT_ENABLE_MPI": "ON"
       }
     },
