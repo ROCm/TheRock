@@ -1,8 +1,8 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-# Host-ASAN build and gfx90a tests for pull requests with the ci:host-asan
-# label (added to rocm-systems/rocm-libraries submodule bump PRs).
+# Host-ASAN build and tests for pull requests with the ci:host-asan label
+# (added to rocm-systems/rocm-libraries submodule bump PRs).
 #
 # Notes on security:
 #   * As this runs on lower trust `pull_request` events it forwards
@@ -33,10 +33,11 @@ jobs:
     uses: ./.github/workflows/setup_multi_arch.yml
     with:
       build_variant: "host-asan"
-      # Arch labels (e.g. ci:run-all-archs on bump PRs) add more families to
-      # the build; only gfx90a runs tests.
-      linux_amdgpu_families: "gfx90a"
-      linux_test_amdgpu_families: "gfx90a"
+      # PR arch labels are ignored; optional repository variables pick the
+      # families (default: build all host-asan archs, test gfx90a).
+      ignore_pr_arch_labels: true
+      linux_amdgpu_families: ${{ vars.HOST_ASAN_BUILD_FAMILIES || 'all' }}
+      linux_test_amdgpu_families: ${{ vars.HOST_ASAN_TEST_FAMILIES || 'gfx90a' }}
       pull_request_opt_in_label: "ci:host-asan"
       build_python_packages: false
       build_pytorch: false

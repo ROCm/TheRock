@@ -836,7 +836,12 @@ def create_therock_bump(
             },
         )
 
-        labels = list(config["labels"])
+        # The BUMP_ASAN_LABEL repository variable can replace ci:host-asan.
+        asan_label = os.environ.get("BUMP_ASAN_LABEL") or "ci:host-asan"
+        labels = [
+            asan_label if label == "ci:host-asan" else label
+            for label in config["labels"]
+        ]
         if target_branch.startswith("release/bkc/"):
             labels = [*BKC_CI_LABELS, "bump-pr:bkc"]
         elif target_branch.startswith("release/"):
