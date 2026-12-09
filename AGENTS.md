@@ -199,6 +199,15 @@ Component repositories add their own thin overlays on top (e.g. `hipblaslt-pr-qu
 `rocm-libraries`). Overlays may tighten but never weaken the base MUST rules. The skills are
 advisory and never post to GitHub/Jira without explicit human approval.
 
+## Bump PR CI failure analysis
+
+For failed CI on a TheRock submodule bump PR, read
+[skills/therock-bump-pr-analysis/SKILL.md](skills/therock-bump-pr-analysis/SKILL.md). It stands alone
+and covers tested revisions, failure signatures, upstream commit evidence, historical behavior,
+and issue coverage. Use its linked report template; read the issue-draft guide when filing
+details are requested. Save reports and drafts locally; analysis does not authorize posting
+to GitHub or rerunning CI.
+
 ## Project Structure
 
 ```
