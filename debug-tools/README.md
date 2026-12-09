@@ -308,6 +308,7 @@ cmake -B /therock/output/build -GNinja \
   -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
   -DFLANG_PARALLEL_COMPILE_JOBS=20 \
   -DLLVM_PARALLEL_LINK_JOBS=20 \
+  -DLLVM_PARALLEL_COMPILE_JOBS=20 \
   -DTHEROCK_ENABLE_ALL=OFF \
   -DTHEROCK_ENABLE_DEBUG_TOOLS=ON \
   -DTHEROCK_AMDGPU_FAMILIES="<gfx family>" \
@@ -325,9 +326,9 @@ For building the entirely of the ROCm stack it is enough to pass
 - **ccache**: Using `-DCMAKE_C_COMPILER_LAUNCHER=ccache` and
   `-DCMAKE_CXX_COMPILER_LAUNCHER=ccache` enables compilation caching for faster
   rebuilds.
-- **Resource limits**: `-DFLANG_PARALLEL_COMPILE_JOBS=20` and
-  `-DLLVM_PARALLEL_LINK_JOBS=20` limit parallel compilation and linking to
-  prevent memory and CPU exhaustion.
+- **Resource limits**: `-DFLANG_PARALLEL_COMPILE_JOBS=20`,
+  `-DLLVM_PARALLEL_LINK_JOBS=20` and `-DLLVM_PARALLEL_COMPILE_JOBS=20` limit
+  parallel compilation and linking to prevent memory and CPU exhaustion.
 - **Debug-tools only**: When building only debug-tools, use
   `-DTHEROCK_ENABLE_ALL=OFF -DTHEROCK_ENABLE_DEBUG_TOOLS=ON` to avoid building
   unnecessary components.

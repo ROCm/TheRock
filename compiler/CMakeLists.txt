@@ -105,6 +105,15 @@ if(THEROCK_ENABLE_COMPILER)
      message(WARNING "LLVM parallel link jobs is unlimited. Memory usage may be much higher. Set -DLLVM_PARALLEL_LINK_JOBS to reduce memory use.")
   endif()
 
+  # LLVM compilation itself can also run out of memory on hosts with many CPU
+  # threads relative to available RAM, and it runs concurrently with the Flang
+  # and linking phases above. AMD's LLVM supports LLVM_PARALLEL_COMPILE_JOBS
+  # to cap the compile pool; expose it like the other job-count parameters.
+  if(LLVM_PARALLEL_COMPILE_JOBS)
+    message(STATUS "LLVM compile jobs set to ${LLVM_PARALLEL_COMPILE_JOBS}")
+    list(APPEND _extra_llvm_cmake_args "-DLLVM_PARALLEL_COMPILE_JOBS=${LLVM_PARALLEL_COMPILE_JOBS}")
+  endif()
+
   # If the compiler is not pristine (i.e. has patches), then there will be a
   # ".amd-llvm.smrev" file present which must be used instead of the auto
   # computed git revision. If present, this will have a stable hash of
