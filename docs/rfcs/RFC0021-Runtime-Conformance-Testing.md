@@ -1,7 +1,7 @@
 ---
 author: Zachary Garvey (zjgarvey)
 created: 2026-11-06
-modified: 2026-12-03
+modified: 2026-12-09
 status: draft
 ---
 
@@ -88,6 +88,64 @@ specified rejection behavior.
 
 ### Contract groups, subjects, and dependencies
 
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 300
+    rankSpacing: 30
+    nodeSpacing: 35
+    subGraphTitleMargin:
+      top: 8
+      bottom: 8
+---
+flowchart TB
+    CLIENTS["Applications and runtime API clients"]
+    subgraph RUNTIMES_CG["<div style='text-align:center'>Runtime API contract group</div>"]
+        HSA_API["HSA API contracts"]
+        AMDF_API["AMDF API contracts"]
+        ROCR_IMPL["ROCr"]
+        HSA_IMPL["runtimes/ libhsa"]
+        AMDF_IMPL["runtimes/ libamdf"]
+    end
+    HSAKMT_IMPL["libhsakmt (ROCt)"]
+    subgraph DDI_CG["Direct DDI contract group"]
+        DDI_API["<div style='font-weight:bold'>rocddi API contracts</div>Discovery, memory, queues, ownership and errors"]
+        DDI_IMPL["runtimes/ rocddi"]
+    end
+    subgraph KERNEL_DRIVER_CG["Kernel-driver interfaces contract group"]
+      KERNEL_API["KFD UAPI contracts<br/>DRM UAPI contracts<br/>selected packet and execution contracts"]
+      MODEL_IMPL["emulator (e.g., rocjitsu)"]
+      NATIVE_IMPL["Linux amdgpu, GPU and firmware"]
+    end
+
+    CLIENTS --> HSA_API
+    CLIENTS --> AMDF_API
+    HSA_API -. implemented by .-> ROCR_IMPL
+    HSA_API -. implemented by .-> HSA_IMPL
+    AMDF_API -. implemented by .-> AMDF_IMPL
+    ROCR_IMPL --> HSAKMT_IMPL
+    HSA_IMPL --> DDI_API
+    AMDF_IMPL --> DDI_API
+    DDI_API -. implemented by .-> DDI_IMPL
+    HSAKMT_IMPL --> KERNEL_API
+    DDI_IMPL --> KERNEL_API
+    KERNEL_API -. implemented by .-> MODEL_IMPL
+    KERNEL_API -. implemented by .-> NATIVE_IMPL
+
+    classDef api fill:#eff6ff,stroke:#2563eb,color:#1e3a8a;
+    classDef ddi fill:#f5f3ff,stroke:#7c3aed,color:#4c1d95;
+    classDef driver fill:#fff7ed,stroke:#b45309,color:#7c2d12;
+    classDef implementation fill:#ffffff,stroke:#64748b,color:#0f172a;
+    classDef comparison fill:#d1d5db,stroke:#6b7280,color:#374151,stroke-dasharray:8 6;
+    class HSA_API,AMDF_API api;
+    class DDI_API ddi;
+    class KERNEL_API driver;
+    class CLIENTS,HSA_IMPL,AMDF_IMPL,DDI_IMPL,NATIVE_IMPL,MODEL_IMPL implementation;
+    class ROCR_IMPL,HSAKMT_IMPL comparison;
+
+```
+
 | Contract group           | Subject under test                                                                                         | Dependency boundary and implementation selection                                                                                                                |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Kernel-driver interfaces | Selected driver/firmware contracts relied upon by the runtime, identified by interface and requirement.    | Test-owned, versioned kernel userspace API (UAPI) expectations and declared support. The prepared OS/device or modeled environment supplies the implementation. |
@@ -133,27 +191,60 @@ APIs can be settled in rocm-systems. The integration needs identifiable test
 artifacts, declared dependencies, and an execution entry point usable by
 developers and CI.
 
+## Local development
+
+Developers should be able to build selected CTS groups from a rocm-systems
+checkout, run them locally, edit the implementation, and repeat. Completed
+API test artifacts can be
+reused across compatible runtime implementations or revisions; rocddi tests
+must be rebuilt with the selected rocddi source.
+
+CMake/Cargo and CTest provide the initial build and execution support. The CTS
+should document each test program's build dependencies, execution inputs, and
+result conventions so other build and test systems can reuse the same
+assertions. Alternative runners must preserve implementation/environment
+identity and required-test accounting.
+
+Build dependencies are group-specific. Runtime API tests require a C toolchain
+and public API headers. rocddi tests require Rust/Cargo and the selected rocddi
+source and dependencies. Kernel-driver tests require a C toolchain, versioned
+UAPI headers, and any declared support libraries. Toolchains and dependency
+inputs are prepared before building.
+Building test artifacts does not require GPU access.
+
+Execution uses prebuilt test executables containing the contract assertions.
+`ctest -S <script>` runs an orchestration script that selects a suite, sets
+execution parameters, runs the selected test executables, and writes reports to
+a separate, fresh results directory.
+It neither builds tests nor downloads dependencies. API suites load the selected
+compatible runtime library; DDI suites use their linked rocddi; driver suites
+use the prepared native or modeled environment.
+
 ## Applying the CTS in TheRock CI
 
-Add a runtime conformance job using TheRock's existing
-[subproject build and test infrastructure][testing]. The job may contain
-separate contract-group and device executions while presenting a combined
-summary.
+Register the CTS with TheRock's existing [subproject test flow][adding-tests]
+and [build/artifact/test pipeline][ci-overview]. The integration supplies test
+artifacts and their dependencies, a component test registration, and an adapter
+that calls the same CTest entry point used locally. Contract-group selections
+remain within the CTS.
 
-The proposed flow is:
+Ordinary CI builds the runtime and CTS from the same rocm-systems revision.
+Separate artifact identities support reproduction and compatible API-provider
+comparisons without requiring CI to build two source revisions in one run.
 
-1. Resolve the candidate source revision, CTS revision, contract/test set, build
-   configuration, and required execution configurations.
-1. Build or obtain the selected runtime and CTS artifacts with each group's
-   dependencies. Package fixtures and support needed on separate test hosts.
-1. Prepare the declared host, native GPU, or simulated environment. Native runs
-   use the installed kernel driver and firmware and record their actual
-   identities.
-1. Execute the cases: API tests load the chosen runtime, DDI tests exercise
-   their linked rocddi, and kernel-driver tests exercise the prepared
-   driver/model.
-1. Reconcile results with the required inventory and link the report and
-   diagnostics from the CI check.
+The integration maps onto the existing pipeline:
+
+1. Resolve the rocm-systems revision, contract/test set, build configuration,
+   and required execution configurations.
+1. Build or reuse runtime and CTS packages through the existing
+   [artifact system][artifacts], including each group's fixtures and support.
+1. Prepare the selected host, native GPU, or modeled configuration using
+   TheRock's [test environments][test-environments]. Record the environment
+   actually used, including native driver/firmware identities.
+1. Run the selected CTS suites through the component adapter, passing the
+   runtime selection and separate results location.
+1. Reconcile required execution, stream diagnostics to the CI logs, and
+   retain the reports under the agreed CI artifact policy.
 
 Environment preparation owns hardware reservation or simulation sessions, access
 setup, and cleanup. The CTS owns assertions and execution requirements.
@@ -190,22 +281,27 @@ and GPU-family-specific selections. CTS supplies the corresponding cumulative
 category selections. The initial `standard` selection should contain the agreed
 core contracts for the affected runtime components.
 
-| Change                                                                                      | Required CTS execution                                                                                                                           |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `runtimes/` implementation, interface/header, or CTS changes                                | Run selected contract groups against artifacts from the exact candidate, including the agreed host and native cases.                             |
-| TheRock changes to runtime build inputs, packaging, CTS invocation, or runner configuration | Run affected CTS sets and verify artifact/environment selection and result collection.                                                           |
-| Kernel, GPU driver, or firmware update to a test environment                                | Run selected kernel-driver contracts and applicable DDI/API device cases against the candidate environment before adopting the changed baseline. |
-| Simulated KFD implementation or configuration change                                        | Run applicable KFD contracts against the candidate model, plus runtime cases assigned to that configuration.                                     |
+| Change                                                                                      | Required CTS execution                                                                                                                                    |
+| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtimes/` implementation, interface/header, or CTS changes                                | Run selected contract groups against artifacts from the exact candidate, including the agreed host and native cases.                                      |
+| TheRock changes to runtime build inputs, packaging, CTS invocation, or runner configuration | Run affected CTS sets and verify artifact/environment selection and result collection.                                                                    |
+| Kernel, GPU driver, or firmware update to a test environment                                | Validate the candidate environment with selected kernel-driver contracts and applicable DDI/API device cases through the environment owner's entry point. |
+| Simulated KFD implementation or configuration change                                        | Run applicable KFD contracts against the candidate model, plus runtime cases assigned to that configuration.                                              |
 
 These relationships identify affected contracts; TheRock selects the effective
 tiers and execution configurations under its existing policy.
 
-For rocm-systems changes, the integration must connect the candidate revision to
-a TheRock CI invocation and return its result to the originating change. The
-cross-repository dispatch and status-reporting mechanism needs agreement with CI
-maintainers. TheRock dependency updates also need to select this job. Installed
-driver/firmware changes need an explicit environment-update trigger through
-runner provisioning.
+Register the CTS in the existing rocm-systems/TheRock pull-request, push, and
+dependency-update CI paths. The initial integration uses existing component
+selection to run the bounded CTS baseline. Finer selection within runtimes/
+can follow the [changed-path selection work][path-selection] and
+[subproject test controls][test-controls].
+
+Use the standard runner pools for the initial configuration. Cases declare
+required capabilities and any minimum driver/firmware versions; special runner
+labels require an identified requirement and agreement with CI maintainers.
+Validation of candidate kernel, driver, firmware, or model updates needs an
+entry point owned by the corresponding environment maintainers.
 
 Runtime libraries selected at execution and installed drivers need declared
 test-selection relationships. TheRock's [consumer-selection RFC][test-selection]
@@ -275,8 +371,7 @@ Completion requires:
 1. A relevant rocm-systems candidate change selecting the job, exercising the
    exact candidate, and receiving its CI status.
 1. Demonstrations that a contract failure produces a failing result and that
-   missing required execution or reports prevent successful coverage. Verify
-   that an environment update selects the corresponding kernel-driver checks.
+   missing required execution or reports prevent successful coverage.
 1. A reproducible failure using retained artifacts and configuration.
 
 The bounded core selection should fit the `standard` budget and run under
@@ -318,10 +413,10 @@ execution. Four decisions shape the initial integration:
    baseline provide the most useful first coverage? Confirm the required set and
    capability expectations. Which architectures and simulated configurations
    should follow?
-1. **CI entry points and enforcement.** How should rocm-systems candidate
-   changes invoke the job and receive status? Where should this fit into
-   existing test selection, and when should the check become required for
-   merging? Identify driver/model environment-update entry points.
+1. **CI registration and enforcement.** Confirm the CTS artifact/component
+   registration and report retention in the existing test flow. When should
+   the check become required for merging? Identify owners and entry points for
+   driver/model environment-update validation.
 1. **Ownership and integration.** Confirm the CTS/interface-contract maintainers
    and TheRock integration maintainers. TheRock supplies runner access, routing,
    and environment operation through its existing CI infrastructure; CTS owners
@@ -336,13 +431,18 @@ execution. Four decisions shape the initial integration:
 Detailed CTS layout, result schema, retention, and exact CI stage can follow
 these decisions using the owning repositories' conventions.
 
+[adding-tests]: ../development/adding_tests.md
 [amdf-contract]: https://github.com/ROCm/rocm-systems/blob/b21309d8249bacf94ebb2d8c1ebc51316314432c/runtimes/api-headers/include/amdf/api.h
 [amdgpu-driver]: https://docs.kernel.org/gpu/amdgpu/index.html
+[artifacts]: ../development/artifacts.md
+[ci-overview]: ../development/ci_overview.md
 [libamdf]: https://github.com/ROCm/rocm-systems/blob/b21309d8249bacf94ebb2d8c1ebc51316314432c/runtimes/ddi/libamdf/README.md
 [libhsa]: https://github.com/ROCm/rocm-systems/blob/b21309d8249bacf94ebb2d8c1ebc51316314432c/runtimes/ddi/libhsa/README.md
+[path-selection]: https://github.com/ROCm/TheRock/issues/10230
 [rocddi]: https://github.com/ROCm/rocm-systems/blob/b21309d8249bacf94ebb2d8c1ebc51316314432c/runtimes/ddi/rocddi/README.md
 [runtime-build]: https://github.com/ROCm/rocm-systems/blob/b21309d8249bacf94ebb2d8c1ebc51316314432c/runtimes/README.md
+[test-controls]: https://github.com/ROCm/TheRock/issues/8985
+[test-environments]: ../development/test_environment_reproduction.md
 [test-filtering]: ../development/test_filtering.md
 [test-ownership]: https://github.com/ROCm/TheRock/blob/4e484fa197f342e5d1e1495a0fbdb0947b5507ed/docs/rfcs/RFC0010-Test-Scripts-Migration.md
 [test-selection]: https://github.com/ROCm/TheRock/blob/4e484fa197f342e5d1e1495a0fbdb0947b5507ed/docs/rfcs/RFC0013-Consumer-Based-Test-Selection.md
-[testing]: https://github.com/ROCm/TheRock/blob/4e484fa197f342e5d1e1495a0fbdb0947b5507ed/TESTING.md
