@@ -278,9 +278,12 @@ COMPONENT_OVERRIDES = {
     # rocFFT's MPI tests launch rocfft_mpi_worker through the bundled mpirun.
     # Open MPI needs its install prefix (see rocprofiler-systems above), and the
     # test containers run as root, which mpirun refuses without the opt-in.
+    # Open MPI's libraries keep their build-time RUNPATH, so libmpi's own
+    # dependencies (libopen-pal, ...) are only found through LD_LIBRARY_PATH.
     "rocfft-mpi": {
         "additional_env_paths": {
             "PATH": [["bin"]],
+            "LD_LIBRARY_PATH": [["lib"]],
         },
         "env": {
             "OPAL_PREFIX": "{rocm_path}",
