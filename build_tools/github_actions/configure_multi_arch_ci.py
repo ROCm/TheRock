@@ -87,6 +87,7 @@ from amdgpu_family_matrix import (
     get_wsl_test_runner,
     select_build_runner,
 )
+from fetch_test_configurations import TEST_LABEL_GROUPS, components_for_stages
 from configure_ci_path_filters import (
     EXTERNAL_REPO_CONFIG_DIR,
     determine_changed_projects,
@@ -311,59 +312,9 @@ def _resolve_effective_build_stages(
     return list(requested_stages) + sorted(required_stages - set(requested_stages))
 
 
-# Test targets the build topology cannot place: ctest targets, split jobs and
-# test-only suites that have no artifact of their own. Everything else has its
-# stage derived, so this is the only hand-maintained half of the mapping.
-TEST_ONLY_TARGET_STAGES: dict[str, str] = {
-    "rocgdb-cpu": "debug-tools",
-    "rocgdb-gpu": "debug-tools",
-    "hipthreads_examples": "math-libs",
-    "miopen-dbsync": "math-libs",
-}
-
-
-@cache
-def _get_stage_test_labels() -> dict[str, tuple[str, ...]]:
-    """Map each build stage to the test components it can run.
-
-    Derived from the topology rather than hand-maintained, because the table
-    this replaced had silently rotted: it filed miopen under an "ml-libs" stage
-    that does not exist, so a math-libs build produced miopen artifacts and then
-    never tested them, and nothing failed to say so. Deriving the stage means a
-    component can only be wrong here if the build graph itself is wrong.
-
-    The component universe is the test matrix, keyed the way the test selector
-    matches: a job's base_project when it declares one (so hipfft-multi-gpu
-    follows hipfft), else its own name.
-    """
-    import fetch_test_configurations  # sibling module, imports nothing from here
-
-    topology = get_topology()
-    aliases = topology.get_alias_to_artifact_map()
-    result: dict[str, set[str]] = {}
-    for key, entry in fetch_test_configurations.test_matrix.items():
-        for target in {key, entry.get("base_project", key)}:
-            stage = TEST_ONLY_TARGET_STAGES.get(target)
-            if stage is None:
-                artifact = aliases.get(target.lower())
-                stage = topology.get_stage_for_artifact(artifact) if artifact else None
-            if stage:
-                result.setdefault(stage, set()).add(target)
-    return {stage: tuple(sorted(targets)) for stage, targets in result.items()}
-
-
 def _get_allowed_test_labels_for_stages(build_stages: list[str]) -> list[str] | None:
-    """Return the test labels allowed for a partial build, or None for full builds.
-
-    When build_stages is empty (full build), returns None to indicate no filtering.
-    When build_stages is set, returns the union of test labels for those stages.
-    """
-    if not build_stages:
-        return None
-    allowed = set()
-    for stage in build_stages:
-        allowed.update(_get_stage_test_labels().get(stage, ()))
-    return sorted(allowed) if allowed else []
+    """Components a partial build can test, or None when nothing is narrowed."""
+    return components_for_stages(build_stages) if build_stages else None
 
 
 # ci:exactly makes the attached arch labels the complete family selection: the
@@ -393,14 +344,11 @@ DRAFT_SKIP_SUMMARY_FAILURE = (
 def _expand_test_label(label: str) -> list[str]:
     """Expand a test label into the matrix jobs it selects, as the matrix does.
 
-    A group label names no job of its own -- test:rocgdb stands for rocgdb-cpu
-    and rocgdb-gpu -- so checking the bare name against a stage's jobs would
-    reject a label the matrix goes on to expand and run.
+    A group label names no job of its own, so checking the bare name against a
+    stage's jobs would reject a label the matrix goes on to expand and run.
     """
-    import fetch_test_configurations  # sibling module, imports nothing from here
-
     component = label.replace("test:", "")
-    return fetch_test_configurations.TEST_LABEL_GROUPS.get(component, [component])
+    return TEST_LABEL_GROUPS.get(component, [component])
 
 
 def _apply_stage_test_labels(
@@ -411,18 +359,14 @@ def _apply_stage_test_labels(
 ) -> list[str]:
     """Validate explicit test labels against a partial build (build_stages set).
 
-    Only component labels (test:*) are checked; ci:* control labels (ci:run-wsl,
-    ci:run-multi-gpu, ...) are passed through untouched. Asking for a component
-    the build did not produce is a mistake worth failing on, so it raises.
+    Only component labels (test:*) are checked; ci:* control labels pass through
+    untouched. Asking for a component the build cannot produce is a mistake
+    worth failing on, so it raises. A label is satisfiable once any job it
+    expands to was built, matching how the matrix drops the rest.
 
-    A label is satisfiable once any job it expands to was built, which is what
-    the matrix does with it: the matrix expands the group and then drops the
-    members the allowlist excludes, so a partly available group still runs.
-
-    Keeping a partial build from scheduling tests for components it did not build
-    is a separate concern, handled by the stage_test_allowlist output rather than
-    by inventing labels here: a label means someone asked for a test, and nothing
-    downstream can tell an invented one from a real request.
+    Bounding a partial build is a separate concern, derived downstream from
+    skip_stages: a label means someone asked for a test, and nothing downstream
+    could tell an invented one from a real request.
     """
     component_labels = [lbl for lbl in labels if not lbl.startswith("ci:")]
     invalid = [
@@ -1123,12 +1067,6 @@ class CIOutputs:
     # to the projects that submodule contributes, ideally to the individual
     # subprojects the bump touches rather than the whole repository.
     changed_projects: list[str] = field(default_factory=list)
-    # Components a partial build can test, from the stages it ran. Empty means a
-    # full build, where everything is available. This bounds test selection and
-    # never widens it: build_stages is the upstream closure of the diff, while
-    # changed_projects scopes tests downstream to consumers, so the two disagree
-    # (a rocdecode change tests rocprofiler-sdk, which media-libs does not build).
-    stage_test_allowlist: list[str] = field(default_factory=list)
     # Non-empty when the workflow's summary job must fail even though every job
     # passed or was skipped. Read by workflow_summary.py.
     summary_failure_reason: str = ""
@@ -2744,7 +2682,6 @@ def write_outputs(
         "linux_test_labels": outputs.linux_test_labels,
         "windows_test_labels": outputs.windows_test_labels,
         "changed_projects": ",".join(outputs.changed_projects),
-        "stage_test_allowlist": ",".join(outputs.stage_test_allowlist),
         "summary_failure_reason": outputs.summary_failure_reason,
     }
     gha_set_output(output_vars)
@@ -2849,9 +2786,6 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
         linux_test_labels=ci_inputs.linux_test_labels,
         windows_test_labels=ci_inputs.windows_test_labels,
         changed_projects=changed_projects,
-        # None on a full build, where nothing is out of reach.
-        stage_test_allowlist=_get_allowed_test_labels_for_stages(ci_inputs.build_stages)
-        or [],
     )
 
 

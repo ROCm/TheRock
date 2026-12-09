@@ -22,8 +22,14 @@ import json
 import logging
 import os
 import platform as platform_module
+import sys
 from collections.abc import Collection
+from functools import cache
 from pathlib import Path
+
+# build_tools/, for _therock_utils.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _therock_utils.build_topology import get_topology
 
 from github_actions_api import *
 from amdgpu_family_matrix import (
@@ -63,6 +69,64 @@ TEST_LABEL_GROUPS: dict[str, list[str]] = {
     "rocgdb": ["rocgdb-cpu", "rocgdb-gpu"],
     "tensilelite": ["tensilelite", "tensilelite-common"],
 }
+
+
+# Test targets the build topology cannot place: ctest targets, split jobs and
+# test-only suites with no artifact of their own. Everything else has its stage
+# derived, so this is the only hand-maintained half of the mapping.
+TEST_ONLY_TARGET_STAGES: dict[str, str] = {
+    "rocgdb-cpu": "debug-tools",
+    "rocgdb-gpu": "debug-tools",
+    "hipthreads_examples": "math-libs",
+    "miopen-dbsync": "math-libs",
+}
+
+
+@cache
+def _stage_test_components() -> dict[str, tuple[str, ...]]:
+    """Map each build stage to the test components it can run.
+
+    Derived from the topology, not hand-maintained: the table this replaced had
+    rotted silently, filing miopen under an "ml-libs" stage that does not exist.
+    Keyed the way the selector matches -- a job's base_project when it declares
+    one, else its own name.
+    """
+    topology = get_topology()
+    aliases = topology.get_alias_to_artifact_map()
+    result: dict[str, set[str]] = {}
+    for key, entry in test_matrix.items():
+        for target in {key, entry.get("base_project", key)}:
+            stage = TEST_ONLY_TARGET_STAGES.get(target)
+            if stage is None:
+                artifact = aliases.get(target.lower())
+                stage = topology.get_stage_for_artifact(artifact) if artifact else None
+            if stage:
+                result.setdefault(stage, set()).add(target)
+    return {stage: tuple(sorted(targets)) for stage, targets in result.items()}
+
+
+def components_for_stages(build_stages: Collection[str]) -> list[str]:
+    """The test components the given build stages can run, sorted."""
+    allowed: set[str] = set()
+    for stage in build_stages:
+        allowed.update(_stage_test_components().get(stage, ()))
+    return sorted(allowed)
+
+
+def testable_components(skip_stages: Collection[str]) -> list[str]:
+    """The components this run has artifacts for, or [] when nothing is missing.
+
+    skip_stages names the stages that were neither built nor copied from a
+    baseline, so the complement is what exists. Deriving the ceiling from it
+    keeps the build and the tests reading the same signal instead of a second
+    input that could disagree with it.
+    """
+    skipped = {s for s in skip_stages if s}
+    if not skipped:
+        return []
+    return components_for_stages(
+        [s for s in get_topology().build_stages if s not in skipped]
+    )
 
 
 def _parse_test_labels(raw: str) -> list[str]:
@@ -1524,7 +1588,6 @@ def compute_test_configurations(
     test_type: str = "standard",
     test_labels: list[str] | None = None,
     projects_to_test: str = "*",
-    stage_test_allowlist: list[str] | None = None,
     skip_stages: list[str] | None = None,
     build_variant: str = "release",
     test_runs_on: str | None = None,
@@ -1552,8 +1615,9 @@ def compute_test_configurations(
     """
     amdgpu_targets = amdgpu_targets or []
     test_labels = test_labels or []
-    stage_test_allowlist = stage_test_allowlist or []
     skip_stages = skip_stages or []
+    # What this run has artifacts for. Empty means nothing was skipped.
+    available = testable_components(skip_stages)
 
     # Check for ci:run-multi-gpu label to force multi-GPU tests
     enable_multi_gpu_by_label = "ci:run-multi-gpu" in test_labels
@@ -1681,18 +1745,13 @@ def compute_test_configurations(
         for member in TEST_LABEL_GROUPS.get(label, [label])
     ]
 
-    # A label adds to the project scope, it does not replace it. test:rccl on a
-    # rocBLAS change runs rccl *and* the suites that change already selected:
-    # asking for one more component is not a statement that the component the
-    # diff actually touched no longer needs testing. Subtracting instead cost
+    # A label adds to the scope, it does not replace it: asking for one more
+    # component says nothing about the one the diff touched. Subtracting cost
     # real coverage -- a rocBLAS PR carrying test:rccl dropped all nine of its
-    # own suites across five matrices, four of which then tested nothing at all
-    # and still reported green.
+    # own suites and left four of five matrices testing nothing, still green.
     # https://github.com/ROCm/rocm-libraries/actions/runs/48187791972
-    #
-    # "*" is the exception, because it is not a scope: it means no scope was
-    # computed, so there is nothing to add to and a union would select
-    # everything. There the labels are the whole selection.
+    # "*" is the exception: no scope was computed, so there is nothing to add
+    # to and a union would select everything.
     scope_is_known = "*" not in project_array
     labels_are_the_scope = bool(expanded_test_labels) and not scope_is_known
     if expanded_test_labels and not labels_are_the_scope:
@@ -1777,22 +1836,13 @@ def compute_test_configurations(
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
             continue
 
-        # Availability gate: a partial build can only test what its stages
-        # produced. Empty means a full build, where everything is available.
-        # This is a ceiling, not a request -- nothing below may widen past it,
-        # which is why it is separate from test_labels. The two disagree often:
-        # build_stages is the upstream closure of the diff while PROJECTS_TO_TEST
-        # runs downstream to consumers, so a rocdecode change asks for
-        # rocprofiler-sdk tests that a media-libs-only build never produced.
-        if (
-            key != "sanity"
-            and stage_test_allowlist
-            and selection_key not in stage_test_allowlist
-        ):
-            logging.info(
-                f"Excluding job {job_name}: not built by this run's stages "
-                f"(stage_test_allowlist={sorted(stage_test_allowlist)})"
-            )
+        # Availability gate: a ceiling, not a request. Neither the scope nor a
+        # label may reach past what the run actually built, and the two do
+        # disagree -- skipped stages are the upstream closure of the diff while
+        # the scope runs downstream to consumers, so a rocdecode change asks for
+        # rocprofiler-sdk tests a media-libs-only build never produced.
+        if key != "sanity" and available and selection_key not in available:
+            logging.info(f"Excluding job {job_name}: not built by this run's stages")
             continue
 
         # Tier gate: a component may declare which test tiers it runs on via
@@ -1813,11 +1863,8 @@ def compute_test_configurations(
         # Split jobs match via selection_key (base_project) so PROJECTS_TO_TEST=hipfft
         # also selects hipfft-multi-gpu.
         # A matching test:* label selects the job on its own, alongside whatever
-        # the scope already selected. PROJECTS_TO_TEST says what this diff could
-        # have broken; a label is a maintainer asking for one more job, and the
-        # graph has no standing to overrule that -- nor the label to overrule the
-        # graph. The gates above still apply, including the allowlist: a request
-        # cannot conjure artifacts the build never produced.
+        # the scope selected: the graph has no standing to overrule a maintainer,
+        # nor the maintainer to overrule the graph. The gates above still apply.
         if platform in test_matrix[key]["platform"] and (
             key == "sanity"
             or selection_key in project_array
@@ -2083,10 +2130,6 @@ def run():
         test_type=os.getenv("TEST_TYPE", "standard"),
         test_labels=_parse_test_labels(os.getenv("TEST_LABELS") or "[]"),
         projects_to_test=os.getenv("PROJECTS_TO_TEST", "*"),
-        # Comma-separated component names from setup; empty on a full build.
-        stage_test_allowlist=_parse_test_labels(
-            os.getenv("STAGE_TEST_ALLOWLIST") or "[]"
-        ),
         skip_stages=os.getenv("SKIP_STAGES", "").split(","),
         build_variant=os.getenv("BUILD_VARIANT", "release"),
         test_runs_on=os.getenv("TEST_RUNS_ON"),

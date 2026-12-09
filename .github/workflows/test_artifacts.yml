@@ -78,14 +78,6 @@ on:
           test_labels entry takes precedence over this scoping.
         type: string
         default: ""
-      stage_test_allowlist:
-        description: >-
-          Comma-separated components this run's build stages produced artifacts
-          for (e.g., "rocdecode,rocjpeg"); empty means a full build. A ceiling
-          on the two filters above, never a request: it can only remove jobs,
-          so a partial build cannot schedule tests it has no artifacts for.
-        type: string
-        default: ""
       skip_stages:
         description: "Build stages excluded from the build and artifact reuse (comma-separated)"
         type: string
@@ -148,9 +140,6 @@ on:
       test_labels:
         type: string
       changed_projects:
-        type: string
-        default: ""
-      stage_test_allowlist:
         type: string
         default: ""
       skip_stages:
@@ -260,7 +249,6 @@ jobs:
           TEST_TYPE: ${{ inputs.test_type }}
           TEST_LABELS: ${{ inputs.test_labels }}
           PROJECTS_TO_TEST: ${{ steps.test_deps.outputs.projects_to_test }}
-          STAGE_TEST_ALLOWLIST: ${{ inputs.stage_test_allowlist }}
           SKIP_STAGES: ${{ inputs.skip_stages }}
           CI_CONFIG_PATH: ci-config
           BUILD_VARIANT: ${{ inputs.build_variant }}

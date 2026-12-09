@@ -45,11 +45,18 @@ def _projects_to_test(*changed):
     )
 
 
-def _stage_allowlist(*build_stages):
-    """The STAGE_TEST_ALLOWLIST setup emits for a build limited to build_stages."""
-    return configure_multi_arch_ci._get_allowed_test_labels_for_stages(
-        list(build_stages)
+def _skip_stages_for(*build_stages):
+    """The SKIP_STAGES a build limited to build_stages hands down."""
+    return ",".join(
+        s
+        for s in fetch_test_configurations.get_topology().build_stages
+        if s not in build_stages
     )
+
+
+def _stage_allowlist(*build_stages):
+    """The components those build stages can test."""
+    return fetch_test_configurations.components_for_stages(list(build_stages))
 
 
 def _families(family="gfx94x", prefix="linux-mi300", **pools):
@@ -83,7 +90,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         os.environ["TEST_TYPE"] = "full"
         os.environ["TEST_LABELS"] = "[]"
         os.environ["PROJECTS_TO_TEST"] = "*"
-        os.environ["STAGE_TEST_ALLOWLIST"] = ""
+        os.environ["SKIP_STAGES"] = ""
         os.environ.pop("AMDGPU_TARGETS", None)
         # Not a manual run unless a test says so (see _manual_test_runs_on).
         os.environ.pop("GITHUB_EVENT_NAME", None)
@@ -229,7 +236,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         # out -- they share a build stage with rocblas, not a dependency on it.
         # https://github.com/ROCm/TheRock/pull/10434#discussion_r4847531564
         os.environ["PROJECTS_TO_TEST"] = _projects_to_test("rocblas")
-        os.environ["STAGE_TEST_ALLOWLIST"] = ",".join(_stage_allowlist("math-libs"))
+        os.environ["SKIP_STAGES"] = _skip_stages_for("math-libs")
 
         fetch_test_configurations.run()
         jobs = {c["job_name"] for c in self._get_components()}
@@ -249,7 +256,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertNotIn("rocprofiler-sdk", _stage_allowlist("media-libs"))
 
         os.environ["PROJECTS_TO_TEST"] = scope
-        os.environ["STAGE_TEST_ALLOWLIST"] = ",".join(_stage_allowlist("media-libs"))
+        os.environ["SKIP_STAGES"] = _skip_stages_for("media-libs")
 
         fetch_test_configurations.run()
         jobs = {c["job_name"] for c in self._get_components()}
@@ -264,7 +271,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         # an unsatisfiable request must not cost the run its real coverage.
         os.environ["PROJECTS_TO_TEST"] = "rocblas"
         os.environ["TEST_LABELS"] = json.dumps(["test:rccl"])
-        os.environ["STAGE_TEST_ALLOWLIST"] = ",".join(_stage_allowlist("math-libs"))
+        os.environ["SKIP_STAGES"] = _skip_stages_for("math-libs")
 
         fetch_test_configurations.run()
 
@@ -280,7 +287,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
         os.environ["PROJECTS_TO_TEST"] = "rocblas"
         os.environ["TEST_LABELS"] = json.dumps(["test:rocgdb"])
-        os.environ["STAGE_TEST_ALLOWLIST"] = ",".join(allowlist)
+        os.environ["SKIP_STAGES"] = _skip_stages_for("debug-tools")
 
         fetch_test_configurations.run()
 
@@ -293,11 +300,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         # The same stage allowlist must apply to sanity even when project and
         # label filters select unrelated component tests.
         for platform, family in [("linux", "gfx94X-dcgpu"), ("windows", "gfx110X-all")]:
-            for skipped, expected in [
-                ("", True),
-                ("emulation", True),
-                ("compiler-runtime", False),
-                ("compiler-runtime,math-libs", False),
+            # Skipping math-libs also takes hipblas's own artifacts with it, so
+            # that row expects no component rather than hipblas.
+            for skipped, sanity_runs, components in [
+                ("", True, ["hipblas"]),
+                ("emulation", True, ["hipblas"]),
+                ("compiler-runtime", False, ["hipblas"]),
+                ("compiler-runtime,math-libs", False, []),
             ]:
                 with self.subTest(platform=platform, skipped=skipped):
                     sys.argv = [
@@ -312,12 +321,12 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                     )
                     fetch_test_configurations.run()
                     sanity = json.loads(self.gha_output["sanity_component"])
-                    self.assertEqual(sanity is not None, expected)
-                    if expected:
+                    self.assertEqual(sanity is not None, sanity_runs)
+                    if sanity_runs:
                         self.assertEqual(sanity["job_name"], "sanity")
                         self.assertTrue(sanity["test_runner"])
                     self.assertEqual(
-                        [c["job_name"] for c in self._get_components()], ["hipblas"]
+                        [c["job_name"] for c in self._get_components()], components
                     )
 
     def test_component_follows_configured_skipped_stages(self):
@@ -326,10 +335,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             fetch_test_configurations.test_matrix["hipblas"],
             {"skip_stages": ["math-libs", "primitives"]},
         ):
+            # math-libs builds rocblas too, so skipping it leaves nothing to
+            # run; the rows isolating this mechanism skip a stage that builds
+            # neither component.
             for skipped, expected in [
                 ("", {"hipblas", "rocblas"}),
                 ("emulation", {"hipblas", "rocblas"}),
-                ("math-libs", {"rocblas"}),
+                ("math-libs", set()),
                 ("primitives", {"rocblas"}),
                 ("emulation,primitives", {"rocblas"}),
             ]:

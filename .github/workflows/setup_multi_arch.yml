@@ -167,13 +167,6 @@ on:
           selection covers every project. Pass this to multi_arch_ci_linux.yml /
           multi_arch_ci_windows.yml.
         value: ${{ jobs.setup.outputs.changed_projects }}
-      stage_test_allowlist:
-        description: >-
-          Comma-separated components this run's build_stages can test; empty on
-          a full build. A ceiling on test selection, never a request: unlike
-          test_labels it can only remove jobs. Pass this to
-          multi_arch_ci_linux.yml / multi_arch_ci_windows.yml.
-        value: ${{ jobs.setup.outputs.stage_test_allowlist }}
       linux_test_labels:
         description: ROCm projects to run Linux tests on. Optional filter.
         value: ${{ jobs.setup.outputs.linux_test_labels }}
@@ -225,7 +218,6 @@ jobs:
       windows_build_config: ${{ steps.configure.outputs.windows_build_config }}
       test_type: ${{ steps.configure.outputs.test_type }}
       changed_projects: ${{ steps.configure.outputs.changed_projects }}
-      stage_test_allowlist: ${{ steps.configure.outputs.stage_test_allowlist }}
       linux_test_labels: ${{ steps.configure.outputs.linux_test_labels }}
       windows_test_labels: ${{ steps.configure.outputs.windows_test_labels }}
       summary_failure_reason: ${{ steps.configure.outputs.summary_failure_reason }}

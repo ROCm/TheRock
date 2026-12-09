@@ -357,12 +357,12 @@ class TestStageTestLabelDrift(unittest.TestCase):
 
     def test_every_mapped_stage_is_a_real_build_stage(self):
         real = cm._get_all_build_stages()
-        for stage in cm._get_stage_test_labels():
+        for stage in fetch_test_configurations._stage_test_components():
             self.assertIn(stage, real, f"{stage!r} is not a build stage")
 
     def test_declared_stages_are_real_build_stages(self):
         real = cm._get_all_build_stages()
-        for target, stage in cm.TEST_ONLY_TARGET_STAGES.items():
+        for target, stage in fetch_test_configurations.TEST_ONLY_TARGET_STAGES.items():
             self.assertIn(stage, real, f"{target!r} declares unknown stage {stage!r}")
 
     def test_declared_targets_are_real_test_jobs(self):
@@ -373,15 +373,15 @@ class TestStageTestLabelDrift(unittest.TestCase):
             for key, entry in fetch_test_configurations.test_matrix.items()
             for selector in (key, entry.get("base_project", key))
         }
-        for target in cm.TEST_ONLY_TARGET_STAGES:
+        for target in fetch_test_configurations.TEST_ONLY_TARGET_STAGES:
             self.assertIn(target, selectors, f"{target!r} is not a test job")
 
     def test_declarations_do_not_shadow_the_topology(self):
         # Hand-declaring a target the topology can already place reintroduces
         # the chance of the two disagreeing. Declare only what has no artifact.
-        topology = cm.get_topology()
+        topology = fetch_test_configurations.get_topology()
         aliases = topology.get_alias_to_artifact_map()
-        for target in cm.TEST_ONLY_TARGET_STAGES:
+        for target in fetch_test_configurations.TEST_ONLY_TARGET_STAGES:
             artifact = aliases.get(target.lower())
             placed = topology.get_stage_for_artifact(artifact) if artifact else None
             self.assertIsNone(

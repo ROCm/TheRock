@@ -37,10 +37,6 @@ on:
         description: 'Comma-separated list of projects to test (e.g., "rocblas,hipblas" or "projects/rocblas"). Empty = run all tests.'
         type: string
         default: ""
-      stage_test_allowlist:
-        description: "Comma-separated components this run's stages can test; empty = full build. Filters test selection, never extends it."
-        type: string
-        default: ""
       repository:
         description: "Repository to checkout. Defaults to github.repository."
         type: string
@@ -190,7 +186,6 @@ jobs:
       sanity_check_only_for_family: ${{ matrix.family_info.sanity_check_only_for_family }}
       skip_stages: ${{ fromJSON(inputs.build_config).skip_stages }}
       changed_projects: ${{ inputs.changed_projects }}
-      stage_test_allowlist: ${{ inputs.stage_test_allowlist }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
