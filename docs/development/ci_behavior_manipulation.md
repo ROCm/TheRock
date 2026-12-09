@@ -136,7 +136,8 @@ TheRock's own workflows set the inputs as follows:
 - [`multi_arch_ci_windows_driver.yml`](../../.github/workflows/multi_arch_ci_windows_driver.yml)
   calls main CI with `build_variant: windows-driver` and
   `pull_request_opt_in_label: "ci:windows-driver"`. With that label, it builds
-  the Comgr and HIP/OpenCL runtime artifacts with the driver preset. This
+  the compiler-runtime stage, including Comgr and the HIP/OpenCL runtimes,
+  with the driver preset. This
   variant disables other stages, artifact reuse, GPU tests, packages, and
   frameworks, regardless of their enabling labels. Architecture labels select
   the Windows GPU families as usual.

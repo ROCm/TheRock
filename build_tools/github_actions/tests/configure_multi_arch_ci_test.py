@@ -1523,9 +1523,7 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(jobs.build_rocm.prebuilt_stages, [])
         self.assertEqual(jobs.build_rocm.baseline_run_id, "")
         self.assertEqual(jobs.build_rocm.baseline_repository, "")
-        self.assertEqual(
-            jobs.build_rocm.rebuild_artifacts, list(cm.WINDOWS_DRIVER_ARTIFACTS)
-        )
+        self.assertEqual(jobs.build_rocm.rebuild_artifacts, [])
         self.assertEqual(jobs.build_rocm.reusable_artifacts, [])
         self.assertIsNone(jobs.auto_stage_reuse)
         for group in (
@@ -1576,9 +1574,6 @@ class TestDecideJobs(unittest.TestCase):
                     windows.build_variant_cmake_preset, "windows-release-driver"
                 )
                 self.assertTrue(windows.build_rocm)
-                self.assertEqual(
-                    windows.rebuild_artifacts, list(cm.WINDOWS_DRIVER_ARTIFACTS)
-                )
                 self.assertEqual(len(windows.per_family_info), 3)
                 self.assertTrue(
                     all(
@@ -1596,36 +1591,6 @@ class TestDecideJobs(unittest.TestCase):
                 self.assertEqual(windows.jax_build_matrix, [])
                 self.assertEqual(windows.rocm_package_find_links_url, "")
                 self.assertEqual(windows.rocm_package_index_url, "")
-
-    def test_windows_driver_artifacts_stay_within_driver_preset(self):
-        """The stage configuration must not enable features the preset leaves off."""
-        import configure_stage
-
-        stage_args = configure_stage.generate_cmake_args(
-            stage_name="compiler-runtime",
-            amdgpu_families="",
-            dist_amdgpu_families="",
-            topology=configure_stage.get_topology(),
-            platform_name="windows",
-            artifact_names=list(cm.WINDOWS_DRIVER_ARTIFACTS),
-        )
-        stage_features = {
-            arg.removeprefix("-D").removesuffix("=ON")
-            for arg in stage_args
-            if arg.startswith("-DTHEROCK_ENABLE_") and arg.endswith("=ON")
-        }
-        presets_path = Path(__file__).parents[3] / "CMakePresets.json"
-        presets = json.loads(presets_path.read_text())["configurePresets"]
-        driver_preset = next(
-            p for p in presets if p["name"] == "windows-release-driver"
-        )
-        preset_features = {
-            name
-            for name, value in driver_preset["cacheVariables"].items()
-            if name.startswith("THEROCK_ENABLE_") and value == "ON"
-        }
-        self.assertTrue(stage_features)
-        self.assertLessEqual(stage_features, preset_features)
 
     def test_windows_driver_label_preserves_standard_release_configuration(self):
         inputs = self._inputs(
