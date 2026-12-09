@@ -29,7 +29,11 @@ In addition, and not checked by Quartz, the `completed` call must run even when
 a job fails or the run is cancelled, or Quartz never learns that the run ended.
 Therefore, its job needs `always()` in its `if:` when it has `needs:`, and the
 step needs `always()` in its own `if:` unless it is the first step and has no
-`if:`.
+`if:`. These guards must be one of `_ALLOWED_GUARDS` exactly. Any other term
+can skip `completed` while `started` still runs: a term such as
+`needs.build.result == 'success'` skips it after a failed build, and a term such
+as `inputs.notify` skips it whenever it does not also gate the `started` call.
+Extend `_ALLOWED_GUARDS` only after checking that the new guard cannot do that.
 
 If you are unsure whether or how a workflow should report to Quartz, contact
 the Quartz admins: https://github.com/orgs/ROCm/teams/quartz-admins
@@ -42,9 +46,15 @@ import unittest
 from workflow_utils import WORKFLOWS_DIR, load_workflow
 
 _NOTIFY_QUARTZ_ACTION = "actions/notify_quartz"
-# Matches `always()` unless negated as `!always()`. Applied after removing all
-# whitespace, so `! always()` is caught as well.
-_ALWAYS_RE = re.compile(r"(?<!!)\balways\(\)")
+# The `if:` guards accepted on the 'completed' call's job and step, compared
+# after normalization by _normalize_guard().
+_ALLOWED_GUARDS = frozenset(
+    [
+        "always()",
+        "always() && vars.NOTIFY_QUARTZ_ENABLED == 'true'",
+        "vars.NOTIFY_QUARTZ_ENABLED == 'true' && always()",
+    ]
+)
 # Matches `${{ env.NAME }}` (spaces optional) and captures `NAME`.
 _ENV_REFERENCE_RE = re.compile(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _CONTACT = (
@@ -128,21 +138,35 @@ def get_notify_quartz_calls(workflow: dict) -> list[NotifyQuartzCall]:
     return calls
 
 
-def _has_always(condition: str) -> bool:
-    """Returns whether an `if:` condition contains a non-negated `always()`."""
-    return bool(_ALWAYS_RE.search(re.sub(r"\s+", "", condition)))
+def _normalize_guard(condition: str) -> str:
+    """Strips the optional `${{ }}` wrapper and all whitespace from an `if:`."""
+    condition = re.sub(r"\s+", "", condition)
+    if condition.startswith("${{") and condition.endswith("}}"):
+        condition = condition[3:-2]
+    return condition
 
 
-def completed_call_always_runs(call: NotifyQuartzCall) -> bool:
-    """Returns whether a `completed` call also runs after failures.
+def _is_allowed_guard(condition: str) -> bool:
+    """Returns whether an `if:` condition is one of `_ALLOWED_GUARDS`."""
+    return _normalize_guard(condition) in {
+        _normalize_guard(guard) for guard in _ALLOWED_GUARDS
+    }
+
+
+def completed_call_has_allowed_guards(call: NotifyQuartzCall) -> bool:
+    """Returns whether a `completed` call's job and step guards are allowed.
 
     GitHub skips a job with `needs:` when a needed job fails, unless the job's
     `if:` has `always()`. Within a job, it skips every step after a failed step,
     unless the step's `if:` has `always()`. A first step without `if:` cannot
     follow a failed step.
+
+    The job guard is not checked when the job has no `needs:`. In the
+    supported patterns, such a job also holds the `started` call, so its guard
+    skips both calls together.
     """
-    job_runs = not call.job_has_needs or _has_always(call.job_condition)
-    step_runs = _has_always(call.step_condition) or (
+    job_runs = not call.job_has_needs or _is_allowed_guard(call.job_condition)
+    step_runs = _is_allowed_guard(call.step_condition) or (
         call.step_index == 0 and not call.step_condition
     )
     return job_runs and step_runs
@@ -231,26 +255,29 @@ class WorkflowNotifyQuartzTest(unittest.TestCase):
                 + f"\n\n{_CONTACT}"
             )
 
-    def test_completed_call_always_runs(self):
-        """The completed call must also run after failures and cancellations."""
+    def test_completed_call_has_allowed_guards(self):
+        """The completed call's job and step guards must be allowed guards."""
         errors = []
         for workflow_name, calls in self.calls_by_workflow.items():
             for call in calls:
-                if call.run_phase == "completed" and not completed_call_always_runs(
-                    call
+                if (
+                    call.run_phase == "completed"
+                    and not completed_call_has_allowed_guards(call)
                 ):
                     errors.append(f"{workflow_name} (job {call.job_name})")
 
         if errors:
             # The first line is all that pytest's short test summary shows.
             self.fail(
-                "notify_quartz 'completed' call does not always run in: "
-                + ", ".join(errors)
-                + "\n\nUse one of these patterns:\n"
+                "notify_quartz 'completed' call may be skipped while 'started' "
+                "runs in: " + ", ".join(errors) + "\n\nUse one of these patterns:\n"
                 "  - Single job without `needs:`: 'completed' as its last step with "
                 "`if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}`.\n"
                 "  - Dedicated job with `needs:`: the same `if:` on the job, and "
-                "'completed' as its first step without `if:`.\n\n"
+                "'completed' as its first step without `if:`.\n"
+                "Other conditions are rejected, because they can skip 'completed' "
+                "after a failure, or without also skipping 'started'. Allowed "
+                "guards are listed in _ALLOWED_GUARDS.\n\n"
                 f"{_CONTACT}"
             )
 
@@ -355,24 +382,24 @@ class GetNotifyQuartzCallsTest(unittest.TestCase):
         self.assertTrue(call.job_has_needs)
 
 
-class HasAlwaysTest(unittest.TestCase):
-    """Verifies _has_always() for different positions of `always()`."""
+class IsAllowedGuardTest(unittest.TestCase):
+    """Verifies _is_allowed_guard() for different spellings of a guard."""
 
-    def test_always_is_found(self):
+    def test_allowed(self):
         conditions = [
             "always()",
             "${{ always() }}",
+            "${{always()}}",
+            "always() && vars.NOTIFY_QUARTZ_ENABLED == 'true'",
             "${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}",
-            "${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' && always() }}",
-            "${{ github.event_name == 'push' && always() && inputs.notify }}",
-            "${{ (always() && inputs.notify) || inputs.force }}",
             "${{\n  always()\n  && vars.NOTIFY_QUARTZ_ENABLED == 'true'\n}}",
+            "${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' && always() }}",
         ]
         for condition in conditions:
             with self.subTest(condition=condition):
-                self.assertTrue(_has_always(condition))
+                self.assertTrue(_is_allowed_guard(condition))
 
-    def test_always_is_not_found(self):
+    def test_not_allowed(self):
         conditions = [
             "",
             "${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}",
@@ -380,17 +407,22 @@ class HasAlwaysTest(unittest.TestCase):
             "${{ inputs.always_notify }}",
             "${{ !always() }}",
             "${{ ! always() }}",
-            "${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' && !always() }}",
+            # Skips 'completed' after a failed build.
+            "${{ always() && needs.build.result == 'success' }}",
+            "${{ always() && !cancelled() }}",
+            # Skips 'completed' unless the same term also gates 'started'.
+            "${{ always() && inputs.notify }}",
+            "${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' && inputs.x }}",
         ]
         for condition in conditions:
             with self.subTest(condition=condition):
-                self.assertFalse(_has_always(condition))
+                self.assertFalse(_is_allowed_guard(condition))
 
 
-class CompletedCallAlwaysRunsTest(unittest.TestCase):
-    """Verifies completed_call_always_runs() on synthetic workflows."""
+class CompletedCallHasAllowedGuardsTest(unittest.TestCase):
+    """Verifies completed_call_has_allowed_guards() on synthetic workflows."""
 
-    def _always_runs(
+    def _has_guards(
         self,
         job_if: str = "",
         step_if: str = "",
@@ -408,47 +440,76 @@ class CompletedCallAlwaysRunsTest(unittest.TestCase):
         if step_if:
             job["steps"][-1]["if"] = step_if
         (call,) = get_notify_quartz_calls({"jobs": {"notify": job}})
-        return completed_call_always_runs(call)
+        return completed_call_has_allowed_guards(call)
 
     def test_dedicated_job(self):
-        self.assertTrue(self._always_runs(job_if="${{ always() }}"))
+        self.assertTrue(self._has_guards(job_if="${{ always() }}"))
 
     def test_last_step_of_single_job(self):
         self.assertTrue(
-            self._always_runs(step_if="${{ always() }}", needs=False, step_index=3)
+            self._has_guards(step_if="${{ always() }}", needs=False, step_index=3)
         )
 
     def test_later_step_of_dependent_job(self):
         # Both levels can be blocked, so both need `always()`.
         self.assertTrue(
-            self._always_runs(
+            self._has_guards(
                 job_if="${{ always() }}", step_if="${{ always() }}", step_index=1
             )
         )
 
     def test_last_step_of_single_job_without_always(self):
         # GitHub skips the step when an earlier step in the job fails.
-        self.assertFalse(self._always_runs(needs=False, step_index=3))
+        self.assertFalse(self._has_guards(needs=False, step_index=3))
 
     def test_always_only_on_step_of_dependent_job(self):
         # GitHub skips the whole job when a needed job fails.
-        self.assertFalse(self._always_runs(step_if="${{ always() }}"))
+        self.assertFalse(self._has_guards(step_if="${{ always() }}"))
 
     def test_first_step_with_own_condition(self):
         # The job runs, but the step's own `if:` skips it when build failed.
-        # Any step `if:` must therefore contain `always()` itself.
+        # Any step `if:` must therefore be an allowed guard itself.
         self.assertFalse(
-            self._always_runs(
+            self._has_guards(
                 job_if="${{ always() }}", step_if="needs.build.result == 'success'"
             )
         )
 
     def test_later_step_relying_on_job_always(self):
-        self.assertFalse(self._always_runs(job_if="${{ always() }}", step_index=1))
+        self.assertFalse(self._has_guards(job_if="${{ always() }}", step_index=1))
 
     def test_negated_always(self):
-        self.assertFalse(self._always_runs(job_if="${{ !always() }}"))
-        self.assertFalse(self._always_runs(job_if="${{ ! always() }}"))
+        self.assertFalse(self._has_guards(job_if="${{ !always() }}"))
+        self.assertFalse(self._has_guards(job_if="${{ ! always() }}"))
+
+    def test_extra_terms_on_job(self):
+        # GitHub skips this job after a failed build, despite `always()`.
+        self.assertFalse(
+            self._has_guards(
+                job_if="${{ always() && needs.build.result == 'success' }}"
+            )
+        )
+        # Skips 'completed' while 'started' in another job still runs.
+        self.assertFalse(self._has_guards(job_if="${{ always() && inputs.notify }}"))
+
+    def test_extra_terms_on_step(self):
+        # 'started' shares the job, but not the step's `if:`.
+        self.assertFalse(
+            self._has_guards(
+                step_if="${{ always() && inputs.notify }}", needs=False, step_index=3
+            )
+        )
+
+    def test_job_guard_without_needs_is_not_checked(self):
+        # The job's `if:` also skips the 'started' call in the same job.
+        self.assertTrue(
+            self._has_guards(
+                job_if="${{ inputs.notify }}",
+                step_if="${{ always() }}",
+                needs=False,
+                step_index=3,
+            )
+        )
 
 
 if __name__ == "__main__":
