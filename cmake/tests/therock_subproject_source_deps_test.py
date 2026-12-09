@@ -317,9 +317,11 @@ class SourceDependencyFingerprintTest(FingerprintTestCase):
         whose fingerprints match this build, so the imported subproject and its
         dependents must keep the fingerprints they have when built from source.
         """
-        built = self.configure()
-        self.assert_valid(built)
-        self.assertEqual(built, self.configure(prebuilt=True))
+        project_fingerprints = self.configure()
+        self.assert_valid(project_fingerprints)
+        prebuilt_project_fingerprints = self.configure(prebuilt=True)
+        self.assert_valid(prebuilt_project_fingerprints)
+        self.assertEqual(project_fingerprints, prebuilt_project_fingerprints)
 
     def test_inputs_apply_to_prebuilt_fingerprints(self) -> None:
         """Inputs still count when the consumer is imported as prebuilt.
