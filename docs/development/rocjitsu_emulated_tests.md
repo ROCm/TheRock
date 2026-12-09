@@ -34,7 +34,8 @@ beside the family's other test jobs as `<component> (rocjitsu)`.
    `<component> (rocjitsu)` job for each selected component with a `rocjitsu`
    block. The usual selection applies (changed projects, `test:` labels,
    skipped stages), but not the component's hardware family filters. The job
-   runs on a CPU runner with no GPU devices, its artifact fetch adds
+   runs on a Linux CPU runner from the `sanitizer` pool (the many-core,
+   large-memory runners ASAN tests use) with no GPU devices, its artifact fetch adds
    `--rocjitsu`, and its test script is wrapped by
    [`run_under_rocjitsu.py`](../../build_tools/github_actions/test_executable_scripts/run_under_rocjitsu.py).
 
@@ -59,7 +60,10 @@ same per-job limit as on a GPU. The work is split over more shards instead. A
 component must set its shard count in its `rocjitsu` block's `total_shards`;
 there is no derived default, because a test script that ignores `SHARD_INDEX`
 and `TOTAL_SHARDS` would run its whole suite in every shard. A starting point is
-the Linux shard count for the tier times the multiplier, then measure.
+the Linux shard count for the tier times the multiplier, then measure. Unlike
+hardware jobs, the quick tier may use several shards: they run on CPU runners,
+not scarce GPUs, and each shard should still finish within the quick tier's
+time budget.
 
 ### Test tiers and categories
 
@@ -143,9 +147,6 @@ so a retry would only run into the step timeout.
      without a label, for example `["nightly"]`.
    - `rocjitsu-timeout-multiplier` (optional): the measured slowdown, if it
      differs much from the default.
-   - `test-runs-on-rocjitsu` (optional): a CPU runner label; the default is the
-     Linux `sanitizer` runner (the large-memory pool ASAN tests use). Pool
-     labels usually belong in therock-ci-config.
 1. **Revision constraints.** If only some revisions of the target ship, add the
    target to `_SHIPPING_REVISION_TARGETS` in
    [`print_driver_gpu_info.py`](../../build_tools/print_driver_gpu_info.py) and a
@@ -191,7 +192,7 @@ is an example:
    one batch's peak memory well under the runner's RAM.
 1. **Overrides (optional).** `test_script` runs a different script under the
    emulator, such as a component's own launcher; `timeout_minutes` changes the
-   step timeout; `cpu_runner_pool` picks a different CPU runner.
+   step timeout; `cpu_runner_pool` names a different Linux CPU runner pool.
 1. **Test it** locally and with a `workflow_dispatch` run, as above.
 1. **Make it gating.** Set `"gating": True` once emulated results are reliable,
    so emulated failures fail the run.

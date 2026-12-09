@@ -316,8 +316,6 @@ amdgpu_family_info_matrix dictionary fields:
     shorthand.
 - rocjitsu-tests-on-trigger: (optional, linux only) triggers (as in tests_on_trigger) on which the
     family's emulated tests run without a label. Empty or absent means on request only.
-- test-runs-on-rocjitsu: (optional, linux only) CPU runner label for emulated tests. Defaults to the
-    Linux "sanitizer" runner (the large-memory pool ASAN tests use), else the default runner.
 - rocjitsu-timeout-multiplier: (optional, linux only) how many times longer tests take under
     emulation than on the family's GPU (default ROCJITSU_DEFAULT_TIMEOUT_MULTIPLIER). Emulated jobs
     export it to tests as ROCM_TEST_TIMEOUT_MULTIPLIER. It does not change shard counts or the
@@ -875,7 +873,6 @@ def _extract_runner_labels_from_v1(external_config: dict) -> dict:
         *MULTI_GPU_RUNNER_KEYS,
         "test-runs-on-kernel",
         "test-runs-on-wsl",
-        "test-runs-on-rocjitsu",
     }
 
     for _trigger, families in gpu_families.items():
@@ -1131,19 +1128,20 @@ def get_ci_label_required_artifacts(labels: list[str]) -> list[str]:
     return sorted(required)
 
 
-def get_rocjitsu_test_runner(platform_info: dict, *, build_variant: str) -> str:
+def get_rocjitsu_test_runner(
+    platform_info: dict, *, build_variant: str, pool: str = "sanitizer"
+) -> str:
     """CPU runner for a family's emulated (rocjitsu) test jobs, or "" for none.
 
     platform_info is the family's "linux" entry. A family needs a rocjitsu-config
-    to be emulated, and ASAN builds are not tested under the emulator.
+    to be emulated, and ASAN builds are not tested under the emulator. The runner
+    comes from the named Linux CPU pool, by default "sanitizer" (the large-memory,
+    many-core runners ASAN tests use), else the default pool.
     """
     if not platform_info.get("rocjitsu-config") or "asan" in build_variant:
         return ""
-    runner = platform_info.get("test-runs-on-rocjitsu", "")
-    if runner:
-        return runner
     linux_runners = get_build_runner_labels().get("linux", {})
-    labels_config = linux_runners.get("sanitizer") or linux_runners.get("default")
+    labels_config = linux_runners.get(pool) or linux_runners.get("default")
     if not labels_config:
         return ""
     return select_weighted_label(labels_config, "rocjitsu-test-runner (linux)")

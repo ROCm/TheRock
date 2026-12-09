@@ -2372,15 +2372,15 @@ def _expand_build_config_for_platform(
 
         # Emulated jobs ignore the real-hardware decision above (trigger gating,
         # ci:build:gfx*, ci:cpu-test-only): they are CPU-runner jobs that run
-        # alongside or instead of real tests. ASAN builds are not emulated.
+        # alongside or instead of real tests, so they only need the CPU runner
+        # (none when tests are skipped). ASAN builds are not emulated.
         emulate = platform_info.get("rocjitsu-config") and (
             family_name in rocjitsu_families
             or triggers & set(platform_info.get("rocjitsu-tests-on-trigger", []))
         )
-        if emulate and jobs.test_rocm.action != JobAction.SKIP:
+        if emulate and test_runs_on_cpu:
             if get_rocjitsu_test_runner(platform_info, build_variant=build_variant):
                 family_info["rocjitsu_emulate"] = True
-                family_info["tests_enabled"] = True
             else:
                 print(f"  {family_name}: no emulated tests for variant {build_variant}")
 

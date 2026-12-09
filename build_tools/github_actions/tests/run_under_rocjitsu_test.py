@@ -75,7 +75,7 @@ class EmulatorEnvTest(unittest.TestCase):
         self.assertNotIn("HSA_HOTSWAP_ENABLE", env)
         self.assertEqual(env["HSA_ENABLE_DXG_DETECTION"], "0")
         self.assertEqual(env["KEEP"], "x")
-        self.assertEqual(env["ROCM_TEST_TIMEOUT_MULTIPLIER"], "1")
+        self.assertNotIn("ROCM_TEST_TIMEOUT_MULTIPLIER", env)
 
     def test_timeout_multiplier_exported(self):
         env = run_under_rocjitsu.emulator_env({}, timeout_multiplier=20)

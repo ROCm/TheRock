@@ -797,13 +797,20 @@ class TestRocjitsuFamilies(unittest.TestCase):
         with self.subTest("ASAN is not emulated"):
             info = {"rocjitsu-config": "x.json"}
             self.assertEqual(runner(info, build_variant="host-asan"), "")
-        with self.subTest("configured pool"):
-            info = {"rocjitsu-config": "x.json", "test-runs-on-rocjitsu": "big-cpu"}
-            self.assertEqual(runner(info, build_variant="release"), "big-cpu")
-        with self.subTest("falls back to the large CPU build pool"):
-            info = {"rocjitsu-config": "x.json"}
+        info = {"rocjitsu-config": "x.json"}
+        with self.subTest("the sanitizer pool by default"):
             self.assertEqual(
                 runner(info, build_variant="release"), "aws-linux-scale-rocm-large"
+            )
+        with self.subTest("a named pool"):
+            self.assertEqual(
+                runner(info, build_variant="release", pool="default"),
+                "aws-linux-scale-rocm-prod",
+            )
+        with self.subTest("an unknown pool falls back to the default pool"):
+            self.assertEqual(
+                runner(info, build_variant="release", pool="nope"),
+                "aws-linux-scale-rocm-prod",
             )
 
     def test_emulated_families_are_linux_only_and_not_explicit_only(self):

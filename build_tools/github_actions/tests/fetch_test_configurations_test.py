@@ -1912,11 +1912,11 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("hipblaslt (rocjitsu)", jobs)
         self.assertNotIn("probe (rocjitsu)", jobs)
 
-    def test_cpu_runner_pool_overrides_the_family_runner(self):
+    def test_cpu_runner_pool_picks_the_pool(self):
         probe = self._run_emulated(
-            block={"total_shards": 20, "cpu_runner_pool": "big-cpu"}
+            block={"total_shards": 20, "cpu_runner_pool": "default"}
         )["probe (rocjitsu)"]
-        self.assertEqual(probe["test_runner"], "big-cpu")
+        self.assertEqual(probe["test_runner"], "aws-linux-scale-rocm-prod")
 
     def test_block_test_script_override(self):
         probe = self._run_emulated(
