@@ -22,14 +22,17 @@ import json
 import logging
 import os
 import platform as platform_module
+from collections.abc import Collection
 from pathlib import Path
 
 from github_actions_api import *
 from amdgpu_family_matrix import (
+    APPTAINER_POOL_KEYS,
     MULTI_GPU_POOL_NAMES,
     MULTI_GPU_RUNNER_KEYS,
     get_all_families_for_trigger_types,
     get_cpu_test_runner,
+    pool_with_apptainer,
     select_weighted_label,
 )
 
@@ -60,6 +63,28 @@ TEST_LABEL_GROUPS: dict[str, list[str]] = {
     "rocgdb": ["rocgdb-cpu", "rocgdb-gpu"],
     "tensilelite": ["tensilelite", "tensilelite-common"],
 }
+
+
+# Keys on a test_matrix entry that only drive the filtering in
+# compute_test_configurations(). Nothing downstream reads them, and they are
+# repeated for every component, so they are dropped before the configs are
+# handed back to the workflows. "platform" is deliberately kept: it is cheap
+# and makes a serialized config self-describing when debugging a run.
+_INTERNAL_ONLY_KEYS = frozenset(
+    {
+        "exclude_family",
+        "include_family",
+        "multi_gpu",
+        "skip_build_variant",
+        "skip_stages",
+        "test_types",
+        "total_shards_dict",
+    }
+)
+
+
+def _strip_internal_keys(component: dict) -> dict:
+    return {k: v for k, v in component.items() if k not in _INTERNAL_ONLY_KEYS}
 
 
 def _parse_test_labels(raw: str) -> list[str]:
@@ -133,22 +158,69 @@ _GPU_CONTAINER_OPTIONS = {
     ],
 }
 
-# Options that Apptainer-backed runners cannot honor: they always run as the
+# Options that Apptainer-backed runners do not support: they always run as the
 # invoking user and cannot grant capabilities, so requesting them fails the job.
 _APPTAINER_FAMILIES = ["gfx125X-dcgpu"]
-_APPTAINER_UNSUPPORTED_OPTIONS = ["--user 0:0", "--cap-add SYS_MODULE"]
+# Only use: container options. A job whose runner is one of these labels drops
+# --user 0:0 and --cap-add. This list does not choose the runner; the draw pool
+# is read from the config file. gfx950 also has OSSCI Docker runners, so those
+# options stay for an OSSCI Docker runner.
+_APPTAINER_RUNNER_LABELS = [
+    "linux-gfx950-1gpu-crusoe-rocm",
+    "linux-gfx950-8gpu-crusoe-rocm",
+]
+_APPTAINER_UNSUPPORTED_OPTIONS = [
+    "--user 0:0",  # _BASE_CONTAINER_OPTIONS: root inside the container
+    "--cap-add SYS_MODULE",  # sanity: amd-smi reads kernel modules
+    "--cap-add=SYS_PTRACE",  # rocgdb, rocprofiler-sdk: ptrace other processes
+    "--cap-add=PERFMON",  # rocprofiler-systems: perf_event sampling
+]
+# A 1-GPU job on these labels cannot see the node's other GPUs, so components
+# that need them run on the same cluster's whole-node label instead.
+_APPTAINER_WHOLE_NODE_LABELS = {
+    "linux-gfx950-1gpu-crusoe-rocm": "linux-gfx950-8gpu-crusoe-rocm",
+}
+# Extra options per job on _APPTAINER_RUNNER_LABELS. Crusoe nodes are VMs: the
+# kernel-replay pageable copy runs ~3 GB/s there (hipMemcpy itself 42-57 GB/s).
+_APPTAINER_JOB_OPTIONS = {
+    "rocprofiler-sdk": ["-e ROCPROFILER_KR_MIN_SNAP_GBPS=2"],
+}
+# Labels that pool draws skip for these jobs (single-GPU draws only; a manual run
+# can still pick them). Every entry is temporary: its TODO names the issue that
+# decides when it can be removed.
+# Same strings as _APPTAINER_RUNNER_LABELS, but a separate list used only here.
+_CRUSOE_LABELS = ["linux-gfx950-1gpu-crusoe-rocm", "linux-gfx950-8gpu-crusoe-rocm"]
+_POOL_EXCLUDED_LABELS = {
+    # Managed-memory / KFD SVM tests: SVM is off on Crusoe (amdgpu 6.16.13;
+    # OSSCI 6.19.14 passes).
+    # TODO(#10157, ITAISE-3492): remove once the tests pass on Crusoe.
+    "hip-tests": _CRUSOE_LABELS,
+    "libhipcxx_amdclang": _CRUSOE_LABELS,
+    "rocprofiler-systems": _CRUSOE_LABELS,
+    # GetGpuCpuLinks* cannot read other GPUs' KFD topology under the per-GPU
+    # device cgroup. TODO(ROCm/rocm-systems#16410): remove once amdsmi is fixed.
+    "amdsmi": _CRUSOE_LABELS,
+}
 
 
 def _build_container_options(
-    job_config: dict, platform: str, amdgpu_families: str = ""
+    job_config: dict,
+    platform: str,
+    amdgpu_families: str = "",
+    apptainer_labels: Collection[str] = _APPTAINER_RUNNER_LABELS,
 ) -> dict:
     """
     Build the final container_options string by concatenating base, GPU, and job-specific options.
 
     Args:
-        job_config: The job configuration dictionary
+        job_config: The job configuration dictionary. Its multi_gpu_runner or
+            test_runner label also decides whether Apptainer options apply.
         platform: The platform (e.g., "linux", "windows", "wsl")
         amdgpu_families: The AMDGPU family string being tested
+            (e.g. "gfx950-dcgpu", "gfx125X-dcgpu")
+        apptainer_labels: Runner labels backed by Apptainer
+            (e.g. "linux-gfx950-1gpu-crusoe-rocm",
+            "linux-gfx950-8gpu-crusoe-rocm")
 
     Returns:
         The modified job_config with updated container_options
@@ -173,11 +245,20 @@ def _build_container_options(
     if "container_options" in job_config:
         options_parts.extend(job_config["container_options"])
 
-    # Drop options the Apptainer runners for this family cannot honor
-    if any(family in amdgpu_families for family in _APPTAINER_FAMILIES):
+    # Same runner choice as test_runs_on in test_artifacts.yml
+    runner = job_config.get("multi_gpu_runner") or job_config.get("test_runner")
+
+    # Drop options the Apptainer runners for this family or label do not support.
+    # CPU-only jobs run on docker runners whatever the family, so keep theirs.
+    if (
+        not job_config.get("linux_cpu_runner", False)
+        and any(family in amdgpu_families for family in _APPTAINER_FAMILIES)
+    ) or runner in apptainer_labels:
         options_parts = [
             opt for opt in options_parts if opt not in _APPTAINER_UNSUPPORTED_OPTIONS
         ]
+    if runner in apptainer_labels:
+        options_parts.extend(_APPTAINER_JOB_OPTIONS.get(job_config.get("job_name"), []))
 
     # Concatenate all parts with a space separator
     job_config["container_options"] = " ".join(options_parts)
@@ -199,12 +280,44 @@ def _family_matches(
     )
 
 
-def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) -> str:
+def _manual_test_runs_on(
+    *,
+    event_name: str | None,
+    actor: str | None,
+    test_runs_on: str | None,
+    sanity: bool = False,
+) -> str:
+    """The runner test_artifacts.yml forces on a GPU job of a manual run, or "".
+
+    Mirrors its test_runs_on rules: a user's workflow_dispatch with test_runs_on
+    set runs every GPU job there (the sanity job even for bot actors), whatever
+    this script picked. Container options and whole-node routing must follow it.
+
+    `event_name` and `actor` are the GitHub Actions context (GITHUB_EVENT_NAME /
+    GITHUB_ACTOR), passed in rather than read here so that the result depends
+    only on arguments. A caller outside Actions leaves them None, which reads as
+    "not a manual dispatch".
+    """
+    # pull_request, push, schedule, workflow_call: not a manual dispatch.
+    if event_name != "workflow_dispatch":
+        return ""
+    # Bot dispatch (actor contains "github-actions", e.g. rockrel). A bot's
+    # sanity job skips this and still returns test_runs_on below.
+    if not sanity and "github-actions" in (actor or ""):
+        return ""
+    return test_runs_on or ""
+
+
+def _select_multi_gpu_runner(
+    *, job_name: str, pool: str | None, pools: dict, is_asan_build: bool = False
+) -> str:
     """Pick the runner label for a multi-GPU component, or "" if none is configured.
 
     `pools` holds the family's multi-GPU runner pools keyed by config key (see
     MULTI_GPU_RUNNER_KEYS). `pool` is the component's "multi_gpu_pool" (e.g.
-    "2gpu"), or None for the default 8-GPU pool.
+    "2gpu"), or None for the default 8-GPU pool. On ASan builds the "2gpu" tier
+    prefers "test-runs-on-multi-gpu-sandbox", whose machines are the only
+    multi-GPU ones sized for it.
     """
     if pool is not None and pool not in MULTI_GPU_POOL_NAMES:
         # Catch typos here: an unknown pool would otherwise match nothing and
@@ -217,6 +330,11 @@ def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) ->
 
     # e.g. "rccl-2gpu", "rocshmem-multi-gpu"
     context_name = f"{job_name}-{pool or 'multi-gpu'}"
+    if is_asan_build and pool == "2gpu":
+        sandbox_runner = pools.get("test-runs-on-multi-gpu-sandbox")
+        if sandbox_runner:
+            print(f"  {context_name}: selected ASAN sandbox runner: {sandbox_runner}")
+            return sandbox_runner
     labels = pools.get(f"{key}-labels")
     if labels:
         return select_weighted_label(labels, context_name)
@@ -259,6 +377,11 @@ _rocgdb_common = {
 # Similarly, "linux_cpu_runner: True" routes a component to a CPU-only machine
 # (currently aws-linux-scale-rocm-prod) via the test_artifacts.yml routing
 # expression. "multi_gpu_runner" routes to multi-GPU machines.
+#
+# "whole_node" is set by the loop below, not in test_matrix: on a 1-GPU
+# Apptainer label (see _APPTAINER_WHOLE_NODE_LABELS), multi-GPU components move
+# to the same cluster's whole-node label, and
+# test_artifacts.yml keeps them there even when a manual test_runs_on is set.
 #
 # A multi-GPU component ("multi_gpu" in its entry) draws from the family's 8-GPU
 # pool by default. Add "multi_gpu_pool": "2gpu" to use the family's 2-GPU pool
@@ -396,6 +519,7 @@ test_matrix = {
         "exclude_family": {
             # rocroller does not support gfx110X architectures (see TheRock#6693)
             # rocroller does not plan to support Linux and Windows gfx115X architectures
+            # rocroller has no gfx117X arch definition (only target names, rocm-libraries#13322)
             "linux": [
                 "gfx1100",
                 "gfx1101",
@@ -405,6 +529,7 @@ test_matrix = {
                 "gfx1151",
                 "gfx1152",
                 "gfx1153",
+                "gfx117X-all",
             ],
             "windows": [
                 "gfx1100",
@@ -415,6 +540,7 @@ test_matrix = {
                 "gfx1151",
                 "gfx1152",
                 "gfx1153",
+                "gfx117X-all",
             ],
         },
     },
@@ -839,7 +965,7 @@ test_matrix = {
     # MIOpen tests
     "miopen": {
         "job_name": "miopen",
-        "fetch_artifact_args": "--blas --miopen --rand --tests",
+        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --rand --tests",
         # GHA step timeout: sized to allow nightly comprehensive runs (~2 hr).
         # Per-test CTest TIMEOUT in rocm-libraries/projects/miopen/test/gtest/
         # test_categories.yaml bounds individual tests (quick: 10 min,
@@ -866,8 +992,7 @@ test_matrix = {
     # list from AMDGPU_FAMILIES, sparse-builds the pinned rocjitsu KMD, and runs StaticFDBSync once
     # per CU with a CU-corrected config. include_family restricts it to the arches rocjitsu has a
     # KMD config for: gfx942, whose FAMILY_MAP entry covers both CU variants -- MI300X (304 CU) and
-    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU, and
-    # MI250X GCD, 110 CU -- also in a single job; advisory, see expect_failure below).
+    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU).
     # linux_cpu_runner: no scarce GPU test runner needed; uses the default no_rocm Ubuntu container
     # (the runner sudo-apt-installs cmake/build-essential/libdrm-dev to build rocjitsu).
     "miopen-dbsync": {
@@ -892,10 +1017,6 @@ test_matrix = {
         "include_family": {
             "linux": ["gfx942", "gfx950", "gfx90a"],
         },
-        # gfx90a is advisory while dbsync under rocjitsu's cdna2 emulation is qualified.
-        "expect_failure": {
-            "linux": ["gfx90a"],
-        },
         "total_shards_dict": {
             "linux": 1,
         },
@@ -904,7 +1025,13 @@ test_matrix = {
     "rccl": {
         "job_name": "rccl",
         "fetch_artifact_args": "--rccl --tests",
-        "timeout_minutes": 15,
+        # Suppress per-test kpack debug logging (test_component.yml defaults it to
+        # "1" for diagnostics, which floods rccl-UnitTests output and slows the
+        # job down).
+        "rocm_kpack_debug": "0",
+        # rccl-UnitTests takes ~14 min on 2-GPU runners and is ~1.7x slower on
+        # the 8-GPU nightly runners (ROCM-35753).
+        "timeout_minutes": 30,
         "test_script": f"pytest {_get_script_path('test_rccl.py')} -v -s --log-cli-level=info",
         "platform": ["linux"],
         "total_shards_dict": {
@@ -1181,15 +1308,13 @@ test_matrix = {
         "total_shards_dict": {"linux": 1},
         "exclude_family": {
             # rocprofiler-compute supports gfx908, gfx90a, gfx942, gfx950,
-            # gfx115X and gfx1250 (see TheRock#2892)
+            # gfx115X, gfx120X and gfx1250 (see TheRock#2892)
             "linux": [
                 "gfx1030",
                 "gfx1100",
                 "gfx1101",
                 "gfx1102",
                 "gfx1103",
-                "gfx1200",
-                "gfx1201",
                 # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
                 "gfx125X-dcgpu",
             ],
@@ -1336,19 +1461,16 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
         },
+        # rocjpeg requires FFmpeg dev libraries (libavcodec-dev, libavformat-dev,
+        # libavutil-dev) and pkg-config for its MD5 tests, which check the decoded
+        # images against reference digests and are left out when FFmpeg is not found.
+        "container_image": "ghcr.io/rocm/no_rocm_image_ubuntu24_04_media@sha256:7853bb7fc56e8ddd768e849b5594d0b7f2e89aad9618e29943888ee9d916c6d2",
     },
     "rpp": {
         "job_name": "rpp",
         "fetch_artifact_args": "--rpp --tests",
-        # Sized for comprehensive/full, which runs the perf suites serially and
-        # upstream allows 4000s each. quick and standard are far under this.
-        # TODO(ROCm/rocm-libraries#10187): lower once perf tests are split out
-        # of the correctness suite.
-        "timeout_minutes": 60,
-        "additional_requirements_files": [
-            _get_script_path("requirements-test-ninja.txt"),
-        ],
-        "test_script": f"python {_get_script_path('test_rpp.py')}",
+        "timeout_minutes": 30,
+        "test_script": f"python {_get_script_path('test_runner.py')}",
         "platform": ["linux"],
         "total_shards_dict": {
             "linux": 1,
@@ -1420,27 +1542,42 @@ test_matrix = {
 }
 
 
-def run():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--platform",
-        type=str,
-        default=platform_module.system().lower(),
-        help=(
-            "Platform to configure tests for: linux, windows, or wsl (the Linux"
-            " build on a WSL-hosted runner, passed as TEST_RUNS_ON)"
-        ),
-    )
-    args, _ = parser.parse_known_args()
-    platform = args.platform
-    projects_to_test = os.getenv("PROJECTS_TO_TEST", "*")
-    amdgpu_families = os.getenv("AMDGPU_FAMILIES")
-    # configure_multi_arch_ci.py passes ",".join(fetch-gfx-targets): no spaces to strip.
-    amdgpu_targets = [t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t]
-    test_type = os.getenv("TEST_TYPE", "standard")
-    test_labels = _parse_test_labels(os.getenv("TEST_LABELS") or "[]")
-    build_variant = os.getenv("BUILD_VARIANT", "release")
-    skip_stages = os.getenv("SKIP_STAGES", "").split(",")
+def compute_test_configurations(
+    *,
+    platform: str,
+    amdgpu_families: str | None = None,
+    amdgpu_targets: list[str] | None = None,
+    test_type: str = "standard",
+    test_labels: list[str] | None = None,
+    projects_to_test: str = "*",
+    skip_stages: list[str] | None = None,
+    build_variant: str = "release",
+    test_runs_on: str | None = None,
+    test_runs_on_cpu: str | None = None,
+    event_name: str | None = None,
+    actor: str | None = None,
+) -> dict:
+    """Compute the test configurations for one GPU family on one platform.
+
+    This is the library entry point, taking everything it needs as arguments so
+    callers other than the CI step can reach it. run() wraps it for the
+    standalone script path used by test_artifacts.yml, reading each argument
+    from the environment there.
+
+    ``test_runs_on`` distinguishes None (not supplied, so fall back to the
+    static family matrix) from "" (supplied but gated, so GPU tests are
+    suppressed and only CPU-only components run).
+
+    ``event_name`` and ``actor`` are the GitHub Actions context
+    (GITHUB_EVENT_NAME / GITHUB_ACTOR), used only to detect the manual dispatch
+    that pins every GPU job to ``test_runs_on``. Omitting them reads as "not a
+    manual dispatch", which is what a caller outside Actions wants.
+
+    Returns a dict with "sanity_component", "components" and "platform".
+    """
+    amdgpu_targets = amdgpu_targets or []
+    test_labels = test_labels or []
+    skip_stages = skip_stages or []
 
     # Check for ci:run-multi-gpu label to force multi-GPU tests
     enable_multi_gpu_by_label = "ci:run-multi-gpu" in test_labels
@@ -1456,18 +1593,30 @@ def run():
     multi_gpu_pools = {}
     # For ASAN builds, use the sandbox runner if available
     test_runs_on_sandbox = None
+    # Labels whose jobs get Apptainer container options: the known ones plus
+    # every label in the family's Apptainer pools.
+    apptainer_labels = set(_APPTAINER_RUNNER_LABELS)
 
-    # Check if GPU runner was passed from configure_multi_arch_ci.py via workflow.
-    # This carries the policy decision (e.g., trigger gating). When set to empty,
-    # GPU tests are gated but CPU-only tests (linux_cpu_runner: True) can still run.
-    test_runs_on_from_workflow = os.getenv("TEST_RUNS_ON")
-    # CPU runner: prefer workflow input, fall back to get_cpu_test_runner()
-    test_runs_on_cpu = os.getenv("TEST_RUNS_ON_CPU") or get_cpu_test_runner(platform)
+    # The caller's GPU runner carries the policy decision (e.g., trigger gating).
+    # When set to empty, GPU tests are gated but CPU-only tests
+    # (linux_cpu_runner: True) can still run.
+    test_runs_on_from_workflow = test_runs_on
+    # CPU runner: prefer the caller's value, fall back to get_cpu_test_runner()
+    test_runs_on_cpu = test_runs_on_cpu or get_cpu_test_runner(platform)
     gpu_tests_gated = test_runs_on_from_workflow == ""
     if gpu_tests_gated:
         logging.info(
             "GPU tests gated (TEST_RUNS_ON is empty), only CPU-only components will run"
         )
+
+    # Resolved once, since the dispatch context cannot change mid-run. The
+    # sanity job gets its own value because it honors a bot's dispatch too.
+    manual_runs_on = _manual_test_runs_on(
+        event_name=event_name, actor=actor, test_runs_on=test_runs_on
+    )
+    manual_runs_on_sanity = _manual_test_runs_on(
+        event_name=event_name, actor=actor, test_runs_on=test_runs_on, sanity=True
+    )
 
     if amdgpu_families:
         shortened_family = amdgpu_families.split("-")[0].lower()
@@ -1484,18 +1633,48 @@ def run():
                 test_runs_on_labels = None
                 test_runs_on_default = ""
             else:
-                test_runs_on_labels = platform_info.get("test-runs-on-labels")
                 if test_runs_on_from_workflow is not None:
-                    # Workflow provided a non-empty runner - use it but allow
-                    # label distribution
+                    # Open the weighted pool only when TEST_RUNS_ON is the family
+                    # default, and not a manual dispatch. PR/push/nightly spread
+                    # by count. A manual dispatch, kernel/test label, or one pool
+                    # entry was chosen on purpose; spreading would ignore it.
+                    if (
+                        test_runs_on_from_workflow == platform_info.get("test-runs-on")
+                        and not manual_runs_on
+                    ):
+                        test_runs_on_labels = pool_with_apptainer(
+                            platform_info, "test-runs-on-labels"
+                        )
+                    # Pool stays empty: every GPU job uses TEST_RUNS_ON.
                     test_runs_on_default = test_runs_on_from_workflow
                 else:
                     # Fallback to static matrix (backward compatibility)
+                    test_runs_on_labels = pool_with_apptainer(
+                        platform_info, "test-runs-on-labels"
+                    )
                     test_runs_on_default = platform_info.get("test-runs-on", "")
                 multi_gpu_pools = {
-                    key: platform_info[key]
+                    key: (
+                        pool_with_apptainer(platform_info, key)
+                        if key in APPTAINER_POOL_KEYS
+                        else platform_info[key]
+                    )
                     for key in MULTI_GPU_RUNNER_KEYS
                     if key in platform_info
+                }
+                # Union of the hardcoded set (linux-gfx950-{1,8}gpu-crusoe-rocm)
+                # and labels read from the config file
+                # (test-runs-on-apptainer-labels, test-runs-on-multi-gpu-apptainer-labels).
+                # A label in both stays one entry. Hardcoded labels still drop
+                # "--user 0:0" on a manual linux-gfx950-1gpu-crusoe-rocm pin when
+                # the config file has no Apptainer pools. A config-only label,
+                # e.g. linux-gfx950-1gpu-newcsp-rocm, must be added here, or its
+                # job keeps using the Docker options (--user 0:0, --cap-add)
+                # instead of the Apptainer ones and fails on that runner.
+                apptainer_labels |= {
+                    entry["label"]
+                    for key in APPTAINER_POOL_KEYS.values()
+                    for entry in platform_info.get(key, [])
                 }
             test_runs_on_sandbox = platform_info.get("test-runs-on-sandbox", "")
 
@@ -1763,6 +1942,7 @@ def run():
                 job_name=job_name,
                 pool=pool,
                 pools=multi_gpu_pools,
+                is_asan_build=is_asan_build,
             )
             if not runner:
                 # No matching runner for this family; skip the component rather
@@ -1795,8 +1975,12 @@ def run():
                     f"  {job_name}: using ASAN sandbox runner: {test_runs_on_sandbox}"
                 )
             elif test_runs_on_labels:
-                component["test_runner"] = select_weighted_label(
-                    test_runs_on_labels, job_name
+                excluded = _POOL_EXCLUDED_LABELS.get(job_name, [])
+                pool = [e for e in test_runs_on_labels if e["label"] not in excluded]
+                component["test_runner"] = (
+                    select_weighted_label(pool, job_name)
+                    if pool
+                    else test_runs_on_default
                 )
             elif test_runs_on_default:
                 component["test_runner"] = test_runs_on_default
@@ -1806,13 +1990,43 @@ def run():
                     f"  Excluding {job_name}: GPU runner required but none configured"
                 )
                 continue
+
+        # Follow the runner the job really gets: a manual pin, then whole node.
+        manual_runner = (
+            ""
+            if component.get("linux_cpu_runner")
+            else (manual_runs_on_sanity if job_name == "sanity" else manual_runs_on)
+        )
+        if manual_runner:
+            # test_artifacts.yml will run the job on the label typed in the
+            # dispatch form, so replace the machine picked above with that one.
+            runner_key = (
+                "multi_gpu_runner" if "multi_gpu_runner" in component else "test_runner"
+            )
+            component[runner_key] = manual_runner
+            logging.info(f"  {job_name}: manual run, using runner: {manual_runner}")
+        # 1-GPU Crusoe hides the other GPUs. Map
+        # linux-gfx950-1gpu-crusoe-rocm to linux-gfx950-8gpu-crusoe-rocm
+        # from the label this job got: manual pin, else drawn test_runner
+        # (a pool pick counts), else the family default. OSSCI is absent
+        # from the map, so those jobs stay put.
+        whole_node_runner = _APPTAINER_WHOLE_NODE_LABELS.get(
+            manual_runner or component.get("test_runner") or test_runs_on_default
+        )
+        if whole_node_runner and "multi_gpu_runner" in component:
+            component["multi_gpu_runner"] = whole_node_runner
+            # Tells test_artifacts.yml not to replace it with the test_runs_on input.
+            component["whole_node"] = True
+            logging.info(f"  {job_name}: whole node, using runner: {whole_node_runner}")
         components_with_runners.append(component)
 
     # Build container options for all components (concatenates base, GPU, and job-specific options)
     all_components = [
-        _build_container_options(c, platform, amdgpu_families)
+        _build_container_options(c, platform, amdgpu_families, apptainer_labels)
         for c in components_with_runners
     ]
+
+    all_components = [_strip_internal_keys(c) for c in all_components]
 
     # Separate sanity from the regular component matrix.
     sanity_component = next(
@@ -1820,11 +2034,45 @@ def run():
     )
     output_matrix = [c for c in all_components if c.get("job_name") != "sanity"]
 
+    return {
+        "sanity_component": sanity_component,
+        "components": output_matrix,
+        "platform": platform,
+    }
+
+
+def run():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--platform",
+        type=str,
+        default=platform_module.system().lower(),
+        help=(
+            "Platform to configure tests for: linux, windows, or wsl (the Linux"
+            " build on a WSL-hosted runner, passed as TEST_RUNS_ON)"
+        ),
+    )
+    args, _ = parser.parse_known_args()
+    result = compute_test_configurations(
+        platform=args.platform,
+        amdgpu_families=os.getenv("AMDGPU_FAMILIES"),
+        # configure_multi_arch_ci.py passes ",".join(fetch-gfx-targets): no spaces to strip.
+        amdgpu_targets=[t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t],
+        test_type=os.getenv("TEST_TYPE", "standard"),
+        test_labels=_parse_test_labels(os.getenv("TEST_LABELS") or "[]"),
+        projects_to_test=os.getenv("PROJECTS_TO_TEST", "*"),
+        skip_stages=os.getenv("SKIP_STAGES", "").split(","),
+        build_variant=os.getenv("BUILD_VARIANT", "release"),
+        test_runs_on=os.getenv("TEST_RUNS_ON"),
+        test_runs_on_cpu=os.getenv("TEST_RUNS_ON_CPU"),
+        event_name=os.getenv("GITHUB_EVENT_NAME"),
+        actor=os.getenv("GITHUB_ACTOR"),
+    )
     gha_set_output(
         {
-            "sanity_component": json.dumps(sanity_component),
-            "components": json.dumps(output_matrix),
-            "platform": platform,
+            "sanity_component": json.dumps(result["sanity_component"]),
+            "components": json.dumps(result["components"]),
+            "platform": result["platform"],
         }
     )
 

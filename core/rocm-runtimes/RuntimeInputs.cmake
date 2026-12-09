@@ -28,7 +28,9 @@ function(therock_prepare_runtime_inputs args_out state_out depends_out sources_o
   set(_depends)
   set(_state "runtime-inputs-v2\n")
   _therock_collect_runtime_inputs(_sources "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/runtimes")
-  list(APPEND _sources "${CMAKE_CURRENT_FUNCTION_LIST_FILE}")
+  file(GLOB _rocr_headers CONFIGURE_DEPENDS
+    "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime/runtime/hsa-runtime/inc/*.h")
+  list(APPEND _sources ${_rocr_headers} "${CMAKE_CURRENT_FUNCTION_LIST_FILE}")
   list(SORT _sources)
   string(APPEND _state "SOURCES=${_sources}\n")
   set(_configure_sources ${_sources})

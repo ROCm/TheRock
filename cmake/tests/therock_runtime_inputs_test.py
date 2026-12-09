@@ -42,6 +42,10 @@ class RuntimeInputsTest(unittest.TestCase):
         self.build = self.root / "build"
         self.runtime = self.source / "systems" / "runtimes"
         self.component = self.source / "core" / "rocm-runtimes"
+        self.primary_hsa_header = (
+            self.source / "systems/projects/rocr-runtime/runtime/hsa-runtime/inc/hsa.h"
+        )
+        write_file(self.primary_hsa_header, "primary HSA header\n")
         self.child = self.build / "core" / "rocm-runtimes" / "build"
         self.stage = self.build / "core" / "rocm-runtimes" / "stage"
         self.tools = self.root / "tools"
@@ -157,6 +161,10 @@ class RuntimeInputsTest(unittest.TestCase):
               "--jobs=${ROCM_RUNTIMES_CARGO_JOBS}")
             add_custom_target(payload ALL
               COMMAND ${_cargo_command} build ${_arguments} VERBATIM)
+            foreach(_mode format clippy)
+              add_custom_target(rocm_runtime_rust_${_mode}
+                COMMAND ${_cargo_command} ${_mode} ${_arguments} VERBATIM)
+            endforeach()
             if(BUILD_TESTING)
               add_test(NAME runtime_host COMMAND ${_cargo_command} test ${_arguments})
               set_tests_properties(runtime_host PROPERTIES LABELS host)
@@ -258,7 +266,9 @@ class RuntimeInputsTest(unittest.TestCase):
     def test_retained_build_tracks_runtime_and_component_inputs(self) -> None:
         self.configure()
         executions = self.build_and_test()
-        self.assertEqual([item["mode"] for item in executions], ["build", "test"])
+        self.assertEqual(
+            [item["mode"] for item in executions], ["build", "test", "format", "clippy"]
+        )
         self.assertEqual(self.build_and_test(), executions)
         self.assertTrue((self.build / "core/rocm-runtimes/stamp/stage.stamp").exists())
         self.assertEqual(list(self.stage.iterdir()), [])
@@ -276,6 +286,7 @@ class RuntimeInputsTest(unittest.TestCase):
             ),
             (self.runtime / "cmake/configure.py", "changed configure helper\n"),
             (self.runtime / "api-headers/include/api.h", "changed public header\n"),
+            (self.primary_hsa_header, "changed primary HSA header\n"),
             (
                 self.component / "RuntimeInputs.cmake",
                 (self.component / "RuntimeInputs.cmake").read_text()
@@ -296,9 +307,10 @@ class RuntimeInputsTest(unittest.TestCase):
                 configure_runs = (self.child / "configure-runs.txt").read_text()
                 write_file(path, contents)
                 current = self.build_and_test()
-                self.assertEqual(len(current), len(executions) + 2)
+                self.assertEqual(len(current), len(executions) + 4)
                 self.assertEqual(
-                    [item["mode"] for item in current[-2:]], ["build", "test"]
+                    [item["mode"] for item in current[-4:]],
+                    ["build", "test", "format", "clippy"],
                 )
                 self.assertIn(
                     (self.runtime / "api-headers/include/api.h").read_text(),
@@ -320,7 +332,7 @@ class RuntimeInputsTest(unittest.TestCase):
         )
         (self.runtime / "new-crate/src/added.rs").unlink()
         current = self.build_and_test()
-        self.assertEqual(len(current), len(executions) + 2)
+        self.assertEqual(len(current), len(executions) + 4)
         self.assertNotIn(
             "source/new-crate/src/added.rs",
             json.loads((self.child / "payload.json").read_text()),
@@ -452,7 +464,7 @@ class RuntimeInputsTest(unittest.TestCase):
             with self.subTest(path=path):
                 path.write_text(path.read_text() + "\n# changed\n")
                 current = self.build_and_test()
-                self.assertEqual(len(current), len(executions) + 2)
+                self.assertEqual(len(current), len(executions) + 4)
                 executions = current
 
     def test_configure_captured_environment_changes_and_clearing(self) -> None:
@@ -477,7 +489,7 @@ class RuntimeInputsTest(unittest.TestCase):
                 previous = (self.child / "configure-runs.txt").read_text()
                 self.configure()
                 current = self.build_and_test()
-                self.assertEqual(len(current), len(executions) + 2)
+                self.assertEqual(len(current), len(executions) + 4)
                 self.assertGreater(
                     len((self.child / "configure-runs.txt").read_text()), len(previous)
                 )

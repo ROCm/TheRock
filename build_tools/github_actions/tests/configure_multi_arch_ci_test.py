@@ -106,6 +106,26 @@ def _jobs(
     )
 
 
+def _no_stage_reuse() -> cm.AutoStageReuse:
+    """A reuse analysis that found nothing to reuse.
+
+    Stands in for compute_auto_stage_reuse() in tests about other decisions,
+    which must not reach GitHub or artifact storage to look for a baseline.
+    """
+    return cm.AutoStageReuse(
+        mode=cm.StageReuseMode.DRY_RUN,
+        candidate_stages=(),
+        rebuild_stages=(),
+        full_rebuild_required=False,
+        baseline_run_id="",
+        baseline_html_url=None,
+        available_stages=(),
+        unavailable_stages=(),
+        applied_reuse_stages=(),
+        reasons=(),
+    )
+
+
 # ---------------------------------------------------------------------------
 # CIInputs — construction and properties
 # ---------------------------------------------------------------------------
@@ -409,6 +429,115 @@ class TestCIInputsFromEnviron(unittest.TestCase):
                 )
                 self.assertFalse(inputs.is_draft_pr)
 
+    def _run_pull_request_with_live_state(
+        self, payload_pr: dict, live_pr: dict | Exception
+    ) -> tuple[cm.CIInputs, object]:
+        """Run from_environ for a pull_request event with a mocked live lookup.
+
+        Returns the parsed inputs and the mock, so tests can check the call.
+        """
+        mock_kwargs = (
+            {"side_effect": live_pr}
+            if isinstance(live_pr, Exception)
+            else {"return_value": live_pr}
+        )
+        with patch.object(cm, "gha_query_pull_request", **mock_kwargs) as query:
+            inputs = _run_from_environ(
+                event_name="pull_request",
+                event_payload={
+                    "number": 42,
+                    "pull_request": {"number": 42, **payload_pr},
+                },
+                extra_env={"GITHUB_REPOSITORY": "ROCm/rocm-libraries"},
+            )
+        return inputs, query
+
+    def test_pull_request_live_draft_state_overrides_stale_payload(self):
+        """A late synchronize run whose payload still says draft must build.
+
+        GitHub can start the run for a push made while the pull request was a
+        draft after the ready_for_review run that followed it. Its payload
+        still has draft=true; trusting it skipped CI on a ready pull request,
+        cancelled the real run, and left a green summary.
+        """
+        inputs, query = self._run_pull_request_with_live_state(
+            payload_pr={"draft": True, "labels": []},
+            live_pr={"number": 42, "draft": False, "labels": []},
+        )
+        query.assert_called_once_with("ROCm/rocm-libraries", 42)
+        self.assertFalse(inputs.is_draft_pr)
+        outputs = cm.configure(
+            replace(inputs, built_rocm_version="10.2.0.dev0+abcdef"),
+            cm.GitContext(changed_files=["CMakeLists.txt"]),
+        )
+        self.assertTrue(outputs.is_ci_enabled)
+        self.assertEqual(outputs.summary_failure_reason, "")
+
+    def test_pull_request_live_draft_state_still_skips_real_drafts(self):
+        """A pull request that is still a draft keeps skipping."""
+        inputs, _ = self._run_pull_request_with_live_state(
+            payload_pr={"draft": True, "labels": []},
+            live_pr={"draft": True, "labels": []},
+        )
+        self.assertTrue(inputs.is_draft_pr)
+        outputs = cm.configure(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
+        self.assertFalse(outputs.is_ci_enabled)
+        self.assertEqual(outputs.summary_failure_reason, cm.DRAFT_SKIP_SUMMARY_FAILURE)
+
+    def test_pull_request_live_labels_override_stale_payload(self):
+        """Labels added after the event fired are honored.
+
+        ci:run-on-draft added right after a push must not be lost to the push
+        run's older payload, and the derived test label lists follow suit.
+        """
+        inputs, _ = self._run_pull_request_with_live_state(
+            payload_pr={"draft": True, "labels": [{"name": "test:rocprim"}]},
+            live_pr={
+                "draft": True,
+                "labels": [{"name": "test:rocprim"}, {"name": "ci:run-on-draft"}],
+            },
+        )
+        self.assertEqual(inputs.pr_labels, ["test:rocprim", "ci:run-on-draft"])
+        self.assertIn("ci:run-on-draft", inputs.linux_test_labels)
+        outputs = cm.configure(
+            replace(inputs, built_rocm_version="10.2.0.dev0+abcdef"),
+            cm.GitContext(changed_files=["CMakeLists.txt"]),
+        )
+        self.assertTrue(outputs.is_ci_enabled)
+
+    def test_pull_request_lookup_failure_falls_back_to_payload(self):
+        """An API error keeps the payload values instead of failing setup."""
+        inputs, query = self._run_pull_request_with_live_state(
+            payload_pr={"draft": True, "labels": [{"name": "ci:gfx950"}]},
+            live_pr=cm.GitHubAPIError("HTTP 502 error"),
+        )
+        query.assert_called_once()
+        self.assertTrue(inputs.is_draft_pr)
+        self.assertEqual(inputs.pr_labels, ["ci:gfx950"])
+
+    def test_pull_request_without_number_uses_payload(self):
+        """Without a pull request number there is nothing to look up."""
+        with patch.object(cm, "gha_query_pull_request") as query:
+            inputs = _run_from_environ(
+                event_name="pull_request",
+                event_payload={"pull_request": {"draft": True}},
+                extra_env={"GITHUB_REPOSITORY": "ROCm/TheRock"},
+            )
+        query.assert_not_called()
+        self.assertTrue(inputs.is_draft_pr)
+
+    def test_non_pull_request_events_never_query_pull_request(self):
+        """push, schedule and workflow_dispatch runs make no pull request lookup."""
+        for event_name in ("push", "schedule", "workflow_dispatch"):
+            with self.subTest(event_name=event_name):
+                with patch.object(cm, "gha_query_pull_request") as query:
+                    _run_from_environ(
+                        event_name=event_name,
+                        event_payload={"number": 42, "pull_request": {"number": 42}},
+                        extra_env={"GITHUB_REPOSITORY": "ROCm/TheRock"},
+                    )
+                query.assert_not_called()
+
     def test_pull_request_test_labels_extracted_to_test_labels(self):
         """PR test:* and ci:* labels are merged into linux/windows_test_labels."""
         inputs = _run_from_environ(
@@ -591,15 +720,12 @@ class TestShouldSkipCI(unittest.TestCase):
         git = cm.GitContext(changed_files=["CMakeLists.txt"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
-    def test_draft_pr_skips(self):
-        """Draft PR without ci:run-on-draft skips CI."""
-        inputs = self._inputs(is_draft_pr=True)
-        git = cm.GitContext(changed_files=["CMakeLists.txt"])
-        self.assertTrue(cm.should_skip_ci(inputs, git))
+    def test_draft_state_is_not_checked(self):
+        """configure() checks the draft state after this gate, not this gate.
 
-    def test_draft_pr_with_run_on_draft_label_runs(self):
-        """Draft PR with ci:run-on-draft runs CI."""
-        inputs = self._inputs(is_draft_pr=True, pr_labels=["ci:run-on-draft"])
+        The draft skip tests are in TestConfigurePipeline.
+        """
+        inputs = self._inputs(is_draft_pr=True)
         git = cm.GitContext(changed_files=["CMakeLists.txt"])
         self.assertFalse(cm.should_skip_ci(inputs, git))
 
@@ -705,10 +831,10 @@ class TestShouldSkipCI(unittest.TestCase):
         """Expected outcome for combinations of the label policy and other labels.
 
         Each row is (build_variant, opt_in, opt_out, pr_labels, expect_skip).
-        The label policy is evaluated after ci:skip and the draft check and
-        before the path filters and the "asan" variant label check, so ci:asan
-        never satisfies an opt-in input and the arch labels (ci:gfx*,
-        ci:run-all-archs) do not bypass either input.
+        The label policy is evaluated after ci:skip and before the "asan"
+        variant label check and the path filters, so ci:asan never satisfies
+        an opt-in input and the arch labels (ci:gfx*, ci:run-all-archs) do not
+        bypass either input.
         """
         cases = [
             ("host-asan", "ci:host-asan", "", ["ci:asan"], True),
@@ -1157,6 +1283,86 @@ class TestDecideJobs(unittest.TestCase):
         )
         self.assertEqual(result.build_rocm.rebuild_stages, [])
 
+    def test_prebuilt_stages_drop_what_the_changed_projects_build_into(self):
+        """A caller's static prebuilt list, narrowed by this run's scope.
+
+        rocm-libraries lists cv-libs as prebuilt because it usually does not
+        affect that stage, but it holds RPP, so a run scoped to RPP has to
+        rebuild cv-libs while the rest of the list still copies from a baseline.
+        """
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="cv-libs,comm-libs,debug-tools",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=["projects/rpp"],
+            repo_projects=["projects/rocblas", "projects/rpp"],
+        )
+        self.assertEqual(
+            sorted(result.build_rocm.prebuilt_stages), ["comm-libs", "debug-tools"]
+        )
+
+    def test_prebuilt_stages_fall_back_to_the_repo_when_scope_is_empty(self):
+        """An empty scope means "could not narrow", not "nothing changed".
+
+        A diff touching RPP plus one unattributable path resolves to an empty
+        scope, so the caller's full subproject registry stands in for it and
+        cv-libs is still rebuilt rather than copied.
+        """
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="cv-libs,comm-libs,debug-tools",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=[],
+            repo_projects=["projects/rocblas", "projects/rpp"],
+        )
+        self.assertEqual(
+            sorted(result.build_rocm.prebuilt_stages), ["comm-libs", "debug-tools"]
+        )
+
+    def test_prebuilt_stages_survive_a_repo_that_builds_into_none_of_them(self):
+        """That fallback is the repo's reach, not a blanket rebuild, so it costs
+        nothing where nothing is at risk."""
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="cv-libs,comm-libs,debug-tools",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=[],
+            repo_projects=["projects/rocblas", "projects/rocprim"],
+        )
+        self.assertEqual(
+            sorted(result.build_rocm.prebuilt_stages),
+            ["comm-libs", "cv-libs", "debug-tools"],
+        )
+
+    def test_changed_projects_do_not_narrow_the_artifact_rebuild_set(self):
+        """Artifact reuse comes from the changed-file analysis alone.
+
+        changed_projects answers which projects a run tests, so it carries no
+        information about which artifacts consume them and is not an input to
+        the build-side reuse decision.
+        """
+        result = cm.decide_jobs(
+            self._inputs(
+                event_name="workflow_dispatch",
+                prebuilt_stages="comm-libs",
+            ),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(),
+            changed_projects=["projects/rocprim"],
+            repo_projects=["projects/rocblas", "projects/rocprim"],
+        )
+        self.assertEqual(result.build_rocm.rebuild_artifacts, [])
+        self.assertEqual(result.build_rocm.reusable_artifacts, [])
+
     def test_off_ignores_manual_reuse_and_skips_auto_analysis(self):
         with (
             patch.dict(
@@ -1229,11 +1435,6 @@ class TestDecideJobs(unittest.TestCase):
                         },
                     ),
                     patch.object(cm, "compute_auto_stage_reuse") as auto_reuse,
-                    patch.object(
-                        cm,
-                        "analyze_artifact_impact_from_projects",
-                        return_value=(["blas"], ["fft"]),
-                    ) as artifact_impact,
                 ):
                     inputs = _run_from_environ(event_name, **event_args)
                     result = cm.decide_jobs(
@@ -1243,7 +1444,6 @@ class TestDecideJobs(unittest.TestCase):
                     )
 
                 auto_reuse.assert_not_called()
-                artifact_impact.assert_not_called()
                 self.assertEqual(result.build_rocm.stage_decisions, {})
                 self.assertEqual(result.build_rocm.baseline_run_id, "")
                 self.assertEqual(result.build_rocm.baseline_repository, "")
@@ -2348,6 +2548,21 @@ class TestExpandBuildConfigs(unittest.TestCase):
         expected_keys = {f.name for f in fields(cm.BuildConfig)}
         self.assertEqual(set(d.keys()), expected_keys)
 
+    @patch("configure_multi_arch_ci.select_build_runner")
+    def test_windows_tarballs_use_large_linux_runner(self, select_runner):
+        select_runner.side_effect = (
+            lambda platform, variant, size, triggers: f"{platform}-{size}"
+        )
+        result = cm.expand_build_configs(
+            self._inputs(),
+            cm.GitContext(),
+            cm.TargetSelection(windows_families=["gfx110x"]),
+            _jobs(build_pytorch=False),
+        )
+        self.assertIsNone(result.linux)
+        self.assertEqual(result.windows.build_runs_on_large, "windows-large")
+        self.assertEqual(result.windows.build_runs_on_tarballs, "linux-large")
+
     @patch(
         "configure_multi_arch_ci.get_latest_python_package_version",
         return_value="10.1.0",
@@ -2390,7 +2605,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
     @patch("configure_multi_arch_ci.get_latest_python_package_version")
     def test_no_package_inputs_when_package_builds_are_disabled(self, lookup):
         for package_action in (cm.JobAction.RUN, cm.JobAction.PREBUILT):
-            with self.subTest(package_action=package_action):
+            with self.subTest(package_action=package_action.value):
                 jobs = replace(
                     _jobs(build_pytorch=False, build_jax=False),
                     build_rocm_python=cm.JobGroupDecision(action=package_action),
@@ -3366,10 +3581,30 @@ class TestFormatSummary(unittest.TestCase):
     def test_draft_skip_summary_points_at_opt_in_label(self):
         """A draft skip explains itself and names the opt-in label."""
         inputs = self._inputs(event_name="pull_request", is_draft_pr=True)
-        result = format_summary(inputs, cm.CIOutputs.skipped())
+        result = format_summary(inputs, cm.CIOutputs.skipped_for_draft())
 
         self.assertIn("draft", result)
         self.assertIn("ci:run-on-draft", result)
+
+    def test_passing_draft_skip_does_not_point_at_opt_in_label(self):
+        """A draft that would skip once ready is not told to add the label.
+
+        A docs-only draft skips with a passing summary; ci:run-on-draft would
+        not make it build.
+        """
+        inputs = self._inputs(event_name="pull_request", is_draft_pr=True)
+        result = format_summary(inputs, cm.CIOutputs.skipped())
+
+        self.assertNotIn("ci:run-on-draft", result)
+
+    def test_skip_summary_mentions_failing_check_only_when_it_fails(self):
+        """The failing-summary note appears only when the summary will fail."""
+        inputs = self._inputs(event_name="pull_request", is_draft_pr=True)
+        failing = format_summary(inputs, cm.CIOutputs.skipped_for_draft())
+        passing = format_summary(inputs, cm.CIOutputs.skipped())
+
+        self.assertIn("fails", failing)
+        self.assertNotIn("fails", passing)
 
 
 class TestWriteOutputs(unittest.TestCase):
@@ -3424,7 +3659,17 @@ class TestWriteOutputs(unittest.TestCase):
         # Some outputs should still be emitted even when CI is skipped, so other
         # workflow steps can use them.
         self.assertIn("enable_build_jobs=false", github_output)
+        self.assertIn("summary_failure_reason=\n", github_output)
         self.assertTrue(step_summary.startswith("## Multi-Arch CI Configuration"))
+
+    def test_draft_skip_writes_summary_failure_reason(self):
+        """The reason reaches GITHUB_OUTPUT for setup_multi_arch.yml to export."""
+        outputs = cm.CIOutputs.skipped_for_draft()
+        github_output, _ = self._write_outputs(outputs)
+
+        self.assertIn(
+            f"summary_failure_reason={cm.DRAFT_SKIP_SUMMARY_FAILURE}\n", github_output
+        )
 
     def test_platform_outputs_follow_selected_stages(self):
         """Linux-only stages must not launch Windows artifact consumers.
@@ -3530,6 +3775,104 @@ class TestConfigurePipeline(unittest.TestCase):
         outputs = cm.configure(inputs, cm.GitContext())
         self.assertFalse(outputs.is_ci_enabled)
         self.assertIsNone(outputs.builds.linux)
+        self.assertEqual(outputs.summary_failure_reason, "")
+
+    def _pull_request_inputs(self, **kwargs) -> cm.CIInputs:
+        defaults = dict(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="HEAD^",
+            build_variant="release",
+        )
+        defaults.update(kwargs)
+        return cm.CIInputs(**defaults)
+
+    def test_draft_skip_sets_summary_failure_reason(self):
+        """A draft skip asks the summary job to fail.
+
+        Otherwise the run reports success after building and testing nothing,
+        which satisfies a required check.
+        """
+        inputs = self._pull_request_inputs(is_draft_pr=True)
+        outputs = cm.configure(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
+        self.assertFalse(outputs.is_ci_enabled)
+        self.assertEqual(outputs.summary_failure_reason, cm.DRAFT_SKIP_SUMMARY_FAILURE)
+
+    def test_draft_summary_failure_message_is_shell_safe(self):
+        """Callers splice the message into single-quoted shell strings."""
+        self.assertNotIn("'", cm.DRAFT_SKIP_SUMMARY_FAILURE)
+        self.assertNotIn("\n", cm.DRAFT_SKIP_SUMMARY_FAILURE)
+
+    def test_other_skips_leave_summary_passing(self):
+        """Only the draft skip fails the summary; other skips still pass."""
+        cases = {
+            "ci:skip": self._pull_request_inputs(pr_labels=["ci:skip"]),
+            "ci:skip on a draft": self._pull_request_inputs(
+                is_draft_pr=True, pr_labels=["ci:skip"]
+            ),
+            "opt-out label": self._pull_request_inputs(
+                pr_labels=["ci:no-host-asan"],
+                pull_request_opt_out_label="ci:no-host-asan",
+            ),
+        }
+        for name, inputs in cases.items():
+            with self.subTest(name=name):
+                outputs = cm.configure(
+                    inputs, cm.GitContext(changed_files=["CMakeLists.txt"])
+                )
+                self.assertFalse(outputs.is_ci_enabled)
+                self.assertEqual(outputs.summary_failure_reason, "")
+
+    @patch("configure_multi_arch_ci.is_ci_run_required", return_value=False)
+    def test_path_filter_skip_leaves_summary_passing(self, mock_filter):
+        """A docs-only pull request skips with a passing summary, draft or not."""
+        for is_draft_pr in (False, True):
+            with self.subTest(is_draft_pr=is_draft_pr):
+                inputs = self._pull_request_inputs(is_draft_pr=is_draft_pr)
+                outputs = cm.configure(
+                    inputs, cm.GitContext(changed_files=["README.md"])
+                )
+                self.assertFalse(outputs.is_ci_enabled)
+                self.assertEqual(outputs.summary_failure_reason, "")
+
+    def test_asan_draft_without_opt_in_label_leaves_summary_passing(self):
+        """An ASAN run on a draft without ci:asan would skip once ready too.
+
+        Failing it would put a red ASAN summary on every draft pull request
+        for a run that is never expected to build.
+        """
+        inputs = self._pull_request_inputs(
+            is_draft_pr=True,
+            build_variant="asan",
+            pull_request_opt_in_label="ci:asan",
+        )
+        outputs = cm.configure(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
+        self.assertFalse(outputs.is_ci_enabled)
+        self.assertEqual(outputs.summary_failure_reason, "")
+
+    def test_asan_draft_with_opt_in_label_fails_summary(self):
+        """With ci:asan the ASAN run would build once ready, so the draft skip fails."""
+        inputs = self._pull_request_inputs(
+            is_draft_pr=True,
+            build_variant="asan",
+            pr_labels=["ci:asan"],
+            pull_request_opt_in_label="ci:asan",
+        )
+        outputs = cm.configure(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
+        self.assertFalse(outputs.is_ci_enabled)
+        self.assertEqual(outputs.summary_failure_reason, cm.DRAFT_SKIP_SUMMARY_FAILURE)
+
+    def test_draft_with_run_on_draft_label_runs_without_summary_failure(self):
+        """ci:run-on-draft runs CI on a draft, so nothing forces a failure."""
+        inputs = self._pull_request_inputs(
+            is_draft_pr=True,
+            pr_labels=["ci:run-on-draft"],
+            built_rocm_version="10.2.0.dev0+abcdef",
+        )
+        outputs = cm.configure(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
+        self.assertTrue(outputs.is_ci_enabled)
+        self.assertEqual(outputs.summary_failure_reason, "")
 
     @patch(
         "configure_multi_arch_ci.get_latest_python_package_version",
@@ -3667,6 +4010,90 @@ class TestConfigurePipeline(unittest.TestCase):
         outputs = cm.configure(inputs, cm.GitContext.empty())
         self.assertEqual(outputs.linux_test_labels, [])
         self.assertEqual(outputs.windows_test_labels, [])
+        # No caller diff to narrow against, so downstream test selection covers
+        # every project.
+        self.assertEqual(outputs.changed_projects, [])
+
+    def _configure_external_repo(self, *, external_changed_files, **input_overrides):
+        """Run the pipeline for a caller repo.
+
+        Stages the caller's repos-config.json where setup_multi_arch.yml
+        sparse-checks it out, since the pipeline reads it from there.
+        compute_auto_stage_reuse() is stubbed to a no-reuse result so the run
+        stays off GitHub and artifact storage.
+        """
+        inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="HEAD^",
+            build_variant="release",
+            built_rocm_version="10.2.0.dev0+abcdef",
+            external_repo='{"repository":"ROCm/rocm-libraries","ref":"abc123"}',
+            **input_overrides,
+        )
+        git_context = cm.GitContext.from_external_repo(
+            "rocm-libraries", external_changed_files=external_changed_files
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            config = (
+                Path(directory) / cm.EXTERNAL_REPO_CONFIG_DIR / cm.REPOS_CONFIG_PATH
+            )
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                json.dumps(
+                    {
+                        "repositories": [
+                            {
+                                "category": "projects",
+                                "name": name,
+                                "url": f"ROCm/{name}",
+                                "branch": "develop",
+                            }
+                            for name in ("rocblas", "hipblas")
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cwd = os.getcwd()
+            os.chdir(directory)
+            try:
+                with patch(
+                    "configure_multi_arch_ci.compute_auto_stage_reuse",
+                    return_value=_no_stage_reuse(),
+                ):
+                    return cm.configure(inputs, git_context)
+            finally:
+                os.chdir(cwd)
+
+    def test_external_repo_diff_scopes_the_run_to_changed_projects(self):
+        """The pipeline derives the scope itself, from the caller's diff and the
+        subtree registry checked out beside it."""
+        outputs = self._configure_external_repo(
+            external_changed_files=["projects/rocblas/src/rocblas.cpp"],
+        )
+        self.assertEqual(outputs.changed_projects, ["projects/rocblas"])
+
+    def test_explicit_changed_projects_pin_the_scope(self):
+        """A caller that already knows its scope can still pass it in, and it
+        wins over whatever the diff would have resolved to."""
+        outputs = self._configure_external_repo(
+            external_changed_files=["projects/rocblas/src/rocblas.cpp"],
+            changed_projects=["projects/hipblas"],
+        )
+        self.assertEqual(outputs.changed_projects, ["projects/hipblas"])
+
+    def test_unattributable_caller_changes_cover_every_project(self):
+        """A path belonging to no subtree cannot be narrowed, so the scope stays
+        empty and downstream test selection covers every project."""
+        outputs = self._configure_external_repo(
+            external_changed_files=[
+                "projects/rocblas/src/rocblas.cpp",
+                "CMakeLists.txt",
+            ],
+        )
+        self.assertEqual(outputs.changed_projects, [])
 
     @patch("configure_multi_arch_ci.decide_jobs")
     def test_configure_propagates_auto_reuse_baseline_run_id(self, mock_decide_jobs):
@@ -3795,8 +4222,10 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
         yaml_fields = self._extract_build_config_fields(workflow_path)
         python_fields = {f.name for f in fields(cm.BuildConfig)}
         # build_native_windows is Windows-only, so Linux CI does not consume it.
+        # build_runs_on_tarballs is used by release workflows, not Linux CI.
         unused_fields = {
             "build_native_windows",
+            "build_runs_on_tarballs",
         }
         self.assertEqual(
             yaml_fields,
@@ -3814,11 +4243,14 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
         # build_native_linux is Linux-only. JAX builds are release-only and
         # Linux-only for now, so Windows CI workflows do not consume them.
         # WSL tests the Linux build, so wsl_per_family_info is Linux-only too.
+        # Tarballs are release-only.
         unused_fields = {
             "build_native_linux",
             "build_jax",
             "jax_build_matrix",
             "wsl_per_family_info",
+            "build_runs_on_tarballs",
+            "build_runs_on_native_package",
         }
         self.assertEqual(
             yaml_fields,
@@ -4613,11 +5045,16 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         """Each pool reaches the test matrix with the label the family declares.
 
         Forwarding the wrong key would send a job to another pool's hardware, so
-        assert the values rather than just that the keys exist.
+        assert the values rather than just that the keys exist. Every pool is
+        optional (e.g. gfx94x declares no ASan sandbox pool), so only the keys
+        the family actually declares are checked.
         """
         entry = self._expand()
         declared = get_all_families_for_trigger_types([])["gfx94x"]["linux"]
-        for key in MULTI_GPU_RUNNER_KEYS:
+        forwarded = [key for key in MULTI_GPU_RUNNER_KEYS if key in declared]
+        # Guard against the loop below going empty and passing vacuously.
+        self.assertIn("test-runs-on-2gpu", forwarded)
+        for key in forwarded:
             self.assertEqual(entry[key], declared[key], f"{key} forwarded wrong")
         # The pools must be distinct, otherwise the split buys nothing.
         self.assertNotEqual(entry["test-runs-on-2gpu"], entry["test-runs-on-multi-gpu"])

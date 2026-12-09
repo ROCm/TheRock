@@ -129,8 +129,10 @@ TOTAL_SHARDS = os.getenv("TOTAL_SHARDS", 1)
 GTEST_ONLY_SHARDING_COMPONENTS = {
     "rocsparse",
     "hipsparse",
+    "hipsparselt",
     "hipkernelprovider",
     "miopenprovider",
+    "miopen",
     "hipdnn-integration-tests",
     "rocwmma",
 }
