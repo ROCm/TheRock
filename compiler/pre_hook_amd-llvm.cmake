@@ -69,7 +69,7 @@ else()
       set(RUNTIMES_amdgpu-amd-amdhsa_FLANG_RT_LIBCXX_PROVIDER "llvm")
       set(RUNTIMES_amdgpu-amd-amdhsa_CACHE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/../compiler-rt/cmake/caches/AMDGPU.cmake;${CMAKE_CURRENT_SOURCE_DIR}/../libcxx/cmake/caches/AMDGPU.cmake")
       # Hosts whose C long double is already IEEE-754 binary128 (ppc64le,
-      # riscv64) do not need libquadmath: flang-rt folds the F128 entry points
+      # riscv64, aarch64) do not need libquadmath: flang-rt folds the F128 entry points
       # into libflang_rt.runtime instead of building libflang_rt.quadmath.
       #
       # This must be a typed cache entry, not a normal variable.
@@ -80,7 +80,7 @@ else()
       # with different values. An existing typed cache entry makes the
       # FlangCommon.cmake declaration a no-op, so this selection is
       # authoritative for both.
-      if(CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64le|riscv64")
+      if(CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64le|riscv64|aarch64|arm64")
         set(FLANG_RUNTIME_F128_MATH_LIB "" CACHE STRING "Library implementing REAL(16) math for flang-rt" FORCE)
       else()
         set(FLANG_RUNTIME_F128_MATH_LIB "libquadmath" CACHE STRING "Library implementing REAL(16) math for flang-rt" FORCE)
