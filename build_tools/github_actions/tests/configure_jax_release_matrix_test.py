@@ -52,7 +52,6 @@ FAKE_JAX_REF_CONFIGS = {
         "jax_label": "fake-tip-label",
         "wheel_type": "nightly",
         "publish_release_types": ["dev", "nightly"],
-        "run_tests": False,
         "exclude_python_versions": ["3.11", "3.12"],
     },
 }
@@ -177,28 +176,22 @@ class ConfigureJaxReleaseMatrixTest(unittest.TestCase):
         self.assertEqual(matrix[0]["rocm_jax_ref"], "fake-infra")
         self.assertEqual(matrix[0]["wheel_type"], "nightly")
 
-    def test_tip_publishes_on_dev_and_nightly_without_testing(self):
-        # Tip publishes to rocm/jax/whl-next before the aggregate whl-next
-        # routes its jax and jaxlib, which its tests install from. Every pinned
-        # ref publishes and tests.
+    def test_every_row_publishes_and_tests_on_dev_and_nightly(self):
         for release_type in ("dev", "nightly"):
             with self.subTest(release_type=release_type):
                 matrix = m.generate_jax_matrix_for_release_type(
                     release_type=release_type, platform="linux"
                 )
-                rows = {row["jax_ref"]: row for row in matrix}
-                tip = rows.pop("fake-upstream-main")
-                self.assertIs(tip["publish"], True)
-                self.assertIs(tip["run_tests"], False)
-                self.assertTrue(rows)
-                for row in rows.values():
+                self.assertIn("fake-upstream-main", {row["jax_ref"] for row in matrix})
+                for row in matrix:
                     self.assertIs(row["publish"], True)
                     self.assertIs(row["run_tests"], True)
 
     def test_tip_publishes_only_on_its_release_types(self):
         # Outside dev and nightly, a row that lists publish_release_types builds
-        # only. bkc release runs build no JAX today, but publishing there fails,
-        # so the tip must stay off bkc if that changes.
+        # only: the test job also needs publish. bkc release runs build no JAX
+        # today, but publishing there fails, so the tip must stay off bkc if that
+        # changes.
         for release_type in set(m.RELEASE_TYPES) - {"dev", "nightly"}:
             with self.subTest(release_type=release_type):
                 tip = m.generate_jax_matrix(
@@ -208,7 +201,16 @@ class ConfigureJaxReleaseMatrixTest(unittest.TestCase):
                 )
                 self.assertEqual(len(tip), 1)
                 self.assertIs(tip[0]["publish"], False)
-                self.assertIs(tip[0]["run_tests"], False)
+
+    def test_a_row_can_publish_without_testing(self):
+        build_only = {**FAKE_JAX_REF_CONFIGS["fake-tip"], "run_tests": False}
+        with mock.patch.dict(m.JAX_REF_CONFIGS, {"fake-tip": build_only}):
+            tip = m.generate_jax_matrix(
+                release_type="dev", jax_refs=["fake-tip"], python_versions=["3.13"]
+            )
+
+        self.assertIs(tip[0]["publish"], True)
+        self.assertIs(tip[0]["run_tests"], False)
 
     def test_release_types_select_default_refs(self):
         cases = {
