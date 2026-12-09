@@ -1097,11 +1097,13 @@ ROCJITSU_RUN_LABEL = "ci:run-rocjitsu"
 # Emulated test jobs install and run the emulator from these artifacts.
 ROCJITSU_REQUIRED_ARTIFACTS = ["rocjitsu"]
 
-# How many times longer a test takes under rocjitsu emulation than on a GPU, for
-# families without their own rocjitsu-timeout-multiplier. hipBLASLt's quick
-# suite took ~85 min of test time under gfx1250 emulation on CI CPU runners and
-# 291 s on gfx942 hardware (~18x).
-ROCJITSU_DEFAULT_TIMEOUT_MULTIPLIER = 20
+# How much to stretch test timeouts under rocjitsu emulation, for families
+# without their own rocjitsu-timeout-multiplier. One emulator runs a test about
+# 18x slower than gfx942 hardware, but batching runs only a small slice of a
+# suite per ctest call: hipBLASLt's slowest quick batch took 1014 s against a
+# 600 s ctest timeout. 5x (3000 s) covers that about 3 times over without letting
+# a hung test hold a runner for long.
+ROCJITSU_DEFAULT_TIMEOUT_MULTIPLIER = 5
 
 
 def family_from_label(label: str, prefix: str) -> str | None:

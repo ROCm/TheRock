@@ -1782,7 +1782,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 "--batches",
                 "1",
                 "--timeout-multiplier",
-                "20",
+                "5",
                 # The 30-minute step timeout, less a margin to report in.
                 "--time-budget-minutes",
                 "25",

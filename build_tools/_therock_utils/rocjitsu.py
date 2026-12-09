@@ -49,11 +49,14 @@ def emulator_env(
     which would bypass the emulator's /dev/kfd interposer: under WSL the process
     would silently use the host's real GPU. HSA_HOTSWAP_ENABLE is removed so the
     HSA hotswap tool never rewrites code objects: emulated tests run them as
-    built. A timeout_multiplier is exported as ROCM_TEST_TIMEOUT_MULTIPLIER.
+    built. ROCM_TEST_EMULATION=1 tells tests and test runners they run on an
+    emulated GPU, so they can leave out hardware-only tests. A
+    timeout_multiplier is exported as ROCM_TEST_TIMEOUT_MULTIPLIER.
     """
     env = dict(base)
     env.pop("HSA_HOTSWAP_ENABLE", None)
     env["HSA_ENABLE_DXG_DETECTION"] = "0"
+    env["ROCM_TEST_EMULATION"] = "1"
     if timeout_multiplier is not None:
         env["ROCM_TEST_TIMEOUT_MULTIPLIER"] = str(timeout_multiplier)
     return env
