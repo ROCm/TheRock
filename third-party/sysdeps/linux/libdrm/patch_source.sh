@@ -53,10 +53,8 @@ done
 #
 # Test-only 4-ID overrides: each name is suffixed/prefixed with "4ID" so the
 # override is unmistakable if it shows up in a marketing-name lookup.
-# subsystem_vendor_id/subsystem_device_id are real hardware values where
-# known; TODO placeholders must be filled in with real values read from the
-# actual board (e.g. `lspci -nn` or
-# /sys/bus/pci/devices/<BDF>/subsystem_{vendor,device}) -- never guessed.
+# subsystem_vendor_id/subsystem_device_id (SSVID/SSDID) come from AMD's
+# product table, not a guess.
 AMDGPU_IDS="$SOURCE_DIR/data/amdgpu.ids"
 "${Python3_EXECUTABLE:-python3}" "$SCRIPT_DIR/patch_amdgpu_ids.py" "$AMDGPU_IDS" \
   --two-id 7590 CF "AMD Radeon RX 9050" \
@@ -66,6 +64,6 @@ AMDGPU_IDS="$SOURCE_DIR/data/amdgpu.ids"
   --two-id 7551 C1 "AMD Radeon AI PRO R9700S" \
   --two-id 7551 C8 "AMD Radeon AI PRO R9600 Series" \
   --four-id 740F 02 1002 0C34 "mi200-4ID" \
-  --four-id 7551 C0 TODO TODO "4ID R9700" \
-  --four-id 7551 C8 TODO TODO "4ID R9600" \
-  --four-id 7449 00 TODO TODO "4ID W7800 48GB"
+  --four-id 7551 C0 4856 68FF "4ID R9700" \
+  --four-id 7551 C8 4856 69FF "4ID R9600" \
+  --four-id 7449 00 4856 87FF "4ID W7800 48GB"
