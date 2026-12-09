@@ -1734,6 +1734,16 @@ class TestDecideJobs(unittest.TestCase):
             ["rocgdb-cpu", "rocgdb-gpu", "rocr-debug-agent"],
         )
 
+    def test_math_libs_stage_allows_hipblaslt_rocjitsu_race_label(self):
+        stages = ["math-libs", "emulation"]
+        labels = ["test:hipblaslt-rocjitsu-race"]
+        self.assertEqual(
+            cm._apply_stage_test_labels(
+                "Linux", labels, stages, cm._get_allowed_test_labels_for_stages(stages)
+            ),
+            labels,
+        )
+
     @patch("configure_multi_arch_ci.compute_auto_stage_reuse")
     def test_external_repo_stage_reuse_uses_repo_as_changed_file(self, mock_reuse):
         """External repo builds pass repo name to stage-impact analysis.

@@ -80,6 +80,7 @@ TEST_ONLY_TARGET_STAGES: dict[str, str] = {
     "rocgdb-cpu": "debug-tools",  # split job
     "rocgdb-gpu": "debug-tools",  # split job
     "hipthreads_examples": "math-libs",  # ctest target
+    "hipblaslt-rocjitsu-race": "math-libs",  # ships inside hipBLASLt
     "miopen-dbsync": "math-libs",  # ctest target
     "tensilelite": "math-libs",  # ships inside hipBLASLt
     "tensilelite-common": "math-libs",  # ships inside hipBLASLt
