@@ -64,6 +64,16 @@ JIRA ID: AIRDEL-1234
 Ticketless BKC cherry-picks omit the `JIRA ID` line and its following blank
 line.
 
+## Bringing upstream cherry-picks into TheRock
+
+Cherry-picking into `rocm-systems` or `rocm-libraries` updates that repository's
+release branch once its pull request is merged. To include those commits in
+TheRock, follow the
+[release submodule update playbook](automated_submodule_maintenance.md#updating-a-release-branch):
+merge the upstream cherry-pick pull request, dispatch a bump targeting the
+identically named TheRock release branch, then review and merge the bump PR.
+The bump selects the upstream branch tip, including all intervening changes.
+
 ## Running the script directly
 
 `build_tools/github_actions/cherry_pick_to_release.py` defaults to dry-run
@@ -89,3 +99,5 @@ to create `shared/cherry-pick/*` branches containing unsigned commits.
 A live run never pushes directly to a release branch. It creates the
 destination branch only if that branch is still absent, so retries or
 concurrent requests fail instead of replacing an existing branch.
+
+<!-- Updated with Codex -->

@@ -1,163 +1,74 @@
-# Git Maintenance Chores
+# Manual Git maintenance
 
-This is a running log of various chores that may need to be carried out to
-manage the project sources and upstream connections.
+Use [automated submodule maintenance](automated_submodule_maintenance.md) for
+regular updates to the supported submodules on `main` and for release updates
+after upstream cherry-picks have merged. This page covers manual pin and branch
+changes, third-party mirrors, and adding submodules.
 
-## Rebase Sub-Projects (happy path)
+TheRock currently carries no `amd-mainline` submodule patches. Third-party
+compatibility patches remain under `patches/third-party/`. See
+[patch policy and recovery](../../patches/README.md) if a checkout carries
+submodule patches; keep the recorded pin at the upstream commit before patches.
 
-If there are no problematic local patches that conflict with upstream projects,
-then this command is sufficient to fast-forward all submodules to upstream
-heads:
+## Updating a submodule pin
 
-```
-./build_tools/fetch_sources.py --remote --no-apply-patches
-# Capture new submodule heads, inspect and ensure things look sound.
-git commit -a -m "Rebase submodules (for conflict prep)"
-```
+Use a manual update when you need a specific upstream commit or a submodule
+outside the bump workflow's selection. Run these commands from TheRock's root
+on your working branch. Save local work in TheRock and its submodules first:
+[`fetch_sources.py`](../../build_tools/fetch_sources.py) checks out recorded
+pins and can replace local submodule checkouts.
 
-In the above, it is important to capture the submodule heads in a pristine
-state, prior to any patches being applied. We'll squash all of the commits to
-land.
+For example, to update systems to the latest `develop` commit:
 
-Apply patches and validate:
-
-```
-./build_tools/fetch_sources.py
-```
-
-If that succeeds, create a PR and make sure that the CI passes.
-For the above, the script `build_tools/bump_submodules.py` can be used,
-which is however still under development.
-
-### Resolving Conflicts
-
-If the above fails, it will most likely be when applying patches and you will
-get a message indicating that the `git am` command failed and left some state
-in a submodule. When this happens, you should clean up by going into the
-submodule, looking around and aborting the command. Then proceed to the
-next section for rebasing with conflicts:
-
-```
-git am --abort
+```bash
+git submodule update --init rocm-systems
+git -C rocm-systems fetch origin develop
+git -C rocm-systems checkout --detach FETCH_HEAD
+git diff --submodule=log -- rocm-systems
+git add rocm-systems
 ```
 
-You can return the source tree to a consistent state by running (without
-arguments):
+For a specific commit, fetch its SHA instead of `develop`, then check out
+`FETCH_HEAD` as above. Inspect the upstream comparison before staging the pin.
 
-```
-./build_tools/fetch_sources.py --no-apply-patches
-```
+Stage the pin before validating source fetching so that `fetch_sources.py`
+uses the intended submodule commit:
 
-You will then want to iterate on any failing `git am` command, most likely
-simply deleting patch files that are no longer needed (have been subsumed by
-an upstream patch). Once your `patches/` directory is clean for the new heads,
-do a final `./build_tools/fetch_sources.py`, add all files in a commit and
-create a PR.
-
-If modifying patches for a sub-project, you will need to resave its patch
-stream. This can be done with a command like:
-
-```
-./build_tools/save_patches.sh origin/master Tensile amd-mainline
+```bash
+python build_tools/fetch_sources.py
+git diff --cached --submodule=log -- rocm-systems
 ```
 
-The first argument is the sub-project ToT commit, prior to any local patches.
-The second is the submodule name (not path). The third is the sub-directory
-within `patches/` that contains the project patches. The first argument is
-project specific, unfortunately and can be found by looking at `git log` for
-the base branch/tag (for using a symbolic tag).
+Commit the pin and open a pull request with the upstream comparison and the
+reason for the update. Check the relevant build and test results before merging.
 
-The base ref can also be obtained by looking at `git submodule status`, assuming
-that a commit has been made for the submodule in a pristine state. Example:
-
-```
- b91661c88a0fd7f5848a60212839bfc2496ff932 math-libs/BLAS/Tensile (v2.2.3-4910-gb91661c8)
-```
-
-In this case, the commit `b91661c88a0fd7f5848a60212839bfc2496ff932` should be
-the base ref. It is best to look at `git log` to verify, as it is quite
-easy to get into an inconsistent state, and it is hard to spot errors in
-commit hashes.
+For broader manual updates,
+[`bump_submodules.py`](../../build_tools/bump_submodules.py) wraps remote
+fetching, pin commits, and source-fetch validation. Run it with `--help` for
+component selection and optional branch creation and pushing.
 
 ## Switching a submodule branch
 
-### For submodules with no patches
+The branch entry in [`.gitmodules`](../../.gitmodules) controls remote updates
+using `git submodule update --remote`, including through
+`fetch_sources.py --remote`. Normal source fetching uses the recorded pin.
 
-Using the HIP submodule as an example:
+For example, to switch systems from `develop` to an existing release branch:
 
-1. Edit [`.gitmodules`](/.gitmodules) to switch the branch:
+```bash
+git config --file .gitmodules submodule.rocm-systems.branch release/therock-10.2
+git submodule update --init rocm-systems
+git -C rocm-systems fetch origin release/therock-10.2
+git -C rocm-systems checkout --detach FETCH_HEAD
+git add .gitmodules rocm-systems
+python build_tools/fetch_sources.py
+git diff --cached --submodule=log -- .gitmodules rocm-systems
+```
 
-   ```diff
-   [submodule "HIP"]
-       path = core/HIP
-       url = https://github.com/ROCm/HIP.git
-   -	branch = amd-mainline
-   +	branch = amd-staging
-   ```
-
-1. Change the submodule commit:
-
-   ```bash
-   pushd core/HIP
-   git fetch origin amd-staging
-   git checkout amd-staging
-   git pull
-   popd
-   ```
-
-1. Commit those changes:
-
-   ```bash
-   git add .gitmodules
-   git add core/HIP
-   # ...
-   ```
-
-1. Check that `fetch_sources.py` runs successfully:
-
-   ```bash
-   python ./build_tools/fetch_sources.py
-   ```
-
-### For submodules with patches
-
-These steps are similar to
-[Rebase Sub-Projects](#rebase-sub-projects-happy-path).
-
-Using the CLR submodule as an example:
-
-1. Edit [`.gitmodules`](/.gitmodules) to switch the branch:
-
-   ```diff
-   [submodule "clr"]
-       path = core/clr
-       url = https://github.com/ROCm/clr.git
-   -	branch = amd-mainline
-   +	branch = amd-staging
-   ```
-
-1. Fetch just that project from the remote with no patches:
-
-   ```bash
-   python ./build_tools/fetch_sources.py \
-     --remote \
-     --no-apply-patches \
-     --system-projects clr \
-     --no-include-math-libs \
-     --no-include-ml-frameworks
-   ```
-
-1. Commit the new submodule head
-
-   ```bash
-   git commit -a -m "Rebase submodules (for conflict prep)"
-   ```
-
-1. Apply patches and validate:
-
-   ```bash
-   python ./build_tools/fetch_sources.py
-   ```
+Commit both the branch configuration and the pin, then validate the resulting
+pull request in CI. The automated bump workflow chooses its own upstream
+branches; see its [branch selection rules](automated_submodule_maintenance.md#scheduled-updates-on-main)
+when changing which branch automated updates follow.
 
 ## Updating a third-party mirror
 
@@ -207,84 +118,47 @@ To update one of these dependencies:
 
 ## Adding a new submodule
 
-Submodules are tracked in `.gitmodules` and are managed by
+Submodules are tracked in [`.gitmodules`](../../.gitmodules) and are managed by
 [`fetch_sources.py`](../../build_tools/fetch_sources.py). See
 https://git-scm.com/docs/git-submodule for general instructions.
 
-To add a new submodule, using https://github.com/ROCm/rocRoller as an example:
+First check whether the component already belongs to `rocm-systems` or
+`rocm-libraries`. Changes inside those repositories are picked up through their
+existing submodule pins.
 
-1. Add the submodule using git, specifying options for the name, branch, and
-   path:
+To add a separate repository:
+
+1. Add the submodule using git, replacing the example name, branch, repository,
+   and path below:
 
    ```bash
    git submodule add \
-      --name rocRoller \
+      --name example \
       -b main \
-      https://github.com/ROCm/rocRoller.git \
-      math-libs/BLAS/rocRoller
+      https://github.com/OWNER/REPO.git \
+      path/to/example
    ```
 
-   This should add a few lines to [`.gitmodules`](../../.gitmodules). Check that
-   the new lines there are similar to the existing lines in the file:
+   Inspect the staged pin and `.gitmodules` entry.
 
-   ```diff
-   $ git diff --staged
-   diff --git a/.gitmodules b/.gitmodules
-   index 9b4d996..e5a5ec9 100644
-   --- a/.gitmodules
-   +++ b/.gitmodules
-   @@ -140,3 +140,6 @@
-         path = ml-libs/composable_kernel
-         url = https://github.com/ROCm/composable_kernel.git
-         branch = develop
-   +[submodule "rocRoller"]
-   +       path = math-libs/BLAS/rocRoller
-   +       url = https://github.com/ROCm/rocRoller.git
-   +       branch = main
-   ```
+1. Add the submodule name to the appropriate source set in
+   [`BUILD_TOPOLOGY.toml`](../../BUILD_TOPOLOGY.toml) so stage-based source
+   fetching includes it. Update the corresponding default project list in
+   `fetch_sources.py` if it also needs to be fetched through the legacy include
+   flags. Account for platform-specific restrictions in the source selection.
 
-1. Edit [`fetch_sources.py`](../../build_tools/fetch_sources.py), adding the
-   submodule name to one of the project lists and adding any special handling
-   (e.g. disabling on Windows) as needed:
-
-   ```diff
-   diff --git a/build_tools/fetch_sources.py b/build_tools/fetch_sources.py
-   index 18746f1..ebf534e 100755
-   --- a/build_tools/fetch_sources.py
-   +++ b/build_tools/fetch_sources.py
-   @@ -263,6 +271,7 @@ def main(argv):
-               "rocPRIM",
-               "rocRAND",
-   +           "rocRoller",
-               "rocSOLVER",
-               "rocSPARSE",
-               "rocThrust",
-   ```
-
-1. Run [`fetch_sources.py`](../../build_tools/fetch_sources.py) to initialize
-   the submodule:
+1. Run source fetching for a stage that uses that source set:
 
    ```bash
-   python build_tools/fetch_sources.py
+   python build_tools/fetch_sources.py --stage STAGE
    ```
 
-   You should see a `git submodule update --init` call and more in the logs.
-
-1. Check that the submodule was checked out:
-
-   ```console
-   $ ls math-libs/BLAS/rocRoller
-
-   client/                   docker/                    LICENSE.md   requirements.txt
-   cmake/                    docs/                      next-cmake/  scripts/
-   CMakeLists.txt            extern/                    patches/     test/
-   codeql/                   GPUArchitectureGenerator/  pytest.ini   valgrind.supp
-   CppCheckSuppressions.txt  lib/                       README.md
-   ```
-
-The submodule should be fully configured now!
+   Replace `STAGE` with the build stage name. Verify that the logs include the
+   new submodule and that its source directory is populated.
 
 > [!TIP]
 > Now that the source directory is populated, see
 > [TheRock Build System Manual: Adding Sub-Projects](./build_system.md#adding-sub-projects)
 > to use it from the CMake build system.
+
+<!-- Updated with Codex -->

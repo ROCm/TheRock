@@ -29,13 +29,19 @@
 - [CI Workflow Outputs Layout](workflow_outputs.md)
 - [S3 Buckets](s3_buckets.md)
 - [GitHub Actions Debugging](github_actions_debugging.md)
-- [Cherry-picking commits to release branches](cherry_picking_to_release_branches.md)
 - [CI Behavior Manipulation](ci_behavior_manipulation.md)
 - [Stage Reuse](stage_reuse.md)
 - [CCache Troubleshooting](ccache_troubleshooting.md)
 - [WSL ROCDXG CI Stage](wsl_rocdxg.md)
 
+### Playbooks
+
+- [Automated submodule maintenance](automated_submodule_maintenance.md)
+- [Cherry-picking commits to release branches](cherry_picking_to_release_branches.md)
+- [Manual Git maintenance](git_chores.md)
+
 ### Other topics
 
-- [Git chores](git_chores.md)
 - [Windows Support](windows_support.md)
+
+<!-- Updated with Codex -->
