@@ -35,8 +35,8 @@ on:
         default: ""
       pull_request_opt_in_label:
         type: string
-        default: "ci:asan"
-        description: "Label a pull request must carry for this workflow to run (empty = always run)"
+        default: ""
+        description: "Label a pull request must carry for this workflow to run (empty = ci:asan)"
       pull_request_opt_out_label:
         type: string
         default: ""
@@ -82,7 +82,7 @@ on:
         default: ""
       pull_request_opt_in_label:
         type: string
-        default: "ci:asan"
+        default: ""
       pull_request_opt_out_label:
         type: string
         default: ""
@@ -166,7 +166,6 @@ jobs:
       build_python_packages: false
       build_pytorch: false
       build_jax: false
-      # Native Linux packages are not needed to check ASAN.
       build_native_linux: false
 
   linux_build_and_test:
