@@ -30,6 +30,14 @@ skip_tests = {
             "test_mempool_limited_memory_with_allocator",
             "test_mempool_with_allocator",
             "test_tensor_delete_after_allocator_delete",
+            # These nightly-only tests JIT-compile throwing_free_allocator, and
+            # the link step fails because the runtime wheel ships
+            # libamdhip64.so.7 and not libamdhip64.so:
+            #   /usr/bin/ld: cannot find -lamdhip64
+            #   OSError: Could not load this library: .../throwing_free_allocator.so
+            # See #8889 and #10623.
+            "test_custom_mempool_free_exception_does_not_fail_malloc",
+            "test_custom_mempool_free_exception_propagates_from_empty_cache",
         ],
     },
     "windows": {
