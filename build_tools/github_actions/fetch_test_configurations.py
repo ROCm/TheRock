@@ -815,6 +815,8 @@ test_matrix = {
             # One emulator keeps only a few cores busy, so run 8 batches at once
             # (~17 GB peak each); that kept ~95 of 128 cores busy in CI.
             "parallel": 8,
+            # Trial on the 80-core default pool (az-linux-scale-rocm-default-prod).
+            "cpu_runner_pool": "default",
         },
         "exclude_family": {
             "linux": [
