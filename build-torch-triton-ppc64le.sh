@@ -56,6 +56,5 @@ export TRITON_AMD_CODEGEN_PATH=/tmp/codegen-install/lib
 export TRITON_BUILD_PROTON=OFF
 export MAX_JOBS=32
 export USE_ROCM_CK_GEMM=0
-export AOTRITON_RUNTIME_FROM_SOURCE=1
 
 external-builds/pytorch/build_prod_wheels.py build --clean --output-dir rocm-pyout
