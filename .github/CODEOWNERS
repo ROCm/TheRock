@@ -25,8 +25,8 @@
 
 # A few central CI system components that must align with
 # https://github.com/ROCm/TheRock/blob/main/docs/development/ci_overview.md
-/.github/workflows/setup_multi_arch.yml                   @ScottTodd @jayhawk-commits
-/build_tools/github_actions/configure_multi_arch_ci.py    @ScottTodd @jayhawk-commits
+/.github/workflows/setup_multi_arch.yml                   @ScottTodd @jayhawk-commits @geomin12
+/build_tools/github_actions/configure_multi_arch_ci.py    @ScottTodd @jayhawk-commits @geomin12
 
 # Debug tools configs and ROCgdb cmake wrapper.
 /debug-tools            @ROCm/TheRock-infra-write @ROCm/ROCm-DevTools-Debugger
