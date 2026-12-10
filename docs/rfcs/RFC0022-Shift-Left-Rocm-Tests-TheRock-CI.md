@@ -10,9 +10,9 @@ status: draft
 ## Summary
 
 This RFC proposes running a selected subset of the system tests in
-[rocm-tests][rocm-tests] at the TheRock CI stages that come before nightly
+[rocm-tests] at the TheRock CI stages that come before nightly
 publication, starting with the submodule-bump gate. At present, the rocm-tests nightly
-run is triggered after [rockrel][rockrel] has published the nightly artifacts.
+run is triggered after [rockrel] has published the nightly artifacts.
 The tests stay in rocm-tests; this integration moves only the point at which a
 subset of them runs.
 
@@ -184,7 +184,7 @@ decision.
 Submodule bumps come first because that is where changes from many upstream pull
 requests first meet each other and the rest of the stack. Bump pull
 requests are also opened by automation rather than by an individual
-contributor, and gardeners ([RFC0002][rfc0002]) already respond to breakages,
+contributor, and gardeners ([RFC0002]) already respond to breakages,
 so an early failure does not block a contributor's own change.
 
 ### Controls
@@ -467,7 +467,7 @@ def test_allreduce_two_gpus(target_executor):
   it is absent, the whole tier runs.
 - **Same graph, no new methodology.** TheRock's
   [`determine_rocm_test_dependencies.py`][determine-deps] and
-  [`test_policies.toml`][test-policies] ([RFC0013][rfc0013]) decide which
+  [`test_policies.toml`][test-policies] ([RFC0013]) decide which
   components a change affects, including downstream consumers. rocm-tests only
   matches the resulting names.
 - **Kept honest.** rocm-tests' marker linter rejects a `components` name that is
@@ -536,12 +536,12 @@ time on the bump pool, and that data is reviewed before Phase 2.
 
 ## Ownership
 
-| Area                                                                                                         | Owner                                                                  |
-| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| Test content, markers, hardware requirements, and fixes to tests                                             | rocm-tests maintainers                                                 |
-| System-test matrix, tier selection, change-based selection, runner routing, scheduling, and gating decisions | TheRock CI maintainers, with rocm-tests component owners               |
-| First response to a failing gate                                                                             | Gardener on rotation ([RFC0002][rfc0002]), with rocm-tests maintainers |
-| Test defects and product defects                                                                             | rocm-tests maintainers, or the owning component team                   |
+| Area                                                                                                         | Owner                                                         |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| Test content, markers, hardware requirements, and fixes to tests                                             | rocm-tests maintainers                                        |
+| System-test matrix, tier selection, change-based selection, runner routing, scheduling, and gating decisions | TheRock CI maintainers, with rocm-tests component owners      |
+| First response to a failing gate                                                                             | Gardener on rotation ([RFC0002]), with rocm-tests maintainers |
+| Test defects and product defects                                                                             | rocm-tests maintainers, or the owning component team          |
 
 ## Milestones
 
