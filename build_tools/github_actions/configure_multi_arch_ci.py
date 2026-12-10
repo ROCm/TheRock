@@ -2135,10 +2135,15 @@ def _expand_build_config_for_platform(
         test_only_families = []
     # linux_test_amdgpu_families: test only the listed families, like
     # ci:test:gfx*; all others are build-only, even with ci:run-all-archs.
+    # Merged with the labels: a listed family labeled ci:build:gfx* (without
+    # ci:test:gfx*) stays build-only.
     test_families = ci_inputs.linux_test_amdgpu_families if platform == "linux" else []
     if test_families:
-        test_only_families = test_families
-        build_only_families = [f for f in families if f not in test_families]
+        label_build_only = [
+            f for f in build_only_families if f not in test_only_families
+        ]
+        test_only_families = [f for f in test_families if f not in label_build_only]
+        build_only_families = [f for f in families if f not in test_only_families]
     build_variant = variant_config["build_variant_label"]
 
     # Extract kernel type from test_runner:<kernel> PR label (e.g. "oem").

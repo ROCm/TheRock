@@ -3316,18 +3316,24 @@ class TestExpandBuildConfigs(unittest.TestCase):
             linux_families=["gfx94x"],
             linux_build_only_families=["gfx94x"],
         )
-        result = cm.expand_build_configs(
-            ci_inputs=self._inputs(event_name="pull_request"),
-            git_context=cm.GitContext(),
-            targets=targets,
-            jobs=_jobs(),
-        )
-        self.assertIsNotNone(result.linux)
-        entry = result.linux.per_family_info[0]
-        # Build happened (family is in config)
-        self.assertEqual(entry["amdgpu_family"], "gfx94X-dcgpu")
-        # But tests are disabled
-        self.assertEqual(entry["test-runs-on"], "")
+        # Also holds when linux_test_amdgpu_families lists the family.
+        for test_families in ([], ["gfx94x"]):
+            with self.subTest(linux_test_amdgpu_families=test_families):
+                result = cm.expand_build_configs(
+                    ci_inputs=self._inputs(
+                        event_name="pull_request",
+                        linux_test_amdgpu_families=test_families,
+                    ),
+                    git_context=cm.GitContext(),
+                    targets=targets,
+                    jobs=_jobs(),
+                )
+                self.assertIsNotNone(result.linux)
+                entry = result.linux.per_family_info[0]
+                # Build happened (family is in config)
+                self.assertEqual(entry["amdgpu_family"], "gfx94X-dcgpu")
+                # But tests are disabled
+                self.assertEqual(entry["test-runs-on"], "")
 
     def test_test_only_family_force_enables_tests(self):
         """Family in test_only_families list has tests force-enabled."""
