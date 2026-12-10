@@ -92,6 +92,7 @@ COMPONENT_DIR_MAPPING = {
     "hipfft-multi-gpu": "hipfft",
     "rocfft-multi-gpu": "rocfft",
     "rocfft-mpi": "rocfft",
+    "rocblas-multi-gpu": "rocblas",
     # Add more mappings as needed
 }
 
@@ -99,7 +100,7 @@ COMPONENT_DIR_MAPPING = {
 # component's tests. For these, the ctest label queried is "multigpu_<category>"
 # (e.g. multigpu_full) instead of the base "<category>" label, so the job selects
 # only the multi-GPU tests defined in the component's test_categories.yaml.
-MULTI_GPU_COMPONENTS = {"hipfft-multi-gpu", "rocfft-multi-gpu"}
+MULTI_GPU_COMPONENTS = {"hipfft-multi-gpu", "rocfft-multi-gpu", "rocblas-multi-gpu"}
 
 # Job names that run the MPI (multi-process) subset of a component's tests, which
 # needs an MPI build. The ctest label queried is "mpi_<category>" (e.g.
@@ -133,8 +134,10 @@ TOTAL_SHARDS = os.getenv("TOTAL_SHARDS", 1)
 # coverage for any number of (gtest-binary) entries. Single-entry components are
 # unaffected either way, so this is safe to keep narrowly scoped.
 GTEST_ONLY_SHARDING_COMPONENTS = {
+    "rocfft",
     "rocsparse",
     "hipsparse",
+    "hipsparselt",
     "hipkernelprovider",
     "miopenprovider",
     "miopen",
