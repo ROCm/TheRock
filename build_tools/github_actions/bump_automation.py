@@ -437,7 +437,11 @@ def _find_therock_workflow_refs(content: str) -> set[str]:
         if re.fullmatch(r"""repository:\s*["']?ROCm/TheRock["']?""", stripped):
             therock_checkout_indent = indent
 
-        if "ROCm/TheRock" in line or "therock_ref_override" in line:
+        # Match ROCm/TheRock only when neither neighbor is a name character:
+        # \w (letters, digits, underscore), dot, or hyphen. This allows workflow
+        # paths after '/' while excluding repositories such as TheRock-PR-Bot.
+        therock_repo_match = re.search(r"(?<![\w.-])ROCm/TheRock(?![\w.-])", line)
+        if therock_repo_match or "therock_ref_override" in line:
             refs.update(FULL_COMMIT_SHA_PATTERN.findall(line))
 
     return refs
