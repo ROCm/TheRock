@@ -16,6 +16,10 @@ on:
   #     - main
   workflow_dispatch:
     inputs:
+      build_variant:
+        type: string
+        description: "Sanitizer build variant to build and test. ex: asan"
+        default: "asan"
       linux_amdgpu_families:
         type: string
         description: "Insert comma-separated list of Linux GPU families to build and test. ex: gfx94X, gfx120X"
@@ -34,6 +38,9 @@ on:
         description: "Workflow run ID to copy prebuilt stage artifacts from; required when prebuilt_stages is set"
   workflow_call:
     inputs:
+      build_variant:
+        type: string
+        default: "asan"
       linux_amdgpu_families:
         type: string
         default: ""
@@ -78,7 +85,8 @@ jobs:
   setup:
     uses: ./.github/workflows/setup_multi_arch.yml
     with:
-      build_variant: "asan"
+      # `inputs` is unset for `pull_request` events, so fall back to "asan".
+      build_variant: ${{ inputs.build_variant || 'asan' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
       # PRs run ASAN CI only with the ci:asan label; there is no opt-out label.
