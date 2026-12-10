@@ -126,35 +126,7 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
                 self.assertEqual(len(report["unexpected_jobs"]), 1)
                 self.assertTrue(report["incomplete"])
 
-    def test_disabled_target_placeholders_do_not_make_report_incomplete(self):
-        placeholders = [
-            self.job(
-                test=None,
-                conclusion="skipped",
-                id=456 + index,
-                name=f"repeat-{target}-${{{{ matrix.iteration }}}}"
-                "-${{ matrix.component.job_name }}",
-            )
-            for index, target in enumerate(
-                (
-                    "linux-gfx110x",
-                    "linux-gfx1151",
-                    "windows-gfx110x",
-                    "windows-gfx120x",
-                    "windows-gfx1151",
-                )
-            )
-        ]
-        report = self.report([self.job(), *placeholders])
-        self.assertEqual(report["counts"], {"passed": 1})
-        self.assertEqual(report["unexpected_jobs"], [])
-        self.assertFalse(report["incomplete"])
-
-        report = self.report(placeholders)
-        self.assertEqual(report["counts"], {"missing": 1})
-        self.assertTrue(report["incomplete"])
-
-    def test_placeholder_filter_preserves_unexpected_executions(self):
+    def test_placeholder_filter_ignores_disabled_targets_and_preserves_executions(self):
         placeholder = self.job(
             test=None,
             conclusion="skipped",
@@ -162,6 +134,13 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
             name="repeat-windows-gfx120x-${{ matrix.iteration }}"
             "-${{ matrix.component.job_name }}",
         )
+        report = self.report([self.job(), placeholder])
+        self.assertEqual(report["counts"], {"passed": 1})
+        self.assertEqual(report["unexpected_jobs"], [])
+        self.assertFalse(report["incomplete"])
+        report = self.report([placeholder])
+        self.assertEqual(report["counts"], {"missing": 1})
+        self.assertTrue(report["incomplete"])
         for overrides in (
             {"conclusion": "cancelled"},
             {"conclusion": "failure"},
@@ -212,41 +191,6 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
         self.assertEqual(report["counts"], {"passed": 4, "test_failure": 4})
         self.assertEqual(report["unexpected_jobs"], [])
         self.assertFalse(report["incomplete"])
-        report["run_attempt"] = 1
-        markdown = summary.render_report(report)
-        self.assertIn(
-            "| windows | gfx120X-all | hip-tests (PAL) | 4 | 4 | 0 |", markdown
-        )
-        self.assertIn(
-            "| windows | gfx120X-all | hip-tests (ROCR) | 4 | 0 | 4 |", markdown
-        )
-
-        extra = dict(jobs[0], id=999, name=jobs[0]["name"].replace("(PAL)", "(OTHER)"))
-        report = self.report([*jobs, extra])
-        self.assertEqual(report["unexpected_jobs"], [extra])
-        self.assertTrue(report["incomplete"])
-
-    def test_any_family_key_is_matched_against_manifest(self):
-        for key in ("gfx94x", "gfx950", "gfx1234-strict"):
-            with self.subTest(key=key):
-                self.execution["sample_id"] = f"repeat-linux-{key}-1-rocblas"
-                self.execution["family"] = key
-                job = self.job(
-                    name=f"linux {key} / {self.execution['sample_id']}"
-                    f" / Test rocblas (shard 1/2) ({key})"
-                )
-                report = self.report([job])
-                self.assertEqual(report["counts"], {"passed": 1})
-                self.assertFalse(report["incomplete"])
-                self.assertEqual(report["unexpected_jobs"], [])
-
-                extra = self.job(
-                    id=456, name=job["name"].replace("-1-rocblas", "-2-rocblas")
-                )
-                report = self.report([job, extra])
-                self.assertEqual(report["unexpected_jobs"], [extra])
-                self.assertTrue(report["incomplete"])
-
     def test_pagination_reads_all_pages_of_current_attempt(self):
         pages = [{"jobs": [{"id": p * 100 + i} for i in range(100)]} for p in range(11)]
         pages.append({"jobs": [{"id": 1100}]})

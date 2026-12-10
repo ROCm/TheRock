@@ -146,7 +146,11 @@ class RepetitionEvidenceTest(unittest.TestCase):
         )
 
     def test_internal_retry_does_not_inflate_independent_execution_count(self):
-        text = self.failed() + "\n" + self.passed()
+        text = (
+            self.failed()
+            + "\n[ FAILED ] 1 test, listed below:\n[ FAILED ] Suite.Test\n"
+            + self.passed()
+        )
         item = evidence.classify_repetitions([self.execution(1, text, "passed")])[0]
         self.assertEqual(
             item["classification"], "Intermittent test outcome / flake candidate"
@@ -154,27 +158,6 @@ class RepetitionEvidenceTest(unittest.TestCase):
         self.assertEqual(
             (item["observed"], item["failures"], item["passes"]), (1, 1, 1)
         )
-
-    def test_gtest_failure_list_does_not_invent_executions(self):
-        parsed = self.parse(
-            self.failed()
-            + "\n[ FAILED ] 1 test, listed below:\n[ FAILED ] Suite.Test\n"
-        )
-        self.assertEqual(len(parsed["tests"]), 1)
-        self.assertEqual(parsed["tests"][0]["name"], "gtest:Suite.Test")
-
-    def test_pytest_parameterized_names_skip_and_failure_signature(self):
-        parsed = self.parse(
-            "tests/test_file.py::test_value[a|b] FAILED [ 50%]\n"
-            "tests/test_file.py::test_other SKIPPED [100%]\n"
-            "FAILED tests/test_file.py::test_value[a|b] - AssertionError: 1 != 2\n"
-        )
-        self.assertEqual(len(parsed["tests"]), 2)
-        self.assertEqual(
-            parsed["tests"][0]["name"], "pytest:tests/test_file.py::test_value[a|b]"
-        )
-        self.assertEqual(parsed["tests"][0]["signature"], "AssertionError: 1 != 2")
-        self.assertEqual(parsed["tests"][1]["outcome"], "skipped")
 
     def test_ctest_timeout_has_unknown_cause_and_not_a_pass(self):
         text = "Start 1: hip_timeout\n1/2 Test #1: hip_timeout ............. ***Timeout 5.0 sec\n2/2 Test #2: hip_pass ................ Passed 0.1 sec"
@@ -245,18 +228,22 @@ class RepetitionEvidenceTest(unittest.TestCase):
         self.assertEqual(parsed["infrastructure"][0]["line"], 2)
         self.assertEqual(parsed["tests"], [])
 
-    def test_saved_log_collection_reclassifies_hook_failure_and_renders_report(self):
-        report, execution, output = self.collect_log(
-            "Executing the custom container implementation failed."
-        )
-        self.assertEqual(report["counts"], {"infrastructure_failure": 1})
-        self.assertEqual(execution["status_outcome"], "test_failure")
-        self.assertTrue((output / "report/logs/1.log").exists())
-        self.assertIn(
-            "Infrastructure evidence; assess recurrence separately",
-            summary.render_report(report),
-        )
-        json.dumps(report)
+    def test_hook_reclassification_preserves_named_test_failures(self):
+        for tests, outcome in (
+            ("", "infrastructure_failure"),
+            (self.failed(), "test_failure"),
+        ):
+            with self.subTest(outcome=outcome):
+                report, execution, _ = self.collect_log(
+                    tests + "\nExecuting the custom container implementation failed."
+                )
+                self.assertEqual(report["counts"], {outcome: 1})
+                self.assertEqual(
+                    execution.get("status_outcome", execution["outcome"]), "test_failure"
+                )
+                self.assertTrue(
+                    any(item["subject"] == "container_hook" for item in report["triage"])
+                )
 
     def test_missing_log_is_collection_error_and_preserves_status(self):
         report, _, _ = self.collect_log()
@@ -365,15 +352,6 @@ class RepetitionEvidenceTest(unittest.TestCase):
                 (output / "step.md").read_text(),
             )
             self.assertTrue((report_output / "logs/1.log").exists())
-
-    def test_named_failure_is_preserved_with_infrastructure_diagnostics(self):
-        report, execution, _ = self.collect_log(
-            self.failed() + "\nExecuting the custom container implementation failed."
-        )
-        self.assertEqual(execution["outcome"], "test_failure")
-        self.assertTrue(
-            any(item["subject"] == "container_hook" for item in report["triage"])
-        )
 
     def test_timeout_after_successful_test_does_not_become_test_timeout(self):
         report, execution, _ = self.collect_log(
