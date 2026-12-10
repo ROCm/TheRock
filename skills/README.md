@@ -2,8 +2,8 @@
 
 This directory holds reusable "skills" — structured guidance and tooling that an AI coding
 assistant can load on demand, and that humans can read directly. The
-skills here cover **pull-request quality and CI failure analysis**: helping PRs land traceable,
-tested, and safe to merge, and explaining failures in the runs that test them.
+skills here focus on **pull-request quality**: making the high-quality path the easy path so PRs land
+traceable, tested, and safe to merge.
 
 These skills are **advisory**. They help you author, review, and pre-merge gate a PR, but they do not
 approve or block on their own and never post to GitHub or Jira without your explicit approval.
