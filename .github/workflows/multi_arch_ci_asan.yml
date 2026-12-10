@@ -16,18 +16,47 @@ on:
   #     - main
   workflow_dispatch:
     inputs:
+      # --- Build targets ---
       build_variant:
-        type: string
-        description: "Sanitizer build variant to build and test. ex: asan"
-        default: "asan"
+        type: choice
+        description: "Sanitizer variant: host-asan (host-only instrumentation) or asan (full device-side instrumentation)."
+        options:
+          - asan
+          - host-asan
+        default: asan
       linux_amdgpu_families:
         type: string
         description: "Insert comma-separated list of Linux GPU families to build and test. ex: gfx94X, gfx120X"
         default: ""
+      # --- CI labels ---
       pr_labels:
         type: string
         description: "Comma-separated PR labels (e.g. ci:skip-pytorch,test:rocprim,test_filter:quick)."
         default: ""
+      pull_request_opt_in_label:
+        type: string
+        default: "ci:asan"
+        description: "Label a pull request must carry for this workflow to run (empty = always run)"
+      pull_request_opt_out_label:
+        type: string
+        default: ""
+        description: "Label that skips this workflow on a pull request (empty = no opt-out)"
+      # --- Build control ---
+      build_stages:
+        type: string
+        default: ""
+        description: "Comma-separated allowlist of build stages (empty = build all). Stages outside this list are skipped entirely."
+      run_rocm_tests:
+        type: string
+        default: ""
+        description: "'true'/'false' to force test jobs on or off; empty runs tests on everything except pull requests"
+      changed_projects:
+        type: string
+        default: ""
+        description: >-
+          Comma-separated list of changed project paths (e.g., 'projects/rocprim')
+          used to scope test selection (empty = derive from the event).
+      # --- Artifact reuse ---
       prebuilt_stages:
         type: string
         default: ""
@@ -36,6 +65,10 @@ on:
         type: string
         default: ""
         description: "Workflow run ID to copy prebuilt stage artifacts from; required when prebuilt_stages is set"
+      baseline_repository:
+        type: string
+        default: ""
+        description: "Repository to query for baseline_run_id (empty = TheRock). External callers should pass their own github.repository."
   workflow_call:
     inputs:
       build_variant:
@@ -47,10 +80,30 @@ on:
       pr_labels:
         type: string
         default: ""
+      pull_request_opt_in_label:
+        type: string
+        default: "ci:asan"
+      pull_request_opt_out_label:
+        type: string
+        default: ""
+      build_stages:
+        type: string
+        default: ""
+      # String rather than boolean so an explicit "false" is distinguishable
+      # from "not set"; see the setup job below.
+      run_rocm_tests:
+        type: string
+        default: ""
+      changed_projects:
+        type: string
+        default: ""
       prebuilt_stages:
         type: string
         default: ""
       baseline_run_id:
+        type: string
+        default: ""
+      baseline_repository:
         type: string
         default: ""
   pull_request:
@@ -85,20 +138,36 @@ jobs:
   setup:
     uses: ./.github/workflows/setup_multi_arch.yml
     with:
-      # `inputs` is unset for `pull_request` events, so fall back to "asan".
+      # The `inputs` context is unset for `pull_request` events, where the
+      # declared defaults do not apply, so every passthrough needs a fallback.
       build_variant: ${{ inputs.build_variant || 'asan' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
-      # PRs run ASAN CI only with the ci:asan label; there is no opt-out label.
-      pull_request_opt_in_label: "ci:asan"
-      pull_request_opt_out_label: ""
+      # PRs run ASAN CI only with the ci:asan label and have no opt-out label.
+      # A caller cannot clear the opt-in label by passing "", since an empty
+      # input is indistinguishable from an unset one.
+      pull_request_opt_in_label: ${{ inputs.pull_request_opt_in_label || 'ci:asan' }}
+      pull_request_opt_out_label: ${{ inputs.pull_request_opt_out_label || '' }}
+      build_stages: ${{ inputs.build_stages || '' }}
+      changed_projects: ${{ inputs.changed_projects || '' }}
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
+      baseline_repository: ${{ inputs.baseline_repository || '' }}
       # Build only on pull requests; run tests on workflow_dispatch/nightly.
-      run_rocm_tests: ${{ github.event_name != 'pull_request' }}
+      # A caller that reaches this workflow through `workflow_call` keeps the
+      # root `github.event_name`, so it must pass run_rocm_tests to test on a
+      # pull request. Comparing against the literals keeps an explicit "false"
+      # intact: `a && b || c` cannot return a falsy `b`, but the *string*
+      # "false" is truthy, so fromJSON converts it after the chain resolves.
+      run_rocm_tests: >-
+        ${{ fromJSON((inputs.run_rocm_tests == 'true' || inputs.run_rocm_tests == 'false')
+            && inputs.run_rocm_tests
+            || (github.event_name != 'pull_request' && 'true' || 'false')) }}
       build_python_packages: false
       build_pytorch: false
       build_jax: false
+      # Native Linux packages are not needed to check ASAN.
+      build_native_linux: false
 
   linux_build_and_test:
     name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
@@ -116,6 +185,9 @@ jobs:
       rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
+      # Scope test selection to the changed projects. setup derives this from
+      # the event when the changed_projects input is empty.
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
     permissions:
       contents: read
       id-token: write
