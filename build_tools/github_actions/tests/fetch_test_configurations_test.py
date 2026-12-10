@@ -865,6 +865,26 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("hipfft-multi-gpu", names)
         self.assertNotIn("rocfft-multi-gpu", names)
 
+    def test_variant_still_selectable_by_its_own_label(self):
+        """A job declaring base_project keeps matching its own narrower label, so
+        `test:libhipcxx_amdclang` runs only that half of the libhipcxx pair."""
+        os.environ["TEST_LABELS"] = json.dumps(["test:libhipcxx_amdclang"])
+
+        fetch_test_configurations.run()
+        names = {job["job_name"] for job in self._get_components()}
+        self.assertIn("libhipcxx_amdclang", names)
+        self.assertNotIn("libhipcxx_hiprtc", names)
+
+    def test_base_project_label_selects_both_variants(self):
+        """`test:libhipcxx` selects both halves of the pair, since neither job is
+        named after the component itself."""
+        os.environ["TEST_LABELS"] = json.dumps(["test:libhipcxx"])
+
+        fetch_test_configurations.run()
+        names = {job["job_name"] for job in self._get_components()}
+        self.assertIn("libhipcxx_amdclang", names)
+        self.assertIn("libhipcxx_hiprtc", names)
+
     def test_fft_multi_gpu_jobs_excluded_for_quick(self):
         """The FFT multi-GPU split jobs only run for comprehensive/full tiers, so
         they are skipped for quick (but the single-GPU fft jobs still run)."""

@@ -1560,11 +1560,13 @@ def run():
             )
             continue
 
-        # Key used for test-label / project selection. Split jobs (e.g. the
-        # multi-GPU variants) declare a "base_project" so that selecting the base
-        # component (via `test:hipfft` label or PROJECTS_TO_TEST=hipfft) also picks
-        # up the variant, which otherwise has no matching label of its own.
-        selection_key = test_matrix[key].get("base_project", key)
+        # Keys used for test-label / project selection. A job always matches its
+        # own key, and split jobs (e.g. the multi-GPU variants) additionally
+        # declare a "base_project" so that selecting the base component (via
+        # `test:hipfft` label or PROJECTS_TO_TEST=hipfft) also picks up the
+        # variant. Matching both means the variant's own narrower label
+        # (`test:hipfft-multi-gpu`) keeps working.
+        selection_keys = {key, test_matrix[key].get("base_project", key)}
 
         # If test labels are populated, and the test job name is not in the test labels, skip the test
         # Note: Benchmarks never use test_labels (always empty list)
@@ -1579,7 +1581,7 @@ def run():
         if (
             key != "sanity"
             and expanded_test_labels
-            and selection_key not in expanded_test_labels
+            and selection_keys.isdisjoint(expanded_test_labels)
         ):
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
             continue
@@ -1599,10 +1601,12 @@ def run():
         # If the test is enabled for a particular platform and a particular (or all) projects are selected.
         # Note: Sanity goes through the same all_components loop as other components, but is separated
         # into its own sanity_component GHA output after the loop (see gha_set_output below).
-        # Split jobs match via selection_key (base_project) so PROJECTS_TO_TEST=hipfft
+        # Split jobs match via selection_keys (base_project) so PROJECTS_TO_TEST=hipfft
         # also selects hipfft-multi-gpu.
         if platform in test_matrix[key]["platform"] and (
-            key == "sanity" or selection_key in project_array or "*" in project_array
+            key == "sanity"
+            or not selection_keys.isdisjoint(project_array)
+            or "*" in project_array
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
 
