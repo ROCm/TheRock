@@ -43,6 +43,7 @@ FAILED_TEST_OUTCOMES = {"failed", "timeout"}
 MATCHING_ERRORS = {"missing", "duplicate", "shard_mismatch", "runner_mismatch"}
 INCOMPLETE_OUTCOMES = MATCHING_ERRORS | {"test_not_run", "test_incomplete"}
 
+
 def test_observation(name: str, outcome: str, line: int, signature: str = "") -> dict:
     return dict(
         name=name,
@@ -52,6 +53,7 @@ def test_observation(name: str, outcome: str, line: int, signature: str = "") ->
             normalize_signature(signature) if outcome in FAILED_TEST_OUTCOMES else ""
         ),
     )
+
 
 class LogRedirectHandler(HTTPRedirectHandler):
     def redirect_request(
@@ -74,6 +76,7 @@ class LogRedirectHandler(HTTPRedirectHandler):
         ):
             redirected.remove_header("Authorization")
         return redirected
+
 
 def fetch_job_log(repository: str, job_id: int) -> str:
     """Download one job's plain-text log without forwarding tokens to storage."""
@@ -101,11 +104,13 @@ def fetch_job_log(repository: str, job_id: int) -> str:
         raise ValueError("Job log exceeds the 32 MiB analysis limit")
     return content.decode("utf-8-sig")
 
+
 def normalize_signature(value: str) -> str:
     value = ANSI.sub("", value)
     value = re.sub(r"0x[0-9a-fA-F]+", "<address>", value)
     value = re.sub(r"\b\d{4}-\d\d-\d\dT[\d:.]+Z\b", "<timestamp>", value)
     return " ".join(value.split())[:1200]
+
 
 def scoped_lines(log: str, step: dict) -> list[tuple[int, str]]:
     """Keep diagnostics within the selected step, excluding setup and cleanup."""
@@ -121,6 +126,7 @@ def scoped_lines(log: str, step: dict) -> list[tuple[int, str]]:
         if timestamp and start <= timestamp[1] <= end:
             lines.append((number, raw[timestamp.end() :]))
     return lines
+
 
 def parse_test_evidence(lines: list[tuple[int, str]]) -> dict:
     tests = []
@@ -203,6 +209,7 @@ def parse_test_evidence(lines: list[tuple[int, str]]) -> dict:
             context.append(line)
     return dict(tests=tests, infrastructure=infrastructure, timeouts=timeouts)
 
+
 def collect_evidence(
     report: dict, repository: str, output_dir: Path, logs_dir: Path | None = None
 ) -> None:
@@ -284,6 +291,7 @@ def collect_evidence(
     report["incomplete"] |= bool(report["errors"])
     report["triage"] = classify_repetitions(report["results"])
 
+
 def append_triage_row(
     rows: list[dict],
     base: dict,
@@ -304,6 +312,7 @@ def append_triage_row(
     )
     row.update(fields)
     rows.append(row)
+
 
 def classify_repetitions(results: list[dict]) -> list[dict]:
     group_fields = ("platform", "family", "component", "shard")
@@ -467,6 +476,7 @@ def classify_repetitions(results: list[dict]) -> list[dict]:
                     ],
                 )
     return triage
+
 
 def execution_reference(execution: dict) -> dict:
     """Link to source evidence without duplicating every job step per test."""

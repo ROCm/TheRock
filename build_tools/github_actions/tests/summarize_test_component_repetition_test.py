@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import summarize_test_component_repetition as summary
 
+
 class ComponentRepetitionSummaryTest(unittest.TestCase):
     def setUp(self):
         self.sample = "repeat-linux-gfx120x-1-rocblas"
@@ -191,6 +192,7 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
         self.assertEqual(report["counts"], {"passed": 4, "test_failure": 4})
         self.assertEqual(report["unexpected_jobs"], [])
         self.assertFalse(report["incomplete"])
+
     def test_pagination_reads_all_pages_of_current_attempt(self):
         pages = [{"jobs": [{"id": p * 100 + i} for i in range(100)]} for p in range(11)]
         pages.append({"jobs": [{"id": 1100}]})
@@ -233,6 +235,7 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
                 if error:
                     self.assertEqual(report["counts"], {"missing": 1})
                     self.assertIn("API unavailable", report["errors"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

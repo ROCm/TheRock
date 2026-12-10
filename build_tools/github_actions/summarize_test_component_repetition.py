@@ -23,6 +23,7 @@ import zlib
 from github_actions_api import gha_send_request
 from component_repetition_evidence import INCOMPLETE_OUTCOMES, collect_evidence
 
+
 def fetch_attempt_jobs(repository: str, run_id: str, run_attempt: int) -> list[dict]:
     """Read every page rather than imposing a cap on large repetition runs."""
     jobs = []
@@ -38,6 +39,7 @@ def fetch_attempt_jobs(repository: str, run_id: str, run_attempt: int) -> list[d
             return jobs
         page += 1
 
+
 def classify_job(job: dict) -> str:
     test = next((step for step in job.get("steps", []) if step["name"] == "Test"), None)
     if not test or test.get("conclusion") == "skipped":
@@ -51,6 +53,7 @@ def classify_job(job: dict) -> str:
     if job.get("conclusion") != "success":
         return "post_test_failure"
     return "passed"
+
 
 def summarize_jobs(manifest: dict, jobs: list[dict]) -> dict:
     expected = manifest["expected"]
@@ -139,8 +142,10 @@ def summarize_jobs(manifest: dict, jobs: list[dict]) -> dict:
         "errors": [],
     }
 
+
 def job_links(jobs: Iterable[dict], empty: str = "No matching job") -> str:
     return ", ".join(f"[job {job['id']}]({job['url']})" for job in jobs) or empty
+
 
 def render_report(report: dict, *, include_details: bool = True) -> str:
     lines = ["# Component test repetition", ""]
@@ -308,6 +313,7 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
         )
     return "\n".join(lines) + "\n"
 
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -405,6 +411,7 @@ def main() -> int:
             stream.write(step_markdown)
     print(markdown)
     return int(report["incomplete"])
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

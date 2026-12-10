@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import component_repetition_evidence as evidence
 import summarize_test_component_repetition as summary
 
+
 class RepetitionEvidenceTest(unittest.TestCase):
     def parse(self, text):
         return evidence.parse_test_evidence(list(enumerate(text.splitlines(), 1)))
@@ -239,10 +240,13 @@ class RepetitionEvidenceTest(unittest.TestCase):
                 )
                 self.assertEqual(report["counts"], {outcome: 1})
                 self.assertEqual(
-                    execution.get("status_outcome", execution["outcome"]), "test_failure"
+                    execution.get("status_outcome", execution["outcome"]),
+                    "test_failure",
                 )
                 self.assertTrue(
-                    any(item["subject"] == "container_hook" for item in report["triage"])
+                    any(
+                        item["subject"] == "container_hook" for item in report["triage"]
+                    )
                 )
 
     def test_missing_log_is_collection_error_and_preserves_status(self):
@@ -362,6 +366,7 @@ class RepetitionEvidenceTest(unittest.TestCase):
         )
         self.assertEqual(execution["evidence"]["timeouts"], [])
         self.assertEqual(report["triage"][0]["classification"], "Inconclusive")
+
 
 if __name__ == "__main__":
     unittest.main()

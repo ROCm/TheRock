@@ -18,6 +18,7 @@ import baseline_runs
 import configure_test_component_repetition as config
 import fetch_test_configurations as test_config
 
+
 class ComponentRepetitionPlanTest(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -596,6 +597,7 @@ def load_config(version, config_path):
             len({(t["platform"], t["family_key"], t["component"]) for t in targets}),
             len(targets),
         )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,6 +33,7 @@ SCHEDULED_INPUTS = {
     "test_type": "standard",
 }
 
+
 def resolve_workflow_inputs(environment: dict[str, str]) -> dict[str, str]:
     """Resolve scheduled defaults or manual inputs before checking out CI config."""
     event = environment.get("GITHUB_EVENT_NAME", "workflow_dispatch")
@@ -70,8 +71,10 @@ def resolve_workflow_inputs(environment: dict[str, str]) -> dict[str, str]:
         raise ValueError("platform must contain linux and/or windows")
     return inputs
 
+
 def _csv_values(value: str) -> list[str]:
     return list(dict.fromkeys(v.strip() for v in value.split(",") if v.strip()))
+
 
 def fetch_repetition_components(
     *, family: str, platform: str, environment: dict[str, str]
@@ -105,6 +108,7 @@ def fetch_repetition_components(
             if sanity:
                 components.insert(0, sanity)
         return components
+
 
 def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
     """Resolve selected GPU families using the shared family and test configuration."""
@@ -322,6 +326,7 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
     }
     return matrix, manifest
 
+
 def write_repetition_outputs(environment: dict[str, str], manifest_path: Path) -> None:
     from baseline_runs import query_successful_workflow_runs, is_successful_workflow_run
 
@@ -363,6 +368,7 @@ def write_repetition_outputs(environment: dict[str, str], manifest_path: Path) -
     }
     gha_set_output(outputs)
 
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -379,6 +385,7 @@ def main() -> None:
     # Before the custom configuration checkout, only the resolved inputs are needed.
     if environment.get("CI_CONFIG_PATH"):
         write_repetition_outputs(environment, options.manifest)
+
 
 if __name__ == "__main__":
     main()
