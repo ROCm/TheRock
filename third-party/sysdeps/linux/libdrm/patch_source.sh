@@ -38,13 +38,20 @@ for meson_build in "$DRM_MESON_BUILD" "$AMDGPU_MESON_BUILD"; do
   fi
 done
 
-# Add/update 2-ID device entries in amdgpu.ids via patch_amdgpu_ids.py (see that script for why Python, not sed/awk).
+# Add/update 2-ID and 4-ID (subsystem) device entries in amdgpu.ids via
+# patch_amdgpu_ids.py (see that script for why Python, not sed/awk).
 #
 # Upstream libdrm releases periodically add their own 2-ID entries for
 # devices we've already listed below; each --two-id replaces the existing
 # top-level line for that device/revision in place, or appends a new one.
 # Previous overrides for RX 9050/9050 4GB, MI350P/MI350P VF, and AI PRO
 # R9700S are gone: this libdrm snapshot already carries those exact names.
+#
+# 4-ID (subsystem) overrides below come from AMD's product table; the
+# parent 2-ID entry for each must already exist in amdgpu.ids.
 AMDGPU_IDS="$SOURCE_DIR/data/amdgpu.ids"
 "${Python3_EXECUTABLE:-python3}" "$SCRIPT_DIR/patch_amdgpu_ids.py" "$AMDGPU_IDS" \
-  --two-id 7551 C8 "AMD Radeon AI PRO R9600 Series"
+  --two-id 7551 C8 "AMD Radeon AI PRO R9600 Series" \
+  --four-id 7551 C0 4856 68FF "HVAT Radeon AI Pro R9700" \
+  --four-id 7551 C8 4856 69FF "HVAT Radeon AI Pro R9600" \
+  --four-id 7449 00 4856 87FF "HVAT Radeon PRO W7800 48GB"
