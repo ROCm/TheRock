@@ -65,6 +65,21 @@ on:
         type: string
         default: ""
         description: "Repository to query for baseline_run_id (empty = TheRock). External callers should pass their own github.repository."
+      repository:
+        type: string
+        default: ""
+        description: "Repository holding the TheRock sources to check out (empty = github.repository). External callers must pass ROCm/TheRock."
+      ref:
+        type: string
+        default: ""
+        description: "Branch, tag, or SHA of the TheRock sources to check out (empty = the triggering ref)"
+      external_repo:
+        type: string
+        default: ""
+        description: >-
+          JSON object describing the external repository being built, with
+          'repository', 'ref', 'base_sha', 'head_sha', 'pr_number',
+          'event_name' and 'skip_ci_config' fields.
   workflow_call:
     inputs:
       build_variant:
@@ -98,6 +113,15 @@ on:
         type: string
         default: ""
       baseline_repository:
+        type: string
+        default: ""
+      repository:
+        type: string
+        default: ""
+      ref:
+        type: string
+        default: ""
+      external_repo:
         type: string
         default: ""
   pull_request:
@@ -152,6 +176,9 @@ jobs:
       build_pytorch: false
       build_jax: false
       build_native_linux: false
+      repository: ${{ inputs.repository || github.repository }}
+      ref: ${{ inputs.ref || '' }}
+      external_repo: ${{ inputs.external_repo || '' }}
 
   linux_build_and_test:
     name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
@@ -170,6 +197,9 @@ jobs:
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       changed_projects: ${{ needs.setup.outputs.changed_projects }}
+      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
+      repository: ${{ inputs.repository || '' }}
+      ref: ${{ needs.setup.outputs.ref || inputs.ref }}
     permissions:
       contents: read
       id-token: write
@@ -185,6 +215,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ needs.setup.outputs.ref || inputs.ref }}
           persist-credentials: false
 
       - name: Evaluate workflow results
