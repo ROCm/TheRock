@@ -216,14 +216,10 @@ jobs:
         with:
           python-version: 3.12
 
-      # Only a whole-monorepo scope needs the CMake parser, to attribute
-      # components to the monorepo they come from. Every other run selects from
-      # the committed consumer graph alone, so it should not pay for this or be
-      # exposed to PyPI. If the install does fail, the next step falls back to
-      # selecting every test, which is why this is not allowed to fail the job.
-      - name: Installing the CMake parser
-        if: contains(fromJSON('["rocm-libraries", "rocm-systems"]'), inputs.changed_projects)
-        continue-on-error: true
+      # Required by determine_rocm_test_dependencies.py, which parses the
+      # super-project CMake to attribute components to the monorepo they come
+      # from. Keep the pin in sync with requirements-test.txt.
+      - name: Installing Python requirements
         run: pip install cmake-parser==0.9.2
 
       - name: "Determine test dependencies"

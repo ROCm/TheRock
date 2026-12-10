@@ -86,10 +86,10 @@ TEST_ONLY_TARGET_STAGES: dict[str, str] = {
 def _stage_test_components() -> dict[str, tuple[str, ...]]:
     """Map each build stage to the test components it can run.
 
-    Derived from the topology, not hand-maintained: the table this replaced had
-    rotted silently, filing miopen under an "ml-libs" stage that does not exist.
-    Keyed the way the selector matches -- a job's base_project when it declares
-    one, else its own name.
+    Derived from the build topology rather than hand-maintained, so it cannot
+    name a stage that does not exist or miss one that does. Keyed the way the
+    selector matches: a job's base_project when it declares one, else its own
+    name.
     """
     topology = get_topology()
     aliases = topology.get_alias_to_artifact_map()
@@ -1797,13 +1797,13 @@ def compute_test_configurations(
         for member in TEST_LABEL_GROUPS.get(label, [label])
     ]
 
-    # A label adds to the scope, it does not replace it: asking for one more
-    # component says nothing about the one the diff touched. Subtracting cost
-    # real coverage -- a rocBLAS PR carrying test:rccl dropped all nine of its
-    # own suites and left four of five matrices testing nothing, still green.
-    # https://github.com/ROCm/rocm-libraries/actions/runs/48187791972
-    # "*" is the exception: no scope was computed, so there is nothing to add
-    # to and a union would select everything.
+    # test:* labels and projects_to_test combine as a union, not an
+    # intersection: a label requests an extra component, it does not narrow the
+    # components the changed files already selected.
+    #
+    # The exception is projects_to_test == "*", which means no scope was
+    # computed at all. There is nothing to add to, and a union would select
+    # every component, so the labels become the entire selection instead.
     scope_is_known = "*" not in project_array
     labels_are_the_scope = bool(expanded_test_labels) and not scope_is_known
     if expanded_test_labels and not labels_are_the_scope:
@@ -1878,8 +1878,9 @@ def compute_test_configurations(
         # up the variant, which otherwise has no matching label of its own.
         selection_key = test_matrix[key].get("base_project", key)
 
-        # Only when there is no scope to add to do the labels become the whole
-        # selection. Benchmarks never use test_labels (always empty list).
+        # When there is no projects_to_test scope, the labels are the whole
+        # selection, so drop anything they do not name. Benchmarks never use
+        # test_labels (always empty list).
         if (
             key != "sanity"
             and labels_are_the_scope
@@ -1888,11 +1889,9 @@ def compute_test_configurations(
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
             continue
 
-        # Availability gate: a ceiling, not a request. Neither the scope nor a
-        # label may reach past what the run actually built, and the two do
-        # disagree -- skipped stages are the upstream closure of the diff while
-        # the scope runs downstream to consumers, so a rocdecode change asks for
-        # rocprofiler-sdk tests a media-libs-only build never produced.
+        # Each test needs artifacts from some build stage, but build jobs may be
+        # excluded for a number of reasons. Exclude test jobs whose build
+        # requirements are not available.
         if key != "sanity" and available and selection_key not in available:
             logging.info(f"Excluding job {job_name}: not built by this run's stages")
             continue
@@ -1914,9 +1913,11 @@ def compute_test_configurations(
         # into its own sanity_component GHA output after the loop (see gha_set_output below).
         # Split jobs match via selection_key (base_project) so PROJECTS_TO_TEST=hipfft
         # also selects hipfft-multi-gpu.
-        # A matching test:* label selects the job on its own, alongside whatever
-        # the scope selected: the graph has no standing to overrule a maintainer,
-        # nor the maintainer to overrule the graph. The gates above still apply.
+        # A test:* label also selects a job on its own, in addition to whatever
+        # projects_to_test selected, so requesting an extra component never
+        # costs the run the components the changed files selected. The
+        # availability check above still applies: a label cannot schedule a test
+        # whose artifacts this run did not build.
         if platform in test_matrix[key]["platform"] and (
             key == "sanity"
             or selection_key in project_array

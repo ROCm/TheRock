@@ -203,10 +203,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("rocblas", jobs)
 
     def test_out_of_scope_label_does_not_subtract_the_scope(self):
-        # The regression this pins: test:rccl on a rocBLAS change used to delete
-        # all nine of rocBLAS's own suites, and on four of five matrices left
-        # nothing to run at all while still reporting green.
-        # https://github.com/ROCm/rocm-libraries/actions/runs/48187791972
+        # The regression this pins: a test:* label used to replace the scope
+        # rather than add to it, so test:rccl on a rocBLAS change dropped
+        # rocBLAS's own suites and left the run reporting green on nothing.
         scope = _projects_to_test("rocblas")
         self.assertNotIn("rccl", scope.split(","))
 
@@ -225,9 +224,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
     def test_label_inside_the_scope_does_not_shrink_it(self):
         # test:rocblas on a rocblas change says nothing the diff did not already
-        # say, so it must not collapse the nine suites that change selects down
-        # to one. Contrast test_explicit_test_label_wins_over_monorepo_scope,
-        # where the label falls outside the scope and so becomes the selection.
+        # say, so it must not collapse the suites that change selects down to
+        # one. Contrast test_label_without_a_scope_is_the_whole_selection, where
+        # there is no scope and so the label decides on its own.
         scope = _projects_to_test("rocblas")
         self.assertIn("rocblas", scope.split(","))
 
@@ -2255,6 +2254,48 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         hipblaslt = next(j for j in components if j["job_name"] == "hipblaslt")
         self.assertEqual(hipblaslt["test_type"], "quick")
         self.assertEqual(hipblaslt["total_shards"], 1)  # quick uses single shard
+
+
+class StageTestComponentsTest(unittest.TestCase):
+    """Guards the stage -> test component mapping against drifting from reality.
+
+    Most of the mapping is derived from the build topology, but
+    TEST_ONLY_TARGET_STAGES is hand-maintained. These assertions fail on a stale
+    entry rather than silently dropping test coverage for it.
+    """
+
+    def test_every_mapped_stage_is_a_real_build_stage(self):
+        real = fetch_test_configurations.get_topology().build_stages
+        for stage in fetch_test_configurations._stage_test_components():
+            self.assertIn(stage, real, f"{stage!r} is not a build stage")
+
+    def test_declared_stages_are_real_build_stages(self):
+        real = fetch_test_configurations.get_topology().build_stages
+        for target, stage in fetch_test_configurations.TEST_ONLY_TARGET_STAGES.items():
+            self.assertIn(stage, real, f"{target!r} declares unknown stage {stage!r}")
+
+    def test_declared_targets_are_real_test_jobs(self):
+        # A declaration for a job that does not exist is dead weight that reads
+        # as coverage.
+        selectors = {
+            selector
+            for key, entry in fetch_test_configurations.test_matrix.items()
+            for selector in (key, entry.get("base_project", key))
+        }
+        for target in fetch_test_configurations.TEST_ONLY_TARGET_STAGES:
+            self.assertIn(target, selectors, f"{target!r} is not a test job")
+
+    def test_declarations_do_not_shadow_the_topology(self):
+        # Hand-declaring a target the topology can already place lets the two
+        # disagree. Declare only targets that have no artifact of their own.
+        topology = fetch_test_configurations.get_topology()
+        aliases = topology.get_alias_to_artifact_map()
+        for target in fetch_test_configurations.TEST_ONLY_TARGET_STAGES:
+            artifact = aliases.get(target.lower())
+            placed = topology.get_stage_for_artifact(artifact) if artifact else None
+            self.assertIsNone(
+                placed, f"{target!r} is placed by the topology ({placed}); drop it"
+            )
 
 
 class ParseTestLabelsTest(unittest.TestCase):

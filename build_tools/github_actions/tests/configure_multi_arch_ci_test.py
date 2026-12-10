@@ -346,51 +346,25 @@ class TestCIInputs(unittest.TestCase):
                     replace(inputs, **overrides).validate()
 
 
-class TestStageTestLabelDrift(unittest.TestCase):
-    """Guards the stage -> test component mapping against drifting from reality.
+class TestAllowedTestLabelsForStages(unittest.TestCase):
+    """The stage -> allowed test label mapping agrees with the build topology."""
 
-    The hand-maintained table this replaced had rotted unnoticed: it filed
-    miopen under an "ml-libs" stage that does not exist, so a math-libs build
-    produced miopen artifacts and then never tested them. These assertions fail
-    on that class of mistake instead of silently dropping coverage.
-    """
-
-    def test_every_mapped_stage_is_a_real_build_stage(self):
-        real = cm._get_all_build_stages()
-        for stage in fetch_test_configurations._stage_test_components():
-            self.assertIn(stage, real, f"{stage!r} is not a build stage")
-
-    def test_declared_stages_are_real_build_stages(self):
-        real = cm._get_all_build_stages()
-        for target, stage in fetch_test_configurations.TEST_ONLY_TARGET_STAGES.items():
-            self.assertIn(stage, real, f"{target!r} declares unknown stage {stage!r}")
-
-    def test_declared_targets_are_real_test_jobs(self):
-        # A declaration for a job that does not exist is dead weight that reads
-        # as coverage. "kfdtest" and "rocgdb" were exactly that.
+    def test_every_allowed_label_is_a_real_test_component(self):
+        # _get_allowed_test_labels_for_stages() gates test:* labels on a partial
+        # build, so a label it emits that no test job answers to is a label the
+        # matrix would go on to drop.
         selectors = {
             selector
             for key, entry in fetch_test_configurations.test_matrix.items()
             for selector in (key, entry.get("base_project", key))
         }
-        for target in fetch_test_configurations.TEST_ONLY_TARGET_STAGES:
-            self.assertIn(target, selectors, f"{target!r} is not a test job")
-
-    def test_declarations_do_not_shadow_the_topology(self):
-        # Hand-declaring a target the topology can already place reintroduces
-        # the chance of the two disagreeing. Declare only what has no artifact.
-        topology = fetch_test_configurations.get_topology()
-        aliases = topology.get_alias_to_artifact_map()
-        for target in fetch_test_configurations.TEST_ONLY_TARGET_STAGES:
-            artifact = aliases.get(target.lower())
-            placed = topology.get_stage_for_artifact(artifact) if artifact else None
-            self.assertIsNone(
-                placed, f"{target!r} is placed by the topology ({placed}); drop it"
-            )
+        for stage in cm._get_all_build_stages():
+            for label in cm._get_allowed_test_labels_for_stages([stage]):
+                self.assertIn(label, selectors, f"{label!r} is not a test job")
 
     def test_components_are_testable_by_the_stage_that_builds_them(self):
-        # The regression that motivated deriving this: math-libs builds miopen,
-        # so a math-libs build must be allowed to test it.
+        # math-libs builds miopen, so a math-libs build must be allowed to test
+        # it. The mapping is derived from the topology to keep that true.
         allowed = cm._get_allowed_test_labels_for_stages(["math-libs"])
         for component in ["miopen", "miopenprovider", "hipdnn", "rocblas"]:
             self.assertIn(component, allowed)

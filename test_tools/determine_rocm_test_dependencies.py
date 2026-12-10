@@ -224,7 +224,7 @@ def _load_consumer_graph(therock_dir: Path | None = None) -> dict:
     return graph
 
 
-def load_superrepo_map(therock_dir: Path | None = None) -> dict[str, list[str]] | None:
+def load_superrepo_map(therock_dir: Path | None = None) -> dict[str, list[str]]:
     """Derive { graph key -> external monorepo(s) } from the super-project CMake.
 
     Parsed on demand (no configure, no submodules, ~0.5s) so attribution cannot
@@ -233,20 +233,12 @@ def load_superrepo_map(therock_dir: Path | None = None) -> dict[str, list[str]] 
     submoduled such as amd-llvm, synthetic nodes such as tensilelite); absent
     means *unknown*, not *unaffected*.
 
-    Returns None when the third-party CMake parser is not installed, which
-    callers must read as "cannot scope" and answer with every test.
+    Requires the `cmake-parser` dependency (see requirements-test.txt); raises
+    ImportError if it is missing rather than guessing at an attribution.
     """
     # Imported here, not at module scope: this is the only path that needs the
     # parser, so every other caller stays dependency-free.
-    try:
-        from _therock_utils.cmake_consumer_graph import RepositoryAnalyzer
-    except ImportError:
-        print(
-            "No superrepo attribution (pip install cmake-parser==0.9.2); "
-            "selecting every test",
-            file=sys.stderr,
-        )
-        return None
+    from _therock_utils.cmake_consumer_graph import RepositoryAnalyzer
 
     root = Path(therock_dir) if therock_dir is not None else _TEST_TOOLS_DIR.parent
     return RepositoryAnalyzer(root).analyze().build_superrepo_map()
@@ -443,7 +435,7 @@ def get_superrepo_subprojects_to_test(
     superrepos: list[str],
     therock_dir: Path | None = None,
     superrepo_map: dict[str, list[str]] | None = None,
-) -> set[str] | None:
+) -> set[str]:
     """Return the graph keys to test for a bump of whole monorepo(s).
 
     Such a bump carries no project-level detail, so start from everything and
@@ -456,14 +448,11 @@ def get_superrepo_subprojects_to_test(
     build_tools/tests/cmake_consumer_graph_test.py), so a rocm-libraries bump
     drops all of rocm-systems while a rocm-systems bump drops nothing.
 
-    `superrepo_map` defaults to a live parse of `therock_dir`; None (no parser
-    installed) means the scope is unknown, and so does the return value.
+    `superrepo_map` defaults to a live parse of `therock_dir`.
     """
     graph = _load_consumer_graph(therock_dir)
     if superrepo_map is None:
         superrepo_map = load_superrepo_map(therock_dir)
-        if superrepo_map is None:
-            return None
     bumped = set(superrepos)
 
     # Intersection, not containment: a key straddling both monorepos is owned by
@@ -772,7 +761,7 @@ def main():
     if superrepos:
         # A submodule bump, or an external-repo run that reported no projects.
         result = get_superrepo_subprojects_to_test(superrepos, therock_dir)
-        if result is not None and result >= set(_load_consumer_graph(therock_dir)):
+        if result >= set(_load_consumer_graph(therock_dir)):
             # Nothing was dropped, so keep "*" rather than an explicit list an
             # alias gap could silently shorten.
             result = None
