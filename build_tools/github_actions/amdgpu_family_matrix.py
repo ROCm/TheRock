@@ -1070,9 +1070,10 @@ def get_wsl_test_runner(
     platform_info is the family's "linux" entry, with runners from the CI config.
     WSL reuses the Linux artifacts, so it follows the family's Linux GPU test
     decision (test_runs_on). It is requested by ci:run-wsl, and by nightly releases
-    for continuous coverage. ASAN builds are not tested on WSL.
+    for continuous coverage and dev releases for testing release changes. ASAN
+    builds are not tested on WSL.
     """
-    requested = WSL_RUN_LABEL in labels or release_type == "nightly"
+    requested = WSL_RUN_LABEL in labels or release_type in ("nightly", "dev")
     if not requested or not test_runs_on or "asan" in build_variant:
         return ""
     return platform_info.get("test-runs-on-wsl", "")

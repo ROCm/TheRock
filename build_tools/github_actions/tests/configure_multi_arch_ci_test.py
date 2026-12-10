@@ -2682,13 +2682,17 @@ class TestExpandBuildConfigs(unittest.TestCase):
             "gfx94X-dcgpu;gfx110X-all"
 
         Both must contain the same set of families.
+
+        wsl_per_family_info — the Linux entries that are also tested on a WSL
+        runner (requested here by the nightly release), with that runner as
+        "test-runs-on". WSL tests the Linux build, so Windows has none.
         """
         targets = cm.TargetSelection(
             linux_families=["gfx94x", "gfx110x"],
             windows_families=["gfx110x"],
         )
         result = cm.expand_build_configs(
-            ci_inputs=self._inputs(),
+            ci_inputs=self._inputs(event_name="schedule", release_type="nightly"),
             git_context=cm.GitContext(),
             targets=targets,
             jobs=_jobs(),
@@ -2704,6 +2708,18 @@ class TestExpandBuildConfigs(unittest.TestCase):
         dist_set = set(result.linux.dist_amdgpu_families.split(";"))
         json_set = {f["amdgpu_family"] for f in linux_per_family}
         self.assertEqual(dist_set, json_set)
+
+        linux_runners = {
+            f["amdgpu_family"]: f["test-runs-on"] for f in linux_per_family
+        }
+        wsl_per_family = result.linux.wsl_per_family_info
+        self.assertTrue(wsl_per_family)
+        for entry in wsl_per_family:
+            self.assertIn(entry["amdgpu_family"], json_set)
+            self.assertNotEqual(
+                entry["test-runs-on"], linux_runners[entry["amdgpu_family"]]
+            )
+        self.assertEqual(result.windows.wsl_per_family_info, [])
 
         # Variant metadata is populated.
         config = result.linux
@@ -4761,64 +4777,6 @@ class TestMultiLabelRunnerSelection(unittest.TestCase):
                 gfx103x_info = builds.linux.per_family_info[0]
                 # Should always use the primary label
                 self.assertEqual(gfx103x_info["test-runs-on"], "linux-gfx1030-gpu-rocm")
-
-
-# ---------------------------------------------------------------------------
-class TestWslNightlyRelease(unittest.TestCase):
-    """Nightly releases also test every WSL-capable Linux family on its WSL runner."""
-
-    FAMILIES = get_all_families_for_trigger_types([])
-
-    def _expand(self, release_type, event_name="schedule"):
-        ci_inputs = cm.CIInputs(
-            run_id="1",
-            event_name=event_name,
-            commit_ref="main",
-            base_ref="HEAD^1",
-            build_variant="release",
-            release_type=release_type,
-            built_rocm_version="10.2.0.dev0+abcdef",
-        )
-        targets = cm.TargetSelection(
-            linux_families=sorted(k for k, v in self.FAMILIES.items() if "linux" in v),
-            windows_families=sorted(
-                k for k, v in self.FAMILIES.items() if "windows" in v
-            ),
-        )
-        return cm.expand_build_configs(
-            ci_inputs=ci_inputs,
-            git_context=cm.GitContext(),
-            targets=targets,
-            jobs=_jobs(test_type="comprehensive"),
-        )
-
-    def test_nightly_tests_wsl_capable_families_on_their_wsl_runner(self):
-        builds = self._expand("nightly")
-        tested = {
-            f["amdgpu_family"]
-            for f in builds.linux.per_family_info
-            if f["test-runs-on"]
-        }
-        expected = {
-            v["linux"]["family"]: v["linux"]["test-runs-on-wsl"]
-            for v in self.FAMILIES.values()
-            if "linux" in v
-            and v["linux"].get("test-runs-on-wsl")
-            and v["linux"]["family"] in tested
-        }
-        self.assertTrue(expected, "expected at least one WSL-capable family")
-        actual = {
-            f["amdgpu_family"]: f["test-runs-on"]
-            for f in builds.linux.wsl_per_family_info
-        }
-        self.assertEqual(actual, expected)
-        self.assertEqual(builds.windows.wsl_per_family_info, [])
-
-    def test_other_release_types_have_no_wsl_tests(self):
-        for release_type in ("prerelease", "nightly-bkc", "dev"):
-            with self.subTest(release_type=release_type):
-                builds = self._expand(release_type, event_name="workflow_dispatch")
-                self.assertEqual(builds.linux.wsl_per_family_info, [])
 
 
 # ---------------------------------------------------------------------------

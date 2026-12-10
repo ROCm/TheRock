@@ -25,6 +25,7 @@ from amdgpu_family_matrix import (
     VALID_TRIGGERS,
     get_all_families_for_trigger_types,
     get_build_runner_labels,
+    get_wsl_test_runner,
     is_framework_test_disabled_for_family,
     load_external_runner_config,
     select_build_runner,
@@ -669,6 +670,41 @@ class TestBuildRunnerSelection(unittest.TestCase):
                 triggers={"presubmit", "submodule_bump"},
             )
             self.assertEqual(result, "aws-linux-scale-rocm-prod")
+
+
+class TestWslTestRunnerSelection(unittest.TestCase):
+    """Tests for get_wsl_test_runner() in amdgpu_family_matrix.py."""
+
+    def test_get_wsl_test_runner(self):
+        """WSL runs for ci:run-wsl and nightly/dev releases, following Linux tests."""
+        wsl_family = {"test-runs-on-wsl": "wsl-runner"}
+        cases = [
+            # (labels, release_type, test_runs_on, variant, platform_info, expected)
+            (["ci:run-wsl"], "ci", "linux-runner", "release", wsl_family, "wsl-runner"),
+            ([], "ci", "linux-runner", "release", wsl_family, ""),
+            ([], "nightly", "linux-runner", "release", wsl_family, "wsl-runner"),
+            ([], "dev", "linux-runner", "release", wsl_family, "wsl-runner"),
+            ([], "nightly-bkc", "linux-runner", "release", wsl_family, ""),
+            ([], "prerelease", "linux-runner", "release", wsl_family, ""),
+            # Follows the family's Linux GPU test decision.
+            ([], "nightly", "", "release", wsl_family, ""),
+            ([], "nightly", "linux-runner", "asan", wsl_family, ""),
+            ([], "nightly", "linux-runner", "release", {}, ""),
+        ]
+        for labels, release_type, test_runs_on, variant, info, expected in cases:
+            with self.subTest(
+                labels=labels, release_type=release_type, variant=variant
+            ):
+                self.assertEqual(
+                    get_wsl_test_runner(
+                        info,
+                        labels=labels,
+                        test_runs_on=test_runs_on,
+                        build_variant=variant,
+                        release_type=release_type,
+                    ),
+                    expected,
+                )
 
 
 class TestDisabledFrameworkTests(unittest.TestCase):
