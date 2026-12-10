@@ -92,7 +92,7 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
         return self.plan(**overrides)
 
     def run_main(self, **overrides):
-        with patch.dict(os.environ, self.env | overrides, clear=True), patch.object(
+        with patch.object(config.os, "environ", self.env | overrides), patch.object(
             sys, "argv", ["configure"]
         ), patch.object(config, "gha_set_output") as output, patch.object(
             config, "write_repetition_outputs"
