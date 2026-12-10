@@ -18,12 +18,6 @@ skip_tests = {
     #     all tests with low confidence.
     "common": {
         "cuda": [
-            # test_mempool_custom_allocator_item compiles (hip/hip_runtime.h is
-            # in rocm-sdk-core) and fails at link time, because the runtime
-            # wheel ships libamdhip64.so.7 and not libamdhip64.so:
-            #   /usr/bin/ld: cannot find -lamdhip64
-            #   RuntimeError: Error building extension 'device_only_vmm_allocator'
-            "test_mempool_custom_allocator_item",
             # TestMemPool - these tests JIT-compile a dummy_allocator extension,
             # but the wheel test environment is runtime-only and does not
             # install the ROCm development headers:
@@ -32,6 +26,12 @@ skip_tests = {
             #   OSError: Could not load this library: .../dummy_allocator.so
             # Fails consistently on gfx94X, gfx90a and gfx950 across torch
             # 2.13, 2.14 and 2.15. See #8217.
+            # test_mempool_custom_allocator_item compiles (hip/hip_runtime.h is
+            # in rocm-sdk-core) and fails at link time, because the runtime
+            # wheel ships libamdhip64.so.7 and not libamdhip64.so:
+            #   /usr/bin/ld: cannot find -lamdhip64
+            #   RuntimeError: Error building extension 'device_only_vmm_allocator'
+            "test_mempool_custom_allocator_item",
             "test_mempool_empty_cache_inactive",
             "test_mempool_limited_memory_with_allocator",
             "test_mempool_with_allocator",
