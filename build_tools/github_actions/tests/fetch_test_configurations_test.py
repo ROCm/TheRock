@@ -1044,7 +1044,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
     def test_rocblas_multi_gpu_selected_on_gfx94x(self):
         """`test:rocblas` selects the rocblas multi-GPU split job through its
-        base_project, and the job runs on the family's multi-GPU runner."""
+        base_project, and the job runs on the family's 2-GPU runner."""
         os.environ["TEST_LABELS"] = json.dumps(["test:rocblas"])
 
         def fake_get_all_families(_):
@@ -1060,7 +1060,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         names = {job["job_name"] for job in components}
         self.assertIn("rocblas", names)
         job = next(j for j in components if j["job_name"] == "rocblas-multi-gpu")
-        self.assertEqual(job["multi_gpu_runner"], "linux-mi300-mgpu")
+        self.assertEqual(job["multi_gpu_runner"], "linux-mi300-2gpu")
 
     def test_rocblas_multi_gpu_skipped_outside_gfx94x(self):
         """The rocblas multi-GPU job runs on gfx94X only, so gfx950 skips it even
