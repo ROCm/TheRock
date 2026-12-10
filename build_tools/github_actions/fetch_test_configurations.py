@@ -996,7 +996,8 @@ test_matrix = {
     "rocfft-mpi": {
         "job_name": "rocfft-mpi",
         "fetch_artifact_args": "--fft --rand --mpi --tests",
-        "timeout_minutes": 30,
+        # The random 2% sample has taken from 15 to about 45 minutes.
+        "timeout_minutes": 60,
         "test_script": f"python {_get_script_path('test_runner.py')}",
         "platform": ["linux"],
         "total_shards_dict": {
