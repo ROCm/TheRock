@@ -260,12 +260,16 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
             self.manifest, expected=[self.execution, dict(self.execution, shard=2)]
         )
         raw = json.dumps(manifest)
-        for payload in (raw, b64encode(zlib.compress(raw.encode())).decode()):
+        for payload in (raw, b64encode(zlib.compress(raw.encode())).decode(), "", " "):
             with self.subTest(compressed=payload != raw):
                 status, report, _ = self.run_cli(
                     jobs=[self.job()], EXPECTED_MANIFEST=payload
                 )
                 self.assertEqual(status, 1)
+                if not payload.strip():
+                    self.assertTrue(report["incomplete"])
+                    self.assertIn("manifest is empty", report["errors"][0])
+                    continue
                 self.assertEqual(report["counts"], {"passed": 1, "missing": 1})
                 self.assertEqual(report["errors"], [])
 

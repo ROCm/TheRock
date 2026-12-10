@@ -343,6 +343,8 @@ def main() -> int:
     try:
         if "EXPECTED_MANIFEST" in os.environ:
             raw = os.environ["EXPECTED_MANIFEST"]
+            if not raw.strip():
+                raise ValueError("Expected execution manifest is empty")
             candidate = json.loads(
                 raw
                 if raw.lstrip().startswith(("{", "["))
