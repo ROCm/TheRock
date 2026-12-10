@@ -1,7 +1,7 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-# Per-variant host-ASAN workflow, nightly only.
+# Per-variant host-ASAN workflow, manual dispatch only.
 #
 # Policy lives in this file's `with:` block rather than in
 # configure_multi_arch_ci.py: the variant and the GPU families are stated
@@ -19,15 +19,12 @@
 # asan-debug nightly testing remains blocked on sandbox runner capacity.
 #
 # Notes on security:
-#   * Runs only from higher-trust `schedule` and `workflow_dispatch` events
-#     on this repository, so no secrets are forwarded to child workflows.
+#   * Runs only from the higher-trust `workflow_dispatch` event on this
+#     repository, so no secrets are forwarded to child workflows.
 
 name: Multi-Arch CI host-ASAN
 
 on:
-  schedule:
-    # Clear of the other scheduled jobs in this repository.
-    - cron: "30 9 * * *" # UTC: 9:30AM; Eastern: 5:30AM; Pacific: 2:30AM.
   workflow_dispatch:
     inputs:
       linux_amdgpu_families:
@@ -53,7 +50,7 @@ permissions:
 
 concurrency:
   # One host-ASAN run at a time per ref; a newer run supersedes an in-flight
-  # one so a manual dispatch is not queued behind the nightly.
+  # one so a manual dispatch is not queued behind an earlier run.
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
