@@ -24,7 +24,10 @@ from github_actions_api import gha_set_output
 SCHEDULED_INPUTS = {
     "amdgpu_families": "gfx120x,gfx110x,gfx1151",
     "platform": "linux,windows",
-    "test_labels": "test:hip-tests,test:amdsmi",
+    "test_labels": (
+        "test:amdsmi,test:hip-tests,test:rocprofiler-systems,"
+        "test:rocprofiler-compute,test:rocprofiler-sdk,test:rocrtst"
+    ),
     "ci_config_ref": "main",
     "repetitions": "20",
     "test_type": "standard",
