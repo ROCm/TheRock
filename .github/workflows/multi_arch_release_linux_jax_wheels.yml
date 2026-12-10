@@ -15,10 +15,14 @@ name: Multi-Arch Release Linux JAX Wheels
 on:
   workflow_call:
     inputs:
-      test_amdgpu_families:
-        description: "GPU families to use for JAX tests"
+      test_amdgpu_family:
+        description: "GPU family to use for JAX tests; empty means skip tests."
         type: string
-        default: "gfx94X-dcgpu,gfx950-dcgpu"
+        default: ""
+      xla_test_amdgpu_family:
+        description: "GPU family to use for XLA tests; empty means skip them. Only 'gfx950-dcgpu' is supported today."
+        type: string
+        default: ""
       release_type:
         description: 'Release type: "dev", "dev-bkc", "nightly", "nightly-bkc", or "prerelease".'
         type: string
@@ -52,10 +56,14 @@ on:
         default: ""
   workflow_dispatch:
     inputs:
-      test_amdgpu_families:
-        description: "GPU families to use for JAX tests"
+      test_amdgpu_family:
+        description: "Representative GPU family to use for JAX tests."
         type: string
-        default: "gfx94X-dcgpu,gfx950-dcgpu"
+        default: "gfx94X-dcgpu"
+      xla_test_amdgpu_family:
+        description: "GPU family to use for XLA tests; empty means skip them. Only 'gfx950-dcgpu' is supported today."
+        type: string
+        default: ""
       release_type:
         description: 'Release type; ordinary developer-triggered jobs should use "dev".'
         type: choice
@@ -145,7 +153,7 @@ jobs:
     uses: ./.github/workflows/multi_arch_build_linux_jax_wheels.yml
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
-      test_amdgpu_families: ${{ inputs.test_amdgpu_families }}
+      test_amdgpu_family: ${{ inputs.test_amdgpu_family }}
       python_version: ${{ matrix.python_version }}
       jax_ref: ${{ matrix.jax_ref }}
       jax_repository: ${{ matrix.jax_repository }}
@@ -167,17 +175,17 @@ jobs:
 
   test_xla:
     needs: setup_matrix
-    name: Test XLA
+    name: Test XLA | ${{ inputs.xla_test_amdgpu_family }}
     # Same gate build_jax_wheels uses for "this release type builds JAX at
     # all" (dev-bkc/nightly-bkc produce an empty matrix). XLA tests don't
     # depend on the python_version/jax_ref matrix, so this runs once, in
     # parallel with the whole build_jax_wheels matrix, rather than riding
     # along inside one of its cells.
-    if: ${{ needs.setup_matrix.outputs.jax_matrix != '[]' && contains(inputs.test_amdgpu_families, 'gfx950-dcgpu') }}
+    if: ${{ needs.setup_matrix.outputs.jax_matrix != '[]' && inputs.xla_test_amdgpu_family == 'gfx950-dcgpu' }}
     uses: ./.github/workflows/test_multi_arch_linux_xla.yml
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
-      test_amdgpu_family: "gfx950-dcgpu"
+      test_amdgpu_family: ${{ inputs.xla_test_amdgpu_family }}
       rocm_package_find_links_url: ${{ inputs.rocm_package_find_links_url }}
       rocm_version: ${{ inputs.rocm_version }}
       therock_repo: ${{ inputs.repository || github.repository }}

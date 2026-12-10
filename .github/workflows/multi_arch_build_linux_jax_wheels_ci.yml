@@ -9,7 +9,7 @@
 #   - One JAX wheel build in build_image for one python_version and jax_ref matrix cell.
 #   - Installs ROCm packages from this run or a published package index.
 #   - Uploads the resulting wheels to run-scoped CI Python artifacts.
-#   - Tests those wheels when test_amdgpu_families names a family to test on.
+#   - Tests those wheels when test_amdgpu_family names a family to test on.
 
 name: Multi-Arch Build Linux JAX Wheels (CI)
 
@@ -76,8 +76,8 @@ on:
         description: "Branch, tag, or SHA to checkout. Defaults to the triggering ref."
         type: string
         default: ""
-      test_amdgpu_families:
-        description: "GPU families to run the JAX tests on"
+      test_amdgpu_family:
+        description: "GPU family to run the JAX tests on. Empty builds the wheels without testing them."
         type: string
         default: ""
       test_size:
@@ -157,8 +157,8 @@ on:
         description: "Branch, tag, or SHA to checkout. Defaults to the triggering ref."
         type: string
         default: ""
-      test_amdgpu_families:
-        description: "GPU families to run the JAX tests on. Empty builds the wheels without testing them."
+      test_amdgpu_family:
+        description: "GPU family to run the JAX tests on. Empty builds the wheels without testing them."
         type: string
         default: ""
       test_size:
@@ -366,16 +366,13 @@ jobs:
 
   configure_jax_tests:
     name: Configure JAX Tests
-    # One representative family, so a PR pays for the JAX tests once rather
-    # than once per family it builds.
-    if: ${{ contains(inputs.test_amdgpu_families, 'gfx94X-dcgpu') }}
+    if: ${{ inputs.test_amdgpu_family != '' }}
     runs-on: ubuntu-26.04
     outputs:
       enabled: ${{ steps.configure.outputs.enabled }}
       matrix: ${{ steps.configure.outputs.matrix }}
-      test_amdgpu_family: ${{ env.TEST_AMDGPU_FAMILY }}
     env:
-      TEST_AMDGPU_FAMILY: "gfx94X-dcgpu"
+      TEST_AMDGPU_FAMILY: ${{ inputs.test_amdgpu_family }}
       TEST_SIZE: ${{ inputs.test_size }}
 
     steps:
@@ -412,7 +409,7 @@ jobs:
   test_jax_wheels:
     if: ${{ needs.configure_jax_tests.outputs.enabled == 'true' }}
     needs: [build_jax_wheels, configure_jax_tests]
-    name: Test | ${{ needs.configure_jax_tests.outputs.test_amdgpu_family }} | ${{ inputs.test_size }} | ${{ matrix.test_subset }}
+    name: Test | ${{ inputs.test_amdgpu_family }} | ${{ inputs.test_size }} | ${{ matrix.test_subset }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.configure_jax_tests.outputs.matrix) }}
@@ -420,7 +417,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/test_multi_arch_linux_jax_wheels.yml
     with:
-      test_amdgpu_family: ${{ needs.configure_jax_tests.outputs.test_amdgpu_family }}
+      test_amdgpu_family: ${{ inputs.test_amdgpu_family }}
       # CI publishes the wheels it built to a run-scoped page rather than to a
       # package index, so they install with --find-links.
       wheel_find_links_url: ${{ needs.build_jax_wheels.outputs.package_find_links_url }}
