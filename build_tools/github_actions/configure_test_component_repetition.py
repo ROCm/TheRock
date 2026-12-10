@@ -153,17 +153,7 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
         for platform in component["platform"]
     }
     omitted_platforms = [p for p in platforms if p not in supported_platforms]
-    if requested_platforms and omitted_platforms:
-        supported = (
-            ", ".join(p for p in ("linux", "windows") if p in supported_platforms)
-            or "none"
-        )
-        raise ValueError(
-            f"Selected tests ({', '.join(labels)}) have no configured tests for "
-            f"platform(s): {', '.join(omitted_platforms)}. "
-            f"Supported platforms: {supported}. "
-            "Leave platform empty to select supported platforms automatically."
-        )
+    # Skip unsupported test platforms even when explicitly requested.
     platforms = [p for p in platforms if p in supported_platforms]
     if not platforms:
         raise ValueError(

@@ -312,7 +312,9 @@ def load_config(version, config_path):
 
     def test_real_windows_hip_variants_preserve_backends_and_sample_identity(self):
         matrix, manifest = self.real_plan(
-            test_labels="test:hip-tests", platform="", test_type="quick"
+            test_labels="test:hip-tests,test:amdsmi",
+            platform="linux,windows",
+            test_type="quick",
         )
         components = next(
             target["components"]
@@ -333,6 +335,7 @@ def load_config(version, config_path):
                 f"repeat-{platform}-gfx120x-{iteration}-{component}"
                 for platform, component in (
                     ("linux", "hip-tests"),
+                    ("linux", "amdsmi"),
                     ("windows", "hip-tests (PAL)"),
                     ("windows", "hip-tests (ROCR)"),
                 )
@@ -372,6 +375,7 @@ def load_config(version, config_path):
             test_labels="test:amdsmi",
             platform="",
             repetitions="20",
+            test_type="comprehensive",
         )
         self.assertEqual(
             {(t["platform"], t["family"]) for t in manifest["targets"]},
@@ -389,14 +393,23 @@ def load_config(version, config_path):
             ["linux", "linux"],
         )
 
-    def test_explicit_unsupported_platform_explains_component_support(self):
-        for platforms in ("windows", "linux,windows"):
-            with self.subTest(platforms=platforms):
-                self.assert_plan_error(
-                    "test:amdsmi.*platform\\(s\\): windows.*Supported platforms: linux",
-                    test_labels="test:amdsmi",
-                    platform=platforms,
-                )
+    def test_explicit_platforms_skip_unsupported_tests(self):
+        matrix, manifest = self.real_plan(
+            amdgpu_families="gfx120x,gfx110x",
+            test_labels="test:rocrtst,test:rocprofiler-sdk,test:amdsmi",
+            platform="linux,windows",
+            repetitions="2",
+            test_type="standard",
+        )
+        self.assertEqual(len(matrix["include"]), 6)
+        self.assertEqual(len(manifest["expected"]), 12)
+        for rows in (matrix["include"], manifest["targets"], manifest["expected"]):
+            self.assert_column(rows, "platform", {"linux"})
+        self.assertEqual(manifest["omitted_platforms"], ["windows"])
+        self.components.reset_mock()
+        self.assert_plan_error(
+            "no configured tests", test_labels="test:amdsmi", platform="windows"
+        )
         self.components.assert_not_called()
 
     def test_empty_platform_expands_label_groups_and_mixed_component_support(self):
