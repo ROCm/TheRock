@@ -96,7 +96,9 @@ stream, so the two are supplied separately when building the package:
 > Dev repositories are unsigned, so the dev package disables signature
 > verification (`gpgcheck=0` / apt `Trusted: yes`) and ships no key.
 >
-> More importantly, a nightly or dev repo file names **one specific build**.
+> More importantly, a nightly or dev repo file names **one specific build**. On
+> rpm distros the repository's name says which one, for example
+> `AMD ROCm 10.3.0~20261127-45914248706` in `dnf repolist` or `zypper lr`.
 > Retention prunes old builds, so the package stops resolving once the build it
 > points at is removed — `apt update` or `dnf makecache` then fails against it —
 > and the package must be rebuilt to follow the stream. Use `stable` for anything
@@ -192,6 +194,11 @@ python3 build_tools/packaging/linux/build_repo_setup_package.py \
     --rocm-version 10.0.0 \
     --dest-dir ./repo-setup-package-out
 ```
+
+Both URLs must be https, with no credentials, query or fragment: the base URL is
+written into the installed repo file, and the key is trusted. The package is
+built in a temporary directory, and only the finished `.deb` or `.rpm` is written
+to `--dest-dir`; nothing else there is touched.
 
 `--gpg-key-url` is the full URL of the key, used verbatim. It is a separate
 option because the key is not under `--repo-base-url`, and its path differs by
