@@ -337,7 +337,7 @@ jobs:
         env:
           ARTIFACT_GROUP: ${{ inputs.artifact_group }}
         run: |
-          $PYTHON_CMD build_tools/packaging/linux/downstream_cmake_smoke.py \
+          $PYTHON_CMD build_tools/packaging/linux/native_linux_cpp_sdk_user_test.py \
             --prefix "${INSTALL_PREFIX}" \
             --binary-dir "${RUNNER_TEMP}/cpp-sdk-user" \
             --artifact-group "${ARTIFACT_GROUP}"
