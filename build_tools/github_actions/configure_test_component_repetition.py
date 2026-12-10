@@ -132,11 +132,11 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
     platforms = requested_platforms or ["linux", "windows"]
     labels = _parse_test_labels(environment.get("test_labels", ""))
     known_labels = set(test_matrix) | set(TEST_LABEL_GROUPS)
-    if not labels or any(
-        not label.startswith("test:") or label[5:] not in known_labels
-        for label in labels
-    ):
-        raise ValueError("test_labels must select known test: component labels")
+    invalid_labels = set(labels) - {f"test:{name}" for name in known_labels}
+    if not labels or invalid_labels:
+        raise ValueError(
+            f"test_labels must select known test: component labels; invalid: {', '.join(sorted(invalid_labels)) or '(empty)'}"
+        )
 
     selected_components = {
         member
