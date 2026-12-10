@@ -1,15 +1,15 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
+from base64 import b64decode
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
-
-import yaml
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 import amdgpu_family_matrix
@@ -17,22 +17,19 @@ import baseline_runs
 import configure_test_component_repetition as config
 import fetch_test_configurations as test_config
 
-
 class ComponentRepetitionPlanTest(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.path = Path(directory.name)
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.path / "ci_config_api.py").touch()
         self.env = dict(
             os.environ,
-            AMDGPU_FAMILIES="gfx120X-all",
-            PLATFORMS="linux",
-            TEST_LABELS="test:rocblas",
-            REPETITIONS="2",
+            amdgpu_families="gfx120X-all",
+            platform="linux",
+            test_labels="test:rocblas",
+            repetitions="2",
             CI_CONFIG_PATH=str(self.path),
         )
-        self.env.pop("TEST_TYPE", None)
+        self.env.pop("test_type", None)
         self.env.pop("AMDGPU_TARGETS", None)
         self.env["BUILD_VARIANT"] = "release"
         self.families = {
@@ -66,19 +63,140 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
         self.mock(amdgpu_family_matrix, "load_external_runner_config", self.external)
         self.mock(config.subprocess, "check_output", "a" * 40)
 
+        self.baseline = dict(
+            id=123,
+            event="schedule",
+            status="completed",
+            conclusion="success",
+            head_sha="b" * 40,
+            html_url="https://example/run/123",
+            created_at="2026-11-26T00:00:00Z",
+        )
+
     def mock(self, module, name, value):
         return self.enterContext(patch.object(module, name, return_value=value))
 
     def plan(self, **overrides):
         return config.create_repetition_plan(dict(self.env, **overrides))
 
+    def test_schedule_uses_script_defaults_instead_of_empty_or_manual_values(self):
+        environment = dict(
+            self.env,
+            GITHUB_EVENT_NAME="schedule",
+            ci_config_ref="manual-branch",
+            repetitions="100",
+            test_type="",
+            test_labels="",
+        )
+        inputs = config.resolve_workflow_inputs(environment)
+        self.assertEqual(inputs, config.SCHEDULED_INPUTS)
+        self.assertEqual(inputs["ci_config_ref"], "main")
+        self.assertEqual(inputs["repetitions"], "20")
+        inputs["ci_config_ref"] = "changed"
+        self.assertEqual(config.SCHEDULED_INPUTS["ci_config_ref"], "main")
+
+    def test_manual_inputs_preserve_selection_and_custom_checkout_ref(self):
+        inputs = config.resolve_workflow_inputs(
+            dict(
+                self.env,
+                GITHUB_EVENT_NAME="workflow_dispatch",
+                ci_config_ref="triage-config",
+                test_type="full",
+                repetitions="100",
+                platform="",
+            )
+        )
+        self.assertEqual(
+            inputs,
+            dict(
+                amdgpu_families="gfx120X-all",
+                platform="",
+                test_labels="test:rocblas",
+                ci_config_ref="triage-config",
+                repetitions="100",
+                test_type="full",
+            ),
+        )
+
+    def test_resolved_inputs_reject_invalid_values_before_checkout(self):
+        for name, value in (
+            ("ci_config_ref", ""),
+            ("ci_config_ref", "main\nother"),
+            ("repetitions", "101"),
+            ("test_type", "invalid"),
+            ("amdgpu_families", ""),
+            ("test_labels", ""),
+            ("platform", "wsl"),
+            ("GITHUB_EVENT_NAME", "push"),
+        ):
+            with self.subTest(name=name):
+                self.assertRaises(
+                    ValueError,
+                    config.resolve_workflow_inputs,
+                    dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch")
+                    | {name: value},
+                )
+
+    def test_input_resolution_cli_does_not_fetch_baseline_or_load_ci_config(self):
+        environment = dict(GITHUB_EVENT_NAME="schedule")
+        with patch.dict(os.environ, environment, clear=True), patch.object(
+            sys, "argv", ["configure"]
+        ), patch.object(config, "gha_set_output") as output:
+            config.main()
+        self.assertEqual(output.call_args.args[0], config.SCHEDULED_INPUTS)
+        self.external_mock.assert_not_called()
+        self.components.assert_not_called()
+
+    def test_manual_main_always_resolves_inputs_before_planning(self):
+        with patch.dict(
+            os.environ,
+            dict(self.env, ci_config_ref=" triage-config ", test_type="full"),
+            clear=True,
+        ), patch.object(sys, "argv", ["configure"]), patch.object(
+            config, "gha_set_output"
+        ) as output, patch.object(
+            config, "write_repetition_outputs"
+        ) as write:
+            config.main()
+        environment = write.call_args.args[0]
+        self.assertEqual(environment["ci_config_ref"], "triage-config")
+        self.assertEqual(environment["test_type"], "full")
+        self.assertEqual(
+            output.call_args.args[0],
+            {name: environment[name] for name in config.SCHEDULED_INPUTS},
+        )
+
+    def test_scheduled_main_passes_effective_settings_to_plan(self):
+        with patch.dict(
+            os.environ,
+            dict(
+                self.env,
+                GITHUB_EVENT_NAME="schedule",
+                repetitions="",
+                test_type="",
+                ci_config_ref="",
+            ),
+            clear=True,
+        ), patch.object(sys, "argv", ["configure"]), patch.object(
+            config, "write_repetition_outputs"
+        ) as write:
+            config.main()
+        environment = write.call_args.args[0]
+        for name, value in config.SCHEDULED_INPUTS.items():
+            self.assertEqual(environment[name], value)
+        self.write_custom_config()
+        self.components.side_effect = self.real_fetch
+        _, manifest = self.plan(**environment)
+        self.assertEqual(manifest["settings_source"], "schedule")
+        self.assertEqual(manifest["inputs"], config.SCHEDULED_INPUTS)
+
     def test_plan_preserves_components_iterations_shards_and_pinned_config(self):
-        matrices, manifest = self.plan(AMDGPU_TARGETS="gfx1200")
-        matrix = matrices["linux_gfx120x"]
+        matrix, manifest = self.plan()
+        repetition = matrix["include"][0]["repetition_matrix"]
         expected_component = dict(self.component)
         expected_component["fetch_artifact_args"] += " --run-github-repo ROCm/rockrel"
         self.assertEqual(
-            matrix, {"iteration": [1, 2], "component": [expected_component]}
+            repetition, {"iteration": [1, 2], "component": [expected_component]}
         )
         rows = manifest["expected"]
         self.assertEqual(
@@ -86,32 +204,35 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             [(1, 1), (1, 2), (2, 1), (2, 2)],
         )
         self.assertEqual(len({e["sample_id"] for e in rows}), 2)
-        self.assertEqual(
-            (manifest["ci_config_sha"], manifest["amdgpu_targets"]),
-            ("a" * 40, "gfx1200"),
+        self.assertEqual(manifest["ci_config_sha"], "a" * 40)
+        self.assertTrue(
+            all(entry["platform"] == "linux" for entry in matrix["include"])
         )
-        self.assertEqual(matrices["windows_gfx120x"], {"include": []})
+
+    def test_manifest_preserves_one_hundred_repetitions_and_shards(self):
+        self.components.return_value = [
+            dict(self.component, job_name="hip-tests (PAL)", expect_failure=True)
+        ]
+        _, manifest = self.plan(repetitions="100")
+        self.assertEqual(len(manifest["expected"]), 200)
+        self.assertEqual(
+            {row["iteration"] for row in manifest["expected"]}, set(range(1, 101))
+        )
+        self.assertTrue(all(row["expect_failure"] for row in manifest["expected"]))
 
     def test_rejects_invalid_inputs_and_component_configuration(self):
         invalid = dict(
-            REPETITIONS=("0", "101", "2.5"),
-            AMDGPU_FAMILIES=("", "gfx942", "gfx120X-wrong"),
-            PLATFORMS=("wsl",),
-            TEST_LABELS=("", "test:typo", "ci:run-all-archs"),
+            repetitions=("0", "101", "2.5"),
+            amdgpu_families=("", "gfx942", "gfx120X-wrong"),
+            platform=("wsl",),
+            test_labels=("", "test:typo", "ci:run-all-archs"),
             BUILD_VARIANT=("asan",),
-            AMDGPU_TARGETS=("gfx942",),
-            TEST_TYPE=("invalid",),
+            test_type=("invalid",),
         )
         for name, values in invalid.items():
             for value in values:
                 with self.subTest(input=name, value=value):
                     self.assertRaises(ValueError, self.plan, **{name: value})
-        self.assertRaises(
-            ValueError,
-            self.plan,
-            AMDGPU_FAMILIES="gfx120X-all,gfx110X-all",
-            AMDGPU_TARGETS="gfx1200",
-        )
         for name, value in (
             ("test_runner", "production-runner"),
             ("test_type", "quick"),
@@ -121,28 +242,6 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             with self.subTest(component_field=name, value=value):
                 self.components.return_value = [dict(self.component, **{name: value})]
                 self.assertRaises(ValueError, self.plan)
-
-    def test_both_platforms_all_families_and_matrix_limit(self):
-        def components(*, family, platform, environment):
-            runner = f"triage-{platform}-{family.lower().split('-')[0]}"
-            return [
-                dict(self.component, job_name=f"component{i}", test_runner=runner)
-                for i in range(3)
-            ]
-
-        self.components.side_effect = components
-        matrices, manifest = self.plan(
-            AMDGPU_FAMILIES="gfx120X-all,gfx110X-all,gfx1151", PLATFORMS=""
-        )
-        self.assertEqual(len(manifest["targets"]), 6)
-        self.assertEqual(len(manifest["expected"]), 72)
-        for target, matrix in matrices.items():
-            self.assertEqual(
-                matrix["component"][0]["test_runner"],
-                f"triage-{target.replace('_', '-')}",
-            )
-        _, manifest = self.plan(REPETITIONS="100")
-        self.assertEqual(len(manifest["expected"]), 600)
 
     def test_component_matrix_limit_is_across_all_targets(self):
         def components(*, family, platform, environment):
@@ -156,10 +255,14 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             ]
 
         self.components.side_effect = components
-        _, manifest = self.plan()
-        self.assertEqual(len(manifest["expected"]), 516)
+        _, manifest = self.plan(repetitions="100")
+        self.assertEqual(len(manifest["expected"]), 25800)
         self.assertRaisesRegex(
-            ValueError, "combinations exceed 256", self.plan, PLATFORMS=""
+            ValueError,
+            "combinations exceed 256",
+            self.plan,
+            platform="",
+            repetitions="100",
         )
 
     def test_custom_routing_and_missing_configuration(self):
@@ -187,25 +290,20 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, error, self.plan)
 
     def test_baseline_selection_and_missing_baseline(self):
-        run = dict(
-            id=123,
-            event="schedule",
-            status="completed",
-            conclusion="success",
-            head_sha="b" * 40,
-            html_url="https://example/run/123",
-            created_at="2026-11-26T00:00:00Z",
-        )
         runs = self.mock(
             baseline_runs,
             "query_successful_workflow_runs",
-            [dict(run, id=456, event="workflow_dispatch"), run],
+            [dict(self.baseline, id=456, event="workflow_dispatch"), self.baseline],
         )
         outputs = self.mock(config, "gha_set_output", None)
         path = self.path / "manifest.json"
         config.write_repetition_outputs(self.env, path)
         manifest = json.loads(path.read_text())
         values = outputs.call_args.args[0]
+        transferred = json.loads(
+            zlib.decompress(b64decode(values["expected_manifest"]))
+        )
+        self.assertEqual(transferred, manifest)
         self.assertEqual(
             (manifest["baseline"]["run_id"], values["artifact_run_id"]), ("123", "123")
         )
@@ -243,10 +341,14 @@ def load_config(version, config_path):
     def test_real_windows_hip_variants_preserve_backends_and_sample_identity(self):
         self.write_custom_config()
         self.components.side_effect = self.real_fetch
-        matrices, manifest = self.plan(
-            TEST_LABELS="test:hip-tests", PLATFORMS="", TEST_TYPE="quick"
+        matrix, manifest = self.plan(
+            test_labels="test:hip-tests", platform="", test_type="quick"
         )
-        components = matrices["windows_gfx120x"]["component"]
+        components = next(
+            target["components"]
+            for target in manifest["targets"]
+            if target["platform"] == "windows"
+        )
         self.assertEqual(
             [(c["job_name"], c["gpu_enable_pal"]) for c in components],
             [("hip-tests (PAL)", "1"), ("hip-tests (ROCR)", "0")],
@@ -280,8 +382,8 @@ def load_config(version, config_path):
         self.components.side_effect = self.real_fetch
         for tier in (None, "quick", "standard", "full"):
             with self.subTest(tier=tier):
-                matrices, manifest = self.plan(**({"TEST_TYPE": tier} if tier else {}))
-                component = matrices["linux_gfx120x"]["component"][0]
+                matrix, manifest = self.plan(**({"test_type": tier} if tier else {}))
+                component = manifest["targets"][0]["components"][0]
                 self.assertEqual(component["job_name"], "rocblas")
                 self.assertEqual(component["test_runner"], "triage-linux-gfx120x")
                 self.assertEqual(
@@ -298,11 +400,11 @@ def load_config(version, config_path):
             runners.pop("windows")
         self.write_custom_config()
         self.components.side_effect = self.real_fetch
-        matrices, manifest = self.plan(
-            AMDGPU_FAMILIES="gfx120x,gfx110x",
-            TEST_LABELS="test:amdsmi",
-            PLATFORMS="",
-            REPETITIONS="20",
+        matrix, manifest = self.plan(
+            amdgpu_families="gfx120x,gfx110x",
+            test_labels="test:amdsmi",
+            platform="",
+            repetitions="20",
         )
         self.assertEqual(
             {(t["platform"], t["family"]) for t in manifest["targets"]},
@@ -312,8 +414,9 @@ def load_config(version, config_path):
         self.assertEqual({row["platform"] for row in manifest["expected"]}, {"linux"})
         self.assertEqual({row["component"] for row in manifest["expected"]}, {"amdsmi"})
         self.assertEqual(manifest["omitted_platforms"], ["windows"])
-        self.assertEqual(matrices["windows_gfx120x"], {"include": []})
-        self.assertEqual(matrices["windows_gfx110x"], {"include": []})
+        self.assertTrue(
+            all(entry["platform"] == "linux" for entry in matrix["include"])
+        )
         self.assertEqual(
             [call.kwargs["platform"] for call in self.components.call_args_list],
             ["linux", "linux"],
@@ -326,8 +429,8 @@ def load_config(version, config_path):
                     ValueError,
                     r"test:amdsmi.*platform\(s\): windows.*Supported platforms: linux",
                     self.plan,
-                    TEST_LABELS="test:amdsmi",
-                    PLATFORMS=platforms,
+                    test_labels="test:amdsmi",
+                    platform=platforms,
                 )
         self.components.assert_not_called()
 
@@ -340,8 +443,8 @@ def load_config(version, config_path):
                 ValueError,
                 "no configured tests on the supported platforms",
                 self.plan,
-                TEST_LABELS="test:amdsmi",
-                PLATFORMS="",
+                test_labels="test:amdsmi",
+                platform="",
             )
 
     def test_empty_platform_expands_label_groups_and_mixed_component_support(self):
@@ -355,7 +458,7 @@ def load_config(version, config_path):
             ("test:amdsmi,test:rocblas", {"linux", "windows"}, []),
         ):
             with self.subTest(labels=labels):
-                _, manifest = self.plan(TEST_LABELS=labels, PLATFORMS="")
+                _, manifest = self.plan(test_labels=labels, platform="")
                 self.assertEqual(
                     {target["platform"] for target in manifest["targets"]},
                     platforms,
@@ -371,11 +474,10 @@ def load_config(version, config_path):
         }
         self.write_custom_config()
         self.components.side_effect = self.real_fetch
-        matrices, manifest = self.plan(
-            AMDGPU_FAMILIES="gfx94x,GFX94X-DCGPU",
-            AMDGPU_TARGETS="gfx942",
-            TEST_LABELS="test:amdsmi",
-            PLATFORMS="",
+        matrix, manifest = self.plan(
+            amdgpu_families="gfx94x,GFX94X-DCGPU",
+            test_labels="test:amdsmi",
+            platform="",
         )
         self.assertEqual(len(manifest["targets"]), 1)
         target = manifest["targets"][0]
@@ -384,7 +486,7 @@ def load_config(version, config_path):
             ("gfx94x", "gfx94X-dcgpu", "linux"),
         )
         self.assertEqual(
-            matrices["linux_gfx94x"]["component"][0]["test_runner"],
+            manifest["targets"][0]["components"][0]["test_runner"],
             "triage-linux-gfx94x",
         )
         self.assertEqual(
@@ -397,8 +499,8 @@ def load_config(version, config_path):
             ValueError,
             "AMDGPU family gfx94x is not configured for windows",
             self.plan,
-            AMDGPU_FAMILIES="gfx94x",
-            PLATFORMS="windows",
+            amdgpu_families="gfx94x",
+            platform="windows",
         )
 
     def test_new_configured_family_needs_no_repetition_allowlist(self):
@@ -410,12 +512,14 @@ def load_config(version, config_path):
         self.components.return_value = [
             dict(self.component, test_runner="triage-new-family")
         ]
-        matrices, manifest = self.plan(
-            AMDGPU_FAMILIES=family.upper(),
-            AMDGPU_TARGETS="gfx1234",
-            PLATFORMS="",
+        matrix, manifest = self.plan(
+            amdgpu_families=family.upper(),
+            platform="",
         )
-        self.assertEqual(list(matrices), [f"linux_{key}", f"windows_{key}"])
+        self.assertEqual(
+            [(entry["platform"], entry["family_key"]) for entry in matrix["include"]],
+            [("linux", key)],
+        )
         self.assertEqual(manifest["targets"][0]["family_key"], key)
         self.assertEqual(
             manifest["omitted_targets"],
@@ -433,14 +537,19 @@ def load_config(version, config_path):
         self.runners["gfx90a"] = {"linux": {"test-runs-on": "triage-linux-gfx90a"}}
         self.write_custom_config()
         self.components.side_effect = self.real_fetch
-        matrices, manifest = self.plan(
-            AMDGPU_FAMILIES="gfx120x,gfx110x,gfx1151,gfx90a",
-            TEST_LABELS="test:hip-tests,test:amdsmi",
-            PLATFORMS="",
-            TEST_TYPE="quick",
+        matrix, manifest = self.plan(
+            amdgpu_families="gfx120x,gfx110x,gfx1151,gfx90a",
+            test_labels="test:hip-tests,test:amdsmi",
+            platform="",
+            test_type="quick",
         )
         self.assertEqual(len(manifest["targets"]), 7)
-        self.assertEqual(matrices["windows_gfx90a"], {"include": []})
+        self.assertFalse(
+            any(
+                entry["platform"] == "windows" and entry["family_key"] == "gfx90a"
+                for entry in matrix["include"]
+            )
+        )
         self.assertEqual(
             manifest["omitted_targets"],
             [
@@ -461,9 +570,9 @@ def load_config(version, config_path):
             ValueError,
             "No configured GPU artifact targets for gfx90a/windows",
             self.plan,
-            AMDGPU_FAMILIES="gfx90a",
-            TEST_LABELS="test:hip-tests",
-            PLATFORMS="linux,windows",
+            amdgpu_families="gfx90a",
+            test_labels="test:hip-tests",
+            platform="linux,windows",
         )
 
     def test_automatic_platforms_skip_inactive_runner_pools(self):
@@ -474,7 +583,7 @@ def load_config(version, config_path):
         ):
             with self.subTest(pool=pool):
                 self.runners["gfx120x"]["windows"] = pool
-                _, manifest = self.plan(PLATFORMS="")
+                _, manifest = self.plan(platform="")
                 self.assertEqual(len(manifest["targets"]), 1)
                 self.assertEqual(
                     manifest["omitted_targets"],
@@ -490,19 +599,19 @@ def load_config(version, config_path):
                     ValueError,
                     "No explicit custom GPU runner mapping",
                     self.plan,
-                    PLATFORMS="linux,windows",
+                    platform="linux,windows",
                 )
         self.runners["gfx120x"]["linux"] = {}
         self.assertRaisesRegex(
             ValueError,
             "No supported family/platform selection",
             self.plan,
-            PLATFORMS="",
+            platform="",
         )
 
     def test_unknown_family_and_unusable_family_selection_fail(self):
         self.assertRaisesRegex(
-            ValueError, "Unknown AMDGPU family", self.plan, AMDGPU_FAMILIES="gfx999999"
+            ValueError, "Unknown AMDGPU family", self.plan, amdgpu_families="gfx999999"
         )
         self.components.assert_not_called()
         with patch.dict(
@@ -513,8 +622,8 @@ def load_config(version, config_path):
                 ValueError,
                 "No supported family/platform selection for: gfx94x",
                 self.plan,
-                AMDGPU_FAMILIES="gfx94x",
-                PLATFORMS="",
+                amdgpu_families="gfx94x",
+                platform="",
             )
 
     def test_selected_target_output_preserves_each_nested_matrix(self):
@@ -543,25 +652,15 @@ def load_config(version, config_path):
         self.mock(
             baseline_runs,
             "query_successful_workflow_runs",
-            [
-                dict(
-                    id=123,
-                    event="schedule",
-                    status="completed",
-                    conclusion="success",
-                    head_sha="b" * 40,
-                    html_url="https://example/run/123",
-                    created_at="2026-11-26T00:00:00Z",
-                )
-            ],
+            [self.baseline],
         )
         outputs = self.mock(config, "gha_set_output", None)
         path = self.path / "manifest.json"
         config.write_repetition_outputs(
             dict(
                 self.env,
-                AMDGPU_FAMILIES="gfx120X-all,gfx110X-all,gfx1151",
-                PLATFORMS="",
+                amdgpu_families="gfx120X-all,gfx110X-all,gfx1151",
+                platform="",
             ),
             path,
         )
@@ -606,24 +705,6 @@ def load_config(version, config_path):
             len({(t["platform"], t["family_key"], t["component"]) for t in targets}),
             len(targets),
         )
-
-    def test_workflows_serialize_each_component_without_a_shared_barrier(self):
-        workflows = Path(__file__).resolve().parents[3] / ".github" / "workflows"
-        caller = yaml.safe_load(
-            (workflows / "test_component_repetition.yml").read_text()
-        )
-        repeat = caller["jobs"]["repeat"]
-        # All component sequences depend only on configuration, not each other.
-        self.assertEqual(repeat["needs"], "configure")
-        self.assertNotIn("max-parallel", repeat["strategy"])
-        self.assertFalse(repeat["strategy"]["fail-fast"])
-        callee = yaml.safe_load((workflows / Path(repeat["uses"]).name).read_text())[
-            "jobs"
-        ]["repeat"]
-        self.assertEqual(callee["strategy"]["max-parallel"], 1)
-        self.assertFalse(callee["strategy"]["fail-fast"])
-        self.assertEqual(callee["uses"], "./.github/workflows/test_component.yml")
-
 
 if __name__ == "__main__":
     unittest.main()

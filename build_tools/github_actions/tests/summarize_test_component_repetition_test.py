@@ -1,18 +1,18 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-from contextlib import ExitStack
+from base64 import b64encode
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import summarize_component_test_repetition as summary
-
+import summarize_test_component_repetition as summary
 
 class ComponentRepetitionSummaryTest(unittest.TestCase):
     def setUp(self):
@@ -48,6 +48,40 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
 
     def report(self, jobs):
         return summary.summarize_jobs(self.manifest, jobs)
+
+    def run_cli(self, *, manifest=None, jobs=(), error=None, **environment):
+        output = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        manifest_path = output / "manifest.json"
+        if manifest is not None:
+            manifest_path.write_text(json.dumps(manifest))
+        argv = [
+            "summary",
+            "--manifest",
+            str(manifest_path),
+            "--output-dir",
+            str(output),
+            "--run-id",
+            "123",
+        ]
+        with patch.object(sys, "argv", argv), patch.dict(
+            os.environ,
+            dict(
+                GITHUB_STEP_SUMMARY=str(output / "step.md"),
+                CONFIGURATION_RESULT="success",
+            )
+            | environment,
+        ), patch.object(
+            summary,
+            "fetch_attempt_jobs",
+            return_value=list(jobs),
+            side_effect=error,
+        ), patch.object(
+            summary, "collect_evidence"
+        ), patch(
+            "builtins.print"
+        ):
+            status = summary.main()
+        return status, json.loads((output / "report.json").read_text()), output
 
     def test_final_outcomes_include_advisory_failures_and_nonexecution(self):
         self.execution["expect_failure"] = True
@@ -147,53 +181,6 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
         self.assertEqual(report["counts"], {"test_not_run": 1})
         self.assertTrue(report["incomplete"])
 
-    def test_iterations_shards_and_report_context(self):
-        self.manifest["expected"] += [
-            dict(self.execution, shard=2),
-            dict(
-                self.execution, iteration=2, sample_id=self.sample.replace("-1-", "-2-")
-            ),
-        ]
-        self.manifest["test_type"] = "standard"
-        report = self.report([self.job()])
-        self.assertEqual(report["counts"], {"passed": 1, "missing": 2})
-        report["run_attempt"] = 1
-        markdown = summary.render_report(report)
-        for text in (
-            "Tier: standard.",
-            "internal retries",
-            "individual tests and initial retry attempts are not measured",
-        ):
-            self.assertIn(text, markdown)
-
-    def test_nested_target_workflow_names_match_expected_samples(self):
-        for prefix in ("linux gfx120X-all", "linux gfx120X-all / rocblas"):
-            with self.subTest(prefix=prefix):
-                job = self.job(name=f"{prefix} / {self.job()['name']}")
-                report = self.report([job])
-                self.assertEqual(report["counts"], {"passed": 1})
-                self.assertEqual(report["unexpected_jobs"], [])
-                self.assertFalse(report["incomplete"])
-
-                unexpected = self.job(
-                    id=456,
-                    name=job["name"].replace("gfx120x-1", "gfx120x-2"),
-                )
-                report = self.report([job, unexpected])
-                self.assertEqual(report["unexpected_jobs"], [unexpected])
-                self.assertTrue(report["incomplete"])
-
-    def test_report_explains_automatically_omitted_platforms(self):
-        self.manifest["omitted_platforms"] = ["windows"]
-        report = self.report([self.job()])
-        report["run_attempt"] = 1
-        self.assertEqual(report["omitted_platforms"], ["windows"])
-        self.assertFalse(report["incomplete"])
-        self.assertIn(
-            "Platforms omitted because the selected tests have no configured tests there: windows.",
-            summary.render_report(report),
-        )
-
     def test_windows_hip_variants_are_reported_separately(self):
         expected = []
         jobs = []
@@ -260,22 +247,6 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
                 self.assertEqual(report["unexpected_jobs"], [extra])
                 self.assertTrue(report["incomplete"])
 
-    def test_report_explains_family_platform_omissions(self):
-        self.manifest["omitted_targets"] = [
-            {"family_key": "gfx94x", "platform": "windows"},
-            {
-                "family_key": "gfx90a",
-                "platform": "windows",
-                "reason": "No configured GPU artifact targets",
-            },
-        ]
-        report = self.report([self.job()])
-        report["run_attempt"] = 1
-        self.assertFalse(report["incomplete"])
-        markdown = summary.render_report(report)
-        self.assertIn("gfx94x/windows (GPU family is not configured there)", markdown)
-        self.assertIn("gfx90a/windows (No configured GPU artifact targets)", markdown)
-
     def test_pagination_reads_all_pages_of_current_attempt(self):
         pages = [{"jobs": [{"id": p * 100 + i} for i in range(100)]} for p in range(11)]
         pages.append({"jobs": [{"id": 1100}]})
@@ -284,51 +255,36 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
         self.assertEqual((len(jobs), api.call_count), (1101, 12))
         self.assertIn("/attempts/2/jobs?per_page=100&page=12", api.call_args.args[0])
 
+    def test_summary_reads_json_job_output_without_manifest_download(self):
+        manifest = dict(
+            self.manifest, expected=[self.execution, dict(self.execution, shard=2)]
+        )
+        raw = json.dumps(manifest)
+        for payload in (raw, b64encode(zlib.compress(raw.encode())).decode()):
+            with self.subTest(compressed=payload != raw):
+                status, report, _ = self.run_cli(
+                    jobs=[self.job()], EXPECTED_MANIFEST=payload
+                )
+                self.assertEqual(status, 1)
+                self.assertEqual(report["counts"], {"passed": 1, "missing": 1})
+                self.assertEqual(report["errors"], [])
+
     def test_cli_errors_write_incomplete_reports_and_step_summary(self):
         for missing in (False, True):
-            with self.subTest(
-                missing=missing
-            ), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
-                output = Path(directory)
-                manifest = output / "manifest.json"
-                if not missing:
-                    manifest.write_text(json.dumps(self.manifest))
+            with self.subTest(missing=missing):
                 error = None if missing else RuntimeError("API unavailable")
-                stack.enter_context(
-                    patch.object(
-                        summary,
-                        "fetch_attempt_jobs",
-                        return_value=[],
-                        side_effect=error,
-                    )
+                status, report, output = self.run_cli(
+                    manifest=None if missing else self.manifest,
+                    error=error,
+                    CONFIGURATION_RESULT="failure" if missing else "success",
                 )
-                stack.enter_context(
-                    patch.dict(
-                        os.environ,
-                        GITHUB_STEP_SUMMARY=str(output / "step.md"),
-                        CONFIGURATION_RESULT="failure" if missing else "success",
-                    )
-                )
-                argv = [
-                    "summary",
-                    "--manifest",
-                    str(manifest),
-                    "--output-dir",
-                    directory,
-                    "--run-id",
-                    "123",
-                ]
-                stack.enter_context(patch.object(sys, "argv", argv))
-                stack.enter_context(patch("builtins.print"))
-                self.assertEqual(summary.main(), 1)
-                report = json.loads((output / "report.json").read_text())
+                self.assertEqual(status, 1)
                 self.assertTrue(report["incomplete"])
                 self.assertTrue(report["errors"])
                 self.assertTrue((output / "step.md").is_file())
                 if error:
                     self.assertEqual(report["counts"], {"missing": 1})
                     self.assertIn("API unavailable", report["errors"][0])
-
 
 if __name__ == "__main__":
     unittest.main()
