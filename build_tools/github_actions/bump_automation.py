@@ -745,6 +745,15 @@ def _git_commit(title: str) -> None:
     )
 
 
+# TEST ONLY - DO NOT MERGE: treat users/raramakr/* targets like main so the bot
+# can open a real bump PR into a test branch that has the host-ASAN workflow.
+_TEST_TARGET_PREFIX = "users/raramakr/"
+
+
+def _is_test_target(target_branch: str) -> bool:
+    return target_branch.startswith(_TEST_TARGET_PREFIX)
+
+
 def create_therock_bump(
     submodule: str, token: str, target_branch: str = THEROCK_MAIN_BRANCH
 ) -> None:
@@ -752,7 +761,7 @@ def create_therock_bump(
     config = SUBMODULE_CONFIG[submodule]
     repo = config["repo"]
     branch = config.get("branch")
-    if target_branch != THEROCK_MAIN_BRANCH:
+    if target_branch != THEROCK_MAIN_BRANCH and not _is_test_target(target_branch):
         branch = target_branch
 
     original_cwd = os.getcwd()
@@ -841,7 +850,7 @@ def create_therock_bump(
         )
 
         labels = list(config["labels"])
-        if target_branch == THEROCK_MAIN_BRANCH:
+        if target_branch == THEROCK_MAIN_BRANCH or _is_test_target(target_branch):
             # Bumps into main swap ci:asan for ci:host-asan (or the
             # BUMP_ASAN_LABEL repository variable); release bumps keep ci:asan.
             asan_label = os.environ.get("BUMP_ASAN_LABEL") or "ci:host-asan"
@@ -1022,7 +1031,7 @@ def handle_push(
 
 def parse_target_branch(value: str) -> str:
     """Accept supported targets that are also valid Git branch names."""
-    if value == THEROCK_MAIN_BRANCH:
+    if value == THEROCK_MAIN_BRANCH or _is_test_target(value):
         return value
     if not (
         value.startswith("release/therock-") or value.startswith("release/bkc/therock-")
