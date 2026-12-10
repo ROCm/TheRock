@@ -17,15 +17,20 @@ artifact-level impact analysis. When enabled, it can identify specific
 artifacts (e.g., "blas", "fft") that are impacted by changes, allowing
 unaffected artifacts within the same stage to be reused from a baseline run.
 
+stages_affected_by_subprojects() reports what a change *invalidates*, for a
+caller with a baseline deciding which stages it may still copy. For what a
+change obliges you to *build*, see
+BuildTopology.get_stages_required_for_subprojects().
+
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from _therock_utils.build_topology import BuildTopology, SourceSet
+from _therock_utils.build_topology import BuildTopology, SourceSet, get_topology
 
 
 @dataclass(frozen=True)
@@ -392,8 +397,6 @@ def analyze_stage_impact(
 ) -> StageImpactResult:
     """Convenience helper for one-shot stage-impact analysis."""
     if topology is None:
-        from _therock_utils.build_topology import get_topology
-
         topology = get_topology()
 
     analyzer = StageImpactAnalyzer(topology=topology, rules=rules)
@@ -420,8 +423,6 @@ def analyze_artifact_impact_from_projects(
         (rebuild_artifacts, reusable_artifacts) tuple of sorted artifact name lists.
     """
     if topology is None:
-        from _therock_utils.build_topology import get_topology
-
         topology = get_topology()
 
     # Collect artifacts with source_paths mappings (derived from topology)
@@ -447,3 +448,33 @@ def analyze_artifact_impact_from_projects(
     reusable_artifacts = all_stage_artifacts - rebuild_artifacts
 
     return sorted(rebuild_artifacts), sorted(reusable_artifacts)
+
+
+def stages_affected_by_subprojects(
+    changed_projects: Sequence[str],
+    topology: Optional[BuildTopology] = None,
+) -> Set[str]:
+    """Build stages that compile the artifacts the given subprojects produce.
+
+    Producing stages only, not their dependency closure: a changed subproject
+    invalidates the stage that compiles it, while the stages it builds on top
+    of are unaffected. "projects/rpp" resolves to the rpp artifact and so to
+    cv-libs; it does not drag in compiler-runtime.
+
+    Subprojects that produce no artifact resolve to nothing, so a caller must
+    treat an empty result as "no stage is known to be invalidated" rather than
+    "no stage is invalidated".
+    """
+    if topology is None:
+        topology = get_topology()
+
+    rebuild_artifacts, _ = analyze_artifact_impact_from_projects(
+        changed_projects, topology
+    )
+    return {
+        stage
+        for stage in (
+            topology.get_stage_for_artifact(artifact) for artifact in rebuild_artifacts
+        )
+        if stage
+    }

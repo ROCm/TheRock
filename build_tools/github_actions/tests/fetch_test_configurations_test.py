@@ -4,6 +4,7 @@
 
 from pathlib import Path
 import os
+import shlex
 import sys
 import json
 import unittest
@@ -11,8 +12,11 @@ from unittest.mock import patch
 
 # Add repo root to PYTHONPATH
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
+# install_rocm_from_artifacts.py lives in build_tools/.
+sys.path.insert(0, os.fspath(Path(__file__).parent.parent.parent))
 
 import fetch_test_configurations
+import install_rocm_from_artifacts
 
 
 def _families(family="gfx94x", prefix="linux-mi300", **pools):
@@ -103,6 +107,27 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         for job in components:
             self.assertIn("windows", job["platform"])
 
+    def test_internal_only_keys_are_not_emitted(self):
+        # These only drive filtering inside compute_test_configurations(), but
+        # are repeated on every component in a payload the workflows pass
+        # around, so they are stripped before being handed back.
+        fetch_test_configurations.run()
+        components = self._get_components()
+        components.append(json.loads(self.gha_output["sanity_component"]))
+        self.assertGreater(len(components), 1)
+
+        for job in components:
+            leaked = fetch_test_configurations._INTERNAL_ONLY_KEYS & job.keys()
+            self.assertEqual(leaked, set(), f"{job['job_name']} leaked {leaked}")
+            # Keys the workflows read must survive the stripping. Multi-GPU
+            # components carry multi_gpu_runner in place of test_runner, which
+            # is the fallback test_artifacts.yml already encodes.
+            self.assertTrue(
+                job.keys() & {"test_runner", "multi_gpu_runner"},
+                f"{job['job_name']} has no runner key",
+            )
+            self.assertIn("platform", job)
+
     def test_rocprofiler_sdk_submits_to_cdash(self):
         config = fetch_test_configurations.test_matrix["rocprofiler-sdk"]
         self.assertIn("--enable-cdash", config["test_script"])
@@ -153,12 +178,14 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             fetch_test_configurations.test_matrix["hipblas"],
             {"skip_stages": ["math-libs", "primitives"]},
         ):
+            # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+            rocblas = {"rocblas", "rocblas-multi-gpu"}
             for skipped, expected in [
-                ("", {"hipblas", "rocblas"}),
-                ("emulation", {"hipblas", "rocblas"}),
-                ("math-libs", {"rocblas"}),
-                ("primitives", {"rocblas"}),
-                ("emulation,primitives", {"rocblas"}),
+                ("", {"hipblas"} | rocblas),
+                ("emulation", {"hipblas"} | rocblas),
+                ("math-libs", rocblas),
+                ("primitives", rocblas),
+                ("emulation,primitives", rocblas),
             ]:
                 with self.subTest(skipped=skipped):
                     os.environ["SKIP_STAGES"] = skipped
@@ -174,7 +201,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         components = self._get_components()
 
         names = {job["job_name"] for job in components}
-        self.assertEqual(names, {"rocblas", "hipblas"})
+        # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+        self.assertEqual(names, {"rocblas", "rocblas-multi-gpu", "hipblas"})
 
     # -----------------------
     # TEST_LABELS handling
@@ -433,6 +461,19 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self._inject_job("plain")
         self.assertIn("plain", self._selected_names())
 
+    def test_fetch_artifact_args_are_accepted_by_installer(self):
+        # test_component.yml passes fetch_artifact_args to install_rocm_from_artifacts.py. A flag
+        # it does not know (a typo, or an artifact flag that was removed) is an argparse error
+        # that fails the job at runtime, after the build was already paid for.
+        for name, component in fetch_test_configurations.test_matrix.items():
+            with self.subTest(component=name):
+                args = shlex.split(component.get("fetch_artifact_args", ""))
+                with patch.object(install_rocm_from_artifacts, "run") as run:
+                    install_rocm_from_artifacts.main(
+                        ["--run-id", "1", "--amdgpu-family", "gfx94X-dcgpu", *args]
+                    )
+                run.assert_called_once()
+
     def test_include_and_exclude_both_match_excludes_wins(self):
         self._inject_job(
             "inc-exc",
@@ -577,9 +618,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             config["include_family"]["linux"], ["gfx942", "gfx950", "gfx90a"]
         )
 
-    def test_miopen_dbsync_declares_only_gfx90a_advisory(self):
+    def test_miopen_dbsync_declares_no_advisory_families(self):
         config = fetch_test_configurations.test_matrix["miopen-dbsync"]
-        self.assertEqual(config["expect_failure"], {"linux": ["gfx90a"]})
+        self.assertNotIn("expect_failure", config)
 
     def test_miopen_dbsync_gfx90a_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
@@ -587,9 +628,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertTrue(job["linux_cpu_runner"])
         self.assertTrue(job["test_runner"])
 
-    def test_miopen_dbsync_gfx90a_is_advisory(self):
+    def test_miopen_dbsync_gfx90a_is_blocking(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
-        self.assertTrue(job["expect_failure"])
+        self.assertIsNotNone(job)
+        self.assertFalse(job.get("expect_failure"))
 
     def test_miopen_dbsync_gfx950_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx950-dcgpu", True, "gfx950")
@@ -744,6 +786,65 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(rccl["multi_gpu_runner"], "linux-mi300-2gpu")
         rocshmem = next(j for j in components if j["job_name"] == "rocshmem")
         self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
+
+    def test_multi_gpu_sandbox_runner_selection(self):
+        """ASan routes a 2-GPU job to the family's multi-GPU sandbox runner.
+
+        Driven end to end because the family's sandbox key has to survive
+        MULTI_GPU_RUNNER_KEYS forwarding to be selectable at all, which a unit
+        test on the resolver cannot catch. rccl asks for the "2gpu" pool;
+        rocshmem uses the default pool and must never be diverted, since the
+        sandbox machines are too small for it.
+
+        A None value in the family patch drops that key; a None expectation
+        means rccl is excluded entirely.
+        """
+        sandbox = "linux-mi300-2gpu-sandbox"
+        regular = "linux-mi300-2gpu"
+        weighted = [{"label": "lbl-weighted", "count": 2}]
+        key = "multi-gpu-sandbox"
+        cases = [
+            # (why, build_variant, family patch, expected rccl runner)
+            ("asan takes the sandbox", "asan", {key: sandbox}, sandbox),
+            ("asan-debug too", "asan-debug", {key: sandbox}, sandbox),
+            ("release stays off it", "release", {key: sandbox}, regular),
+            ("none configured", "asan", {}, regular),
+            # Withheld pools are blanked, not removed, by the family matrix.
+            ("blank label means none", "asan", {key: ""}, regular),
+            # "-labels" otherwise outranks the plain key.
+            (
+                "sandbox beats weighted labels",
+                "asan",
+                {key: sandbox, "2gpu-labels": weighted},
+                sandbox,
+            ),
+            # Falling back to the 8-GPU pool would eat a whole node.
+            ("no tier to fall back to", "asan", {"2gpu": None}, None),
+        ]
+        for why, build_variant, patch_keys, expected in cases:
+            with self.subTest(why=why, build_variant=build_variant):
+                os.environ["BUILD_VARIANT"] = build_variant
+                families = _families(
+                    **{f"test-runs-on-{k}": v for k, v in patch_keys.items()}
+                )
+                linux = families["gfx94x"]["linux"]
+                for key in [k for k, v in linux.items() if v is None]:
+                    del linux[key]
+                fetch_test_configurations.get_all_families_for_trigger_types = (
+                    lambda _, f=families: f
+                )
+
+                fetch_test_configurations.run()
+                components = self._get_components()
+
+                rccl = next(
+                    (j for j in components if j["job_name"] == "rccl"),
+                    None,
+                )
+                self.assertEqual(rccl and rccl["multi_gpu_runner"], expected)
+                # The default pool is not opt-in, so rocshmem never moves.
+                rocshmem = next(j for j in components if j["job_name"] == "rocshmem")
+                self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
 
     def test_multi_gpu_job_uses_count_labels_when_available(self):
         """When test-runs-on-multi-gpu-labels is present, select_weighted_label is used."""
@@ -941,6 +1042,43 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("hipfft", names)
         self.assertIn("rocfft", names)
 
+    def test_rocblas_multi_gpu_selected_on_gfx94x(self):
+        """`test:rocblas` selects the rocblas multi-GPU split job through its
+        base_project, and the job runs on the family's multi-GPU runner."""
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocblas"])
+
+        def fake_get_all_families(_):
+            return _families(**{"test-runs-on": "linux-mi300-1gpu"})
+
+        fetch_test_configurations.get_all_families_for_trigger_types = (
+            fake_get_all_families
+        )
+
+        fetch_test_configurations.run()
+        components = self._get_components()
+
+        names = {job["job_name"] for job in components}
+        self.assertIn("rocblas", names)
+        job = next(j for j in components if j["job_name"] == "rocblas-multi-gpu")
+        self.assertEqual(job["multi_gpu_runner"], "linux-mi300-mgpu")
+
+    def test_rocblas_multi_gpu_skipped_outside_gfx94x(self):
+        """The rocblas multi-GPU job runs on gfx94X only, so gfx950 skips it even
+        though it has a multi-GPU pool and runs the FFT multi-GPU jobs."""
+        os.environ["AMDGPU_FAMILIES"] = "gfx950-dcgpu"
+
+        def fake_get_all_families(_):
+            return _families(family="gfx950", prefix="linux-gfx950")
+
+        fetch_test_configurations.get_all_families_for_trigger_types = (
+            fake_get_all_families
+        )
+
+        fetch_test_configurations.run()
+        names = {job["job_name"] for job in self._get_components()}
+        self.assertNotIn("rocblas-multi-gpu", names)
+        self.assertIn("rocfft-multi-gpu", names)
+
     def test_multi_gpu_job_excluded_for_quick_tests(self):
         """Multi-GPU tests are skipped on quick runs (temporary capacity constraint)."""
         os.environ["TEST_TYPE"] = "quick"
@@ -959,6 +1097,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         # Multi-GPU jobs like rccl/rocshmem should be excluded for quick runs
         self.assertNotIn("rccl", names)
         self.assertNotIn("rocshmem", names)
+        self.assertNotIn("rocblas-multi-gpu", names)
 
     def test_multi_gpu_job_included_for_standard_tests(self):
         """Multi-GPU tests run on standard (and higher) tiers."""
@@ -975,9 +1114,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         components = self._get_components()
 
         names = {job["job_name"] for job in components}
-        # Both multi-GPU jobs should be included for standard tier
+        # rccl, rocshmem and rocblas-multi-gpu run on the standard tier
         self.assertIn("rccl", names)
         self.assertIn("rocshmem", names)
+        self.assertIn("rocblas-multi-gpu", names)
 
     # -----------------------
     # ci:run-multi-gpu label forcing
@@ -1405,6 +1545,47 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             jobs["rocprim"]["test_runner"], "linux-gfx950-1gpu-crusoe-rocm"
         )
         self.assertNotIn("--user 0:0", jobs["rocprim"]["container_options"])
+
+    def test_library_entry_point_ignores_the_ambient_environment(self):
+        """compute_test_configurations() is a function of its arguments alone.
+
+        The dispatch context is the one thing the entry point does not take from
+        the caller's own inputs, so it is the one that can leak: an importing
+        caller must not be pinned to a runner just because CI happened to export
+        GITHUB_EVENT_NAME / GITHUB_ACTOR / TEST_RUNS_ON into its process.
+        """
+        kwargs = dict(
+            platform="linux",
+            amdgpu_families="gfx950-dcgpu",
+            test_type="full",
+            test_runs_on="linux-caller-supplied-runner",
+        )
+        clean = fetch_test_configurations.compute_test_configurations(**kwargs)
+
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        os.environ["GITHUB_ACTOR"] = "someone"
+        os.environ["TEST_RUNS_ON"] = "linux-ambient-runner"
+        self.assertEqual(
+            fetch_test_configurations.compute_test_configurations(**kwargs), clean
+        )
+
+    def test_explicit_dispatch_context_still_pins_every_gpu_job(self):
+        """The counterpart: passed in, the context must do what the env used to."""
+        kwargs = dict(
+            platform="linux",
+            amdgpu_families="gfx950-dcgpu",
+            test_type="full",
+            test_runs_on="linux-caller-supplied-runner",
+        )
+        pinned = fetch_test_configurations.compute_test_configurations(
+            **kwargs, event_name="workflow_dispatch", actor="someone"
+        )
+        multi_gpu = [c for c in pinned["components"] if "multi_gpu_runner" in c]
+        self.assertTrue(multi_gpu, "expected at least one multi-GPU job to pin")
+        for component in multi_gpu:
+            self.assertEqual(
+                component["multi_gpu_runner"], "linux-caller-supplied-runner"
+            )
 
     def test_excluded_job_is_drawn_without_the_apptainer_labels(self):
         self._run_gfx950_with_crusoe_in_pool(
@@ -2012,6 +2193,20 @@ class SelectMultiGpuRunnerTest(unittest.TestCase):
         empty = {"test-runs-on-2gpu-labels": []}
         self.assertEqual(self._select("2gpu", {**empty, "test-runs-on-2gpu": "p"}), "p")
         self.assertEqual(self._select("2gpu", empty), "")
+
+    def test_sandbox_key_is_forwarded_and_names_a_known_pool(self):
+        """MULTI_GPU_RUNNER_KEYS is hand-maintained, so the key can be forgotten.
+
+        A key that is missing here, or named differently from the one the CI
+        config publishes, fails silently: the family's label never reaches the
+        test matrix and ASan jobs quietly keep using the shared pool.
+        """
+        self.assertIn(
+            "test-runs-on-multi-gpu-sandbox",
+            fetch_test_configurations.MULTI_GPU_RUNNER_KEYS,
+        )
+        # The tier the sandbox machines are sized for must stay requestable.
+        self.assertIn("2gpu", fetch_test_configurations.MULTI_GPU_POOL_NAMES)
 
     def test_unknown_pool_raises(self):
         """Typos fail loudly instead of silently dropping the component.

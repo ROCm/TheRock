@@ -386,8 +386,8 @@ def publish_native_windows_packages(
 
     dest = StorageLocation(dest_bucket.name, dest_prefix)
     logger.info("Native msi packages: %s -> %s", source.s3_uri, dest.s3_uri)
-    count = backend.copy_directory(source, dest)
-    logger.info("Copied %d files for msi packages", count)
+    count = backend.copy_directory(source, dest, include=["*.msi"])
+    logger.info("Copied %d MSI packages", count)
     if count == 0:
         raise FileNotFoundError(f"No msi packages found at {source.s3_uri}")
 

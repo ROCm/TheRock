@@ -75,6 +75,13 @@ if(THEROCK_ENABLE_CORE_AMDSMI)
 
     therock_cmake_subproject_declare(amdsmi
       EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/amdsmi"
+      ADDITIONAL_SOURCE_INPUTS
+        # Built from the monorepo when no installed libamdcuid is found.
+        "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/shared/cuid"
+        # libamdcuid builds the shared sha256 sources.
+        "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/shared/sha256"
+        # The WSL backend (enabled below) includes the libhsakmt headers.
+        "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime/libhsakmt/include"
       BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/amdsmi"
       USE_DIST_AMDGPU_TARGETS
       BACKGROUND_BUILD
@@ -116,6 +123,62 @@ if(THEROCK_ENABLE_CORE_AMDSMI)
 endif(THEROCK_ENABLE_CORE_AMDSMI)
 
 
+if(THEROCK_ENABLE_ROCDDI_RUNTIMES)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "rocm-systems/runtimes requires Linux")
+  endif()
+
+  set(_runtimes_source_dir "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/runtimes")
+  set(_runtimes_rocr_headers "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime/runtime/hsa-runtime/inc")
+  therock_cmake_subproject_dist_dir(_runtimes_toolchain_dir "${_system_toolchain}")
+
+  # Search the source directories without entering top-level build or Cargo output trees.
+  set(_runtimes_source_globs)
+  foreach(_subdir api-headers cmake ddi image loader src)
+    foreach(_pattern CMakeLists.txt *.cmake *.in *.toml *.py
+        *.rs *.c *.cc *.cpp *.cxx *.h *.hh *.hpp *.hxx *.inc *.S *.s *.map *.bin *.hsaco)
+      list(APPEND _runtimes_source_globs "${_runtimes_source_dir}/${_subdir}/${_pattern}")
+    endforeach()
+  endforeach()
+  file(GLOB_RECURSE _runtimes_sources LIST_DIRECTORIES FALSE CONFIGURE_DEPENDS
+    ${_runtimes_source_globs}
+    "${_runtimes_rocr_headers}/*.h"
+  )
+  file(GLOB _runtimes_root_sources LIST_DIRECTORIES FALSE CONFIGURE_DEPENDS
+    "${_runtimes_source_dir}/CMakeLists.txt"
+    "${_runtimes_source_dir}/Cargo.lock"
+    "${_runtimes_source_dir}/*.toml"
+    "${_runtimes_source_dir}/*.rs"
+    "${_runtimes_source_dir}/.cargo/config"
+    "${_runtimes_source_dir}/.cargo/config.toml"
+  )
+  list(APPEND _runtimes_sources ${_runtimes_root_sources})
+
+  # A removed source no longer has a timestamp to invalidate the build stamp.
+  set(_runtimes_source_list "${CMAKE_CURRENT_BINARY_DIR}/rocm-runtimes/sources.txt")
+  file(CONFIGURE OUTPUT "${_runtimes_source_list}" CONTENT "${_runtimes_sources}\n" @ONLY)
+
+  therock_cmake_subproject_declare(rocm-runtimes
+    DISABLE_AMDGPU_TARGETS
+    EXCLUDE_FROM_ALL
+    NO_MERGE_COMPILE_COMMANDS
+    HARDENING_DEFERRED "runtime Cargo build (including native AddrLib)"
+    EXTERNAL_SOURCE_DIR "${_runtimes_source_dir}"
+    BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocm-runtimes"
+    ADDITIONAL_SOURCE_INPUTS
+      # libhsa's build script compares these originals with the runtime mirrors.
+      "${_runtimes_rocr_headers}"
+    EXTRA_DEPENDS "${_runtimes_source_list}"
+    COMPILER_TOOLCHAIN "${_system_toolchain}"
+    CMAKE_ARGS
+      "-DBUILD_TESTING=${THEROCK_BUILD_TESTING}"
+      "-DROCM_RUNTIMES_LLD:FILEPATH=${_runtimes_toolchain_dir}/lib/llvm/bin/ld.lld"
+  )
+  target_sources(rocm-runtimes PRIVATE ${_runtimes_sources})
+  therock_cmake_subproject_activate(rocm-runtimes)
+endif()
+
+
 set(_therock_enable_hsa_runtime "${THEROCK_ENABLE_CORE_RUNTIME}")
 if(WIN32)
   set(_therock_enable_hsa_runtime OFF)
@@ -133,9 +196,17 @@ if(_therock_enable_hsa_runtime)
     list(APPEND _rocr_optional_deps rocprofiler-register)
   endif()
 
+  set(_rocr_additional_source_inputs)
+  if(WIN32)
+    # libhsakmt uses the prebuilt WKMI library and headers from this tree.
+    list(APPEND _rocr_additional_source_inputs
+      "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/shared/amdgpu-windows-interop")
+  endif()
+
   therock_cmake_subproject_declare(ROCR-Runtime
     USE_DIST_AMDGPU_TARGETS
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime"
+    ADDITIONAL_SOURCE_INPUTS ${_rocr_additional_source_inputs}
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/ROCR-Runtime"
     BACKGROUND_BUILD
     COMPILER_TOOLCHAIN
@@ -210,6 +281,9 @@ if(_therock_enable_hsa_runtime)
     therock_cmake_subproject_declare(hrx
       USE_DIST_AMDGPU_TARGETS
       EXTERNAL_SOURCE_DIR "${THEROCK_SOURCE_DIR}/optional-sources/hrx"
+      ADDITIONAL_SOURCE_INPUTS
+        # The aqlprofile core headers.
+        "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/aqlprofile/src/core/include"
       BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hrx"
       BACKGROUND_BUILD
       COMPILER_TOOLCHAIN
@@ -268,10 +342,23 @@ if(THEROCK_ENABLE_HIP_RUNTIME AND _hip_clr_enabled)
   ##############################################################################
   set(HIP_CLR_CMAKE_ARGS)
   set(HIP_CLR_RUNTIME_DEPS)
+  set(HIP_CLR_ADDITIONAL_SOURCE_INPUTS
+    # HIP's VERSION, cmake, include and bin (passed as HIP_COMMON_DIR).
+    "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/hip"
+    # The hrr headers (hipamd/src/hrr).
+    "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/hrr/include"
+    # The shared api-headers.
+    "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/runtimes/api-headers/include"
+  )
   if(WIN32)
     # Windows CLR options
     set(_compute_pal_dir "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/shared/amdgpu-windows-interop")
     cmake_path(NORMAL_PATH _compute_pal_dir)
+    list(APPEND HIP_CLR_ADDITIONAL_SOURCE_INPUTS "${_compute_pal_dir}")
+    # With AMD_COMPUTE_WIN, ROCclr builds hsa-runtime64 from projects/rocr-runtime
+    # as a subdirectory, so those sources are inputs even without ROCR-Runtime.
+    list(APPEND HIP_CLR_ADDITIONAL_SOURCE_INPUTS
+      "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime")
     list(APPEND HIP_CLR_CMAKE_ARGS
       "-DUSE_PROF_API=OFF"
       "-D__HIP_ENABLE_PCH=OFF"
@@ -297,6 +384,7 @@ if(THEROCK_ENABLE_HIP_RUNTIME AND _hip_clr_enabled)
   therock_cmake_subproject_declare(hip-clr
     USE_DIST_AMDGPU_TARGETS
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/clr"
+    ADDITIONAL_SOURCE_INPUTS ${HIP_CLR_ADDITIONAL_SOURCE_INPUTS}
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/clr"
     INTERFACE_PROGRAM_DIRS
       bin
@@ -406,6 +494,9 @@ if(THEROCK_ENABLE_HIP_RUNTIME AND _hip_clr_enabled)
     therock_cmake_subproject_declare(hipInfo
       USE_DIST_AMDGPU_TARGETS
       EXTERNAL_SOURCE_DIR "hipInfo"
+      ADDITIONAL_SOURCE_INPUTS
+        # hipInfo.cpp and the common headers from hip-tests/samples.
+        "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/hip-tests/samples"
       BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipInfo"
       BACKGROUND_BUILD
       COMPILER_TOOLCHAIN
@@ -489,11 +580,14 @@ if(THEROCK_ENABLE_OCL_ICD)
   EXTERNAL_SOURCE_DIR
     "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/clr/opencl/khronos/icd"
     "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/OpenCL-Headers"
+  ADDITIONAL_SOURCE_INPUTS
+    "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/clr/opencl/khronos/headers"
   BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/ocl-icd"
   BACKGROUND_BUILD
   CMAKE_ARGS
     "-DOPENCL_ICD_LOADER_REQUIRE_WDK=OFF"
     "-DOPENCL_ICD_LOADER_HEADERS_DIR=${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/clr/opencl/khronos/headers/opencl2.2"
+    "-DBUILD_TESTING=${THEROCK_BUILD_TESTING}"
 
   INTERFACE_LINK_DIRS
     "lib"
@@ -521,10 +615,18 @@ endif()
 if(THEROCK_ENABLE_OCL_RUNTIME AND _ocl_clr_enabled)
   set(OCL_CLR_CMAKE_ARGS)
   set(OCL_CLR_RUNTIME_DEPS)
+  # ROCclr reads the ABCE headers from the shared api-headers for OpenCL too.
+  set(OCL_CLR_ADDITIONAL_SOURCE_INPUTS
+    "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/runtimes/api-headers/include")
   if(WIN32)
     # Windows CLR options
     set(_compute_pal_dir "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/shared/amdgpu-windows-interop")
     cmake_path(NORMAL_PATH _compute_pal_dir)
+    list(APPEND OCL_CLR_ADDITIONAL_SOURCE_INPUTS "${_compute_pal_dir}")
+    # With AMD_COMPUTE_WIN, ROCclr builds hsa-runtime64 from projects/rocr-runtime
+    # as a subdirectory, so those sources are inputs even without ROCR-Runtime.
+    list(APPEND OCL_CLR_ADDITIONAL_SOURCE_INPUTS
+      "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime")
     list(APPEND OCL_CLR_CMAKE_ARGS
       "-DUSE_PROF_API=OFF"
       "-D__HIP_ENABLE_PCH=OFF"
@@ -554,6 +656,7 @@ if(THEROCK_ENABLE_OCL_RUNTIME AND _ocl_clr_enabled)
   therock_cmake_subproject_declare(ocl-clr
     USE_DIST_AMDGPU_TARGETS
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/clr"
+    ADDITIONAL_SOURCE_INPUTS ${OCL_CLR_ADDITIONAL_SOURCE_INPUTS}
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/ocl-clr"
     INTERFACE_PROGRAM_DIRS
       bin
@@ -638,6 +741,10 @@ if(THEROCK_BUILD_TESTING AND THEROCK_ENABLE_CORE_HIPTESTS AND _hip_tests_enabled
   therock_cmake_subproject_declare(hip-tests
     USE_TEST_AMDGPU_TARGETS
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/hip-tests/catch"
+    ADDITIONAL_SOURCE_INPUTS
+      # catch/ is the CMake root; the build also reads files elsewhere in
+      # hip-tests.
+      "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/hip-tests"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hip-tests"
     BACKGROUND_BUILD
     COMPILER_TOOLCHAIN
@@ -690,6 +797,9 @@ if(THEROCK_BUILD_TESTING AND THEROCK_ENABLE_CORE_RUNTIME_TESTS AND _therock_enab
   therock_cmake_subproject_declare(rocrtst
     USE_TEST_AMDGPU_TARGETS
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime/rocrtst/suites/test_common"
+    ADDITIONAL_SOURCE_INPUTS
+      # Test category helpers (TestCategories.cmake).
+      "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocrtst"
     BACKGROUND_BUILD
     CMAKE_ARGS
