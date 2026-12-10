@@ -268,6 +268,8 @@ endfunction()
 # RUNTIME_DEPS: Projects which must build prior to this one and whose install
 #   files must be distributed with this project's artifacts in order to
 #   function.
+# TEST_RUNTIME_DEPS: Like RUNTIME_DEPS but only added when THEROCK_BUILD_TESTING
+#   is on, for projects that exist only to serve tests.
 # INTERFACE_INCLUDE_DIRS: Relative paths within the install tree which dependent
 #   sub-projects must have their CPP include path set to include. Use of this
 #   is strongly discouraged (deps should be on proper CMake libraries), but
@@ -363,8 +365,11 @@ function(therock_cmake_subproject_declare target_name)
     PARSE_ARGV 1 ARG
     "ACTIVATE;USE_DIST_AMDGPU_TARGETS;USE_TEST_AMDGPU_TARGETS;DISABLE_AMDGPU_TARGETS;EXCLUDE_FROM_ALL;BACKGROUND_BUILD;NO_MERGE_COMPILE_COMMANDS;OUTPUT_ON_FAILURE;NO_INSTALL_RPATH;FPRINT_SOURCE_HASH"
     "EXTERNAL_SOURCE_DIR;BINARY_DIR;DIR_PREFIX;INSTALL_DESTINATION;COMPILER_TOOLCHAIN;INTERFACE_PROGRAM_DIRS;CMAKE_LISTS_RELPATH;INTERFACE_PKG_CONFIG_DIRS;INSTALL_RPATH_EXECUTABLE_DIR;INSTALL_RPATH_LIBRARY_DIR;LOGICAL_TARGET_NAME;FPRINT_SOURCE_DIR"
-    "BUILD_DEPS;RUNTIME_DEPS;CMAKE_ARGS;CMAKE_INCLUDES;INTERFACE_INCLUDE_DIRS;INTERFACE_LINK_DIRS;IGNORE_PACKAGES;EXTRA_DEPENDS;INSTALL_RPATH_DIRS;INTERFACE_INSTALL_RPATH_DIRS;DEFAULT_GPU_TARGETS;FPRINT_FILE_GLOBS;INSTALL_OPTIONAL_COMPONENTS"
+    "BUILD_DEPS;RUNTIME_DEPS;TEST_RUNTIME_DEPS;CMAKE_ARGS;CMAKE_INCLUDES;INTERFACE_INCLUDE_DIRS;INTERFACE_LINK_DIRS;IGNORE_PACKAGES;EXTRA_DEPENDS;INSTALL_RPATH_DIRS;INTERFACE_INSTALL_RPATH_DIRS;DEFAULT_GPU_TARGETS;FPRINT_FILE_GLOBS;INSTALL_OPTIONAL_COMPONENTS"
   )
+  if(THEROCK_BUILD_TESTING)
+    list(APPEND ARG_RUNTIME_DEPS ${ARG_TEST_RUNTIME_DEPS})
+  endif()
   if(TARGET "${target_name}")
     message(FATAL_ERROR "Cannot declare subproject '${target_name}': a target with that name already exists")
   endif()
@@ -879,6 +884,13 @@ function(therock_cmake_subproject_activate target_name)
     string(APPEND _init_contents "add_link_options(\"LINKER:/Brepro\")\n")
   endif()
 
+  # Link without .symtab (and debug info), keeping only .dynsym. Host link only:
+  # the GPU code objects inside .hip_fatbin keep their own symbol table.
+  if(THEROCK_SLIM_ARTIFACTS AND NOT WIN32)
+    string(APPEND _init_contents
+      "add_link_options(\"$<$<LINK_LANGUAGE:C,CXX,HIP>:-Wl,--strip-all>\")\n")
+  endif()
+
   # Link half of the driver build options. This cannot go through
   # CMAKE_<TYPE>_LINKER_FLAGS_INIT in the toolchain file: the private link dir
   # handling above appends to CMAKE_<TYPE>_LINKER_FLAGS before enable_language()
@@ -1025,6 +1037,12 @@ function(therock_cmake_subproject_activate target_name)
     )
 
     # Configure command.
+    # With tests off, also disable CTest-default tests in projects that have no
+    # THEROCK_BUILD_TESTING switch of their own; nothing is injected when on.
+    set(_build_testing_arg)
+    if(NOT THEROCK_BUILD_TESTING)
+      set(_build_testing_arg "-DBUILD_TESTING=OFF")
+    endif()
     add_custom_command(
       OUTPUT "${_configure_stamp_file}"
       COMMAND
@@ -1039,6 +1057,7 @@ function(therock_cmake_subproject_activate target_name)
         "-DTHEROCK_STAGE_INSTALL_ROOT=${_stage_dir}"
         "-DCMAKE_TOOLCHAIN_FILE=${_cmake_project_toolchain_file}"
         "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=${_cmake_project_init_file}"
+        ${_build_testing_arg}
         ${_cmake_args}
       # CMake doesn't always generate a compile_commands.json so touch one to keep
       # the build graph sane.
@@ -1866,6 +1885,10 @@ function(_therock_cmake_subproject_setup_toolchain
     string(APPEND _toolchain_contents "string(APPEND CMAKE_C_FLAGS_INIT \" -resource-dir \${_therock_clang_resource_dir}\")\n")
     string(APPEND _toolchain_contents "string(APPEND CMAKE_CXX_FLAGS_INIT \" -resource-dir \${_therock_clang_resource_dir}\")\n")
     string(APPEND _toolchain_contents "string(APPEND CMAKE_CXX_FLAGS_INIT \" ${_amd_llvm_cxx_flags_spaces}\")\n")
+    if(THEROCK_ENABLE_ICF)
+      string(APPEND _compiler_toolchain_init_contents
+        "add_link_options(\"$<$<LINK_LANGUAGE:C,CXX,HIP>:-fuse-ld=lld>\" \"$<$<LINK_LANGUAGE:C,CXX,HIP>:-Wl,--icf=safe>\")\n")
+    endif()
 
     therock_sanitizer_configure(
       _sanitizer_stanza
@@ -1901,6 +1924,9 @@ function(_therock_cmake_subproject_setup_toolchain
     string(APPEND _toolchain_contents "string(APPEND CMAKE_CXX_FLAGS_INIT \" --hip-path=@_hip_dist_dir@\")\n")
     string(APPEND _toolchain_contents "string(APPEND CMAKE_CXX_FLAGS_INIT \" --hip-device-lib-path=@_amd_llvm_device_lib_path@\")\n")
     string(APPEND _toolchain_contents "set(CMAKE_HIP_COMPILER \"@AMD_LLVM_CXX_COMPILER@\")\n")
+    if(THEROCK_HIP_HIDE_INLINE_SYMBOLS)
+      string(APPEND _toolchain_contents "string(APPEND CMAKE_HIP_FLAGS_INIT \" -fvisibility-inlines-hidden\")\n")
+    endif()
     if(THEROCK_VERBOSE)
       message(STATUS "HIP_DIR = ${_hip_dist_dir}")
     endif()

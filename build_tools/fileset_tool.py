@@ -75,7 +75,7 @@ def do_artifact(args):
             contents = scanner.components[component_name]
         except KeyError:
             return
-        contents.write_artifact(output_dir)
+        contents.write_artifact(output_dir, excludes=args.exclude or ())
 
 
 def do_artifact_archive(args):
@@ -223,6 +223,12 @@ def main(cl_args: list[str]):
         type=str,
         required=True,
         help="Name of the artifact (e.g., rccl, blas) for kpack pattern matching",
+    )
+    artifact_p.add_argument(
+        "--exclude",
+        action="append",
+        metavar="PATTERN",
+        help="Recursive glob (relative to each base dir) to leave out of every component; repeatable",
     )
     artifact_p.add_argument(
         "component_dirs",

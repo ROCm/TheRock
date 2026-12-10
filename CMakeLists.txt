@@ -318,6 +318,53 @@ set(THEROCK_TEST_AMDGPU_TARGETS "" CACHE STRING "AMDGPU targets to build for TAR
 therock_validate_amdgpu_targets()
 
 ################################################################################
+# Size reduction options
+# Like THEROCK_BUILD_TESTING, defaults are set here in code and an explicit
+# -D<OPTION>=ON|OFF on the command line wins. Edit the defaults below to change
+# them. ICF and slim artifacts default to ON only on Linux when every target is
+# gfx1150-gfx1153, so other architectures (e.g. MI series) are unaffected.
+################################################################################
+
+set(_therock_size_default OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND THEROCK_AMDGPU_TARGETS AND NOT "${THEROCK_AMDGPU_TARGETS}" MATCHES "-NOTFOUND$")
+  set(_therock_non_gfx115x_targets ${THEROCK_AMDGPU_TARGETS})
+  list(FILTER _therock_non_gfx115x_targets EXCLUDE REGEX "^gfx115[0-3]")
+  if(NOT _therock_non_gfx115x_targets)
+    set(_therock_size_default ON)
+  endif()
+endif()
+
+# Enable LLD identical code folding for AMD toolchains.
+if(NOT DEFINED THEROCK_ENABLE_ICF)
+  set(THEROCK_ENABLE_ICF ${_therock_size_default})
+endif()
+# Link without .symtab (only .dynsym) and leave THEROCK_SLIM_EXCLUDES out of artifacts.
+if(NOT DEFINED THEROCK_SLIM_ARTIFACTS)
+  if(_therock_size_default AND NOT THEROCK_SPLIT_DEBUG_INFO)
+    set(THEROCK_SLIM_ARTIFACTS ON)
+  else()
+    set(THEROCK_SLIM_ARTIFACTS OFF)
+  endif()
+endif()
+# Hide inline symbols in HIP compilation.
+if(NOT DEFINED THEROCK_HIP_HIDE_INLINE_SYMBOLS)
+  set(THEROCK_HIP_HIDE_INLINE_SYMBOLS OFF)
+endif()
+# Pack MIOpen relative relocations; needs glibc 2.36 or newer at runtime.
+if(NOT DEFINED THEROCK_MIOPEN_PACK_RELATIVE_RELOCS)
+  set(THEROCK_MIOPEN_PACK_RELATIVE_RELOCS OFF)
+endif()
+set(THEROCK_SLIM_EXCLUDES "lib/llvm/lib/*.a;lib/libdevice_*_operations.a;lib/librocshmem.a" CACHE STRING "Patterns relative to each stage dir that THEROCK_SLIM_ARTIFACTS leaves out of artifacts")
+
+if((THEROCK_ENABLE_ICF OR THEROCK_HIP_HIDE_INLINE_SYMBOLS OR THEROCK_MIOPEN_PACK_RELATIVE_RELOCS) AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "THEROCK_ENABLE_ICF, THEROCK_HIP_HIDE_INLINE_SYMBOLS, and THEROCK_MIOPEN_PACK_RELATIVE_RELOCS are supported only on Linux")
+endif()
+if(THEROCK_SLIM_ARTIFACTS AND THEROCK_SPLIT_DEBUG_INFO)
+  message(FATAL_ERROR "THEROCK_SLIM_ARTIFACTS drops debug info at link time; THEROCK_SPLIT_DEBUG_INFO would produce empty dbg artifacts")
+endif()
+message(STATUS "Size options: ICF=${THEROCK_ENABLE_ICF} SLIM_ARTIFACTS=${THEROCK_SLIM_ARTIFACTS} HIP_HIDE_INLINE_SYMBOLS=${THEROCK_HIP_HIDE_INLINE_SYMBOLS} MIOPEN_PACK_RELATIVE_RELOCS=${THEROCK_MIOPEN_PACK_RELATIVE_RELOCS}")
+
+################################################################################
 # Global setup
 ################################################################################
 

@@ -42,8 +42,11 @@ if(THEROCK_ENABLE_MIOPEN)
       -DMIOPEN_USE_MLIR=OFF # TODO: enable
       -DMIOPEN_TEST_DISCRETE=OFF
       "-DMIOPEN_INSTALL_GPU_DATABASES=\"${THEROCK_AMDGPU_TARGETS}\""
+      "-DTHEROCK_MIOPEN_PACK_RELATIVE_RELOCS=${THEROCK_MIOPEN_PACK_RELATIVE_RELOCS}"
     CMAKE_INCLUDES
       therock_explicit_finders.cmake
+    EXTRA_DEPENDS
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/miopen/src/CMakeLists.txt"
     COMPILER_TOOLCHAIN
       amd-hip
     BUILD_DEPS
@@ -143,7 +146,7 @@ if(THEROCK_ENABLE_HIPDNN)
   )
 endif(THEROCK_ENABLE_HIPDNN)
 
-if(THEROCK_ENABLE_HIPDNN_INTEGRATION_TESTS)
+if(THEROCK_ENABLE_HIPDNN_INTEGRATION_TESTS AND THEROCK_BUILD_TESTING)
   ##############################################################################
   # hipDNN integration tests
   ##############################################################################
@@ -192,7 +195,7 @@ if(THEROCK_ENABLE_HIPDNN_INTEGRATION_TESTS)
       hipdnn_integration_tests
   )
 
-endif(THEROCK_ENABLE_HIPDNN_INTEGRATION_TESTS)
+endif(THEROCK_ENABLE_HIPDNN_INTEGRATION_TESTS AND THEROCK_BUILD_TESTING)
 
 if(THEROCK_ENABLE_MIOPENPROVIDER)
   ##############################################################################
@@ -220,8 +223,9 @@ if(THEROCK_ENABLE_MIOPENPROVIDER)
       therock-flatbuffers
       therock-nlohmann-json
     RUNTIME_DEPS
-      hipdnn_integration_tests
       MIOpen
+    TEST_RUNTIME_DEPS
+      hipdnn_integration_tests
   )
   therock_cmake_subproject_glob_c_sources(miopenprovider
   SUBDIRS
@@ -254,7 +258,7 @@ if(THEROCK_ENABLE_HIPBLASLTPROVIDER)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DHIPDNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
       -DENABLE_CLANG_TIDY=OFF
       -DENABLE_CLANG_FORMAT=OFF
     CMAKE_INCLUDES
@@ -269,6 +273,7 @@ if(THEROCK_ENABLE_HIPBLASLTPROVIDER)
     RUNTIME_DEPS
       hipBLAS-common
       hipBLASLt
+    TEST_RUNTIME_DEPS
       hipdnn_integration_tests
   )
   therock_cmake_subproject_glob_c_sources(hipblasltprovider
@@ -317,8 +322,9 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER)
       amd-comgr
     RUNTIME_DEPS
       hip-clr
-      hipdnn_integration_tests
       rocm-kpack
+    TEST_RUNTIME_DEPS
+      hipdnn_integration_tests
   )
   therock_cmake_subproject_glob_c_sources(hipkernelprovider
   SUBDIRS
@@ -337,7 +343,7 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER)
   )
 endif(THEROCK_ENABLE_HIPKERNELPROVIDER)
 
-if(THEROCK_ENABLE_HIPDNN_SAMPLES)
+if(THEROCK_ENABLE_HIPDNN_SAMPLES AND THEROCK_BUILD_TESTING)
   ##############################################################################
   # hipDNN samples
   ##############################################################################
@@ -350,7 +356,6 @@ if(THEROCK_ENABLE_HIPDNN_SAMPLES)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
     CMAKE_INCLUDES
       therock_explicit_finders.cmake
     COMPILER_TOOLCHAIN
@@ -375,4 +380,4 @@ if(THEROCK_ENABLE_HIPDNN_SAMPLES)
     SUBPROJECT_DEPS
       hipDNN_samples
   )
-endif(THEROCK_ENABLE_HIPDNN_SAMPLES)
+endif(THEROCK_ENABLE_HIPDNN_SAMPLES AND THEROCK_BUILD_TESTING)

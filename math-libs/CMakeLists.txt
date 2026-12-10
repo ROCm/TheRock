@@ -351,7 +351,7 @@ if(THEROCK_ENABLE_BLAS)
 endif()
 
 if(THEROCK_ENABLE_ROCWMMA)
-  set(_rocwmma_build_samples ON)
+  set(_rocwmma_build_samples ${THEROCK_BUILD_TESTING})
   set(_rocwmma_build_tests ${THEROCK_BUILD_TESTING})
   set(_rocwmma_enable_benchmarks ${THEROCK_ROCWMMA_ENABLE_BENCHMARKS})
   set(_rocwmma_artifact_components dbg dev lib test)
@@ -513,6 +513,8 @@ if(THEROCK_ENABLE_LIBHIPCXX)
       -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON # Needed for Ninja build?
       -DCMAKE_CXX_STANDARD=17
       -DLIBHIPCXX_INSTALL_INCLUDE_SUBDIR=hipccl # Install into include/hipccl/
+      "-Dlibhipcxx_ENABLE_CMAKE_TESTS=$<BOOL:${THEROCK_BUILD_TESTING}>"
+      "-DLIBCUDACXX_ENABLE_LIBCUDACXX_TESTS=$<BOOL:${THEROCK_BUILD_TESTING}>"
     CMAKE_INCLUDES
       therock_explicit_finders.cmake
     COMPILER_TOOLCHAIN

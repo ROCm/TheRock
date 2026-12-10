@@ -49,6 +49,14 @@ if(WIN32)
   set(_enable_rocRoller "OFF")
 else()
   set(_enable_rocRoller "ON")
+  # rocRoller does not support gfx1150-gfx1153; skip it when every requested target is one of them.
+  if(THEROCK_AMDGPU_TARGETS AND NOT "${THEROCK_AMDGPU_TARGETS}" MATCHES "-NOTFOUND$")
+    set(_rocroller_targets ${THEROCK_AMDGPU_TARGETS})
+    list(FILTER _rocroller_targets EXCLUDE REGEX "^gfx115[0-3]")
+    if(NOT _rocroller_targets)
+      set(_enable_rocRoller "OFF")
+    endif()
+  endif()
 endif()
 
 if(_enable_rocRoller)
@@ -142,9 +150,10 @@ if(NOT WIN32)
 endif()
 
 set(hipBLASLt_rocRoller_deps)
+# The hipBLASLt clients need mxDataGenerator whether or not rocRoller is built.
+list(APPEND hipBLASLt_rocRoller_build_deps mxDataGenerator)
 if(_enable_rocRoller)
   list(APPEND hipBLASLt_rocRoller_build_deps
-    mxDataGenerator
     therock-fmt
     therock-yaml-cpp
     therock-spdlog
