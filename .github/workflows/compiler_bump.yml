@@ -813,7 +813,8 @@ jobs:
           echo "**Test Run:** ${TEST_RUN_URL}" >> "$GITHUB_STEP_SUMMARY"
 
   # ==========================================================================
-  # Phase 4 - RCCL Coco: Smoke tests via rocm-systems harness
+  # Phase 4 - RCCL Coco: smoke and perf tests via rocm-systems harness
+  # (Ruby blocking, OCI advisory)
   # ==========================================================================
   rccl-coco:
     name: RCCL Coco Tests
@@ -1054,12 +1055,24 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "### RCCL Coco" >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "${{ needs.rccl-coco.result }}" == "success" ]; then
-            echo "- :white_check_mark: RCCL coco tests passed" >> "$GITHUB_STEP_SUMMARY"
-          elif [ "${{ needs.rccl-coco.result }}" == "failure" ]; then
-            echo "- :x: RCCL coco tests failed" >> "$GITHUB_STEP_SUMMARY"
-          elif [ "${{ needs.rccl-coco.result }}" == "skipped" ]; then
+          # Ruby blocks the bump; OCI is advisory. A failed leg is a smoke-test
+          # failure, a build failure or a confirmed perf regression -- the leg's
+          # own job summary says which.
+          RUBY_RESULT="${{ needs.rccl-coco.outputs.ruby_result }}"
+          OCI_RESULT="${{ needs.rccl-coco.outputs.oci_result }}"
+          if [ "${{ needs.rccl-coco.result }}" == "skipped" ]; then
             echo "- :fast_forward: RCCL coco tests skipped" >> "$GITHUB_STEP_SUMMARY"
+          else
+            case "${RUBY_RESULT}" in
+              success) echo "- :white_check_mark: Ruby (MI350X, blocking): smoke and perf passed" >> "$GITHUB_STEP_SUMMARY" ;;
+              failure) echo "- :x: Ruby (MI350X, blocking): FAILED -- do not merge this bump until the Ruby coco summary is explained" >> "$GITHUB_STEP_SUMMARY" ;;
+              *) echo "- :warning: Ruby (MI350X, blocking): ${RUBY_RESULT:-no result} -- not judged; rerun before merging" >> "$GITHUB_STEP_SUMMARY" ;;
+            esac
+            case "${OCI_RESULT}" in
+              success) echo "- :white_check_mark: OCI (MI300X, advisory): passed" >> "$GITHUB_STEP_SUMMARY" ;;
+              failure) echo "- :warning: OCI (MI300X, advisory): failed -- review its coco summary for regressions" >> "$GITHUB_STEP_SUMMARY" ;;
+              *) echo "- :warning: OCI (MI300X, advisory): ${OCI_RESULT:-no result}" >> "$GITHUB_STEP_SUMMARY" ;;
+            esac
           fi
 
           echo "" >> "$GITHUB_STEP_SUMMARY"

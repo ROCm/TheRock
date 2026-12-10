@@ -1,8 +1,12 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-# Reusable workflow that runs RCCL coco smoke tests via the
+# Reusable workflow that runs RCCL coco smoke and perf tests via the
 # ROCm/rocm-systems rccl-coco-run harness.
+#
+# Ruby (MI350X) is the blocking leg: its job fails the run on a confirmed
+# RCCL perf regression, and `rccl-coco-gate` passes only when Ruby passed.
+# OCI (MI300X) is advisory: its result is reported, never gated on.
 #
 # Callers must supply the ROCm version and the rocm-systems commit that the
 # build was produced from.  The three RCCL coco secrets are forwarded
@@ -25,7 +29,7 @@ on:
         description: 'Coco harness branch/tag to use.'
         type: string
         required: false
-        default: '1.4.x'
+        default: '1.6.x'
       timeout_minutes:
         description: 'Per-job timeout in minutes.'
         type: number
@@ -50,7 +54,7 @@ on:
         description: 'Coco harness branch/tag to use.'
         type: string
         required: false
-        default: '1.4.x'
+        default: '1.6.x'
       timeout_minutes:
         description: 'Per-job timeout in minutes.'
         type: number
@@ -61,6 +65,13 @@ on:
         type: string
         required: false
         default: 'ci'
+    outputs:
+      ruby_result:
+        description: 'Result of the blocking Ruby leg (success, failure, cancelled or skipped).'
+        value: ${{ jobs.rccl-coco-gate.outputs.ruby_result }}
+      oci_result:
+        description: 'Result of the advisory OCI leg (success, failure, cancelled or skipped).'
+        value: ${{ jobs.rccl-coco-gate.outputs.oci_result }}
     secrets:
       ROCM_RCCL_COCO_DISPATCHER_APP_ID:
         required: true
@@ -70,17 +81,11 @@ on:
         required: false
 
 jobs:
-  rccl-coco:
-    name: RCCL coco (${{ matrix.job }})
+  # Ruby and OCI are separate callers, not a matrix, so the gate can tell the
+  # blocking leg's result from the advisory one's.
+  rccl-coco-ruby:
+    name: RCCL coco (ruby64-rccl-compiler-bump)
     if: ${{ inputs.rocm_version != '' && inputs.rocm_system_ref != '' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - job: ruby64-rccl-compiler-bump
-            runner: ruby-linux-slurm-scale-runner
-          - job: oci-rccl-compiler-bump
-            runner: oci-linux-slurm-scale-runner
     permissions:
       contents: read
     uses: ROCm/rocm-systems/.github/workflows/rccl-coco-run.yml@35f56800e75a58e63f9c6bd746cd7cc32ba23fb3 # develop
@@ -89,11 +94,54 @@ jobs:
       APP_PRIVATE_KEY: ${{ secrets.ROCM_RCCL_COCO_DISPATCHER_PRIVATE_KEY }}
       RCCL_COCO_DB_URL: ${{ secrets.ROCM_RCCL_COCO_DISPATCHER_DB_URL }}
     with:
-      job: ${{ matrix.job }}
-      runs_on: ${{ matrix.runner }}
-      concurrency_group: rccl-coco-compiler-bump-${{ matrix.job }}
+      job: ruby64-rccl-compiler-bump
+      runs_on: ruby-linux-slurm-scale-runner
+      concurrency_group: rccl-coco-compiler-bump-ruby64-rccl-compiler-bump
       trigger_kind: ${{ inputs.trigger_kind }}
       coco_ref: ${{ inputs.coco_ref }}
       rocm_version: ${{ inputs.rocm_version }}
       rocm_system_ref: ${{ inputs.rocm_system_ref }}
       timeout_minutes: ${{ inputs.timeout_minutes }}
+
+  rccl-coco-oci:
+    name: RCCL coco (oci-rccl-compiler-bump)
+    if: ${{ inputs.rocm_version != '' && inputs.rocm_system_ref != '' }}
+    permissions:
+      contents: read
+    uses: ROCm/rocm-systems/.github/workflows/rccl-coco-run.yml@35f56800e75a58e63f9c6bd746cd7cc32ba23fb3 # develop
+    secrets:
+      APP_ID: ${{ secrets.ROCM_RCCL_COCO_DISPATCHER_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.ROCM_RCCL_COCO_DISPATCHER_PRIVATE_KEY }}
+      RCCL_COCO_DB_URL: ${{ secrets.ROCM_RCCL_COCO_DISPATCHER_DB_URL }}
+    with:
+      job: oci-rccl-compiler-bump
+      runs_on: oci-linux-slurm-scale-runner
+      concurrency_group: rccl-coco-compiler-bump-oci-rccl-compiler-bump
+      trigger_kind: ${{ inputs.trigger_kind }}
+      coco_ref: ${{ inputs.coco_ref }}
+      rocm_version: ${{ inputs.rocm_version }}
+      rocm_system_ref: ${{ inputs.rocm_system_ref }}
+      timeout_minutes: ${{ inputs.timeout_minutes }}
+
+  # The single check to require: Ruby must pass, OCI is reported only.
+  rccl-coco-gate:
+    name: RCCL coco gate
+    needs: [rccl-coco-ruby, rccl-coco-oci]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    permissions: {}
+    outputs:
+      ruby_result: ${{ needs.rccl-coco-ruby.result }}
+      oci_result: ${{ needs.rccl-coco-oci.result }}
+    steps:
+      - name: Gate on the Ruby leg
+        env:
+          RUBY_RESULT: ${{ needs.rccl-coco-ruby.result }}
+          OCI_RESULT: ${{ needs.rccl-coco-oci.result }}
+        run: |
+          echo "OCI (advisory): ${OCI_RESULT}"
+          echo "Ruby (blocking): ${RUBY_RESULT}"
+          if [[ "${RUBY_RESULT}" != "success" ]]; then
+            echo "::error::Ruby RCCL coco leg did not pass (${RUBY_RESULT}). A failure is a smoke-test failure, a build failure, or a confirmed perf regression; see the Ruby job's summary."
+            exit 1
+          fi
