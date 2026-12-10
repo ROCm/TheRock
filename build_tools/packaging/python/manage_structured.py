@@ -35,7 +35,8 @@ Example usage:
     python manage_structured.py v5/rocm/core/whl --bucket my-python-bucket \
         --package numpy --upload
 
-    # Regenerate only the product root index from published package pages:
+    # Regenerate only the product root index, linking to packages
+    # whose `index.html` already exists:
     python manage_structured.py v5/rocm/core/whl --bucket my-python-bucket \
         --root-only --upload
 
