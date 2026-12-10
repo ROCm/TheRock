@@ -38,25 +38,13 @@ for meson_build in "$DRM_MESON_BUILD" "$AMDGPU_MESON_BUILD"; do
   fi
 done
 
-# Add/update device IDs in amdgpu.ids. Upstream libdrm releases periodically
-# add their own entries for devices we've already listed here (sometimes with
-# a stale or differently-cased name), so each entry is applied by device/
-# revision key: any existing line for that key is deleted (a no-op if there
-# isn't one), then the entry is appended. This keeps the table correct across
-# libdrm version bumps without silently accumulating duplicate or
-# conflicting entries for the same device/revision.
+# Add/update 2-ID device entries in amdgpu.ids via patch_amdgpu_ids.py (see that script for why Python, not sed/awk).
+#
+# Upstream libdrm releases periodically add their own 2-ID entries for
+# devices we've already listed below; each --two-id replaces the existing
+# top-level line for that device/revision in place, or appends a new one.
+# Previous overrides for RX 9050/9050 4GB, MI350P/MI350P VF, and AI PRO
+# R9700S are gone: this libdrm snapshot already carries those exact names.
 AMDGPU_IDS="$SOURCE_DIR/data/amdgpu.ids"
-AMDGPU_ID_ENTRIES=(
-  "7590,	CF,	AMD Radeon RX 9050"
-  "7590,	DF,	AMD Radeon RX 9050 4GB"
-  "75A8,	00,	AMD Instinct MI350P"
-  "75B8,	00,	AMD Instinct MI350P VF"
-  "7551,	C1,	AMD Radeon AI PRO R9700S"
-  "7551,	C8,	AMD Radeon AI PRO R9600 Series"
-)
-for entry in "${AMDGPU_ID_ENTRIES[@]}"; do
-  device_id="$(cut -d',' -f1 <<< "$entry" | xargs)"
-  revision_id="$(cut -d',' -f2 <<< "$entry" | xargs)"
-  sed -i -E "/^${device_id},[[:space:]]*${revision_id},/d" "$AMDGPU_IDS"
-  printf '%s\n' "$entry" >> "$AMDGPU_IDS"
-done
+"${Python3_EXECUTABLE:-python3}" "$SCRIPT_DIR/patch_amdgpu_ids.py" "$AMDGPU_IDS" \
+  --two-id 7551 C8 "AMD Radeon AI PRO R9600 Series"

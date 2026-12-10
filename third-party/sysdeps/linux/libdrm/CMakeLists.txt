@@ -130,6 +130,8 @@ add_custom_target(
     # We have to patch the sources so make a fresh copy.
     "${CMAKE_COMMAND}" -E copy_directory "${SOURCE_DIR}" "${PATCH_SOURCE_DIR}"
   COMMAND
+    "${CMAKE_COMMAND}" -E env
+      "Python3_EXECUTABLE=${Python3_EXECUTABLE}" --
     bash "${CMAKE_CURRENT_SOURCE_DIR}/patch_source.sh" "${PATCH_SOURCE_DIR}"
   COMMAND
     # Inline the amdgpu device table.
