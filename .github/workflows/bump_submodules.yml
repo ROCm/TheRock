@@ -13,7 +13,7 @@ run-name: >-
         inputs.operation || 'forward-bump',
         inputs.submodule || 'all',
         inputs.operation == 'reverse-bump' && 'TheRock ref' || 'Target branch',
-        inputs.operation == 'reverse-bump' && (inputs.therock_ref || 'main') || (inputs.target_branch || 'main'),
+        inputs.operation == 'reverse-bump' && format('{0} ({1}) -> {2}', inputs.therock_ref || 'main', inputs.pin_mode || 'commit', inputs.downstream_branch || 'develop') || (inputs.target_branch || 'main'),
         inputs.dry_run && 'dry run' || 'live') || '' }}
 
 on:
@@ -45,7 +45,7 @@ on:
         description: >-
           (Forward) Target branch in TheRock: main, release/therock-*,
           or release/bkc/therock-*.
-          For reverse bumps, leave as main; downstream PRs target develop.
+          Leave as main for reverse bumps; use downstream_branch instead.
         required: false
         default: 'main'
         type: string
@@ -55,6 +55,19 @@ on:
           (empty means latest main). Leave empty for forward bumps.
         default: ''
         type: string
+      downstream_branch:
+        description: '(Reverse) Target branch in the downstream repository; must already exist'
+        default: 'develop'
+        type: string
+      pin_mode:
+        description: >-
+          (Reverse) Pin a resolved commit SHA, or a literal ref without checking
+          existence. Literal refs keep the existing libraries baseline.
+        default: 'commit'
+        type: choice
+        options:
+          - commit
+          - ref
   schedule:
     - cron: "0 */12 * * *" # Existing cadence: rocgdb and mesa-fork. UTC: 12AM/12PM; Eastern: 8PM/8AM; Pacific: 5PM/5AM.
     - cron: "0 7 * * *" # rocm-systems and rocm-libraries. UTC: 7AM; Eastern: 3AM; Pacific: 12AM.
@@ -165,6 +178,8 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           THEROCK_REF: ${{ inputs.therock_ref }}
+          DOWNSTREAM_BRANCH: ${{ inputs.downstream_branch }}
+          PIN_MODE: ${{ inputs.pin_mode }}
           DRY_RUN: ${{ inputs.dry_run }}
           SYSTEMS_TOKEN: ${{ steps.systems-token.outputs.token }}
           LIBRARIES_TOKEN: ${{ steps.librarian-token.outputs.token }}
@@ -175,6 +190,8 @@ jobs:
             --target_branch "${TARGET_BRANCH}" \
             --submodule "${INPUT_SUBMODULE}" \
             --therock_ref "${THEROCK_REF}" \
+            --downstream_branch "${DOWNSTREAM_BRANCH}" \
+            --pin_mode "${PIN_MODE}" \
             --dry_run "${DRY_RUN}" \
             --systems_token "${SYSTEMS_TOKEN}" \
             --libraries_token "${LIBRARIES_TOKEN}" \
