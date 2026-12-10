@@ -111,7 +111,7 @@ is inherited from the Core SDK via RFC0009 and RFC0012.
 Linux only, for the same targets, distros, and streams as the Core SDK
 (except `weekly`). Wheels with Python extension modules (rocAL, rocCV,
 rocPyDecode) are built for the CPython versions in TheRock's PyTorch
-release matrix (currently 3.11–3.15), so CV and PyTorch wheels install
+release matrix (currently 3.11–3.14), so CV and PyTorch wheels install
 into the same environments; the others are `py3-none-<platform>`, like
 Core's. Only the `standard` package type (RFC0009) is produced.
 
@@ -272,16 +272,6 @@ and fails on any overlap.
 
 ## 6. Exceptions and deferred support
 
-- **Core commitments.** CV requires no ABI compatibility across Core
-  patches (section 1). Accepting this RFC requires Core owners to
-  approve:
-  - Always recording the Core build identity in the extracted SDK
-    (`rocm_package_version` in `therock_manifest.json` is optional
-    today), used by the overlay check (section 4).
-  - The repo-setup package configuring `computer-vision-sdk/packages`
-    and, for `dev`, the Core nightly build CV pins; today
-    `amd-repo-setup` configures only `core/packages` for the stream it
-    is built for (section 5).
 - **Shared install prefix.** RFC0009 says expansions must use their own
   `/opt/rocm/<expansion>-<version>` tree (e.g. `/opt/rocm/hpc-25.12.0`).
   CV instead uses Core's prefix so native packages and the overlay share
