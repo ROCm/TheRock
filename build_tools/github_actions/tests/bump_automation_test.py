@@ -1713,8 +1713,8 @@ class ReleaseBumpTest(unittest.TestCase):
                     ],
                 )
 
-    def test_bump_asan_label_override(self):
-        # BUMP_ASAN_LABEL replaces the default ci:host-asan label.
+    def test_main_bump_asan_label(self):
+        # Bumps into main get ci:host-asan, or the BUMP_ASAN_LABEL override.
         def git_output(cmd: list[str]) -> str:
             if cmd[1] == "clone":
                 Path(cmd[-1]).mkdir()
@@ -1722,16 +1722,20 @@ class ReleaseBumpTest(unittest.TestCase):
                 return f"160000 commit {'b' * 40}\trocm-systems"
             return ""
 
-        with patch.dict(os.environ, {"BUMP_ASAN_LABEL": "ci:asan"}), patch(
-            "bump_automation.gh_api",
-            side_effect=[[{"sha": "a" * 40}], [], {"number": 12}, {}],
-        ) as api, patch("bump_automation.run", side_effect=git_output):
-            create_therock_bump("rocm-systems", "token")
-
-        self.assertCountEqual(
-            api.call_args_list[3].kwargs["data"]["labels"],
-            ["ci:run-all-archs", "ci:asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
-        )
+        for override, expected in (("", "ci:host-asan"), ("ci:asan", "ci:asan")):
+            with self.subTest(override=override), patch.dict(
+                os.environ, {"BUMP_ASAN_LABEL": override}
+            ), patch(
+                "bump_automation.gh_api",
+                side_effect=[[{"sha": "a" * 40}], [], {"number": 12}, {}],
+            ) as api, patch(
+                "bump_automation.run", side_effect=git_output
+            ):
+                create_therock_bump("rocm-systems", "token")
+                self.assertCountEqual(
+                    api.call_args_list[3].kwargs["data"]["labels"],
+                    ["ci:run-all-archs", expected, "gfx950-dcgpu", "gfx125X-dcgpu"],
+                )
 
     def test_release_submodule_selection(self):
         target = "release/bkc/therock-10.2"
