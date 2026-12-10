@@ -55,11 +55,13 @@ Override paths are relative to the ROCm installation prefix, the parent of
 the path. For example:
 
 ```python
-"rocwmma": {
-    "test_dir_by_type": {
-        "quick": ["bin", "rocwmma", "regression"],
+COMPONENT_OVERRIDES = {
+    "rocwmma": {
+        "test_dir_by_type": {
+            "quick": ["bin", "rocwmma", "regression"],
+        },
     },
-},
+}
 ```
 
 This sends rocWMMA's `quick` tier to `<ROCm prefix>/bin/rocwmma/regression`.
@@ -74,15 +76,31 @@ ______________________________________________________________________
 ## Execution Flow
 
 1. **Resolve component directory**
-   Apply the [directory routing](#component-directory-routing) above using `TEST_TYPE`. Fail if the resolved directory does not exist.
-1. **Discover labels**
-   Check that tests exist, validate every requested `CTEST_LABELS` name, and collect GPU suites and tier exclusions.
-1. **Construct the command**
-   Intersect the tier, the OR of requested bundle labels, and any matching GPU suite. Keep the existing tier and architecture exclusions. Multi-GPU jobs prefix the tier with `multigpu_`; they do not transform bundle labels.
-1. **Check sharding**
-   Validate the one-based shard configuration. For CTest sharding with multiple shards, reject an index past the filtered entry count; CTest can otherwise run the whole selection.
+   Map `TEST_COMPONENT` (e.g. `miopen`) to the test directory name (e.g. `MIOpen`) via `COMPONENT_DIR_MAPPING`, then apply the [directory routing](#component-directory-routing) above using the validated `TEST_TYPE`. Fail if the resolved directory does not exist.
+
+1. **Discover GPU suites and labels**
+   Check that the directory contains tests, then run `ctest --print-labels --test-dir <TEST_DIR>`. Collect labels beginning with `ex_gpu_` whose suffix starts with `gfx` (e.g. `ex_gpu_gfx110X` → `gfx110X`). These identify category variants with architecture-specific test exclusions already applied. Also collect tier exclusion labels and check that every requested `CTEST_LABELS` name exists in this directory.
+
+1. **Choose category and optional bundles**
+   Use the lowercased, validated `TEST_TYPE` as the category label. An unset or empty value defaults to `quick`; an unknown category logs an error and falls back to `quick`. Multi-GPU split jobs select `multigpu_<category>`. If `CTEST_LABELS` is set, require a match against any of its exact, case-sensitive labels in addition to the category. Bundle labels are used as supplied.
+
+1. **Resolve GPU arch**
+   Parse `AMDGPU_FAMILIES` for the first `gfx...` token (e.g. `gfx1151`). If missing or generic, exclude all GPU-specific variants with `-LE ex_gpu` and use the ordinary category entries.
+
+1. **Match GPU to suite**
+   `find_matching_gpu_arch()` first prefers an exact match in the discovered set (e.g. `gfx1151`). Otherwise, it tries family patterns from most to least specific: for `gfx1151`, `gfx115X` before `gfx11X`. If a match exists, add an exact `-L '^ex_gpu_<matching_arch>$'` filter. Otherwise, exclude the GPU-specific variants with `-LE ex_gpu`.
+
+1. **Build the CTest command**
+   Start with an exact category filter, such as `ctest -L '^standard$'`. Add the GPU filter above and, when requested, a bundle filter such as `-L '^(api|numerics)$'`. CTest ANDs separate `-L` options, so the result is the tier intersected with the requested bundles and GPU variant. Regex characters in label names are escaped.
+
+   Combine tier exclusion labels (`<category>_exclude` and `<category>_therock_ci_exclude`, using the `multigpu_` prefix for split jobs) and any `ex_gpu` exclusion into one `-LE` expression with OR semantics. Apply configured component/GPU-family test-name exclusions with `--exclude-regex`.
+
+   Common options include `--output-on-failure`, `--no-tests=error`, `--parallel <N>`, `--timeout <seconds>`, `--test-dir <TEST_DIR>`, and `-V`. Parallelism defaults to `1`; component overrides can change it or omit the parallel option, and can disable verbose output. Components with a resource-spec generator also receive `--resource-spec-file`.
+
+   When CTest sharding is active, add `--tests-information <SHARD_INDEX>,,<TOTAL_SHARDS>` to partition the filtered entries. Validate the one-based shard configuration; for multiple CTest shards, reject a starting index beyond the filtered entry count because CTest can otherwise execute the whole selection.
+
 1. **Run CTest**
-   Execute the command in `THEROCK_DIR` with the component environment and `ROCM_PATH`. `TEST_SHARD_MODE=ctest` removes GTest sharding variables; `gtest` configures them and disables CTest stride sharding. The default `auto` mode retains the existing per-component behavior. Every mode fails on an empty CTest selection and propagates CTest's result.
+   Execute the command in `THEROCK_DIR` with the component environment and `ROCM_PATH`. `TEST_SHARD_MODE=ctest` removes inherited GTest sharding variables so each entry runs all its cases. `gtest` sets `GTEST_SHARD_INDEX` and `GTEST_TOTAL_SHARDS` and disables CTest stride sharding. The default `auto` mode retains the existing per-component behavior. Every mode fails on an empty CTest selection and propagates CTest's result.
 
 ______________________________________________________________________
 
