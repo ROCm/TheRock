@@ -1,0 +1,18 @@
+diff --git a/cmake/External/aotriton.cmake b/cmake/External/aotriton.cmake
+index 248c1acfbe..b7635acdc0 100644
+--- a/cmake/External/aotriton.cmake
++++ b/cmake/External/aotriton.cmake
+@@ -308,8 +308,11 @@ if(NOT __AOTRITON_INCLUDED)
+   else()
+     set(__AOTRITON_SYSTEM_ROCM "${HIP_VERSION_MAJOR}.${HIP_VERSION_MINOR}")
+     list(FIND __AOTRITON_ROCM_LIST "rocm${__AOTRITON_SYSTEM_ROCM}" __AOTRITON_RUNTIME_INDEX)
+-    # Always build aotriton runtime from source on Windows due to lack of pre-built binaries
+-    if(${__AOTRITON_RUNTIME_INDEX} LESS 0 OR WIN32)
++    # Build the aotriton runtime from source on Windows, and on hosts where
++    # AOTriton publishes no pre-built runtime: only x86_64 runtimes are released,
++    # so e.g. ppc64le and aarch64 must build it from source. The GPU kernel images
++    # below are still downloaded regardless.
++    if(${__AOTRITON_RUNTIME_INDEX} LESS 0 OR WIN32 OR NOT CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64")
+       message(STATUS "Cannot find AOTriton runtime for ROCM ${__AOTRITON_SYSTEM_ROCM}. \
+       Build runtime from source")
+       aotriton_build_from_source(ON aotriton_runtime)
