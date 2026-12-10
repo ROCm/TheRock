@@ -21,6 +21,15 @@ SHARD_INDEX = int(os.getenv("SHARD_INDEX", 1)) - 1
 TOTAL_SHARDS = int(os.getenv("TOTAL_SHARDS", 1))
 AMDGPU_FAMILIES = os.getenv("AMDGPU_FAMILIES")
 TEST_TYPE = os.getenv("TEST_TYPE", "standard")
+# Job name from the test matrix (set by test_component.yml). The multi-GPU split
+# job runs only the [multigpu]-tagged catch tests; see MULTI_GPU_JOB_NAME below.
+TEST_COMPONENT = os.getenv("TEST_COMPONENT", "")
+# Catch2 tag applied in catch/config/configs/**/*.yaml to tests that need more
+# than one GPU. catch/cmake/hip-tests.cmake passes ADD_TAGS_AS_LABELS to
+# catch_discover_tests, so every tag is also a CTest label, hence "-L multigpu".
+MULTI_GPU_LABEL = "multigpu"
+MULTI_GPU_JOB_NAME = "hip-tests-multi-gpu"
+IS_MULTI_GPU_JOB = TEST_COMPONENT == MULTI_GPU_JOB_NAME
 os_type = platform.system().lower()
 # WSL (kernel release "...-microsoft-standard-WSL2", also seen in containers)
 # runs the Linux build and has its own TEST_TO_IGNORE entries.
@@ -198,6 +207,13 @@ def execute_tests(env):
     # If quick tests are enabled, run only the smoke test subset
     if TEST_TYPE == "quick":
         cmd.extend(["-L", "smoke"])
+
+    # The multi-GPU split job runs only the [multigpu]-tagged tests. The
+    # single-GPU hip-tests job is left unfiltered on purpose: those tests
+    # self-skip via HIP_SKIP_TEST/kFewerThanTwoGpus on a 1-GPU runner, and
+    # excluding them would also drop them on runners that do have >1 GPU.
+    if IS_MULTI_GPU_JOB:
+        cmd.extend(["-L", MULTI_GPU_LABEL])
 
     ignored_tests = list(GENERIC_TEST_TO_IGNORE)
     if AMDGPU_FAMILIES in TEST_TO_IGNORE and os_type in TEST_TO_IGNORE[AMDGPU_FAMILIES]:

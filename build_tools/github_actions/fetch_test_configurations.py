@@ -469,6 +469,27 @@ test_matrix = {
             "wsl": 4,
         },
     },
+    # hip-tests multi-GPU subset: only the [multigpu]-tagged catch tests,
+    # scheduled on the family's 2-GPU pool. Shares the catch_tests binaries and
+    # artifacts with the single-GPU "hip-tests" job above, and is selected
+    # alongside it via base_project (test:hip-tests / PROJECTS_TO_TEST=hip-tests)
+    # since this variant has no label of its own. test_hiptests.py keys off
+    # TEST_COMPONENT == "hip-tests-multi-gpu" to add "ctest -L multigpu", so the
+    # job_name below must stay in sync with MULTI_GPU_JOB_NAME in that script.
+    "hip-tests-multi-gpu": {
+        "job_name": "hip-tests-multi-gpu",
+        "base_project": "hip-tests",
+        "fetch_artifact_args": "--hip-tests --tests",
+        "timeout_minutes": 60,
+        "test_script": f"python {_get_script_path('test_hiptests.py')}",
+        "platform": ["linux"],
+        "total_shards_dict": {
+            "linux": 1,
+        },
+        "test_types": ["standard", "comprehensive", "full"],
+        "multi_gpu": {"linux": ["gfx94X-dcgpu", "gfx950-dcgpu"]},
+        "multi_gpu_pool": "2gpu",
+    },
     # hipFile (storage-libs) unit tests. CPU-only (mocked), so they run quickly
     # and do not require a GPU runner.
     "hipfile": {
