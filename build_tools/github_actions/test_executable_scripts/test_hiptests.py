@@ -105,7 +105,7 @@ TEST_TO_IGNORE = {
         "linux": [
             # TODO: Re-enable after the affected runners' driver/kernel is fixed.
             # https://github.com/ROCm/rocm-systems/issues/14459
-            "^Unit_hipMemImportFromShareableHandle_SelfImportReleaseAcrossRecycledVa$",
+            "Unit_hipMemImportFromShareableHandle_SelfImportReleaseAcrossRecycledVa",
         ]
     },
     "gfx125X-dcgpu": {
