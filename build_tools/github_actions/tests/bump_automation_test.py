@@ -5,6 +5,7 @@ import argparse
 import os
 import subprocess
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
@@ -27,6 +28,7 @@ from bump_automation import (
     close_stale_prs,
     close_stale_therock_ref_prs,
     create_therock_bump,
+    create_reverse_bump,
     find_therock_workflow_files,
     generate_pr_body,
     get_baseline_run_id_from_merged_pr,
@@ -37,14 +39,104 @@ from bump_automation import (
     handle_push,
     handle_schedule,
     latest_commit,
+    main,
     LIBRARIES_BASELINE_GATE_JOB_NAME,
     parse_target_branch,
+    parse_arguments,
     RUN_JOBS_PAGE_SIZE,
     search_issues,
     submodule_changed,
     update_ci_env_file,
     update_therock_workflow_file,
 )
+
+
+@dataclass
+class AutomationRun:
+    pushes: list[list[str]]
+    pull_requests: list[dict[str, object]]
+    reads: list[tuple[str, str]]
+
+
+def run_automation(
+    *,
+    operation: str,
+    submodule: str = "rocm-libraries",
+    therock_ref: str = "",
+    dry_run: bool = False,
+) -> AutomationRun:
+    result = AutomationRun(pushes=[], pull_requests=[], reads=[])
+    old_sha = "1" * 40
+
+    def git_command(command: list[str]) -> str:
+        if command[1] == "clone":
+            checkout = Path(command[-1])
+            checkout.mkdir(parents=True, exist_ok=True)
+            workflow = checkout / ".github/workflows/ci.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                f"uses: ROCm/TheRock/.github/workflows/ci.yml@{old_sha}\n",
+                encoding="utf-8",
+            )
+            ci_env = checkout / ".github/actions/ci-env/action.yml"
+            ci_env.parent.mkdir(parents=True)
+            ci_env.write_text(
+                f'outputs:\n  therock-ref:\n    value: "{old_sha}"\n',
+                encoding="utf-8",
+            )
+        if command[1] == "ls-tree":
+            return f"160000 commit {old_sha}\t{submodule}\0"
+        if command[1] == "diff":
+            return "diff --git a/pin b/pin"
+        if "push" in command:
+            result.pushes.append(command)
+        return ""
+
+    def api_request(
+        credential: str,
+        endpoint: str,
+        method: str = "GET",
+        data: dict[str, object] | None = None,
+    ) -> object:
+        if method == "GET":
+            result.reads.append((credential, endpoint))
+            if "/commits" in endpoint and not endpoint.endswith("/pulls"):
+                return [{"sha": "2" * 40}]
+            if endpoint.startswith("search/issues"):
+                return {"items": []}
+            return []
+        if method == "POST" and endpoint.endswith("/pulls"):
+            result.pull_requests.append(data or {})
+            return {"number": 1}
+        return {}
+
+    with (
+        patch("bump_automation.run", side_effect=git_command),
+        patch("bump_automation.gh_api", side_effect=api_request),
+    ):
+        main(
+            [
+                "--event_type",
+                "workflow_dispatch",
+                "--operation",
+                operation,
+                "--submodule",
+                submodule,
+                "--therock_ref",
+                therock_ref,
+                "--dry_run",
+                str(dry_run).lower(),
+                "--systems_token",
+                "systems-token",
+                "--libraries_token",
+                "libraries-token",
+                "--rocgdb_token",
+                "rocgdb-token",
+                "--mesa_token",
+                "mesa-token",
+            ]
+        )
+    return result
 
 
 class CloneUrlTest(unittest.TestCase):
@@ -913,7 +1005,7 @@ class CloseStalePrsTest(unittest.TestCase):
                     "rocm-systems",
                     "abc1234567890",
                     "app-token",
-                    actions_token="actions-token",
+                    actions_token="actions-token",  # nosec B106 # Fake credential for API mocks.
                 )
 
         self.assertEqual(errors, [])
@@ -979,7 +1071,7 @@ class CloseStalePrsTest(unittest.TestCase):
                     "rocm-systems",
                     "abc1234567890",
                     "app-token",
-                    actions_token="actions-token",
+                    actions_token="actions-token",  # nosec B106 # Fake credential for API mocks.
                 )
 
         self.assertEqual(len(errors), 1)
@@ -1006,7 +1098,7 @@ class CloseStalePrsTest(unittest.TestCase):
                     "rocm-systems",
                     "abc1234567890",
                     "app-token",
-                    actions_token="actions-token",
+                    actions_token="actions-token",  # nosec B106 # Fake credential for API mocks.
                 )
 
         self.assertEqual(errors, ["Could not list runs for PR #42: list failed"])
@@ -1023,7 +1115,7 @@ class CloseStalePrsTest(unittest.TestCase):
                     "rocm-systems",
                     "abc1234567890",
                     "app-token",
-                    actions_token="actions-token",
+                    actions_token="actions-token",  # nosec B106 # Fake credential for API mocks.
                 )
 
         self.assertEqual(errors, ["PR #42 is missing head ref or sha"])
@@ -1279,7 +1371,7 @@ class HandlePushTest(unittest.TestCase):
                                 "libraries": "libraries-token",
                                 "rocgdb": "rocgdb-token",
                             },
-                            actions_token="gha-token",
+                            actions_token="gha-token",  # nosec B106 # Fake credential for API mocks.
                         )
 
         mock_close.assert_called_once()
@@ -1361,7 +1453,7 @@ class HandlePushTest(unittest.TestCase):
                                             ) as mock_close_ref:
                                                 with patch(
                                                     "bump_automation.create_therock_bump"
-                                                ):
+                                                ) as mock_create:
                                                     handle_push(
                                                         "before",
                                                         "after",
@@ -1372,6 +1464,7 @@ class HandlePushTest(unittest.TestCase):
                                                     )
 
         mock_find_workflows.assert_called_once_with()
+        mock_create.assert_called_once_with("rocm-systems", "systems-token")
         mock_update_workflow.assert_called_once_with(
             ".github/workflows/therock-multi-arch-ci.yml", "after"
         )
@@ -1424,7 +1517,7 @@ class HandlePushTest(unittest.TestCase):
                                                             "systems": "systems-token",
                                                             "libraries": "libraries-token",
                                                         },
-                                                        actions_token="gha-token",
+                                                        actions_token="gha-token",  # nosec B106 # Fake credential for API mocks.
                                                     )
 
         mock_close.assert_called_once()
@@ -1483,30 +1576,44 @@ class HandlePushTest(unittest.TestCase):
 
 
 class CreateTheRockBumpTest(unittest.TestCase):
-    def test_skips_when_pr_already_open(self):
-        """create_therock_bump must bail out without cloning when an open PR
-        already targets the exact bump branch for the latest commit."""
+
+    def test_reports_patch_but_skips_publication_when_pr_already_open(self):
         for submodule in ("rocm-systems", "rocm-libraries"):
             with self.subTest(submodule=submodule):
+
+                def git_output(cmd: list[str]) -> str:
+                    if cmd[1] == "clone":
+                        Path(cmd[-1]).mkdir()
+                    if cmd[1] == "ls-tree":
+                        return f"160000 commit {'b' * 40}\t{submodule}\0"
+                    return ""
+
                 with (
                     patch(
-                        "bump_automation.latest_commit", return_value="abc1234567890"
-                    ) as latest,
-                    patch(
-                        "bump_automation.gh_api", return_value=[{"number": 99}]
-                    ) as mock_api,
-                    patch("bump_automation.tempfile.TemporaryDirectory") as mock_tmp,
+                        "bump_automation.gh_api",
+                        side_effect=[[{"sha": "a" * 40}], [{"number": 99}]],
+                    ) as api,
+                    patch("bump_automation.run", side_effect=git_output) as git,
                 ):
                     create_therock_bump(submodule, "token")
 
-                latest.assert_called_once_with(f"ROCm/{submodule}", "token", None)
-                mock_tmp.assert_not_called()
-                # Only the open-PR check should have hit the API.
-                self.assertEqual(mock_api.call_count, 1)
-                endpoint = mock_api.call_args.args[1]
+                self.assertFalse(
+                    any(
+                        "commit" in call.args[0] or "push" in call.args[0]
+                        for call in git.call_args_list
+                    )
+                )
+                self.assertEqual(api.call_count, 2)
+                endpoint = api.call_args.args[1]
                 self.assertIn("pulls?state=open", endpoint)
-                self.assertIn(f"bump-{submodule}-abc1234", endpoint)
+                self.assertIn(f"bump-{submodule}-aaaaaaa", endpoint)
                 self.assertIn("&base=main", endpoint)
+
+    def test_dry_run_does_not_publish(self):
+        result = run_automation(operation="forward-bump", dry_run=True)
+
+        self.assertEqual(result.pushes, [])
+        self.assertEqual(result.pull_requests, [])
 
 
 class HandleScheduleTest(unittest.TestCase):
@@ -1524,7 +1631,10 @@ class HandleScheduleTest(unittest.TestCase):
             handle_schedule(tokens, "rocgdb")
 
         mock_bump.assert_called_once_with(
-            "debug-tools/rocgdb/source", "rocgdb-token", "main"
+            "debug-tools/rocgdb/source",
+            "rocgdb-token",
+            "main",
+            dry_run=False,
         )
 
     def test_mesa_fork_maps_to_correct_submodule_and_token(self):
@@ -1542,7 +1652,10 @@ class HandleScheduleTest(unittest.TestCase):
             handle_schedule(tokens, "mesa-fork")
 
         mock_bump.assert_called_once_with(
-            "third-party/sysdeps/common/mesa-fork", "mesa-fork-token", "main"
+            "third-party/sysdeps/common/mesa-fork",
+            "mesa-fork-token",
+            "main",
+            dry_run=False,
         )
 
 
@@ -1749,7 +1862,12 @@ class LocalGitTestCase(unittest.TestCase):
 
 class GitlinkBumpIntegrationTest(LocalGitTestCase):
     def bump(
-        self, submodule: str, target: str, target_branch: str = "main"
+        self,
+        submodule: str,
+        target: str,
+        target_branch: str = "main",
+        *,
+        dry_run: bool = False,
     ) -> MagicMock:
         with (
             self.temporary_clone(),
@@ -1760,7 +1878,7 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
                 side_effect=[[{"sha": target}], [], {"number": 7}, {}],
             ) as api,
         ):
-            create_therock_bump(submodule, "token", target_branch)
+            create_therock_bump(submodule, "token", target_branch, dry_run=dry_run)
         return api
 
     def test_exact_gitlink_commits_and_local_push_without_blob_fetches(self) -> None:
@@ -1876,20 +1994,22 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
                     ],
                 )
 
-    def test_noop_leaves_base_and_remote_unchanged(self) -> None:
+    def test_noop_and_dry_run_leave_base_and_remote_unchanged(self) -> None:
         refs = self.git(self.remote, "show-ref")
         cwd = Path.cwd()
-        api = self.bump("rocm-systems", self.OLD_SHA)
-        self.assertEqual(Path.cwd(), cwd)
-        self.assertEqual(self.git(self.remote, "show-ref"), refs)
-        self.assertEqual(api.call_count, 2)
-        self.assertFalse(
-            any(
-                "read-tree" in cmd or "push" in cmd or "commit-tree" in cmd
-                for cmd in self.commands
-            )
-        )
-        self.assert_no_fetch_after_preparation()
+        for target, dry_run in ((self.OLD_SHA, False), (self.NEW_SHA, True)):
+            with self.subTest(target=target, dry_run=dry_run):
+                api = self.bump("rocm-systems", target, dry_run=dry_run)
+                self.assertEqual(Path.cwd(), cwd)
+                self.assertEqual(self.git(self.remote, "show-ref"), refs)
+                self.assertEqual(api.call_count, 1)
+                self.assertFalse(
+                    any(
+                        "read-tree" in cmd or "push" in cmd or "commit-tree" in cmd
+                        for cmd in self.commands
+                    )
+                )
+                self.assert_no_fetch_after_preparation()
 
     def test_missing_and_wrong_mode_paths_fail_before_commit_or_push(self) -> None:
         for path in ("missing", "README.md", "src"):
@@ -2014,29 +2134,151 @@ class SparseRefUpdateIntegrationTest(LocalGitTestCase):
 
 class ReleaseBumpTest(unittest.TestCase):
     def test_release_submodule_selection(self):
-        target = "release/bkc/therock-10.2"
-        systems = ("rocm-systems", "s", target)
-        libraries = ("rocm-libraries", "l", target)
-        for selection, expected in (
-            ("all", [systems, libraries]),
-            ("rocm-systems", [systems]),
-            ("rocm-libraries", [libraries]),
-            ("rocgdb", [("debug-tools/rocgdb/source", "r", target)]),
-            ("mesa-fork", [("third-party/sysdeps/common/mesa-fork", "m", target)]),
-        ):
-            with self.subTest(selection=selection):
-                with patch("bump_automation.create_therock_bump") as bump:
-                    handle_schedule(
-                        {
-                            "systems": "s",
-                            "libraries": "l",
-                            "rocgdb": "r",
-                            "mesa-fork": "m",
-                        },
-                        selection,
-                        target,
+        tokens = {"systems": "s", "libraries": "l", "rocgdb": "r", "mesa-fork": "m"}
+        systems = ("rocm-systems", "s")
+        libraries = ("rocm-libraries", "l")
+        rocgdb = ("debug-tools/rocgdb/source", "r")
+        mesa = ("third-party/sysdeps/common/mesa-fork", "m")
+        for target in ("main", "release/bkc/therock-10.2"):
+            all_submodules = (
+                [systems, libraries, rocgdb, mesa]
+                if target == "main"
+                else [systems, libraries]
+            )
+            for selection, expected in (
+                ("all", all_submodules),
+                ("rocm-systems", [systems]),
+                ("rocm-libraries", [libraries]),
+                ("rocgdb", [rocgdb]),
+                ("mesa-fork", [mesa]),
+            ):
+                for dry_run in (False, True):
+                    with (
+                        self.subTest(
+                            target=target, selection=selection, dry_run=dry_run
+                        ),
+                        patch("bump_automation.create_therock_bump") as bump,
+                    ):
+                        handle_schedule(tokens, selection, target, dry_run=dry_run)
+                    self.assertEqual(
+                        [call.args for call in bump.call_args_list],
+                        [(path, credential, target) for path, credential in expected],
                     )
-                self.assertEqual([c.args for c in bump.call_args_list], expected)
+                    self.assertEqual(
+                        [call.kwargs for call in bump.call_args_list],
+                        [{"dry_run": dry_run}] * len(expected),
+                    )
+
+
+class ReverseBumpDispatchTest(unittest.TestCase):
+    TOKENS = [
+        "--systems_token",
+        "systems-token",
+        "--libraries_token",
+        "libraries-token",
+        "--rocgdb_token",
+        "systems-token",
+        "--mesa_token",
+        "systems-token",
+    ]
+    REVERSE_ARGS = [
+        "--event_type",
+        "workflow_dispatch",
+        "--operation",
+        "reverse-bump",
+        "--submodule",
+        "rocm-libraries",
+    ]
+
+    def test_forward_dispatch_remains_the_default(self):
+        args = parse_arguments(["--event_type", "workflow_dispatch", *self.TOKENS])
+        self.assertEqual(args.operation, "forward-bump")
+        self.assertFalse(args.dry_run)
+
+    def test_manual_forward_preview_dispatch(self):
+        with (
+            patch("bump_automation.run") as git,
+            patch("bump_automation.handle_schedule") as schedule,
+            patch("bump_automation.create_reverse_bump") as reverse,
+        ):
+            main(
+                [
+                    "--event_type",
+                    "workflow_dispatch",
+                    *self.TOKENS,
+                    "--dry_run",
+                    "true",
+                ]
+            )
+        git.assert_not_called()
+        reverse.assert_not_called()
+        self.assertTrue(schedule.call_args.kwargs["dry_run"])
+        self.assertEqual(schedule.call_args.args[1:], ("all", "main"))
+
+    def test_rejects_invalid_reverse_dispatch_inputs(self):
+        for overrides in (
+            ["--event_type", "push"],
+            ["--submodule", "all"],
+            ["--submodule", "rocgdb"],
+            ["--submodule", "mesa-fork"],
+            ["--target_branch", "release/therock-10.2"],
+            ["--operation", "forward-bump", "--therock_ref", "main"],
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(SystemExit):
+                parse_arguments([*self.REVERSE_ARGS, *self.TOKENS, *overrides])
+
+    def test_omitted_reverse_ref_defaults_to_main(self):
+        args = parse_arguments([*self.REVERSE_ARGS, *self.TOKENS])
+
+        self.assertEqual(args.therock_ref, "main")
+
+    def test_empty_reverse_ref_defaults_to_main(self):
+        args = parse_arguments([*self.REVERSE_ARGS, *self.TOKENS, "--therock_ref", ""])
+
+        self.assertEqual(args.therock_ref, "main")
+
+    def test_reverse_ref_resolves_with_selected_repository_credentials(self):
+        result = run_automation(
+            operation="reverse-bump",
+            submodule="rocm-systems",
+            therock_ref="release/example",
+            dry_run=True,
+        )
+
+        self.assertEqual(
+            result.reads[0],
+            ("systems-token", "repos/ROCm/TheRock/commits?sha=release%2Fexample"),
+        )
+
+    def test_unknown_ref_stops_before_reverse_bump(self):
+        with (
+            patch("bump_automation.gh_api", side_effect=RuntimeError("bad ref")),
+            patch("bump_automation.create_reverse_bump") as reverse,
+            self.assertRaisesRegex(RuntimeError, "bad ref"),
+        ):
+            main(
+                [
+                    *self.REVERSE_ARGS,
+                    *self.TOKENS,
+                    "--dry_run",
+                    "true",
+                ]
+            )
+        reverse.assert_not_called()
+
+
+class CreateReverseBumpTest(unittest.TestCase):
+    def test_live_reverse_dispatch_publishes(self):
+        result = run_automation(operation="reverse-bump")
+
+        self.assertEqual(len(result.pushes), 1)
+        self.assertEqual(len(result.pull_requests), 1)
+
+    def test_dry_run_does_not_publish(self):
+        result = run_automation(operation="reverse-bump", dry_run=True)
+
+        self.assertEqual(result.pushes, [])
+        self.assertEqual(result.pull_requests, [])
 
 
 class TargetBranchTest(unittest.TestCase):

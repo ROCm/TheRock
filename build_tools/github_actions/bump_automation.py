@@ -18,6 +18,7 @@ import argparse
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import chdir
@@ -118,11 +119,15 @@ def _clone_url(repo: str, token: str) -> str:
     return f"https://x-access-token:{token}@github.com/{repo}.git"
 
 
+def log(*args: object, **kwargs: Any) -> None:
+    print(*args, **kwargs)
+    sys.stdout.flush()
+
+
 def run(cmd: list[str]) -> str:
-    """Run a shell command and return its stdout, raising on non-zero exit."""
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    print(result.stdout)
-    print(result.stderr)
+    """Run a command with live stderr and return stdout, raising on failure."""
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    log(result.stdout, end="")
     if result.returncode != 0:
         raise RuntimeError(f"Command failed: {' '.join(cmd)}")
     return result.stdout.strip()
@@ -183,7 +188,7 @@ def gh_api(
             and attempt < attempts - 1
         ):
             delay = _GH_API_RETRY_BACKOFF_BASE * (2**attempt)
-            print(
+            log(
                 f"[WARN] GitHub API returned {response.status_code} for "
                 f"{method} {endpoint}; retrying in {delay}s "
                 f"(attempt {attempt + 1}/{attempts})"
@@ -243,7 +248,7 @@ def _baseline_gate_jobs_succeeded(repo: str, token: str, run_id: str | int) -> b
         if job["name"].endswith(LIBRARIES_BASELINE_GATE_JOB_NAME)
     ]
     if not gate_jobs:
-        print(f"[WARN] Run {run_id} has no '{LIBRARIES_BASELINE_GATE_JOB_NAME}' job")
+        log(f"[WARN] Run {run_id} has no '{LIBRARIES_BASELINE_GATE_JOB_NAME}' job")
         return False
     return all(job.get("conclusion") == "success" for job in gate_jobs)
 
@@ -303,7 +308,7 @@ def get_baseline_run_id_from_merged_pr(
         None,
     )
     if not pr:
-        print(f"[WARN] No merged PR found for commit {merge_commit_sha[:7]}")
+        log(f"[WARN] No merged PR found for commit {merge_commit_sha[:7]}")
         return None
 
     # Find the PR-triggered workflow runs for this PR's head commit,
@@ -318,7 +323,7 @@ def get_baseline_run_id_from_merged_pr(
     ]
 
     if not matching_runs:
-        print(f"[WARN] No {workflow_name} PR run found for PR #{pr['number']}")
+        log(f"[WARN] No {workflow_name} PR run found for PR #{pr['number']}")
         return None
 
     for run in matching_runs:
@@ -328,22 +333,22 @@ def get_baseline_run_id_from_merged_pr(
             # The jobs endpoint is flaky on runs this large. Skipping the run
             # costs a baseline refresh; letting the error escape would abort
             # the whole pin PR.
-            print(f"[WARN] Could not read jobs for run {run['id']}: {e}")
+            log(f"[WARN] Could not read jobs for run {run['id']}: {e}")
             continue
         if gate_succeeded:
-            print(
+            log(
                 f"[INFO] Using {workflow_name} PR run {run['id']} for "
                 f"PR #{pr['number']} (status={run.get('status')}, "
                 f"conclusion={run.get('conclusion')})"
             )
             return str(run["id"])
-        print(
+        log(
             f"[WARN] Run {run['id']} (status={run.get('status')}, "
             f"conclusion={run.get('conclusion')}) does not have all reused "
             f"stages succeeded; skipping"
         )
 
-    print(
+    log(
         f"[WARN] No {workflow_name} run with all reused stages succeeded "
         f"found for PR #{pr['number']}"
     )
@@ -433,9 +438,9 @@ def update_ci_env_file(
     with open(file_path, "w") as f:
         f.writelines(updated_lines)
 
-    print(f"[INFO] Updated {file_path}")
+    log(f"[INFO] Updated {file_path}")
     if baseline_run_id:
-        print(f"[INFO] Set baseline-run-id to {baseline_run_id}")
+        log(f"[INFO] Set baseline-run-id to {baseline_run_id}")
 
 
 def _find_therock_workflow_refs(content: str) -> set[str]:
@@ -493,7 +498,7 @@ def update_therock_workflow_file(file_path: str, new_sha: str) -> None:
         )
 
     path.write_text(updated_content, encoding="utf-8")
-    print(f"[INFO] Updated {file_path}")
+    log(f"[INFO] Updated {file_path}")
 
 
 def find_therock_workflow_files(root: Path = Path(".github")) -> list[str]:
@@ -549,7 +554,7 @@ def cancel_pr_workflow_runs(pr: dict[str, Any], actions_token: str) -> list[str]
     head_sha = head.get("sha")
     if not branch or not head_sha:
         message = f"PR #{number} is missing head ref or sha"
-        print(f"[WARN] {message}; skipping cancel")
+        log(f"[WARN] {message}; skipping cancel")
         errors.append(message)
         return errors
 
@@ -557,7 +562,7 @@ def cancel_pr_workflow_runs(pr: dict[str, Any], actions_token: str) -> list[str]
         runs = _list_workflow_runs_for_head(actions_token, branch, head_sha)
     except RuntimeError as e:
         message = f"Could not list runs for PR #{number}: {e}"
-        print(f"[WARN] {message}")
+        log(f"[WARN] {message}")
         errors.append(message)
         return errors
 
@@ -574,10 +579,10 @@ def cancel_pr_workflow_runs(pr: dict[str, Any], actions_token: str) -> list[str]
                 f"repos/{THEROCK_REPO}/actions/runs/{run_id}/cancel",
                 method="POST",
             )
-            print(f"[INFO] Cancelled workflow run {run_id} for PR #{number}")
+            log(f"[INFO] Cancelled workflow run {run_id} for PR #{number}")
         except RuntimeError as e:
             message = f"Could not cancel workflow run {run_id} for PR #{number}: {e}"
-            print(f"[WARN] {message}")
+            log(f"[WARN] {message}")
             errors.append(message)
     return errors
 
@@ -609,14 +614,14 @@ def close_stale_prs(
         title = pr["title"].lower()
         if f"bump {submodule}" in title and f"from {old_short}" in title:
             number = pr["number"]
-            print(f"[INFO] Closing stale PR #{number}")
+            log(f"[INFO] Closing stale PR #{number}")
 
             # Cancel before close: GitHub keeps Actions running after the PR closes.
             if actions_token:
                 errors.extend(cancel_pr_workflow_runs(pr, actions_token))
             else:
                 message = f"No actions token; leaving workflow runs for PR #{number}"
-                print(f"[WARN] {message}")
+                log(f"[WARN] {message}")
                 errors.append(message)
 
             # Add a comment to the PR being closed
@@ -643,9 +648,9 @@ def close_stale_prs(
                     f"repos/{THEROCK_REPO}/git/refs/heads/{branch_ref}",
                     method="DELETE",
                 )
-                print(f"[INFO] Deleted branch {branch_ref}")
+                log(f"[INFO] Deleted branch {branch_ref}")
             except Exception as e:
-                print(f"[WARN] Could not delete branch {branch_ref}: {e}")
+                log(f"[WARN] Could not delete branch {branch_ref}: {e}")
     return errors
 
 
@@ -673,7 +678,7 @@ def search_issues(token: str, query: str) -> list[dict[str, Any]]:
         if len(items) >= result.get("total_count", 0):
             return items
         if len(items) >= GITHUB_SEARCH_RESULT_LIMIT:
-            print(
+            log(
                 f"[WARN] Search hit the {GITHUB_SEARCH_RESULT_LIMIT}-result API "
                 f"limit; some matches were not retrieved"
             )
@@ -718,18 +723,18 @@ def close_stale_therock_ref_prs(
 
         created_at = item.get("created_at")
         if not created_at:
-            print(f"[WARN] Skipping PR #{number}: missing created_at")
+            log(f"[WARN] Skipping PR #{number}: missing created_at")
             continue
         age = now - _parse_github_datetime(created_at)
         if age < STALE_THEROCK_REF_PR_AGE:
             age_hours = int(age.total_seconds() // 3600)
-            print(
+            log(
                 f"[INFO] Leaving TheRock reference PR #{number} open "
                 f"({age_hours}h old; close after {STALE_THEROCK_REF_PR_AGE.days}d)"
             )
             continue
 
-        print(f"[INFO] Closing stale TheRock reference PR #{number}")
+        log(f"[INFO] Closing stale TheRock reference PR #{number}")
         gh_api(
             token,
             f"repos/{repo}/issues/{number}/comments",
@@ -836,7 +841,11 @@ def _commit_gitlink_bump(
 
 
 def create_therock_bump(
-    submodule: str, token: str, target_branch: str = THEROCK_MAIN_BRANCH
+    submodule: str,
+    token: str,
+    target_branch: str = THEROCK_MAIN_BRANCH,
+    *,
+    dry_run: bool = False,
 ) -> None:
     """Create a bump PR for the given submodule in TheRock."""
     config = SUBMODULE_CONFIG[submodule]
@@ -854,23 +863,10 @@ def create_therock_bump(
         # Preserve target-branch slashes to keep distinct release names distinct.
         branch_name = f"bump-{submodule.replace('/', '-')}-{target_branch}-{latest[:7]}"
 
-    # Skip if a PR for this exact commit is already open.
-    open_prs = gh_api(
-        token,
-        f"repos/{THEROCK_REPO}/pulls?state=open&head=ROCm:{quote(branch_name, safe='')}"
-        f"&base={quote(target_branch, safe='')}",
-    )
-    if open_prs:
-        print(
-            f"[INFO] Bump PR for {branch_name} already open"
-            f" (#{open_prs[0]['number']}), skipping"
-        )
-        return
-
     # Use a temp directory for safe cloning
     with tempfile.TemporaryDirectory() as tmpdir:
         clone_dir = os.path.join(tmpdir, "TheRock")
-        print(f"[INFO] Cloning TheRock into {clone_dir}")
+        log(f"[INFO] Cloning TheRock into {clone_dir}")
         run(
             [
                 "git",
@@ -889,7 +885,36 @@ def create_therock_bump(
             current_sha = get_submodule_sha("HEAD", submodule)
 
             if current_sha == latest:
-                print(f"[INFO] {submodule} is already at {latest[:7]}, nothing to bump")
+                log(f"[INFO] {submodule} is already at {latest[:7]}, nothing to bump")
+                return
+
+            log(
+                f"diff --git a/{submodule} b/{submodule}\n"
+                f"index {current_sha[:7]}..{latest[:7]} 160000\n"
+                f"--- a/{submodule}\n"
+                f"+++ b/{submodule}\n"
+                "@@ -1 +1 @@\n"
+                f"-Subproject commit {current_sha}\n"
+                f"+Subproject commit {latest}"
+            )
+            if dry_run:
+                log(
+                    f"[DRY RUN] Forward bump prepared for {THEROCK_REPO} "
+                    f"(target_branch={target_branch}, submodule={submodule}): "
+                    f"{current_sha} -> {latest}. "
+                    "No commit, push, or PR created."
+                )
+                return
+            open_prs = gh_api(
+                token,
+                f"repos/{THEROCK_REPO}/pulls?state=open&head=ROCm:{quote(branch_name, safe='')}"
+                f"&base={quote(target_branch, safe='')}",
+            )
+            if open_prs:
+                log(
+                    f"[INFO] Bump PR for {branch_name} already open"
+                    f" (#{open_prs[0]['number']}), skipping publication"
+                )
                 return
 
             # Commit and push
@@ -925,7 +950,7 @@ def create_therock_bump(
 
             try:
                 # Add CI labels and identify release bumps in the PR overview.
-                print(
+                log(
                     f"[INFO] Applying labels to PR #{pr['number']} "
                     f"targeting {target_branch}: {', '.join(labels)}"
                 )
@@ -936,14 +961,16 @@ def create_therock_bump(
                     data={"labels": labels},
                 )
             except RuntimeError as e:
-                print(f"[WARN] Failed to apply labels to PR #{pr['number']}: {e}")
-            print(f"[INFO] Created bump PR for {submodule}")
+                log(f"[WARN] Failed to apply labels to PR #{pr['number']}: {e}")
+            log(f"[INFO] Created bump PR for {submodule}")
 
 
 def handle_schedule(
     tokens: dict[str, str],
     submodule: str = "all",
     target_branch: str = THEROCK_MAIN_BRANCH,
+    *,
+    dry_run: bool = False,
 ) -> None:
     """Create bump PRs for the specified submodule(s)."""
     paths = {
@@ -961,7 +988,130 @@ def handle_schedule(
         selected = list(paths)
     for name in selected:
         create_therock_bump(
-            paths[name], tokens[token_keys.get(name, name)], target_branch
+            paths[name],
+            tokens[token_keys.get(name, name)],
+            target_branch,
+            dry_run=dry_run,
+        )
+
+
+def create_reverse_bump(
+    submodule: str,
+    therock_sha: str,
+    token: str,
+    *,
+    dry_run: bool = False,
+) -> None:
+    """Update a downstream repository's TheRock pins, or preview its diff."""
+    config = SUBMODULE_CONFIG[submodule]
+    if config.get("updater") == "submodule-only":
+        raise ValueError(f"{submodule} does not support reverse bumps")
+
+    # For ci-env updater, get baseline run ID from the merged PR
+    baseline_run_id = None
+    if config.get("updater") == "ci-env":
+        baseline_run_id = get_baseline_run_id_from_merged_pr(
+            THEROCK_REPO, token, therock_sha, workflow_name="Multi-Arch CI"
+        )
+        if baseline_run_id:
+            log(f"[INFO] Using baseline run ID {baseline_run_id} from merged PR")
+        else:
+            log(
+                f"[WARN] Could not find baseline run ID from merged PR; "
+                f"keeping existing baseline-run-id in ci-env"
+            )
+
+    # Update workflow YAML
+    repo_name = config["repo"]
+    branch = f"update-therock-{submodule}-{therock_sha[:7]}"
+
+    with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+        run(
+            [
+                "git",
+                "clone",
+                "--branch",
+                "develop",
+                "--depth",
+                "1",
+                "--filter=blob:none",
+                "--sparse",
+                _clone_url(repo_name, token),
+                tmp,
+            ]
+        )
+        directories = {".github"}
+        directories.update(
+            Path(filename).parent.as_posix()
+            for filename in config["files"]
+            if Path(filename).parent != Path(".")
+        )
+        run(["git", "sparse-checkout", "set", *sorted(directories)])
+
+        # Verify that the file exists before accessing
+        for f in config["files"]:
+            if not os.path.exists(f):
+                raise FileNotFoundError(f"File not found: {f}")
+
+        run(["git", "checkout", "-b", branch])
+
+        updater = config.get("updater")
+        files_to_update = list(config["files"])
+        if updater == "ci-env":
+            update_ci_env_file(ROCM_LIBRARIES_CI_ENV_FILE, therock_sha, baseline_run_id)
+        workflow_files = find_therock_workflow_files()
+        for f in workflow_files:
+            update_therock_workflow_file(f, therock_sha)
+        files_to_update.extend(workflow_files)
+
+        diff = run(["git", "diff", "--", *files_to_update])
+        if not diff:
+            log("[INFO] TheRock refs are already up to date")
+            return
+        if dry_run:
+            log(
+                f"[DRY RUN] Reverse bump prepared for {repo_name} "
+                f"(target_branch=develop, therock_sha={therock_sha}): "
+                f"updated pins in {len(files_to_update)} files. "
+                "No commit, push, or PR created; no stale PRs closed."
+            )
+            return
+
+        run(["git", "add"] + files_to_update)
+
+        commit_msg = f"Update TheRock ref to {therock_sha[:7]}"
+        if baseline_run_id:
+            commit_msg += f" (baseline: {baseline_run_id})"
+        _git_commit(commit_msg)
+
+        run(["git", "-c", "push.negotiate=true", "push", "origin", branch])
+
+        pr_body = (
+            f"Updated all pinned TheRock workflow and source refs to "
+            f"`{therock_sha[:7]}`"
+        )
+        if baseline_run_id:
+            pr_body += f"\n\nBaseline run ID: [{baseline_run_id}](https://github.com/{THEROCK_REPO}/actions/runs/{baseline_run_id})"
+        else:
+            pr_body += (
+                "\n\n**Note:** No successful baseline run was found for the "
+                "merged PR. The existing `baseline-run-id` in ci-env was "
+                "preserved (not cleared)."
+            )
+
+        pr = gh_api(
+            token,
+            f"repos/{repo_name}/pulls",
+            method="POST",
+            data={
+                "title": f"Update TheRock reference to ({therock_sha[:7]})",
+                "head": branch,
+                "base": "develop",
+                "body": pr_body,
+            },
+        )
+        close_stale_therock_ref_prs(
+            repo_name, pr["number"], token, config["bot_author"]
         )
 
 
@@ -978,133 +1128,30 @@ def handle_push(
             changed = path
             break
     if not changed:
-        print("[INFO] No monitored submodule changed")
+        log("[INFO] No monitored submodule changed")
         return
 
     config = SUBMODULE_CONFIG[changed]
     token = tokens[config["token_key"]]
     old_sha = get_submodule_sha(before, changed)
-
-    print(f"[INFO] Detected {changed} change: {old_sha[:7]} -> {after[:7]}")
-
+    log(f"[INFO] Detected {changed} change: {old_sha[:7]} -> {after[:7]}")
     cancel_errors = close_stale_prs(
         changed, old_sha, token, actions_token=actions_token or None
     )
-
-    # submodule-only entries (e.g. rocgdb) have no back-ref files to update in
-    # the upstream repo; closing stale bump PRs above is all the push handler
-    # needs to do for them.
     if config.get("updater") == "submodule-only":
-        print(f"[INFO] {changed} uses submodule-only bumping, skipping ref update")
+        log(f"[INFO] {changed} uses submodule-only bumping, skipping ref update")
         _fail_if_cancel_errors(cancel_errors)
         return
 
-    # For ci-env updater, get baseline run ID from the merged PR
-    baseline_run_id = None
-    if config.get("updater") == "ci-env":
-        baseline_run_id = get_baseline_run_id_from_merged_pr(
-            THEROCK_REPO, token, after, workflow_name="Multi-Arch CI"
-        )
-        if baseline_run_id:
-            print(f"[INFO] Using baseline run ID {baseline_run_id} from merged PR")
-        else:
-            print(
-                f"[WARN] Could not find baseline run ID from merged PR; "
-                f"keeping existing baseline-run-id in ci-env"
-            )
-
-    # Update workflow YAML
-    repo_name = config["repo"]
-    branch = f"update-therock-{changed}-{after[:7]}"
-
-    with tempfile.TemporaryDirectory() as tmp:
-        run(
-            [
-                "git",
-                "clone",
-                "--branch",
-                "develop",
-                "--depth",
-                "1",
-                "--filter=blob:none",
-                "--sparse",
-                _clone_url(repo_name, token),
-                tmp,
-            ]
-        )
-
-        with chdir(tmp):
-            # Cone mode includes root files and files in each parent directory.
-            directories = {".github"}
-            directories.update(
-                Path(f).parent.as_posix()
-                for f in config["files"]
-                if Path(f).parent != Path(".")
-            )
-            run(["git", "sparse-checkout", "set", *sorted(directories)])
-
-            # Verify that the file exists before accessing
-            for f in config["files"]:
-                if not os.path.exists(f):
-                    print(f"[ERROR] File not found: {f}")
-                    _fail_if_cancel_errors(cancel_errors)
-                    return
-
-            run(["git", "checkout", "-b", branch])
-
-            updater = config.get("updater")
-            files_to_update = list(config["files"])
-            if updater == "ci-env":
-                update_ci_env_file(ROCM_LIBRARIES_CI_ENV_FILE, after, baseline_run_id)
-            workflow_files = find_therock_workflow_files()
-            for f in workflow_files:
-                update_therock_workflow_file(f, after)
-            files_to_update.extend(workflow_files)
-
-            run(["git", "add"] + files_to_update)
-
-            commit_msg = f"Update TheRock ref to {after[:7]}"
-            if baseline_run_id:
-                commit_msg += f" (baseline: {baseline_run_id})"
-            _git_commit(commit_msg)
-
-            run(["git", "-c", "push.negotiate=true", "push", "origin", branch])
-
-            pr_body = (
-                f"Updated all pinned TheRock workflow and source refs to "
-                f"`{after[:7]}` due to submodule bump"
-            )
-            if baseline_run_id:
-                pr_body += f"\n\nBaseline run ID: [{baseline_run_id}](https://github.com/{THEROCK_REPO}/actions/runs/{baseline_run_id})"
-            else:
-                pr_body += (
-                    "\n\n**Note:** No successful baseline run was found for the "
-                    "merged PR. The existing `baseline-run-id` in ci-env was "
-                    "preserved (not cleared)."
-                )
-
-            pr = gh_api(
-                token,
-                f"repos/{repo_name}/pulls",
-                method="POST",
-                data={
-                    "title": f"Update TheRock reference to ({after[:7]})",
-                    "head": branch,
-                    "base": "develop",
-                    "body": pr_body,
-                },
-            )
-            close_stale_therock_ref_prs(
-                repo_name, pr["number"], token, config["bot_author"]
-            )
+    create_reverse_bump(changed, after, token)
 
     # Immediately queue the next bump PR so the cycle continues without
     # waiting for the next scheduled run.
-    print(f"[INFO] Creating next bump PR for {changed} after merge")
+    log(f"[INFO] Creating next bump PR for {changed} after merge")
     try:
         create_therock_bump(changed, token)
     except Exception as e:
-        print(f"[WARN] create_therock_bump failed: {e}")
+        log(f"[WARN] create_therock_bump failed: {e}")
 
     _fail_if_cancel_errors(cancel_errors)
 
@@ -1131,7 +1178,7 @@ def parse_target_branch(value: str) -> str:
     return value
 
 
-def main() -> None:
+def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--event_type", required=True, choices=["schedule", "workflow_dispatch", "push"]
@@ -1153,6 +1200,11 @@ def main() -> None:
     )
     parser.add_argument("--before")
     parser.add_argument("--after")
+    parser.add_argument(
+        "--operation", choices=["forward-bump", "reverse-bump"], default="forward-bump"
+    )
+    parser.add_argument("--therock_ref", default="")
+    parser.add_argument("--dry_run", choices=["true", "false"], default="false")
     parser.add_argument("--systems_token", required=True)
     parser.add_argument("--libraries_token", required=True)
     parser.add_argument("--rocgdb_token", required=True)
@@ -1162,15 +1214,46 @@ def main() -> None:
         default="",
         help="TheRock GITHUB_TOKEN used to cancel runs on stale bump PRs.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    args.dry_run = args.dry_run == "true"
+    if args.operation == "reverse-bump":
+        if args.event_type != "workflow_dispatch":
+            parser.error("reverse-bump requires workflow_dispatch")
+        if args.submodule not in ("rocm-systems", "rocm-libraries"):
+            parser.error("reverse-bump requires rocm-systems or rocm-libraries")
+        args.therock_ref = args.therock_ref.strip() or THEROCK_MAIN_BRANCH
+        if args.target_branch != THEROCK_MAIN_BRANCH:
+            parser.error("--target_branch only applies to forward bumps")
+    elif args.therock_ref:
+        parser.error("--therock_ref requires reverse-bump")
+    if args.dry_run:
+        if args.event_type != "workflow_dispatch":
+            parser.error("--dry_run requires workflow_dispatch")
     if args.target_branch != THEROCK_MAIN_BRANCH:
         if args.event_type != "workflow_dispatch":
             parser.error("release targets require --event_type workflow_dispatch")
     if args.event_type == "push" and not args.actions_token:
         parser.error("--actions_token is required when --event_type is push")
+    return args
 
-    run(["git", "config", "--global", "user.name", BOT_NAME])
-    run(["git", "config", "--global", "user.email", BOT_EMAIL])
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_arguments(argv)
+
+    if args.event_type == "workflow_dispatch":
+        selected_ref = (
+            f"therock_ref={args.therock_ref}"
+            if args.operation == "reverse-bump"
+            else f"target_branch={args.target_branch}"
+        )
+        log(
+            f"[INFO] Starting {args.operation}: submodule={args.submodule}, "
+            f"{selected_ref}, dry_run={str(args.dry_run).lower()}"
+        )
+
+    if not args.dry_run:
+        run(["git", "config", "--global", "user.name", BOT_NAME])
+        run(["git", "config", "--global", "user.email", BOT_EMAIL])
 
     tokens = {
         "systems": args.systems_token,
@@ -1179,12 +1262,33 @@ def main() -> None:
         "mesa-fork": args.mesa_token,
     }
 
-    if args.event_type == "schedule":
+    if args.operation == "reverse-bump":
+        config = SUBMODULE_CONFIG[args.submodule]
+        token = tokens[config["token_key"]]
+        therock_sha = latest_commit(THEROCK_REPO, token, args.therock_ref)
+        log(f"[INFO] Resolved {THEROCK_REPO}@{args.therock_ref} to {therock_sha}")
+        create_reverse_bump(
+            args.submodule,
+            therock_sha,
+            token,
+            dry_run=args.dry_run,
+        )
+    elif args.event_type == "schedule":
         handle_schedule(tokens, args.submodule)
     elif args.event_type == "workflow_dispatch":
-        handle_schedule(tokens, args.submodule, args.target_branch)
+        handle_schedule(
+            tokens,
+            args.submodule,
+            args.target_branch,
+            dry_run=args.dry_run,
+        )
     elif args.event_type == "push":
-        handle_push(args.before, args.after, tokens, actions_token=args.actions_token)
+        handle_push(
+            args.before,
+            args.after,
+            tokens,
+            actions_token=args.actions_token,
+        )
 
 
 if __name__ == "__main__":

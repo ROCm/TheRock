@@ -1,21 +1,33 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
+# Bump (forward bump): open a PR in TheRock advancing a submodule pin to an
+# upstream commit.
+# Reverse bump: open a PR in rocm-systems or rocm-libraries advancing the
+# TheRock refs used by its CI (and the libraries baseline run ID, when available).
+
 name: Bump Submodule automation
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' &&
+      format('Bump Submodule ({0}) | {1} | {2}: {3} | {4}',
+        inputs.operation || 'forward-bump',
+        inputs.submodule || 'all',
+        inputs.operation == 'reverse-bump' && 'TheRock ref' || 'Target branch',
+        inputs.operation == 'reverse-bump' && (inputs.therock_ref || 'main') || (inputs.target_branch || 'main'),
+        inputs.dry_run && 'dry run' || 'live') || '' }}
 
 on:
   workflow_dispatch:
     inputs:
-      target_branch:
-        description: >-
-          TheRock PR base: main, release/therock-*, or release/bkc/therock-*
-          (for releases: "all" bumps systems and libraries only).
-          Pull requests are labeled based on the target branch type.
-        required: false
-        default: 'main'
-        type: string
+      operation:
+        description: '(Common) Operation: forward bump into TheRock, or reverse bump TheRock pins in a downstream repo'
+        default: 'forward-bump'
+        type: choice
+        options:
+          - forward-bump
+          - reverse-bump
       submodule:
-        description: 'Submodule to bump (default: all)'
+        description: '(Common) Submodule to bump (reverse bump requires rocm-systems or rocm-libraries)'
         required: false
         default: 'all'
         type: choice
@@ -25,6 +37,24 @@ on:
           - rocm-libraries
           - rocgdb
           - mesa-fork
+      dry_run:
+        description: '(Common) Dry run: log the diff only; skip pushing and opening PRs'
+        default: false
+        type: boolean
+      target_branch:
+        description: >-
+          (Forward) Target branch in TheRock: main, release/therock-*,
+          or release/bkc/therock-*.
+          For reverse bumps, leave as main; downstream PRs target develop.
+        required: false
+        default: 'main'
+        type: string
+      therock_ref:
+        description: >-
+          (Reverse) Ref of TheRock to pin: commit, branch, or tag
+          (empty means latest main). Leave empty for forward bumps.
+        default: ''
+        type: string
   schedule:
     - cron: "0 */12 * * *" # Existing cadence: rocgdb and mesa-fork. UTC: 12AM/12PM; Eastern: 8PM/8AM; Pacific: 5PM/5AM.
     - cron: "0 7 * * *" # rocm-systems and rocm-libraries. UTC: 7AM; Eastern: 3AM; Pacific: 12AM.
@@ -51,6 +81,7 @@ jobs:
     env:
       TARGET_BRANCH: ${{ inputs.target_branch || 'main' }}
       INPUT_SUBMODULE: ${{ github.event.inputs.submodule || 'all' }}
+      INPUT_OPERATION: ${{ inputs.operation || 'forward-bump' }}
 
     steps:
       - name: Checkout ROCm/TheRock
@@ -133,13 +164,18 @@ jobs:
       - name: Run manually dispatched bump automation
         if: github.event_name == 'workflow_dispatch'
         env:
+          THEROCK_REF: ${{ inputs.therock_ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
           SYSTEMS_TOKEN: ${{ steps.systems-token.outputs.token }}
           LIBRARIES_TOKEN: ${{ steps.librarian-token.outputs.token }}
         run: |
           python3 build_tools/github_actions/bump_automation.py \
             --event_type "workflow_dispatch" \
+            --operation "${INPUT_OPERATION}" \
             --target_branch "${TARGET_BRANCH}" \
             --submodule "${INPUT_SUBMODULE}" \
+            --therock_ref "${THEROCK_REF}" \
+            --dry_run "${DRY_RUN}" \
             --systems_token "${SYSTEMS_TOKEN}" \
             --libraries_token "${LIBRARIES_TOKEN}" \
             --rocgdb_token "${SYSTEMS_TOKEN}" \
