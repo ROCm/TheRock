@@ -62,10 +62,10 @@ SUBMODULE_CONFIG = {
         "bot_author": "systems-assistant[bot]",
         # Changes to rocm-systems should run the full matrix of CI jobs:
         #   * Build for all gfx archs
-        #   * Build for all variants (host-asan)
+        #   * Build for all variants (asan)
         #   * All builds and tests (including downstream rocm-libraries jobs)
         #   * gfx950-dcgpu/gfx125X-dcgpu tests (limited hardware, label-gated)
-        "labels": [*COMMON_CI_LABELS, "ci:host-asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
+        "labels": [*COMMON_CI_LABELS, "ci:asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
     },
     "rocm-libraries": {
         "repo": "ROCm/rocm-libraries",
@@ -81,10 +81,10 @@ SUBMODULE_CONFIG = {
         "bot_author": "assistant-librarian[bot]",
         # Changes to rocm-libraries should run the full matrix of CI jobs:
         #   * Build for all gfx archs
-        #   * Build for all variants (host-asan)
+        #   * Build for all variants (asan)
         #   * All rocm-libraries tests
         #   * gfx950-dcgpu/gfx125X-dcgpu tests (limited hardware, label-gated)
-        "labels": [*COMMON_CI_LABELS, "ci:host-asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
+        "labels": [*COMMON_CI_LABELS, "ci:asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
     },
     "debug-tools/rocgdb/source": {
         "repo": "ROCm/rocgdb",
@@ -917,12 +917,14 @@ def create_therock_bump(
                 },
             )
 
-            # The BUMP_ASAN_LABEL repository variable can replace ci:host-asan.
-            asan_label = os.environ.get("BUMP_ASAN_LABEL") or "ci:host-asan"
-            labels = [
-                asan_label if label == "ci:host-asan" else label
-                for label in config["labels"]
-            ]
+            labels = list(config["labels"])
+            if target_branch == THEROCK_MAIN_BRANCH:
+                # Bumps into main swap ci:asan for ci:host-asan (or the
+                # BUMP_ASAN_LABEL repository variable); release bumps keep ci:asan.
+                asan_label = os.environ.get("BUMP_ASAN_LABEL") or "ci:host-asan"
+                labels = [
+                    asan_label if label == "ci:asan" else label for label in labels
+                ]
             if target_branch.startswith("release/bkc/"):
                 labels = [*BKC_CI_LABELS, "bump-pr:bkc"]
             elif target_branch.startswith("release/"):
