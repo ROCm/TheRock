@@ -570,6 +570,29 @@ test_matrix = {
             ],
         },
     },
+    # rocBLAS multi-GPU subset: only the *multi_gpu* rocblas tests, scheduled on
+    # 8-GPU runners. Shares the rocblas-test binary/artifacts with the single-GPU
+    # "rocblas" job above. test_runner.py rewrites the ctest label to
+    # "multigpu_<category>" for this job (see MULTI_GPU_COMPONENTS), so it selects
+    # only the multigpu_* labelled tests from rocblas's test_categories.yaml.
+    # gfx94X only, the one family math-ci runs these tests on (8x gfx942).
+    "rocblas-multi-gpu": {
+        "job_name": "rocblas-multi-gpu",
+        # Selected whenever the base rocblas component is (test:rocblas /
+        # PROJECTS_TO_TEST=rocblas), since this variant has no label of its own.
+        "base_project": "rocblas",
+        "fetch_artifact_args": "--blas --tests",
+        "rocm_kpack_debug": "0",
+        "timeout_minutes": 30,
+        "test_script": f"python {_get_script_path('test_runner.py')}",
+        "platform": ["linux"],
+        "total_shards_dict": {
+            "linux": 1,
+        },
+        # standard too, so submodule bumps run it (about 4 min of tests).
+        "test_types": ["standard", "comprehensive", "full"],
+        "multi_gpu": {"linux": ["gfx94X-dcgpu"]},
+    },
     "rocroller": {
         "job_name": "rocroller",
         "fetch_artifact_args": "--blas --tests",
@@ -1029,7 +1052,10 @@ test_matrix = {
     # MIOpen tests
     "miopen": {
         "job_name": "miopen",
-        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --rand --tests",
+        # --hipkernelprovider: some ops the MIOpen shim tests forward to hipDNN are served only
+        # by hip-kernel-provider's engines (e.g. resample backward). Without it, hipDNN finds
+        # no engine for those graphs and the tests fail with "No engine configurations".
+        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests",
         # GHA step timeout: sized to allow nightly comprehensive runs (~2 hr).
         # Per-test CTest TIMEOUT in rocm-libraries/projects/miopen/test/gtest/
         # test_categories.yaml bounds individual tests (quick: 10 min,

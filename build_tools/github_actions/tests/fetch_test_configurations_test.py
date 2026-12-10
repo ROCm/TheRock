@@ -236,8 +236,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
         fetch_test_configurations.run()
 
+        # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
         self.assertEqual(
-            {c["job_name"] for c in self._get_components()}, set(scope.split(","))
+            {c["job_name"] for c in self._get_components()},
+            set(scope.split(",")) | {"rocblas-multi-gpu"},
         )
 
     def test_label_without_a_scope_is_the_whole_selection(self):
@@ -248,7 +250,11 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
         fetch_test_configurations.run()
 
-        self.assertEqual({c["job_name"] for c in self._get_components()}, {"rocblas"})
+        # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+        self.assertEqual(
+            {c["job_name"] for c in self._get_components()},
+            {"rocblas", "rocblas-multi-gpu"},
+        )
 
     def test_stage_allowlist_does_not_widen_project_scope(self):
         # A partial build's allowlist covers every component of the stages it
@@ -296,7 +302,11 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
         fetch_test_configurations.run()
 
-        self.assertEqual({c["job_name"] for c in self._get_components()}, {"rocblas"})
+        # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+        self.assertEqual(
+            {c["job_name"] for c in self._get_components()},
+            {"rocblas", "rocblas-multi-gpu"},
+        )
 
     def test_group_label_runs_every_member_its_stage_built(self):
         # test:rocgdb selects no job by that name: it expands to rocgdb-cpu and
@@ -356,15 +366,17 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             fetch_test_configurations.test_matrix["hipblas"],
             {"skip_stages": ["math-libs", "primitives"]},
         ):
+            # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+            rocblas = {"rocblas", "rocblas-multi-gpu"}
             # math-libs builds rocblas too, so skipping it leaves nothing to
             # run; the rows isolating this mechanism skip a stage that builds
             # neither component.
             for skipped, expected in [
-                ("", {"hipblas", "rocblas"}),
-                ("emulation", {"hipblas", "rocblas"}),
+                ("", {"hipblas"} | rocblas),
+                ("emulation", {"hipblas"} | rocblas),
                 ("math-libs", set()),
-                ("primitives", {"rocblas"}),
-                ("emulation,primitives", {"rocblas"}),
+                ("primitives", rocblas),
+                ("emulation,primitives", rocblas),
             ]:
                 with self.subTest(skipped=skipped):
                     os.environ["SKIP_STAGES"] = skipped
@@ -380,7 +392,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         components = self._get_components()
 
         names = {job["job_name"] for job in components}
-        self.assertEqual(names, {"rocblas", "hipblas"})
+        # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+        self.assertEqual(names, {"rocblas", "rocblas-multi-gpu", "hipblas"})
 
     # -----------------------
     # TEST_LABELS handling
@@ -1220,6 +1233,43 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("hipfft", names)
         self.assertIn("rocfft", names)
 
+    def test_rocblas_multi_gpu_selected_on_gfx94x(self):
+        """`test:rocblas` selects the rocblas multi-GPU split job through its
+        base_project, and the job runs on the family's multi-GPU runner."""
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocblas"])
+
+        def fake_get_all_families(_):
+            return _families(**{"test-runs-on": "linux-mi300-1gpu"})
+
+        fetch_test_configurations.get_all_families_for_trigger_types = (
+            fake_get_all_families
+        )
+
+        fetch_test_configurations.run()
+        components = self._get_components()
+
+        names = {job["job_name"] for job in components}
+        self.assertIn("rocblas", names)
+        job = next(j for j in components if j["job_name"] == "rocblas-multi-gpu")
+        self.assertEqual(job["multi_gpu_runner"], "linux-mi300-mgpu")
+
+    def test_rocblas_multi_gpu_skipped_outside_gfx94x(self):
+        """The rocblas multi-GPU job runs on gfx94X only, so gfx950 skips it even
+        though it has a multi-GPU pool and runs the FFT multi-GPU jobs."""
+        os.environ["AMDGPU_FAMILIES"] = "gfx950-dcgpu"
+
+        def fake_get_all_families(_):
+            return _families(family="gfx950", prefix="linux-gfx950")
+
+        fetch_test_configurations.get_all_families_for_trigger_types = (
+            fake_get_all_families
+        )
+
+        fetch_test_configurations.run()
+        names = {job["job_name"] for job in self._get_components()}
+        self.assertNotIn("rocblas-multi-gpu", names)
+        self.assertIn("rocfft-multi-gpu", names)
+
     def test_multi_gpu_job_excluded_for_quick_tests(self):
         """Multi-GPU tests are skipped on quick runs (temporary capacity constraint)."""
         os.environ["TEST_TYPE"] = "quick"
@@ -1238,6 +1288,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         # Multi-GPU jobs like rccl/rocshmem should be excluded for quick runs
         self.assertNotIn("rccl", names)
         self.assertNotIn("rocshmem", names)
+        self.assertNotIn("rocblas-multi-gpu", names)
 
     def test_multi_gpu_job_included_for_standard_tests(self):
         """Multi-GPU tests run on standard (and higher) tiers."""
@@ -1254,9 +1305,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         components = self._get_components()
 
         names = {job["job_name"] for job in components}
-        # Both multi-GPU jobs should be included for standard tier
+        # rccl, rocshmem and rocblas-multi-gpu run on the standard tier
         self.assertIn("rccl", names)
         self.assertIn("rocshmem", names)
+        self.assertIn("rocblas-multi-gpu", names)
 
     # -----------------------
     # ci:run-multi-gpu label forcing
