@@ -30,6 +30,7 @@ def fileset(tmp_path: Path) -> Path:
     "pattern,expected",
     [
         ("lib?.so", ["liba.so"]),
+        ("nested?lib.so", []),
         ("lib??.so", ["libab.so"]),
         ("lib?*.so", ["liba.so", "libab.so"]),
         ("lib*.so", ["lib.so", "liba.so", "libab.so"]),
