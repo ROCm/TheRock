@@ -8,7 +8,17 @@ import json
 import os
 import shutil
 import sys
-from ctypes import CDLL, POINTER, byref, c_char_p, c_int, c_uint32, c_void_p, cast
+from ctypes import (
+    CDLL,
+    POINTER,
+    Structure,
+    byref,
+    c_char_p,
+    c_int,
+    c_uint32,
+    c_void_p,
+    cast,
+)
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -24,6 +34,15 @@ INTERPOSER_SYMBOLS = (
 )
 
 
+class DlInfo(Structure):
+    _fields_ = (
+        ("dli_fname", c_char_p),
+        ("dli_fbase", c_void_p),
+        ("dli_sname", c_char_p),
+        ("dli_saddr", c_void_p),
+    )
+
+
 def check_status(operation: str, status: int) -> None:
     if status != 0:
         raise RuntimeError(f"{operation} returned rocjitsu status {status}")
@@ -31,12 +50,22 @@ def check_status(operation: str, status: int) -> None:
 
 def validate_install(library: Path, config: bytes, expected_gpu_id: str) -> None:
     rocjitsu = CDLL(library.resolve(strict=True), mode=os.RTLD_NOW | os.RTLD_LOCAL)
-    libc = CDLL("libc.so.6")
+    loader = CDLL(None)
+    loader.dladdr.argtypes = [c_void_p, POINTER(DlInfo)]
+    loader.dladdr.restype = c_int
+
+    simulator = DlInfo()
+    if not loader.dladdr(
+        cast(rocjitsu.rj_vm_create_from_string, c_void_p), byref(simulator)
+    ):
+        raise RuntimeError(f"could not identify the loaded image for {library}")
     for symbol in INTERPOSER_SYMBOLS:
-        if (
-            cast(getattr(rocjitsu, symbol), c_void_p).value
-            != cast(getattr(libc, symbol), c_void_p).value
+        provider = DlInfo()
+        if not loader.dladdr(
+            cast(getattr(rocjitsu, symbol), c_void_p), byref(provider)
         ):
+            raise RuntimeError(f"could not identify the provider of {symbol}")
+        if provider.dli_fbase == simulator.dli_fbase:
             raise RuntimeError(f"{library} exports a libc {symbol} interposer")
 
     rocjitsu.rj_vm_config_create_from_string.argtypes = [c_char_p, POINTER(c_void_p)]
