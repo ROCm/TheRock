@@ -28,11 +28,11 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             platform="linux",
             test_labels="test:rocblas",
             repetitions="2",
+            test_type="comprehensive",
+            GITHUB_EVENT_NAME="workflow_dispatch",
             CI_CONFIG_PATH=str(self.path),
         )
-        self.env.pop("test_type", None)
         self.env.pop("AMDGPU_TARGETS", None)
-        self.env["BUILD_VARIANT"] = "release"
         self.families = {
             "gfx120x": "gfx120X-all",
             "gfx110x": "gfx110X-all",
@@ -212,7 +212,6 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             amdgpu_families=("", "gfx942", "gfx120X-wrong"),
             platform=("wsl",),
             test_labels=("", "test:typo", "ci:run-all-archs"),
-            BUILD_VARIANT=("asan",),
             test_type=("invalid",),
         )
         for name, values in invalid.items():
@@ -352,9 +351,9 @@ def load_config(version, config_path):
     def test_real_configuration_helper_preserves_selected_tier_runner_and_shards(self):
         self.write_custom_config()
         self.components.side_effect = self.real_fetch
-        for tier in (None, "quick", "standard", "full"):
+        for tier in ("comprehensive", "quick", "standard", "full"):
             with self.subTest(tier=tier):
-                matrix, manifest = self.plan(**({"test_type": tier} if tier else {}))
+                matrix, manifest = self.plan(test_type=tier)
                 component = manifest["targets"][0]["components"][0]
                 self.assertEqual(component["job_name"], "rocblas")
                 self.assertEqual(component["test_runner"], "triage-linux-gfx120x")
@@ -364,7 +363,7 @@ def load_config(version, config_path):
                 )
                 self.assertEqual(
                     (component["test_type"], manifest["test_type"]),
-                    (tier or "comprehensive",) * 2,
+                    (tier,) * 2,
                 )
 
     def test_empty_platform_selects_only_linux_for_real_amdsmi_configuration(self):

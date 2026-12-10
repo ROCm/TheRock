@@ -52,7 +52,14 @@ def resolve_workflow_inputs(environment: dict[str, str]) -> dict[str, str]:
     else:
         raise ValueError(f"Unsupported repetition trigger: {event}")
     inputs = {name: value.strip() for name, value in inputs.items()}
+    for name in ("amdgpu_families", "test_labels", "ci_config_ref"):
+        if not inputs[name]:
+            raise ValueError(f"{name} must not be empty")
+    if "\n" in inputs["ci_config_ref"] or "\r" in inputs["ci_config_ref"]:
+        raise ValueError("ci_config_ref must be a single line")
     repetitions = int(inputs["repetitions"])
+    if not 1 <= repetitions <= 100:
+        raise ValueError("repetitions must be between 1 and 100")
     inputs["repetitions"] = str(repetitions)
     if inputs["test_type"] not in ("quick", "standard", "comprehensive", "full"):
         raise ValueError("test_type must be quick, standard, comprehensive, or full")
@@ -264,6 +271,8 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
                 total_shards = component["total_shards"]
                 if not isinstance(total_shards, int) or not 1 <= total_shards <= 256:
                     raise ValueError("Invalid expected shard count")
+                if component.get("shard_arr") != list(range(1, total_shards + 1)):
+                    raise ValueError("shard_arr must cover every configured shard")
                 expected.extend(
                     dict(
                         platform=platform,
