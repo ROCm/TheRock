@@ -33,6 +33,7 @@ benefit from further discussion.
 - [RFC0015: Distributing Fortran Bindings Across rocm-systems and rocm-libraries](./RFC0015-Fortran-Bindings-Split.md)
 - [RFC0016: End-User Projects With Independent Release Lifecycle](./RFC0016-End-User-Projects-Independent-Release-Lifecycle.md)
 - [RFC0019: Custom Python Bindings: Layering, Packaging, and Validation](./RFC0019-Custom-Python-Bindings-Layering.md)
+- [RFC0022: Shift-Left System Tests From rocm-tests Into TheRock CI](./RFC0022-Shift-Left-Rocm-Tests-TheRock-CI.md)
 
 ## Adding an RFC
 
