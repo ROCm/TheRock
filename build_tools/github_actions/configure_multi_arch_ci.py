@@ -358,6 +358,78 @@ def _get_allowed_test_labels_for_stages(build_stages: list[str]) -> list[str] | 
     return sorted(allowed) if allowed else []
 
 
+def _select_test_labels_for_stages(
+    build_stages: list[str],
+    linux_test_labels: list[str],
+    windows_test_labels: list[str],
+) -> tuple[list[str], list[str]]:
+    """Narrow the test labels to what a partial build can actually run.
+
+    A no-op for a full build (empty ``build_stages``).
+    """
+    allowed_labels = _get_allowed_test_labels_for_stages(build_stages)
+    if allowed_labels is None:
+        return linux_test_labels, windows_test_labels
+    return (
+        _apply_stage_test_labels(
+            "Linux", linux_test_labels, build_stages, allowed_labels
+        ),
+        _apply_stage_test_labels(
+            "Windows", windows_test_labels, build_stages, allowed_labels
+        ),
+    )
+
+
+def _derive_build_stages(changed_projects: list[str]) -> list[str]:
+    """The stages a change to these subprojects obliges the caller to build.
+
+    Returns [] -- build everything -- whenever narrowing would not be safe: an
+    unresolvable project, a scope that already spans every stage, or a topology
+    that will not load. The allowlist is a hard filter downstream, where every
+    stage outside it is skipped with nothing built and no artifacts copied, so
+    an under-estimate silently drops coverage while an over-estimate only costs
+    build time.
+    """
+    if not changed_projects:
+        return []
+    try:
+        scope = get_topology().get_stages_required_for_subprojects(changed_projects)
+    except Exception as e:  # noqa: BLE001 - never let this analysis break CI
+        print(f"  Build topology did not load ({e}) -> building every stage")
+        return []
+    if scope.unresolved:
+        print(
+            f"  No artifact for {sorted(scope.unresolved)} -> building every stage. "
+            "Add a source_paths entry in BUILD_TOPOLOGY.toml to narrow it."
+        )
+        return []
+    if not scope.stages:
+        return []
+    if scope.stages == frozenset(_get_all_build_stages()):
+        print("  Every stage is in scope -> building every stage")
+        return []
+    return sorted(scope.stages)
+
+
+def _derive_windows_families(changed_projects: list[str]) -> list[str] | None:
+    """``["none"]`` when nothing changed builds on Windows, else None.
+
+    None leaves the caller's own Windows family selection alone. Deciding this
+    from the topology keeps it in step with the artifacts' disable_platforms
+    rather than a second list that has to be maintained alongside them.
+    """
+    if not changed_projects:
+        return None
+    try:
+        topology = get_topology()
+        if topology.is_any_subproject_enabled_on_platform(changed_projects, "windows"):
+            return None
+    except Exception as e:  # noqa: BLE001 - never let this analysis break CI
+        print(f"  Build topology did not load ({e}) -> keeping Windows")
+        return None
+    return ["none"]
+
+
 # ci:exactly makes the attached arch labels the complete family selection: the
 # families the trigger or the workflow inputs would otherwise select are
 # dropped so that only the labeled archs build and test. Packaging jobs are
@@ -398,17 +470,27 @@ def _apply_stage_test_labels(
     component_labels = [lbl for lbl in labels if not lbl.startswith("ci:")]
     if not component_labels:
         return [f"test:{lbl}" for lbl in allowed_labels] + labels
-    invalid = [
-        lbl
-        for lbl in component_labels
-        if lbl.replace("test:", "") not in allowed_labels
-    ]
+    invalid = _test_labels_outside_stages(component_labels, allowed_labels)
     if invalid:
         raise ValueError(
             f"{platform} test labels {invalid} require stages not in "
             f"build_stages {build_stages}. Allowed: {allowed_labels}"
         )
     return labels
+
+
+def _test_labels_outside_stages(
+    labels: list[str], allowed_labels: list[str]
+) -> list[str]:
+    """Component test labels that a build of those stages could not run.
+
+    ci:* control labels are not a component selection and never count.
+    """
+    return [
+        lbl
+        for lbl in labels
+        if not lbl.startswith("ci:") and lbl.replace("test:", "") not in allowed_labels
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -634,14 +716,9 @@ class CIInputs:
         # - If test:* labels provided: fail-fast if they require stages not in build_stages
         # - If none (only ci:* control labels, or nothing): auto-select compatible labels
         build_stages = _parse_comma_list(os.environ.get("BUILD_STAGES", ""))
-        allowed_labels = _get_allowed_test_labels_for_stages(build_stages)
-        if allowed_labels is not None:
-            linux_test_labels = _apply_stage_test_labels(
-                "Linux", linux_test_labels, build_stages, allowed_labels
-            )
-            windows_test_labels = _apply_stage_test_labels(
-                "Windows", windows_test_labels, build_stages, allowed_labels
-            )
+        linux_test_labels, windows_test_labels = _select_test_labels_for_stages(
+            build_stages, linux_test_labels, windows_test_labels
+        )
 
         inputs = CIInputs(
             run_id=run_id,
@@ -1160,6 +1237,84 @@ def resolve_changed_projects(
     return determine_changed_projects(
         git_context.external_changed_files, set(repo_projects), external_skip_patterns
     )
+
+
+def _requests_tests_beyond(ci_inputs: CIInputs, build_stages: list[str]) -> bool:
+    """Whether the run asks for tests that narrowing to these stages would lose.
+
+    A pinned build_stages makes this an error, because the caller asked for two
+    things that cannot both happen. Derived stages are not a request, so the
+    labels win and the narrowing is dropped: the alternative is failing a pull
+    request for labelling itself, on stages nobody asked for.
+    """
+    allowed_labels = _get_allowed_test_labels_for_stages(build_stages) or []
+    unsupported = sorted(
+        {
+            label
+            for labels in (ci_inputs.linux_test_labels, ci_inputs.windows_test_labels)
+            for label in _test_labels_outside_stages(labels, allowed_labels)
+        }
+    )
+    if not unsupported:
+        return False
+    print(
+        f"  Test labels {unsupported} need stages outside {build_stages} "
+        "-> building every stage"
+    )
+    return True
+
+
+def narrow_to_changed_projects(
+    ci_inputs: CIInputs, changed_projects: list[str]
+) -> CIInputs:
+    """Derive the build stages and the Windows gate from this run's scope.
+
+    External repos call setup_multi_arch.yml without knowing TheRock's build
+    graph, so the stages a change obliges them to build -- and whether Windows
+    is in play at all -- are derived here from the same ``changed_projects``
+    the run is already scoped to. Returning updated inputs rather than threading
+    new arguments through means the rest of the pipeline sees exactly what it
+    would have seen had the caller passed these as workflow inputs.
+
+    A caller that supplies build_stages keeps it: an explicit request wins, and
+    so does the fail-fast on test labels that such a request cannot run.
+    TheRock's own CI has no external_repo and is never narrowed here.
+    """
+    if not ci_inputs.external_repo:
+        return ci_inputs
+
+    updates: dict[str, object] = {}
+
+    if ci_inputs.build_stages:
+        print(f"  Caller pinned the build stages: {ci_inputs.build_stages}")
+    else:
+        build_stages = _derive_build_stages(changed_projects)
+        if build_stages and _requests_tests_beyond(ci_inputs, build_stages):
+            build_stages = []
+        if build_stages:
+            print(f"  Derived build stages: {build_stages}")
+            updates["build_stages"] = build_stages
+            # Reapply the narrowing from_environ() would have done had these
+            # stages arrived as an input, so a partial build never schedules
+            # tests for a component it did not build.
+            linux_labels, windows_labels = _select_test_labels_for_stages(
+                build_stages,
+                ci_inputs.linux_test_labels,
+                ci_inputs.windows_test_labels,
+            )
+            updates["linux_test_labels"] = linux_labels
+            updates["windows_test_labels"] = windows_labels
+
+    windows_families = _derive_windows_families(changed_projects)
+    if windows_families is not None:
+        print("  Nothing changed builds on Windows -> skipping Windows")
+        updates["windows_amdgpu_families"] = windows_families
+
+    if not updates:
+        return ci_inputs
+    narrowed = replace(ci_inputs, **updates)
+    narrowed.validate()
+    return narrowed
 
 
 def should_skip_ci(
@@ -2730,6 +2885,9 @@ def configure(ci_inputs: CIInputs, git_context: GitContext) -> CIOutputs:
     changed_projects = resolve_changed_projects(
         ci_inputs, git_context, external_skip_patterns, repo_projects
     )
+    # Breadth (which projects this run tests) is settled above; depth (which
+    # stages it has to build, and whether Windows is in play) follows from it.
+    ci_inputs = narrow_to_changed_projects(ci_inputs, changed_projects)
 
     print("\n=== Selecting GPU target families ===")
     targets = select_targets(ci_inputs)

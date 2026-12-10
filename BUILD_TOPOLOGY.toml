@@ -639,7 +639,9 @@ artifact_deps = ["base", "sysdeps", "sysdeps-libnl", "sysdeps-libmnl", "amd-llvm
 feature_name = "CORE_AMDSMI"
 feature_group = "CORE"
 disable_platforms = ["windows"]
-source_paths = ["amdsmi"]
+# rocm-systems builds amdsmi's CUIDs from shared/cuid, so a change there is a
+# change to this artifact.
+source_paths = ["amdsmi", "cuid"]
 
 [artifacts.core-kpack]
 artifact_group = "hip-runtime"

@@ -1446,6 +1446,20 @@ class GetStagesRequiredForSubprojectsTest(unittest.TestCase):
                 scope = self.topology.get_stages_required_for_subprojects([source_path])
                 self.assertTrue(set(artifacts) <= scope.artifacts)
 
+    def test_cuid_is_scoped_to_amdsmi(self):
+        """core/CMakeLists.txt builds amdsmi from shared/cuid.
+
+        SourcePathsInSyncTest only checks EXTERNAL_SOURCE_DIR against the
+        CMakeLists.txt files, so an ADDITIONAL_SOURCE_INPUTS path like this one
+        has to be kept in source_paths deliberately. Without it shared/cuid
+        resolves to nothing, and a caller that reads an unresolved scope as
+        "build everything" silently loses the narrowing.
+        """
+        scope = self.topology.get_stages_required_for_subprojects(["shared/cuid"])
+        self.assertEqual(scope.unresolved, ())
+        self.assertIn("core-amdsmi", scope.artifacts)
+        self.assertEqual(scope.stages, self._stages("projects/amdsmi"))
+
 
 class IsAnySubprojectEnabledOnPlatformTest(unittest.TestCase):
     """Platform gating, against the real BUILD_TOPOLOGY.toml."""
@@ -1465,6 +1479,8 @@ class IsAnySubprojectEnabledOnPlatformTest(unittest.TestCase):
             (["amdgpu-windows-interop"], True),
             # Not a source path, so this exercises the alias-map fallback.
             (["core-amdsmi"], False),
+            # shared/cuid builds amdsmi, which is linux-only.
+            (["shared/cuid"], False),
         ]:
             with self.subTest(projects=projects):
                 self.assertIs(
@@ -1472,6 +1488,33 @@ class IsAnySubprojectEnabledOnPlatformTest(unittest.TestCase):
                         projects, "windows"
                     ),
                     expected,
+                )
+
+    def test_a_flag_gated_artifact_alone_does_not_skip_the_platform(self):
+        """disable_platforms_if_flags_not_set is not a decision this can make.
+
+        core-runtime carries { windows = "HSA_WINDOWS_SHARED_RUNTIME" } and is
+        the only artifact rocr-runtime and rocminfo resolve to. Reading that
+        gate as "disabled" would skip Windows for every change to either, which
+        is a silent loss of Windows coverage on two core projects.
+        """
+        for project in ["projects/rocr-runtime", "projects/rocminfo"]:
+            with self.subTest(project=project):
+                artifacts, _ = self.topology._resolve_subprojects_to_artifacts(
+                    [project]
+                )
+                self.assertEqual(artifacts, {"core-runtime"})
+                self.assertTrue(
+                    self.topology.is_artifact_disabled_on_platform(
+                        self.topology.artifacts["core-runtime"], "windows"
+                    ),
+                    "expected core-runtime to be flag-gated on windows",
+                )
+                self.assertIs(
+                    self.topology.is_any_subproject_enabled_on_platform(
+                        [project], "windows"
+                    ),
+                    True,
                 )
 
     def test_a_shared_source_path_is_skippable_only_if_all_artifacts_are(self):
@@ -1486,9 +1529,8 @@ class IsAnySubprojectEnabledOnPlatformTest(unittest.TestCase):
                             [source_path], platform
                         ),
                         any(
-                            not self.topology.is_artifact_disabled_on_platform(
-                                self.topology.artifacts[name], platform
-                            )
+                            platform
+                            not in self.topology.artifacts[name].disable_platforms
                             for name in artifacts
                         ),
                     )

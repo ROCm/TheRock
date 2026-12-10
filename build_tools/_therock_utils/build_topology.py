@@ -1443,6 +1443,14 @@ class BuildTopology:
         projects return True rather than skip a platform on a guess. A source
         path shared by several artifacts is only skippable when every one of
         them is disabled.
+
+        Only ``disable_platforms`` counts. ``disable_platforms_if_flags_not_set``
+        turns on which CMake flags a build sets, which is not known here, so an
+        artifact gated behind one is treated as enabled: core-runtime carries
+        ``{ windows = "HSA_WINDOWS_SHARED_RUNTIME" }``, and reading that as
+        "disabled" would skip Windows for every rocr-runtime and rocminfo
+        change. Skipping a platform drops its coverage silently, so the
+        uncertain case has to keep it.
         """
         artifact_names, unresolved = self._resolve_subprojects_to_artifacts(
             changed_projects
@@ -1451,9 +1459,7 @@ class BuildTopology:
             return True
         for artifact_name in artifact_names:
             artifact = self.artifacts.get(artifact_name)
-            if artifact is None or not self.is_artifact_disabled_on_platform(
-                artifact, platform_name
-            ):
+            if artifact is None or platform_name not in artifact.disable_platforms:
                 return True
         return False
 

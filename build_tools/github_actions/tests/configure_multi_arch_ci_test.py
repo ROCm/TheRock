@@ -5061,5 +5061,145 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         self.assertNotEqual(entry["test-runs-on-4gpu"], entry["test-runs-on-multi-gpu"])
 
 
+class TestNarrowToChangedProjects(unittest.TestCase):
+    """Deriving build_stages and the Windows gate from the project scope.
+
+    Run against the real BUILD_TOPOLOGY.toml: the whole point is that the build
+    graph is the single source of truth, so a fixture would test the wrong thing.
+    """
+
+    EXTERNAL_REPO = '{"repository": "ROCm/rocm-systems", "ref": "main"}'
+
+    def _inputs(self, **kwargs):
+        defaults = dict(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="HEAD^",
+            build_variant="release",
+            external_repo=self.EXTERNAL_REPO,
+            windows_amdgpu_families=["gfx110X"],
+        )
+        defaults.update(kwargs)
+        return cm.CIInputs(**defaults)
+
+    # -- scoping -----------------------------------------------------------
+
+    def test_therock_own_ci_is_never_narrowed(self):
+        """No external_repo means TheRock is building itself."""
+        inputs = self._inputs(external_repo="")
+        self.assertIs(cm.narrow_to_changed_projects(inputs, ["projects/rccl"]), inputs)
+
+    def test_an_explicit_build_stages_input_wins(self):
+        """A caller that pins the stages keeps them, derivation or not."""
+        inputs = self._inputs(build_stages=["comm-libs"])
+        self.assertEqual(
+            cm.narrow_to_changed_projects(inputs, ["projects/rdc"]).build_stages,
+            ["comm-libs"],
+        )
+
+    # -- build stages ------------------------------------------------------
+
+    def test_derives_the_stages_a_change_requires(self):
+        narrowed = cm.narrow_to_changed_projects(self._inputs(), ["projects/rccl"])
+        self.assertEqual(
+            narrowed.build_stages, ["comm-libs", "compiler-runtime", "emulation"]
+        )
+
+    def test_scopes_that_cannot_be_narrowed_build_everything(self):
+        """Empty build_stages is the fail-safe: every stage builds."""
+        for changed_projects, reason in [
+            ([], "no project scope"),
+            (["projects/nope"], "unresolvable project"),
+            (["projects/hip"], "fan-out reaching every stage"),
+        ]:
+            with self.subTest(reason=reason):
+                narrowed = cm.narrow_to_changed_projects(
+                    self._inputs(), changed_projects
+                )
+                self.assertEqual(narrowed.build_stages, [])
+
+    def test_an_unresolvable_project_widens_the_whole_scope(self):
+        """A half-understood diff must not narrow on the half it did read."""
+        narrowed = cm.narrow_to_changed_projects(
+            self._inputs(), ["projects/rccl", "projects/nope"]
+        )
+        self.assertEqual(narrowed.build_stages, [])
+
+    def test_cuid_narrows_like_amdsmi(self):
+        """shared/cuid builds amdsmi, so it carries amdsmi's scope."""
+        self.assertEqual(
+            cm.narrow_to_changed_projects(self._inputs(), ["shared/cuid"]).build_stages,
+            cm.narrow_to_changed_projects(
+                self._inputs(), ["projects/amdsmi"]
+            ).build_stages,
+        )
+
+    # -- windows gate ------------------------------------------------------
+
+    def test_a_linux_only_change_skips_windows(self):
+        narrowed = cm.narrow_to_changed_projects(self._inputs(), ["projects/rdc"])
+        self.assertEqual(narrowed.windows_amdgpu_families, ["none"])
+
+    def test_a_windows_project_keeps_the_callers_families(self):
+        narrowed = cm.narrow_to_changed_projects(self._inputs(), ["projects/hip"])
+        self.assertEqual(narrowed.windows_amdgpu_families, ["gfx110X"])
+
+    def test_a_flag_gated_project_keeps_windows(self):
+        """rocr-runtime and rocminfo resolve only to flag-gated core-runtime.
+
+        Treating that gate as "disabled on Windows" would drop Windows coverage
+        for two core projects on every change.
+        """
+        for project in ["projects/rocr-runtime", "projects/rocminfo"]:
+            with self.subTest(project=project):
+                narrowed = cm.narrow_to_changed_projects(self._inputs(), [project])
+                self.assertEqual(narrowed.windows_amdgpu_families, ["gfx110X"])
+
+    def test_an_unresolvable_project_keeps_windows(self):
+        narrowed = cm.narrow_to_changed_projects(self._inputs(), ["projects/nope"])
+        self.assertEqual(narrowed.windows_amdgpu_families, ["gfx110X"])
+
+    # -- test labels -------------------------------------------------------
+
+    def test_test_labels_follow_the_derived_stages(self):
+        """A partial build must not schedule tests it did not build for."""
+        narrowed = cm.narrow_to_changed_projects(self._inputs(), ["projects/rccl"])
+        self.assertEqual(
+            narrowed.linux_test_labels, ["test:kfdtest", "test:rccl", "test:rocshmem"]
+        )
+
+    def test_a_full_build_leaves_test_labels_alone(self):
+        inputs = self._inputs(linux_test_labels=["test:rccl"])
+        narrowed = cm.narrow_to_changed_projects(inputs, ["projects/hip"])
+        self.assertEqual(narrowed.linux_test_labels, ["test:rccl"])
+
+    def test_a_requested_label_outside_the_derived_stages_drops_the_narrowing(self):
+        """Derived stages are not a request, so the labels win.
+
+        Raising here would fail a pull request over stages nobody asked for.
+        """
+        inputs = self._inputs(linux_test_labels=["test:rccl"])
+        narrowed = cm.narrow_to_changed_projects(inputs, ["projects/rdc"])
+        self.assertEqual(narrowed.build_stages, [])
+        self.assertEqual(narrowed.linux_test_labels, ["test:rccl"])
+
+    def test_control_labels_alone_do_not_drop_the_narrowing(self):
+        """ci:* labels are not a component selection."""
+        inputs = self._inputs(linux_test_labels=["ci:run-multi-gpu"])
+        narrowed = cm.narrow_to_changed_projects(inputs, ["projects/rccl"])
+        self.assertEqual(
+            narrowed.build_stages, ["comm-libs", "compiler-runtime", "emulation"]
+        )
+
+    def test_a_pinned_build_stages_still_fails_fast(self):
+        """An explicit request that cannot run its own labels is a conflict."""
+        inputs = self._inputs(
+            build_stages=["dctools-core"], linux_test_labels=["test:rccl"]
+        )
+        with self.assertRaises(ValueError):
+            cm.narrow_to_changed_projects(inputs, ["projects/rdc"])
+
+
 if __name__ == "__main__":
     unittest.main()
