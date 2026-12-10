@@ -268,12 +268,14 @@ all_build_variants = {
             "build_variant_suffix": "tsan",
             "build_variant_cmake_preset": "linux-release-tsan",
         },
-        # CI only: a release build with MPI enabled and rocFFT linked against the
-        # bundled OpenMPI, for the rocfft-mpi multi-process tests. Not published.
-        "rocfft-mpi": {
-            "build_variant_label": "rocfft-mpi",
-            "build_variant_suffix": "rocfft-mpi",
-            "build_variant_cmake_preset": "linux-release-rocfft-mpi",
+        # A release build with MPI enabled: the bundled OpenMPI, and every component
+        # that supports MPI built with it (rccl-tests, rocprofiler-sdk,
+        # rocprofiler-systems, rocFFT). Used by MPI tests such as rocfft-mpi. Not
+        # published.
+        "mpi": {
+            "build_variant_label": "mpi",
+            "build_variant_suffix": "mpi",
+            "build_variant_cmake_preset": "linux-release-mpi",
         },
     },
     "windows": {
@@ -375,7 +377,7 @@ amdgpu_family_info_matrix = {
                 "host-asan",
                 "host-asan-debug",
                 "tsan",
-                "rocfft-mpi",
+                "mpi",
             ],
             "builds_on_trigger": [
                 "presubmit",

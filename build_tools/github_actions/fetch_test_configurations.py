@@ -435,7 +435,7 @@ _rocgdb_common = {
 # test that cannot work under ASAN. Omit the field to run on every build variant.
 #
 # A component's "only_build_variant" lists the only BUILD_VARIANT values (exact match)
-# it is scheduled on, for tests that need a special build, e.g. ["rocfft-mpi"].
+# it is scheduled on, for tests that need a special build, e.g. ["mpi"].
 
 test_matrix = {
     # Sanity runs first when compiler-runtime artifacts are available.
@@ -989,7 +989,7 @@ test_matrix = {
         "multi_gpu": {"linux": ["gfx94X-dcgpu", "gfx950-dcgpu"]},
     },
     # rocFFT multi-process subset: the *multi_gpu* tests across MPI ranks, as
-    # math-ci's rocFFT multigpu job runs them. Needs the rocfft-mpi build variant
+    # math-ci's rocFFT multigpu job runs them. Needs the mpi build variant
     # (rocFFT built with MPI, plus the bundled OpenMPI). test_runner.py rewrites
     # the ctest label to "mpi_<category>" (see MPI_COMPONENTS). Selected only by
     # test:rocfft-mpi.
@@ -1003,7 +1003,7 @@ test_matrix = {
             "linux": 1,
         },
         "test_types": ["comprehensive", "full"],
-        "only_build_variant": ["rocfft-mpi"],
+        "only_build_variant": ["mpi"],
         "multi_gpu": {"linux": ["gfx94X-dcgpu"]},
     },
     # MIOpen tests

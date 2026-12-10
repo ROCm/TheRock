@@ -692,14 +692,14 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("needs-special-build", self._selected_names())
 
     def test_rocfft_mpi_runs_only_on_its_variant_and_label(self):
-        """rocfft-mpi needs the rocfft-mpi build and is selected by its own label."""
+        """rocfft-mpi needs the mpi build and is selected by its own label."""
         os.environ["TEST_LABELS"] = json.dumps(["test:rocfft"])
-        os.environ["BUILD_VARIANT"] = "rocfft-mpi"
+        os.environ["BUILD_VARIANT"] = "mpi"
         self.assertNotIn("rocfft-mpi", self._selected_names())
         os.environ["TEST_LABELS"] = json.dumps(["test:rocfft-mpi"])
         os.environ["BUILD_VARIANT"] = "release"
         self.assertNotIn("rocfft-mpi", self._selected_names())
-        os.environ["BUILD_VARIANT"] = "rocfft-mpi"
+        os.environ["BUILD_VARIANT"] = "mpi"
         self.assertIn("rocfft-mpi", self._selected_names())
 
     def test_asan_build_still_schedules_unflagged_components(self):

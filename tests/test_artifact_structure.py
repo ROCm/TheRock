@@ -83,8 +83,8 @@ KNOWN_UNCOVERED_COMPONENTS: set[tuple[str, str]] = {
     ("hipthreads", "dev"),
     ("hipthreads", "test"),
     ("mirage", "dev"),  # new artifact, no packages yet.
-    # openmpi is only built with THEROCK_ENABLE_MPI (the CI-only rocfft-mpi
-    # variant); no packages yet.
+    # openmpi is only built with THEROCK_ENABLE_MPI (the mpi build variant); no
+    # packages yet.
     ("openmpi", "dev"),
     ("openmpi", "lib"),
     ("openmpi", "run"),

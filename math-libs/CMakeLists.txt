@@ -561,7 +561,7 @@ if(THEROCK_ENABLE_FFT AND _fft_enabled)
   set(_fft_subproject_names)
 
   set(_rocfft_optional_deps)
-  if(THEROCK_ROCFFT_ENABLE_MPI)
+  if(THEROCK_ENABLE_MPI)
     set(_rocfft_optional_deps therock-openmpi)
   endif()
 
@@ -582,7 +582,7 @@ if(THEROCK_ENABLE_FFT AND _fft_enabled)
       -DROCFFT_KERNEL_CACHE_ENABLE=${_fft_kernel_cache_enable}
       -DBUILD_CLIENTS_TESTS=${THEROCK_BUILD_TESTING}
       -DBUILD_CLIENTS_BENCH=${THEROCK_BUILD_TESTING}
-      -DROCFFT_MPI_ENABLE=${THEROCK_ROCFFT_ENABLE_MPI}
+      -DROCFFT_MPI_ENABLE=${THEROCK_ENABLE_MPI}
     COMPILER_TOOLCHAIN
       amd-hip
     BUILD_DEPS
