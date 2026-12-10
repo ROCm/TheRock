@@ -35,7 +35,9 @@ status: draft
 ## Overview
 
 The AMD Computer Vision (CV) SDK is a ROCm expansion built **against a
-released ROCm Core SDK** from its own repository, `rocm-vision`. It
+released ROCm Core SDK** from its own build repository, `rocm-vision`,
+which builds the CV components and generates the `amdrocm-vision`
+meta-packages (section 3); `rocm-vision` is not itself a package. It
 consumes a published Core SDK (tarball, packages, or wheels) and never
 rebuilds or re-publishes Core content. It is opt-in: the default
 `amdrocm` meta-package does not pull it in.
@@ -48,11 +50,12 @@ is inherited from the Core SDK via RFC0009 and RFC0012.
 
 ## 1. Release policy
 
-- **Cadence.** CV releases once per Core `<X.Y>` line on `stable` (one
-  `X.Y.0` version; fixes via `<pkgrel>`/`.postN`). CV does not share
-  Core's schedule or GA date; it promotes its own `rc` to `stable` at or
-  after Core GA (below). New features and
-  components ship with the next Core `<X.Y>`.
+- **Cadence.** CV releases on `stable` for each Core release in a line,
+  `X.Y.0` and every patch `X.Y.N`, with the same version; CV-only fixes
+  use `<pkgrel>`/`.postN`. CV does not share Core's schedule or GA date
+  for `X.Y.0`; it promotes its own `rc` to `stable` at or after Core GA
+  (below). Patch releases ship with their Core patch (Core patches,
+  below). New features and components ship with the next Core `<X.Y>`.
 
 - **Streams.** The same streams as Core (`dev`, `nightly`, `rc`, `stable`)
   with Core's retention rules. `weekly` is deferred until Core publishes
@@ -73,33 +76,35 @@ is inherited from the Core SDK via RFC0009 and RFC0012.
 
 - **Core build per stream.**
 
-  | CV stream | Triggered by                              | Built against                                                | Core dependency                      |
-  | --------- | ----------------------------------------- | ------------------------------------------------------------ | ------------------------------------ |
-  | `dev`     | `rocm-vision` commit                      | Latest Core `nightly`                                        | Exact Core build                     |
-  | `nightly` | Core `nightly`                            | That Core `nightly`                                          | Exact Core build                     |
-  | `rc`      | Each Core `rc`                            | That Core `rc`                                               | Exact Core build                     |
-  | `stable`  | CV promotion, at or after Core GA `X.Y.0` | Final Core `rc` (the GA build; or `X.Y.N`, see Core patches) | `>=` Core built against, `< X.(Y+1)` |
+  | CV stream | Triggered by                              | Built against                             | Core dependency         |
+  | --------- | ----------------------------------------- | ----------------------------------------- | ----------------------- |
+  | `dev`     | `rocm-vision` commit                      | Latest Core `nightly`                     | Exact Core build        |
+  | `nightly` | Core `nightly`                            | That Core `nightly`                       | Exact Core build        |
+  | `rc`      | Each Core `rc`                            | That Core `rc`                            | Exact Core build        |
+  | `stable`  | CV promotion, at or after Core GA `X.Y.N` | Final Core `rc` of `X.Y.N` (the GA build) | `>= X.Y.N, < X.Y.(N+1)` |
 
   Each build records the exact Core version it used in its package and
-  wheel metadata and in the overlay manifest (`core_build`, section 4).
-  Stable CV is the CV `rc` built against Core's final `rc`, promoted
-  without a rebuild, so the shipped binaries are the ones validated in
-  RC. Promotion rewrites the version, as Core's does, and relaxes the
-  exact Core `rc` pin to the stable range, as Core's promotion tooling
-  (`build_tools/packaging/promote_packages.py`) already does for
-  PyTorch wheels. Pinned CV builds are pruned no later than the Core
-  build they pin. `dev` CV pins a Core
-  `nightly`, so installing it requires that Core nightly build's repo
-  or index alongside `dev`; natively, that replaces any other Core build
-  of the same line already installed.
+  wheel metadata and in the overlay metadata (section 4). Stable CV is
+  the CV `rc` built against Core's final `rc`, promoted without a
+  rebuild, so the shipped binaries are the ones validated in RC.
+  Promotion rewrites the version, as Core's does, and relaxes the exact
+  Core `rc` pin to that patch's range, so Core `<pkgrel>`/`.postN`
+  re-spins of the patch still match; Core's promotion tooling
+  (`build_tools/packaging/promote_packages.py`) already rewrites PyTorch
+  wheel pins this way. Pinned CV builds are pruned no later than the
+  Core build they pin. `dev` CV pins a Core `nightly`, so installing it
+  requires that Core nightly build's repo or index alongside `dev`;
+  natively, that replaces any other Core build of the same line already
+  installed.
 
-- **Core patches.** A stable CV build covers every later Core patch in
-  its line without a rebuild (Core commitments, section 6). The only
-  rebuild is when a Core patch `X.Y.N` adds a target: CV rebuilds
-  against `X.Y.N` to add it and publishes the result as a CV-only fix
-  (`<pkgrel>` / `.postN`) whose Core dependency floor is raised to
-  `>= X.Y.N`, so no build relies on compatibility with an older Core
-  patch. Earlier CV builds keep their range.
+- **Core patches.** `docs/packaging/versioning.md` treats Core patch
+  versions as incompatible, so CV assumes no ABI compatibility across
+  patches and rebuilds for every one: the CV `rc` built against the
+  final Core `rc` of `X.Y.N` is promoted to CV `X.Y.N`, pinned to that
+  patch. Because CV shares Core's prefix and pins one patch, a native
+  Core patch upgrade waits for the matching CV packages, so CV publishes
+  each patch release together with its Core patch. A Core patch that
+  adds a target needs no special handling.
 
 ## 2. Deliverables
 
@@ -107,9 +112,8 @@ Linux only, for the same targets, distros, and streams as the Core SDK
 (except `weekly`). Wheels with Python extension modules (rocAL, rocCV,
 rocPyDecode) are built for the CPython versions in TheRock's PyTorch
 release matrix (currently 3.11–3.15), so CV and PyTorch wheels install
-into the same environments; the others are
-`py3-none-<platform>`, like Core's. Only the `standard` package type
-(RFC0009) is produced.
+into the same environments; the others are `py3-none-<platform>`, like
+Core's. Only the `standard` package type (RFC0009) is produced.
 
 | Format                     | First release           |
 | -------------------------- | ----------------------- |
@@ -170,18 +174,15 @@ rocDecode, rocJPEG, and hipFile (rocAL), all target-neutral.
 
 - Native: `amdrocm-runtime<X.Y>`, `amdrocm-rpp<X.Y>`,
   `amdrocm-decode<X.Y>`, `amdrocm-jpeg<X.Y>`,
-  `amdrocm-hipfile<X.Y>`; `>=` the Core version built against
-  (normally `X.Y.0`, section 1) on `stable`
-  (the `<X.Y>` name suffix supplies the `< X.(Y+1)` bound), exact build
-  otherwise. CV `-devel` packages depend on the matching Core `-devel`
-  packages.
+  `amdrocm-hipfile<X.Y>`; `>= X.Y.N, < X.Y.(N+1)` on `stable` (section
+  1), exact build otherwise. CV `-devel` packages depend on the matching
+  Core `-devel` packages.
 - Wheels: `rocm[libraries]`, which provides `rocm_sdk` (used for
   preloading, below) and pulls `rocm-sdk-core` (which includes hipFile)
-  and `rocm-sdk-libraries`;
-  the same floor and `< X.(Y+1)` on `stable`, exact build otherwise. No
-  `rocm-sdk-device-<target>` wheel is needed. The `rocm` selector pins
-  the Core wheels; CV does not rely on `.postN` releases of individual
-  Core wheels that the selector does not pin.
+  and `rocm-sdk-libraries`; `==X.Y.N.*` on `stable`, exact build
+  otherwise. No `rocm-sdk-device-<target>` wheel is needed. The `rocm`
+  selector pins the Core wheels; CV does not rely on `.postN` releases
+  of individual Core wheels that the selector does not pin.
 - Wheel names: `rocm-mivisionx`, `rocm-rocal`, `rocm-roccv`,
   `rocm-rocpydecode`, each with a `-tests` companion, plus
   `rocm-vision-sysdeps` (below). All are reserved on PyPI before the
@@ -197,14 +198,13 @@ prefix `rocm_vision_sysdeps_` and symbol version
 a distinct path, so a library later bundled by Core cannot be confused
 with CV's copy at load time. The `rocm-vision-sysdeps` wheel ships the
 same builds once, and every CV wheel that needs them depends on it at
-the exact same version. Each goes
-through license review, and its notices ship with the CV artifacts.
+the exact same version. Each goes through license review, and its
+notices ship with the CV artifacts.
 
 **File ownership.** CV shares Core's prefix (section 4) and must never
 ship a path Core ships. CV CI compares CV package and overlay file
-lists against the Core build they target and fails on any overlap. Core
-patch release CI runs the same check against the published CV file lists
-for its line (Core commitments, section 6).
+lists against the Core build they target, including every Core patch,
+and fails on any overlap.
 
 **RPATH.**
 
@@ -219,10 +219,10 @@ for its line (Core commitments, section 6).
   same version) and in `rocm-vision-sysdeps` are found via
   `$ORIGIN`-relative RPATHs into the sibling package directories in
   site-packages, the mechanism Core's `rocm-sdk-libraries` uses to reach
-  `rocm-sdk-core`. In wheels, CV sysdeps must not
-  link against Core sysdeps, most of which Core wheels do not expose
-  for preloading. CI imports every CV module in a clean environment where
-  the documented wheels are the only ROCm install.
+  `rocm-sdk-core`. In wheels, CV sysdeps must not link against Core
+  sysdeps, most of which Core wheels do not expose for preloading. CI
+  imports every CV module in a clean environment where the documented
+  wheels are the only ROCm install.
 
 ## 4. Installation
 
@@ -232,44 +232,32 @@ for its line (Core commitments, section 6).
   the installed Core, e.g. `apt install amdrocm-vision10.3`.
 
 - **Overlay tarball.** Contains only CV content, laid out like the Core
-  SDK; extract it into an extracted Core SDK. On `stable`, one overlay
-  works with every Core patch tarball in its `core_version_range` and
-  every target in its manifest. The `-tests` overlay contains the overlay plus CV tests,
-  as Core's `-tests` tarballs do. A manifest
-  (`share/rocm-vision/manifest.json`, also published next to the tarball
-  as `<tarball>.json`) has the keys `version` (the artifact version),
-  `core_build` (all streams), `core_version_range` (`stable` only), and
-  `targets`. Before extracting, users run the check script published
-  alongside the tarballs:
-  `python3 check_vision_overlay.py <tarball>.json <core-prefix>`. It
-  passes if Core's `rocm_package_version`
-  (`share/therock/therock_manifest.json`) equals `core_build` or is in
-  `core_version_range`, and every `dist_amdgpu_targets` entry
-  (`share/therock/dist_info.json`) is in `targets` (Core commitments,
+  SDK; extract it into an extracted Core SDK. The `-tests` overlay
+  contains the overlay plus CV tests, as Core's `-tests` tarballs do.
+  Each overlay matches exactly one Core build and a set of targets,
+  recorded in metadata published with it. Before extracting, users must
+  be able to check that the extracted Core SDK is that build and has no
+  target outside the set. The check identifies Core by its build, not
+  its promoted version, because promotion renames Core tarballs without
+  changing their contents (a Core `10.3.0` promoted from `10.3.0rc1`
+  still records `rc1`). The checker, metadata format, and version
+  lookup are specified with the implementation (Core commitments,
   section 6).
 
-- **Python.** Install Core from the stream's `whl-next/` index and CV
-  wheels from `computer-vision-sdk/whl/`:
-
-  ```
-  pip install \
-    --index-url https://<stream>.repo.amd.com/rocm/whl-next/ \
-    --extra-index-url https://<stream>.repo.amd.com/rocm/computer-vision-sdk/whl/ \
-    rocm-rocal==<version> rocm-roccv==<version> rocm-rocpydecode==<version>
-  ```
-
-  Third-party dependencies such as NumPy come from the ROCm mirror in
-  `whl-next/`, not PyPI. Non-stable installs pin the exact CV version
-  instead of using `--pre`, so only those ROCm prereleases are admitted.
-  For `dev`, the Core index is `nightly`'s: use
-  `https://nightly.repo.amd.com/rocm/whl-next/` as `--index-url` with
-  the `dev` CV index.
+- **Python.** CV wheels come from `computer-vision-sdk/whl/` and Core
+  wheels from the stream's `whl-next/`; for `dev`, Core comes from
+  `nightly`'s `whl-next/`, which holds the exact build CV pins.
+  Third-party dependencies (e.g. NumPy) come from the ROCm mirror
+  (#8955), not PyPI, and CV identifies any further packages to mirror
+  before its first release. Non-stable installs pin the exact CV
+  version instead of using a global `--pre`. Exact commands, including
+  a tested `dev` example, are in the installation documentation.
 
 ## 5. Publication
 
 - **Location.** Under each stream's `rocm/computer-vision-sdk/`
   (RFC0012), a peer of `core/`: `packages/` (deb, rpm), `tarball/`
-  (overlays, manifests, check script), and `whl/` (wheels).
+  (overlays, their metadata, and the checker), and `whl/` (wheels).
 - **Wheel index.** `computer-vision-sdk/whl/` is served as a PEP 503
   index for CV wheels (exception, section 6).
 - **Repo access.** Installing the standard repo-setup package must be
@@ -284,16 +272,12 @@ for its line (Core commitments, section 6).
 
 ## 6. Exceptions and deferred support
 
-- **Core commitments.** `docs/packaging/versioning.md` treats patch
-  versions as incompatible; CV depends on any Core patch in its line.
-  Accepting this RFC requires Core owners to approve:
-  - ABI compatibility across stable patches within a line for the HIP
-    runtime, RPP, rocDecode, rocJPEG, and hipFile (consistent with RFC0016's
-    stable-ABI assumption).
-  - Core patch release CI checking for path overlaps against the
-    published CV file lists for its line (section 3).
-  - Always populating `rocm_package_version` in `therock_manifest.json`
-    (optional today), used by the overlay check (section 4).
+- **Core commitments.** CV requires no ABI compatibility across Core
+  patches (section 1). Accepting this RFC requires Core owners to
+  approve:
+  - Always recording the Core build identity in the extracted SDK
+    (`rocm_package_version` in `therock_manifest.json` is optional
+    today), used by the overlay check (section 4).
   - The repo-setup package configuring `computer-vision-sdk/packages`
     and, for `dev`, the Core nightly build CV pins; today
     `amd-repo-setup` configures only `core/packages` for the stream it
@@ -307,9 +291,10 @@ for its line (Core commitments, section 6).
 - **Overlay instead of a self-contained tarball.** RFC0012 gives each
   expansion a complete tarball like `core/`; the CV overlay does not
   match that. A self-contained Core+CV tarball needs no Core rebuild
-  (unpack Core, add CV, repack), but it pins a single Core patch, so it
-  must be re-published for every Core patch in the line. One overlay
-  covers every later patch (section 1). A self-contained tarball can be added later if
+  (unpack Core, add CV, repack), and both forms are published once per
+  Core patch. The overlay is chosen because CV never re-publishes Core
+  content (Overview), so `computer-vision-sdk/` holds no second copy of
+  each Core tarball. A self-contained tarball can be added later if
   needed.
 - **Separate wheel index.** RFC0012 serves expansion wheels only through
   the central `whl/` and `whl-next/` indices, with per-area `whl/`
