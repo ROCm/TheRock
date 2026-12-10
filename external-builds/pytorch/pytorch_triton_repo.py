@@ -61,6 +61,7 @@ def do_checkout(args: argparse.Namespace):
     torch_dir: Path = args.torch_dir
 
     build_env = {}
+    checkout_pin_branch = False
 
     if IS_WINDOWS:
         print("Using triton-windows repository (Windows build)")
@@ -94,6 +95,7 @@ def do_checkout(args: argparse.Namespace):
             # Derive the commit pin base on ci commit.
             if IS_WINDOWS:
                 args.repo_hashtag = get_triton_windows_pin(torch_dir)
+                checkout_pin_branch = True
             else:
                 args.repo_hashtag = get_triton_pin(torch_dir)
             # Latest triton calculates its own git hash and TRITON_WHEEL_VERSION_SUFFIX
@@ -108,6 +110,16 @@ def do_checkout(args: argparse.Namespace):
             json.dump(build_env, f, indent=2)
 
     repo_management.do_checkout(args, custom_hipify=_do_hipify)
+
+    if checkout_pin_branch:
+        # triton-windows' setup.py drops the +git<sha> version suffix when the
+        # first ref containing HEAD is a release branch, e.g. a remote-tracking
+        # ref left in a reused checkout by an earlier --release checkout. Local
+        # branches are listed first, so a local branch keeps the suffix.
+        # Upstream's build_triton_wheel.py uses the same branch name.
+        repo_management.run_command(
+            ["git", "checkout", "-B", "pytorch-pin"], cwd=repo_dir
+        )
 
 
 def main(cl_args: list[str]):
