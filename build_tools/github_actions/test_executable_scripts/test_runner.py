@@ -127,6 +127,7 @@ TOTAL_SHARDS = os.getenv("TOTAL_SHARDS", 1)
 # coverage for any number of (gtest-binary) entries. Single-entry components are
 # unaffected either way, so this is safe to keep narrowly scoped.
 GTEST_ONLY_SHARDING_COMPONENTS = {
+    "rocfft",
     "rocsparse",
     "hipsparse",
     "hipsparselt",
