@@ -233,7 +233,7 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
                 "## Failure classification",
                 "",
                 "Classification uses explicit test outcomes and diagnostics within the Test or failed setup step. "
-                "Missing test names are not passes. Internal retries count within one execution; failure and pass counts can overlap. "
+                "Missing test names are not passes. Internal retries count within one execution. "
                 "Consistent means every planned repetition has the same observed test failure and error, with at least two executions. "
                 "Infrastructure diagnostics are evidence, not proof of root cause. Pre-test infrastructure counts without diagnostics remain status-based inferences.",
                 "",
@@ -251,8 +251,8 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
         else:
             lines.extend(
                 [
-                    "| Platform / family | Component / shard | Test or operation | Classification | Failed / observed | Passed | Evidence |",
-                    "|---|---|---|---|---|---|---|",
+                    "| Platform / family | Component / shard | Classification | Evidence |",
+                    "|---|---|---|---|",
                 ]
             )
 
@@ -276,14 +276,9 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
                     for job in evidence["jobs"]
                 }
                 links = job_links(jobs.values())
-                failures = (
-                    "unknown" if item["failures"] is None else str(item["failures"])
-                )
-                passes = "unknown" if item["passes"] is None else str(item["passes"])
                 lines.append(
                     f"| {cell(item['platform'])} / {cell(item['family'])} | {cell(item['component'])} / {item['shard']} | "
-                    f"{cell(item['subject'])} | {cell(classification)} | {failures} / {item['observed']} "
-                    f"(planned: {item['expected']}) | {passes} | {links} |"
+                    f"{cell(classification)} | {links} |"
                 )
             lines.extend(["", "### Error evidence", ""])
             for item in report["triage"]:

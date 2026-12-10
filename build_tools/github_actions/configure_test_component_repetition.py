@@ -216,12 +216,8 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
                     )
             allowed.discard("")
             cpu_label = external.get("cpu_test_runners", {}).get(platform, "")
-            reason = None
-            if not family_info.get("fetch-gfx-targets"):
-                reason = "No configured GPU artifact targets"
-            elif not allowed:
+            if not allowed:
                 reason = "No explicit custom GPU runner mapping"
-            if reason:
                 if requested_platforms:
                     raise ValueError(f"{reason} for {family}/{platform}")
                 omitted_targets.append(
