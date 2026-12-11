@@ -3,6 +3,8 @@
 
 import argparse
 import os
+import subprocess
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
@@ -13,6 +15,10 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 from bump_automation import (
+    BOT_NAME,
+    BOT_EMAIL,
+    SUBMODULE_CONFIG,
+    run,
     _baseline_gate_jobs_succeeded,
     _clone_url,
     _GH_API_MAX_RETRIES,
@@ -69,7 +75,7 @@ class GeneratePrBodyTest(unittest.TestCase):
 
 class GetSubmoduleShaTest(unittest.TestCase):
     def test_parses_sha_from_ls_tree_output(self):
-        ls_tree_output = "160000 commit abc123def456  debug-tools/rocgdb/source"
+        ls_tree_output = "160000 commit abc123def456\tdebug-tools/rocgdb/source\0"
         with patch("bump_automation.run", return_value=ls_tree_output):
             sha = get_submodule_sha("HEAD", "debug-tools/rocgdb/source")
         self.assertEqual(sha, "abc123def456")
@@ -1482,13 +1488,15 @@ class CreateTheRockBumpTest(unittest.TestCase):
         already targets the exact bump branch for the latest commit."""
         for submodule in ("rocm-systems", "rocm-libraries"):
             with self.subTest(submodule=submodule):
-                with patch(
-                    "bump_automation.latest_commit", return_value="abc1234567890"
-                ) as latest, patch(
-                    "bump_automation.gh_api", return_value=[{"number": 99}]
-                ) as mock_api, patch(
-                    "bump_automation.tempfile.TemporaryDirectory"
-                ) as mock_tmp:
+                with (
+                    patch(
+                        "bump_automation.latest_commit", return_value="abc1234567890"
+                    ) as latest,
+                    patch(
+                        "bump_automation.gh_api", return_value=[{"number": 99}]
+                    ) as mock_api,
+                    patch("bump_automation.tempfile.TemporaryDirectory") as mock_tmp,
+                ):
                     create_therock_bump(submodule, "token")
 
                 latest.assert_called_once_with(f"ROCm/{submodule}", "token", None)
@@ -1499,70 +1507,6 @@ class CreateTheRockBumpTest(unittest.TestCase):
                 self.assertIn("pulls?state=open", endpoint)
                 self.assertIn(f"bump-{submodule}-abc1234", endpoint)
                 self.assertIn("&base=main", endpoint)
-
-    def test_skips_when_submodule_already_at_latest(self):
-        """create_therock_bump must bail out without cloning when the submodule
-        is already pinned to the latest upstream commit."""
-        latest_sha = "abc1234567890"
-        api_responses = [
-            [],  # open-PR check returns nothing
-        ]
-
-        def _gh_api_side_effect(*args, **kwargs):
-            return api_responses.pop(0) if api_responses else {}
-
-        with patch("bump_automation.latest_commit", return_value=latest_sha):
-            with patch("bump_automation.gh_api", side_effect=_gh_api_side_effect):
-                with patch("bump_automation.run") as mock_run:
-                    with patch("bump_automation.os.chdir"):
-                        with patch("bump_automation.os.path.exists", return_value=True):
-                            with patch(
-                                "bump_automation.get_submodule_sha",
-                                return_value=latest_sha,
-                            ):
-                                with patch(
-                                    "bump_automation.tempfile.TemporaryDirectory"
-                                ) as mock_tmp:
-                                    create_therock_bump("rocm-systems", "token")
-
-        # The clone is created before we detect the no-op, so TemporaryDirectory
-        # will have been called. What must NOT happen is any git commit or push.
-        git_calls = [c for c in mock_run.call_args_list if "commit" in c.args[0]]
-        self.assertEqual(
-            git_calls, [], "git commit must not run when already at latest"
-        )
-        push_calls = [c for c in mock_run.call_args_list if "push" in c.args[0]]
-        self.assertEqual(push_calls, [], "git push must not run when already at latest")
-
-    def test_proceeds_when_no_open_pr(self):
-        """create_therock_bump must proceed to clone when no open PR exists."""
-        # First gh_api call is the open-PR check (returns []); subsequent calls
-        # are PR creation (returns a PR dict) and label addition (ignored).
-        api_responses = [[], {"number": 1}, {}]
-
-        def _gh_api_side_effect(*args, **kwargs):
-            return api_responses.pop(0) if api_responses else {}
-
-        with patch("bump_automation.latest_commit", return_value="abc1234567890"):
-            with patch(
-                "bump_automation.gh_api", side_effect=_gh_api_side_effect
-            ) as mock_api:
-                with patch("bump_automation.run"):
-                    with patch("bump_automation.os.chdir"):
-                        with patch("bump_automation.os.path.exists", return_value=True):
-                            with patch(
-                                "bump_automation.get_submodule_sha",
-                                return_value="old1234",
-                            ):
-                                with patch(
-                                    "bump_automation.generate_pr_body",
-                                    return_value="body",
-                                ):
-                                    with patch("bump_automation._git_commit"):
-                                        create_therock_bump("rocm-systems", "token")
-
-        # Must have made at least the open-PR check + PR creation calls.
-        self.assertGreaterEqual(mock_api.call_count, 2)
 
 
 class HandleScheduleTest(unittest.TestCase):
@@ -1626,7 +1570,7 @@ class CreateTheRockBumpRocgdbConfigTest(unittest.TestCase):
                                     "bump_automation.generate_pr_body",
                                     return_value="body",
                                 ):
-                                    with patch("bump_automation._git_commit"):
+                                    with patch("bump_automation._commit_gitlink_bump"):
                                         create_therock_bump(
                                             "debug-tools/rocgdb/source", "token"
                                         )
@@ -1636,41 +1580,270 @@ class CreateTheRockBumpRocgdbConfigTest(unittest.TestCase):
         )
 
 
-class ReleaseBumpTest(unittest.TestCase):
-    def test_release_bump_uses_matching_source_and_pr_base(self):
-        target = "release/therock-10.2"
+class LocalGitTestCase(unittest.TestCase):
+    """Test filtered clones over file:// without network access or shared objects."""
 
-        def git_output(cmd: list[str]) -> str:
-            if cmd[1] == "clone":
-                Path(cmd[-1]).mkdir()
-            if cmd[1] == "ls-tree":
-                return f"160000 commit {'b' * 40}\trocm-libraries"
-            return ""
+    OLD_SHA = "1" * 40
+    NEW_SHA = "2" * 40
 
-        with patch(
-            "bump_automation.gh_api",
-            side_effect=[[{"sha": "a" * 40}], [], {"number": 12}, {}],
-        ) as api, patch("bump_automation.run", side_effect=git_output) as run:
-            create_therock_bump("rocm-libraries", "token", target)
-
-        self.assertEqual(
-            api.call_args_list[0].args,
-            (
-                "token",
-                "repos/ROCm/rocm-libraries/commits?sha=release%2Ftherock-10.2",
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.trace = self.root / "git.trace"
+        environment = patch.dict(
+            os.environ,
+            {
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_TRACE": str(self.trace),
+                "GIT_ALLOW_PROTOCOL": "file",
+            },
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
+        # Let the bot's git config set the identity for commits under test.
+        for key in (
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+        ):
+            os.environ.pop(key, None)
+        self.seed = self.root / "seed"
+        self.remote = self.root / "remote.git"
+        self.git(self.root, "init", "--initial-branch=main", str(self.seed))
+        self.git(self.seed, "config", "user.name", "Fixture author")
+        self.git(self.seed, "config", "user.email", "fixture@example.com")
+        contents = {
+            "README.md": "Root file included by cone mode\n",
+            ".gitmodules": "".join(
+                f'[submodule "{path}"]\n  path = {path}\n  url = {self.remote.as_uri()}\n'
+                for path in SUBMODULE_CONFIG
             ),
-        )
-        clone = next(c.args[0] for c in run.call_args_list if "clone" in c.args[0])
-        self.assertEqual(clone[clone.index("--branch") + 1], target)
-        pr_data = api.call_args_list[2].kwargs["data"]
-        self.assertEqual(pr_data["base"], target)
+            ".github/workflows/build.yml": (
+                f"uses: ROCm/TheRock/.github/workflows/build.yml@{self.OLD_SHA}\n"
+            ),
+            ".github/actions/nested/action.yaml": (
+                f"uses: ROCm/TheRock/.github/actions/build@{self.OLD_SHA}\n"
+            ),
+            ".github/actions/ci-env/action.yml": (
+                "outputs:\n  therock-ref:\n"
+                f'    value: "{self.OLD_SHA}"\n'
+                '  baseline-run-id:\n    value: "12345"\n'
+            ),
+            "ci/ancestor.txt": "Ancestor file included by cone mode\n",
+            "ci/config/ancestor.txt": "Another ancestor file\n",
+            "ci/config/nested/pin.yml": "Configured outside .github\n",
+            "src/excluded.txt": "Excluded content must stay in the commit\n",
+        }
+        for path, content in contents.items():
+            destination = self.seed / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(content, encoding="utf-8")
+        self.git(self.seed, "add", ".")
+        for path in SUBMODULE_CONFIG:
+            self.git(
+                self.seed,
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                f"160000,{self.OLD_SHA},{path}",
+            )
+        self.git(self.seed, "commit", "-m", "Fixture main")
+        self.main = self.git(self.seed, "rev-parse", "HEAD")
+        self.git(self.root, "init", "--bare", "--initial-branch=main", str(self.remote))
+        self.git(self.remote, "config", "uploadpack.allowFilter", "true")
+        self.git(self.seed, "remote", "add", "origin", self.remote.as_uri())
+        self.git(self.seed, "push", "origin", "main")
+        self.git(self.seed, "checkout", "-b", "develop")
+        (self.seed / "README.md").write_text("Develop branch root file\n")
+        self.git(self.seed, "commit", "-m", "Fixture develop", "--", "README.md")
+        self.develop = self.git(self.seed, "rev-parse", "HEAD")
+        self.git(self.seed, "push", "origin", "develop")
+        self.commands: list[list[str]] = []
+        self.pack_snapshot: dict[str, int] = {}
+        self.trace_boundary = 0
+        self.advance_before_push: str | None = None
+
+    @staticmethod
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    @staticmethod
+    def packs(clone: Path) -> dict[str, int]:
+        return {
+            p.name: p.stat().st_size
+            for p in (clone / ".git/objects/pack").glob("*.pack")
+        }
+
+    def tree(self, revision: str) -> dict[str, str]:
+        records = self.git(self.remote, "ls-tree", "-r", "-z", revision).split("\0")
+        return {
+            path: metadata
+            for record in records
+            if record
+            for metadata, path in [record.split("\t")]
+        }
+
+    def assert_commit(self, branch: str, parent: str, expected: dict[str, str]) -> None:
         self.assertEqual(
-            pr_data["head"], "bump-rocm-libraries-release/therock-10.2-aaaaaaa"
+            self.git(self.remote, "show", "--no-patch", "--format=%P", branch), parent
         )
+        self.assertEqual(self.tree(branch), expected)
+        identity = self.git(
+            self.remote, "show", "--no-patch", "--format=%an <%ae>%n%cn <%ce>", branch
+        )
+        self.assertEqual(identity.splitlines(), [f"{BOT_NAME} <{BOT_EMAIL}>"] * 2)
+
+    def record_run(self, cmd: list[str]) -> str:
+        self.commands.append(cmd)
+        # Reject submodule commands before they can download any contents.
+        self.assertNotIn("submodule", cmd)
+        if "push" in cmd and self.advance_before_push:
+            branch = self.advance_before_push
+            self.git(self.seed, "switch", branch)
+            self.git(self.seed, "commit", "--allow-empty", "-m", "Advance base branch")
+            self.git(self.seed, "push", "origin", branch)
+        result = run(cmd)
+        if "clone" in cmd:
+            self.clone = Path(cmd[-1])
+        if "clone" in cmd or "sparse-checkout" in cmd:
+            self.pack_snapshot = self.packs(self.clone)
+            self.trace_boundary = len(self.trace.read_text())
+        return result
+
+    def assert_no_fetch_after_preparation(self) -> None:
+        self.assertTrue(self.pack_snapshot)
+        self.assertEqual(self.packs(self.clone), self.pack_snapshot)
+        trace = self.trace.read_text()[self.trace_boundary :]
+        # Push negotiation can contact upload-pack without downloading objects.
+        for line in trace.splitlines():
+            if "git fetch " in line:
+                self.assertIn("--negotiate-only", line)
+        self.assertEqual(
+            self.git(self.clone, "config", "remote.origin.promisor"), "true"
+        )
+        self.assertEqual(
+            self.git(self.clone, "config", "remote.origin.partialclonefilter"),
+            "blob:none",
+        )
+        self.assertFalse((self.clone / ".git/objects/info/alternates").exists())
+        excluded = self.git(self.remote, "rev-parse", "main:src/excluded.txt")
+        # --batch-all-objects lists local objects without fetching missing ones.
+        available = self.git(
+            self.clone, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"
+        )
+        self.assertNotIn(excluded, available.splitlines())
+
+    def temporary_clone(self) -> AbstractContextManager[MagicMock]:
+        destination = self.root / f"clone-{len(self.commands)}"
+        destination.mkdir()
+        return patch(
+            "bump_automation.tempfile.TemporaryDirectory",
+            return_value=nullcontext(str(destination)),
+        )
+
+
+class GitlinkBumpIntegrationTest(LocalGitTestCase):
+    def bump(
+        self, submodule: str, target: str, target_branch: str = "main"
+    ) -> MagicMock:
+        with (
+            self.temporary_clone(),
+            patch("bump_automation._clone_url", return_value=self.remote.as_uri()),
+            patch("bump_automation.run", side_effect=self.record_run),
+            patch(
+                "bump_automation.gh_api",
+                side_effect=[[{"sha": target}], [], {"number": 7}, {}],
+            ) as api,
+        ):
+            create_therock_bump(submodule, "token", target_branch)
+        return api
+
+    def test_exact_gitlink_commits_and_local_push_without_blob_fetches(self) -> None:
+        # Set the default branch to develop to check that bumps still use main.
+        self.git(self.remote, "symbolic-ref", "HEAD", "refs/heads/develop")
+        for submodule, config in SUBMODULE_CONFIG.items():
+            with self.subTest(submodule=submodule):
+                api = self.bump(submodule, self.NEW_SHA)
+                branch = f"bump-{submodule.replace('/', '-')}-{self.NEW_SHA[:7]}"
+                expected = self.tree(self.main)
+                expected[submodule] = f"160000 commit {self.NEW_SHA}"
+                self.assert_commit(branch, self.main, expected)
+                self.assert_no_fetch_after_preparation()
+                self.assertEqual(list(self.clone.iterdir()), [self.clone / ".git"])
+                self.assertFalse((self.clone / ".git/modules").exists())
+                types = self.git(
+                    self.clone,
+                    "cat-file",
+                    "--batch-all-objects",
+                    "--batch-check=%(objecttype)",
+                )
+                self.assertNotIn("blob", types.splitlines())
+                pr = api.call_args_list[2].kwargs["data"]
+                self.assertEqual(pr["head"], branch)
+                self.assertEqual(pr["base"], "main")
+                self.assertEqual(
+                    pr["title"],
+                    f"Bump {submodule} from {self.OLD_SHA[:7]} to {self.NEW_SHA[:7]}",
+                )
+                self.assertEqual(
+                    api.call_args_list[3].kwargs["data"], {"labels": config["labels"]}
+                )
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"), "requires raw filename bytes"
+    )
+    def test_bump_preserves_non_utf8_filename(self) -> None:
+        self.git(self.seed, "switch", "main")
+        filename = os.fsdecode(b"src/file-\xff")
+        (self.seed / filename).write_bytes(b"fixture content")
+        self.git(self.seed, "add", "--", "src")
+        self.git(self.seed, "commit", "-m", "Add non-UTF-8 filename")
+        self.git(self.seed, "push", "origin", "main")
+
+        api = self.bump("rocm-systems", self.NEW_SHA)
+        self.assert_no_fetch_after_preparation()
+        branch = api.call_args_list[2].kwargs["data"]["head"]
+        self.assertEqual(
+            self.git(self.remote, "rev-parse", f"{branch}:{filename}"),
+            self.git(self.remote, "rev-parse", f"main:{filename}"),
+        )
+        self.assertEqual(
+            self.git(self.remote, "rev-parse", f"{branch}:rocm-systems"), self.NEW_SHA
+        )
+
+    def test_bump_after_main_advances(self) -> None:
+        self.advance_before_push = "main"
+        api = self.bump("rocm-systems", self.NEW_SHA)
+        branch = api.call_args_list[2].kwargs["data"]["head"]
+        expected = self.tree(self.main)
+        expected["rocm-systems"] = f"160000 commit {self.NEW_SHA}"
+        self.assert_commit(branch, self.main, expected)
+        self.assert_no_fetch_after_preparation()
+
+    def test_release_bump_uses_matching_source_and_pr_base(self) -> None:
+        target = "release/therock-10.2"
+        # Give the release branch a different tip from main.
+        self.git(self.remote, "branch", target, self.develop)
+        api = self.bump("rocm-libraries", self.NEW_SHA, target)
+
+        self.assertEqual(
+            api.call_args_list[0].args[1],
+            "repos/ROCm/rocm-libraries/commits?sha=release%2Ftherock-10.2",
+        )
+        branch = f"bump-rocm-libraries-{target}-{self.NEW_SHA[:7]}"
         endpoint = api.call_args_list[1].args[1]
         self.assertIn("&base=release%2Ftherock-10.2", endpoint)
-        self.assertIn("bump-rocm-libraries-release%2Ftherock-10.2-aaaaaaa", endpoint)
-        run.assert_any_call(["git", "-C", "rocm-libraries", "checkout", "a" * 40])
+        self.assertIn(
+            f"bump-rocm-libraries-release%2Ftherock-10.2-{self.NEW_SHA[:7]}", endpoint
+        )
+        pr = api.call_args_list[2].kwargs["data"]
+        self.assertEqual(pr["head"], branch)
+        self.assertEqual(pr["base"], target)
         self.assertCountEqual(
             api.call_args_list[3].kwargs["data"]["labels"],
             [
@@ -1681,27 +1854,17 @@ class ReleaseBumpTest(unittest.TestCase):
                 "bump-pr:release",
             ],
         )
+        expected = self.tree(target)
+        expected["rocm-libraries"] = f"160000 commit {self.NEW_SHA}"
+        self.assert_commit(branch, self.develop, expected)
+        self.assert_no_fetch_after_preparation()
 
-    def test_bkc_bump_labels_select_only_linux_gfx125x(self):
-        # BKC labels replace the normal all-arch/ASAN labels for both submodules.
+    def test_bkc_bump_labels_select_only_linux_gfx125x(self) -> None:
+        target = "release/bkc/therock-10.3-20261117"
+        self.git(self.remote, "branch", target, self.develop)
         for submodule in ("rocm-libraries", "rocm-systems"):
             with self.subTest(submodule=submodule):
-
-                def git_output(cmd: list[str]) -> str:
-                    if cmd[1] == "clone":
-                        Path(cmd[-1]).mkdir()
-                    if cmd[1] == "ls-tree":
-                        return f"160000 commit {'b' * 40}\t{submodule}"
-                    return ""
-
-                with patch(
-                    "bump_automation.gh_api",
-                    side_effect=[[{"sha": "a" * 40}], [], {"number": 12}, {}],
-                ) as api, patch("bump_automation.run", side_effect=git_output):
-                    create_therock_bump(
-                        submodule, "token", "release/bkc/therock-10.3-20261117"
-                    )
-
+                api = self.bump(submodule, self.NEW_SHA, target)
                 self.assertCountEqual(
                     api.call_args_list[3].kwargs["data"]["labels"],
                     [
@@ -1713,6 +1876,143 @@ class ReleaseBumpTest(unittest.TestCase):
                     ],
                 )
 
+    def test_noop_leaves_base_and_remote_unchanged(self) -> None:
+        refs = self.git(self.remote, "show-ref")
+        cwd = Path.cwd()
+        api = self.bump("rocm-systems", self.OLD_SHA)
+        self.assertEqual(Path.cwd(), cwd)
+        self.assertEqual(self.git(self.remote, "show-ref"), refs)
+        self.assertEqual(api.call_count, 2)
+        self.assertFalse(
+            any(
+                "read-tree" in cmd or "push" in cmd or "commit-tree" in cmd
+                for cmd in self.commands
+            )
+        )
+        self.assert_no_fetch_after_preparation()
+
+    def test_missing_and_wrong_mode_paths_fail_before_commit_or_push(self) -> None:
+        for path in ("missing", "README.md", "src"):
+            with (
+                self.subTest(path=path),
+                patch.dict(SUBMODULE_CONFIG, {path: SUBMODULE_CONFIG["rocm-systems"]}),
+            ):
+                refs = self.git(self.remote, "show-ref")
+                cwd = Path.cwd()
+                with self.assertRaisesRegex(RuntimeError, "gitlink"):
+                    self.bump(path, self.NEW_SHA)
+                self.assertEqual(Path.cwd(), cwd)
+                self.assertEqual(self.git(self.remote, "show-ref"), refs)
+                self.assertFalse(
+                    any("read-tree" in cmd or "push" in cmd for cmd in self.commands)
+                )
+                self.assert_no_fetch_after_preparation()
+
+    def test_verification_rejects_extra_changes_before_push(self) -> None:
+        def inject_change(cmd: list[str]) -> str:
+            if "update-index" in cmd:
+                run(["git", "update-index", "--force-remove", "README.md"])
+            return self.record_run(cmd)
+
+        with (
+            self.temporary_clone(),
+            patch("bump_automation._clone_url", return_value=self.remote.as_uri()),
+            patch("bump_automation.run", side_effect=inject_change),
+            patch("bump_automation.gh_api", side_effect=[[{"sha": self.NEW_SHA}], []]),
+            self.assertRaisesRegex(RuntimeError, "must change only"),
+        ):
+            create_therock_bump("rocm-systems", "token")
+        self.assertFalse(any("push" in cmd for cmd in self.commands))
+        self.assert_no_fetch_after_preparation()
+
+
+class SparseRefUpdateIntegrationTest(LocalGitTestCase):
+    def test_systems_ref_update(self) -> None:
+        self.assert_sparse_update("rocm-systems")
+
+    def test_ref_update_after_develop_advances(self) -> None:
+        self.advance_before_push = "develop"
+        self.assert_sparse_update("rocm-systems")
+
+    def test_libraries_ref_update(self) -> None:
+        self.assert_sparse_update("rocm-libraries")
+
+    def test_systems_ref_update_with_configured_files(self) -> None:
+        self.assert_sparse_update("rocm-systems", include_extra_files=True)
+
+    def test_libraries_ref_update_with_configured_files(self) -> None:
+        self.assert_sparse_update("rocm-libraries", include_extra_files=True)
+
+    def assert_sparse_update(
+        self, submodule: str, *, include_extra_files: bool = False
+    ) -> None:
+        config = dict(SUBMODULE_CONFIG[submodule])
+        if include_extra_files:
+            config["files"] = [
+                *config["files"],
+                "README.md",
+                "ci/config/nested/pin.yml",
+            ]
+        cwd = Path.cwd()
+        with (
+            self.temporary_clone(),
+            patch.dict(SUBMODULE_CONFIG, {submodule: config}),
+            patch(
+                "bump_automation.submodule_changed",
+                side_effect=lambda before, after, path: path == submodule,
+            ),
+            patch("bump_automation.get_submodule_sha", return_value=self.OLD_SHA),
+            patch("bump_automation.close_stale_prs", return_value=[]),
+            patch(
+                "bump_automation.get_baseline_run_id_from_merged_pr",
+                return_value="67890",
+            ),
+            patch("bump_automation.close_stale_therock_ref_prs"),
+            patch("bump_automation.create_therock_bump") as next_bump,
+            patch("bump_automation._clone_url", return_value=self.remote.as_uri()),
+            patch("bump_automation.run", side_effect=self.record_run),
+            patch("bump_automation.gh_api", return_value={"number": 7}) as api,
+        ):
+            handle_push(
+                self.OLD_SHA,
+                self.NEW_SHA,
+                {config["token_key"]: "token"},
+            )
+        self.assertEqual(Path.cwd(), cwd)
+        next_bump.assert_called_once_with(submodule, "token")
+        branch = f"update-therock-{submodule}-{self.NEW_SHA[:7]}"
+        expected = self.tree(self.develop)
+        changed = [
+            ".github/workflows/build.yml",
+            ".github/actions/nested/action.yaml",
+        ]
+        if config["updater"] == "ci-env":
+            changed.append(".github/actions/ci-env/action.yml")
+            action = (self.clone / ".github/actions/ci-env/action.yml").read_text()
+            self.assertIn(self.NEW_SHA, action)
+            self.assertIn('value: "67890"', action)
+        for path in changed:
+            content = (self.clone / path).read_text()
+            self.assertIn(self.NEW_SHA, content)
+            self.assertNotIn(self.OLD_SHA, content)
+            expected[path] = f"100644 blob {self.git(self.clone, 'hash-object', path)}"
+        self.assert_commit(branch, self.develop, expected)
+        self.assertTrue((self.clone / "README.md").is_file())
+        if include_extra_files:
+            for path in (
+                "ci/ancestor.txt",
+                "ci/config/ancestor.txt",
+                "ci/config/nested/pin.yml",
+            ):
+                self.assertTrue((self.clone / path).is_file(), path)
+        else:
+            self.assertFalse((self.clone / "ci").exists())
+        self.assertFalse((self.clone / "src").exists())
+        self.assert_no_fetch_after_preparation()
+        self.assertEqual(api.call_args.kwargs["data"]["base"], "develop")
+
+
+class ReleaseBumpTest(unittest.TestCase):
     def test_release_submodule_selection(self):
         target = "release/bkc/therock-10.2"
         systems = ("rocm-systems", "s", target)
@@ -1752,8 +2052,9 @@ class TargetBranchTest(unittest.TestCase):
             "release/bkc/therock-",
             "release/bkc/therock-foo..bar",
         ):
-            with self.subTest(target=target), self.assertRaises(
-                argparse.ArgumentTypeError
+            with (
+                self.subTest(target=target),
+                self.assertRaises(argparse.ArgumentTypeError),
             ):
                 parse_target_branch(target)
 
