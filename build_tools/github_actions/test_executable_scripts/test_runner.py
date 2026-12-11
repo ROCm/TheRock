@@ -88,9 +88,10 @@ COMPONENT_DIR_MAPPING = {
     "hipblasltprovider": "hipblaslt_plugin",
     "hipkernelprovider": "hip_kernel_provider",
     "hiptensor": "hiptensor",
-    # Multi-GPU split jobs reuse the single-GPU component's test directory/binary.
+    # Multi-GPU and MPI split jobs reuse the single-GPU component's test directory/binary.
     "hipfft-multi-gpu": "hipfft",
     "rocfft-multi-gpu": "rocfft",
+    "rocfft-mpi": "rocfft",
     "rocblas-multi-gpu": "rocblas",
     # Add more mappings as needed
 }
@@ -100,6 +101,11 @@ COMPONENT_DIR_MAPPING = {
 # (e.g. multigpu_full) instead of the base "<category>" label, so the job selects
 # only the multi-GPU tests defined in the component's test_categories.yaml.
 MULTI_GPU_COMPONENTS = {"hipfft-multi-gpu", "rocfft-multi-gpu", "rocblas-multi-gpu"}
+
+# Job names that run the MPI (multi-process) subset of a component's tests, which
+# needs an MPI build. The ctest label queried is "mpi_<category>" (e.g.
+# mpi_comprehensive).
+MPI_COMPONENTS = {"rocfft-mpi"}
 
 # Get the test component from environment (required - no default)
 test_component_job_name = os.getenv("TEST_COMPONENT")
@@ -271,6 +277,24 @@ COMPONENT_OVERRIDES = {
         # function listings, etc). Drop -V to keep CI logs readable;
         # --output-on-failure still surfaces output for any failing test.
         "ctest_verbose": False,
+    },
+    # rocFFT's MPI tests launch rocfft_mpi_worker through the bundled mpirun.
+    # Open MPI needs its install prefix (see rocprofiler-systems above), and the
+    # test containers run as root, which mpirun refuses without the opt-in.
+    # Open MPI's libraries keep their build-time RUNPATH, so libmpi's own
+    # dependencies (libopen-pal, ...) are only found through LD_LIBRARY_PATH.
+    "rocfft-mpi": {
+        "additional_env_paths": {
+            "PATH": [["bin"]],
+            "LD_LIBRARY_PATH": [["lib"]],
+        },
+        "env": {
+            "OPAL_PREFIX": "{rocm_path}",
+            "PRTE_PREFIX": "{rocm_path}",
+            "PMIX_PREFIX": "{rocm_path}",
+            "OMPI_ALLOW_RUN_AS_ROOT": "1",
+            "OMPI_ALLOW_RUN_AS_ROOT_CONFIRM": "1",
+        },
     },
     # rocwmma installs three independent CTestTestfile.cmake fragments:
     #   bin/rocwmma/             - per-target plain runs + regression_tests
@@ -600,6 +624,8 @@ def build_ctest_command(
     # label, which (thanks to ^...$ anchoring below) never matches multigpu_* tests.
     if test_component_job_name in MULTI_GPU_COMPONENTS:
         primary_label = f"multigpu_{category}"
+    elif test_component_job_name in MPI_COMPONENTS:
+        primary_label = f"mpi_{category}"
     else:
         primary_label = category
     include_labels = [primary_label]

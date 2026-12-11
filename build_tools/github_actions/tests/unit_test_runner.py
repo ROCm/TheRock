@@ -218,6 +218,17 @@ class BuildCtestCommandTest(unittest.TestCase):
         finally:
             test_runner.test_component_job_name = original
 
+    def test_mpi_component_uses_namespaced_label(self):
+        # MPI split jobs query "mpi_<category>", the tests that need an MPI build.
+        original = test_runner.test_component_job_name
+        try:
+            test_runner.test_component_job_name = "rocfft-mpi"
+            cmd = self._build("comprehensive", "", set())
+            idx = cmd.index("-L")
+            self.assertEqual(cmd[idx + 1], "^mpi_comprehensive$")
+        finally:
+            test_runner.test_component_job_name = original
+
     def test_multi_gpu_component_namespaces_exclude_labels(self):
         # Exclude labels are derived from the namespaced primary label too.
         original = test_runner.test_component_job_name

@@ -270,7 +270,7 @@ all_build_variants = {
         },
         # A release build with MPI enabled: the bundled OpenMPI, and every component
         # that supports MPI built with it (rccl-tests, rocprofiler-sdk,
-        # rocprofiler-systems). Runs on demand (ci:mpi). Not published.
+        # rocprofiler-systems, rocFFT). Runs on demand (ci:mpi). Not published.
         "mpi": {
             "build_variant_label": "mpi",
             "build_variant_suffix": "mpi",

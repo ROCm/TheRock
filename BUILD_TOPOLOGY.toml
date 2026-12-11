@@ -729,7 +729,9 @@ source_paths = ["rocrand", "hiprand", "primbench"]
 [artifacts.fft]
 artifact_group = "math-libs"
 type = "target-specific"
-artifact_deps = ["core-runtime", "core-hip", "fftw3", "rand", "rocprofiler-sdk"]
+# openmpi is only built with THEROCK_ENABLE_MPI, which also builds rocFFT with
+# MPI.
+artifact_deps = ["core-runtime", "core-hip", "fftw3", "rand", "rocprofiler-sdk", "openmpi"]
 source_paths = ["rocfft", "hipfft"]
 
 # NOTE: libhipcxx must be declared before prim (prim requires it). Features are

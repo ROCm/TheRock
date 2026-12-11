@@ -684,6 +684,24 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         os.environ["BUILD_VARIANT"] = "host-asan"
         self.assertIn("asan-only-listed", self._selected_names())
 
+    def test_only_build_variant_drops_other_variants(self):
+        self._inject_job("needs-special-build", only_build_variant=["special"])
+        os.environ["BUILD_VARIANT"] = "release"
+        self.assertNotIn("needs-special-build", self._selected_names())
+        os.environ["BUILD_VARIANT"] = "special"
+        self.assertIn("needs-special-build", self._selected_names())
+
+    def test_rocfft_mpi_runs_only_on_its_variant_and_label(self):
+        """rocfft-mpi needs the mpi build and is selected by its own label."""
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocfft"])
+        os.environ["BUILD_VARIANT"] = "mpi"
+        self.assertNotIn("rocfft-mpi", self._selected_names())
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocfft-mpi"])
+        os.environ["BUILD_VARIANT"] = "release"
+        self.assertNotIn("rocfft-mpi", self._selected_names())
+        os.environ["BUILD_VARIANT"] = "mpi"
+        self.assertIn("rocfft-mpi", self._selected_names())
+
     def test_asan_build_still_schedules_unflagged_components(self):
         self._inject_job("asan-compatible")
         os.environ["BUILD_VARIANT"] = "asan"

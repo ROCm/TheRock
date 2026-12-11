@@ -15,6 +15,8 @@ include = [
   "bin/rocfft-test*",
   "bin/rocfft-bench*",
   "bin/dyna-rocfft-bench*",
+  "bin/rocfft_mpi_worker*",
+  "bin/dyna_rocfft_mpi_worker*",
   "bin/rocfft/**",
 ]
 
