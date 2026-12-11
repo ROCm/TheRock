@@ -149,6 +149,9 @@ set(THEROCK_MANIFEST_SCRIPT "${THEROCK_SOURCE_DIR}/build_tools/generate_therock_
 
 set(_manifest_flag_args)
 if(THEROCK_FLAG_SETTINGS_FILE)
+  if(NOT IS_ABSOLUTE "${THEROCK_FLAG_SETTINGS_FILE}")
+    cmake_path(ABSOLUTE_PATH THEROCK_FLAG_SETTINGS_FILE BASE_DIRECTORY "${THEROCK_BINARY_DIR}" NORMALIZE)
+  endif()
   list(APPEND _manifest_flag_args --flag-settings "${THEROCK_FLAG_SETTINGS_FILE}")
 endif()
 
@@ -163,6 +166,7 @@ add_custom_command(
     ${_manifest_flag_args}
   WORKING_DIRECTORY "${THEROCK_SOURCE_DIR}"
   DEPENDS "${THEROCK_MANIFEST_SCRIPT}" "${THEROCK_SOURCE_DIR}/.gitmodules"
+    ${THEROCK_FLAG_SETTINGS_FILE}
   COMMENT "Generating TheRock manifest"
   VERBATIM
 )

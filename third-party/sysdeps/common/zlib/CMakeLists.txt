@@ -4,6 +4,7 @@
 if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # When included in TheRock, we download sources and set up the sub-project.
     set(_source_dir "${CMAKE_CURRENT_BINARY_DIR}/source")
+    cmake_path(RELATIVE_PATH _source_dir BASE_DIRECTORY "${THEROCK_BINARY_DIR}" OUTPUT_VARIABLE _source_dir_arg)
     set(_download_stamp "${_source_dir}/download.stamp")
 
     therock_subproject_fetch(therock-zlib-sources
@@ -27,7 +28,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       OUTPUT_ON_FAILURE
 
       CMAKE_ARGS
-        "-DSOURCE_DIR=${_source_dir}"
+        "-DSOURCE_DIR=${_source_dir_arg}"
         "-DPATCHELF=${PATCHELF}"
         "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}"
       INSTALL_DESTINATION
@@ -58,6 +59,10 @@ project(
   ZLIB_BUILD
   VERSION 1.3.2
 )
+
+if(THEROCK_BINARY_DIR AND NOT IS_ABSOLUTE "${SOURCE_DIR}")
+  cmake_path(ABSOLUTE_PATH SOURCE_DIR BASE_DIRECTORY "${THEROCK_BINARY_DIR}" NORMALIZE)
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PATCHELF)
   message(FATAL_ERROR "Missing PATCHELF from super-project")
