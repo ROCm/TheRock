@@ -760,11 +760,16 @@ class IndexTest(CacheTestCase):
         for platform in ("linux", "windows"):
             with self.subTest(platform):
                 entries = [e for e in index.entries if e.platform == platform]
+                llvm = [e for e in entries if e.name == "amd-llvm"]
                 self.assertEqual(
-                    {e.component for e in entries}, {"dbg", "dev", "doc", "lib", "run"}
+                    {e.component for e in llvm}, {"dbg", "dev", "doc", "lib", "run"}
                 )
-                self.assertEqual({e.name for e in entries}, {"amd-llvm"})
-                self.assertEqual(len({e.fingerprint for e in entries}), 1)
+                # The components of an artifact share one fingerprint.
+                groups: dict[tuple[str, str], set[str]] = {}
+                for e in entries:
+                    groups.setdefault((e.name, e.target), set()).add(e.fingerprint)
+                for group, fingerprints in groups.items():
+                    self.assertEqual(len(fingerprints), 1, group)
 
 
 if __name__ == "__main__":
