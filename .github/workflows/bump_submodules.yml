@@ -4,7 +4,8 @@
 # Bump (forward bump): open a PR in TheRock advancing a submodule pin to an
 # upstream commit.
 # Reverse bump: open a PR in rocm-systems or rocm-libraries advancing the
-# TheRock refs used by its CI (and the libraries baseline run ID, when available).
+# TheRock refs used by its CI. Libraries commit pins require a matching baseline
+# run ID; literal ref pins clear it because the ref may change.
 
 name: Bump Submodule automation
 run-name: >-
@@ -62,7 +63,8 @@ on:
       pin_mode:
         description: >-
           (Reverse) Pin a resolved commit SHA, or a literal ref without checking
-          existence. Literal refs keep the existing libraries baseline.
+          existence. Libraries commit pins require a compatible CI baseline;
+          literal refs clear the baseline run ID.
         default: 'commit'
         type: choice
         options:
