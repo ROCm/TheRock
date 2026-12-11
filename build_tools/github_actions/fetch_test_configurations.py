@@ -1182,7 +1182,9 @@ test_matrix = {
     "rocprofiler-sdk": {
         "job_name": "rocprofiler-sdk",
         "fetch_artifact_args": "--tests",
-        "timeout_minutes": 20,
+        # About 2,700 tests in one shard. The whole job takes 15 to 18 minutes on the
+        # csp gfx942 runners; on the ossci ones the test step alone can pass 20.
+        "timeout_minutes": 30,
         "additional_requirements_files": [
             _get_artifact_path("share/rocprofiler-sdk/tests/requirements.txt"),
             _get_script_path("requirements-test-ninja.txt"),
