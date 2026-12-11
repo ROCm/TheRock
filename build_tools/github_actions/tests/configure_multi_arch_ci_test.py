@@ -2788,13 +2788,17 @@ class TestExpandBuildConfigs(unittest.TestCase):
             "gfx94X-dcgpu;gfx110X-all"
 
         Both must contain the same set of families.
+
+        wsl_per_family_info — the Linux entries that are also tested on a WSL
+        runner (requested here by the nightly release), with that runner as
+        "test-runs-on". WSL tests the Linux build, so Windows has none.
         """
         targets = cm.TargetSelection(
             linux_families=["gfx94x", "gfx110x"],
             windows_families=["gfx110x"],
         )
         result = cm.expand_build_configs(
-            ci_inputs=self._inputs(),
+            ci_inputs=self._inputs(event_name="schedule", release_type="nightly"),
             git_context=cm.GitContext(),
             targets=targets,
             jobs=_jobs(),
@@ -2810,6 +2814,18 @@ class TestExpandBuildConfigs(unittest.TestCase):
         dist_set = set(result.linux.dist_amdgpu_families.split(";"))
         json_set = {f["amdgpu_family"] for f in linux_per_family}
         self.assertEqual(dist_set, json_set)
+
+        linux_runners = {
+            f["amdgpu_family"]: f["test-runs-on"] for f in linux_per_family
+        }
+        wsl_per_family = result.linux.wsl_per_family_info
+        self.assertTrue(wsl_per_family)
+        for entry in wsl_per_family:
+            self.assertIn(entry["amdgpu_family"], json_set)
+            self.assertNotEqual(
+                entry["test-runs-on"], linux_runners[entry["amdgpu_family"]]
+            )
+        self.assertEqual(result.windows.wsl_per_family_info, [])
 
         # Variant metadata is populated.
         config = result.linux
