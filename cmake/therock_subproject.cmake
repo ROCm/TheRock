@@ -1099,10 +1099,22 @@ function(therock_cmake_subproject_activate target_name)
   # the subprojects that depend on it.
   cmake_path(RELATIVE_PATH _stage_dir BASE_DIRECTORY "${THEROCK_BINARY_DIR}" OUTPUT_VARIABLE _rel_stage_dir)
   cmake_path(RELATIVE_PATH _stage_destination_dir BASE_DIRECTORY "${THEROCK_BINARY_DIR}" OUTPUT_VARIABLE _rel_stage_destination_dir)
-  cmake_path(RELATIVE_PATH _cmake_source_dir BASE_DIRECTORY "${THEROCK_SOURCE_DIR}" OUTPUT_VARIABLE _rel_cmake_source_dir)
+  cmake_path(IS_PREFIX THEROCK_BINARY_DIR "${_cmake_source_dir}" NORMALIZE _source_in_build)
+  cmake_path(IS_PREFIX THEROCK_SOURCE_DIR "${_cmake_source_dir}" NORMALIZE _source_in_checkout)
+  if(_source_in_build)
+    set(_source_root_kind BUILD)
+    cmake_path(RELATIVE_PATH _cmake_source_dir BASE_DIRECTORY "${THEROCK_BINARY_DIR}" OUTPUT_VARIABLE _rel_cmake_source_dir)
+  elseif(_source_in_checkout)
+    set(_source_root_kind SOURCE)
+    cmake_path(RELATIVE_PATH _cmake_source_dir BASE_DIRECTORY "${THEROCK_SOURCE_DIR}" OUTPUT_VARIABLE _rel_cmake_source_dir)
+  else()
+    set(_source_root_kind EXTERNAL)
+    set(_rel_cmake_source_dir "${_cmake_source_dir}")
+  endif()
   list(APPEND _fprint_content
     "CONFIGURE"
     "CMAKE_BUILD_TYPE=${_cmake_build_type}"
+    "CMAKE_SOURCE_ROOT=${_source_root_kind}"
     "CMAKE_SOURCE_DIR=${_rel_cmake_source_dir}"
     "STAGE_DIR=${_rel_stage_dir}"
     "STAGE_DESTINATION_DIR=${_rel_stage_destination_dir}"
