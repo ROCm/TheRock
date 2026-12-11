@@ -171,12 +171,15 @@ def test_checked_in_manifest_bkc_contains_only_gfx1250_targets() -> None:
         "rocm-sdk-device-gfx1250",
     }
     # JAX has no bkc routes. Exclude it by owner path, not a "jax-" name
-    # prefix, which jax and jaxlib do not have.
+    # prefix, which jax and jaxlib do not have, and its mirrored dependencies
+    # by name.
+    jax_dependencies = {"ml-dtypes", "opt-einsum"}
     expected_bkc_packages = {
         package_name
         for package_name, package in index.packages.items()
         if target_package_marker not in package_name
         and package.owner_path != "jax/whl-next"
+        and package_name not in jax_dependencies
     } | expected_bkc_target_packages
 
     assert set(index.active_packages("bkc")) == expected_bkc_packages
