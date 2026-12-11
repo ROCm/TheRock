@@ -228,6 +228,12 @@ environ_vars["ROCM_PATH"] = str(ROCM_PATH)
 #   failing tests still show their full output; only passing-test noise is
 #   suppressed.
 #
+# - ctest_timeout_seconds: Int, or {"default": N, "asan": M}. Overrides the
+#   module-level ctest_timeout_seconds for this component. The asan value is
+#   used when BUILD_VARIANT contains "asan" (same check as
+#   amdgpu_family_matrix.is_asan). A trailing " (variant)" suffix on the job
+#   name is ignored, so "hip-tests (PAL)" shares the "hip-tests" entry.
+#
 # - windows_copy_dlls_from_bin: List of glob patterns. On Windows, matching
 #   files in ROCM_PATH/bin are copied into the test directory before ctest
 #   runs. Windows loads DLLs from the exe's folder before PATH, so a test
@@ -295,6 +301,9 @@ COMPONENT_OVERRIDES = {
         "env": {
             "HIP_TEST_LEVEL": "{test_type}",
         },
+        # Same per-test limit as test_hiptests.py. The 7200s module default
+        # lets one hung test consume the 120-minute job.
+        "ctest_timeout_seconds": {"default": 600, "asan": 1500},
         # Without these copies, GraphsTest2.exe can fail discovery with
         # STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139) on Windows (TheRock#10526).
         "windows_copy_dlls_from_bin": [
@@ -618,6 +627,23 @@ def generate_resource_spec():
     return resource_spec_file
 
 
+def ctest_timeout_for_component(job_name):
+    """Return the per-test ctest --timeout for this job, in seconds.
+
+    Falls back to the module-level ctest_timeout_seconds when the component
+    sets no override. A dict override selects "asan" when BUILD_VARIANT
+    contains "asan", and "default" otherwise.
+    """
+    key = re.sub(r"\s*\([^)]*\)\s*$", "", job_name).strip() or job_name
+    override = COMPONENT_OVERRIDES.get(key, {}).get("ctest_timeout_seconds")
+    if override is None:
+        return ctest_timeout_seconds
+    if isinstance(override, dict):
+        branch = "asan" if "asan" in os.getenv("BUILD_VARIANT", "") else "default"
+        return override[branch]
+    return override
+
+
 def build_ctest_command(
     category,
     gpu_arch,
@@ -695,7 +721,7 @@ def build_ctest_command(
     cmd.extend(
         [
             "--timeout",
-            str(ctest_timeout_seconds),
+            str(ctest_timeout_for_component(test_component_job_name)),
             "--test-dir",
             TEST_DIR,
         ]
