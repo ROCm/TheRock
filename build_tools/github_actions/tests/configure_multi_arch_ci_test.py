@@ -3644,24 +3644,18 @@ class TestExpandBuildConfigs(unittest.TestCase):
             linux_families=["gfx94x"],
             linux_build_only_families=["gfx94x"],
         )
-        # Also holds when linux_test_amdgpu_families lists the family.
-        for test_families in ([], ["gfx94x"]):
-            with self.subTest(linux_test_amdgpu_families=test_families):
-                result = cm.expand_build_configs(
-                    ci_inputs=self._inputs(
-                        event_name="pull_request",
-                        linux_test_amdgpu_families=test_families,
-                    ),
-                    git_context=cm.GitContext(),
-                    targets=targets,
-                    jobs=_jobs(),
-                )
-                self.assertIsNotNone(result.linux)
-                entry = result.linux.per_family_info[0]
-                # Build happened (family is in config)
-                self.assertEqual(entry["amdgpu_family"], "gfx94X-dcgpu")
-                # But tests are disabled
-                self.assertEqual(entry["test-runs-on"], "")
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(event_name="pull_request"),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+        self.assertIsNotNone(result.linux)
+        entry = result.linux.per_family_info[0]
+        # Build happened (family is in config)
+        self.assertEqual(entry["amdgpu_family"], "gfx94X-dcgpu")
+        # But tests are disabled
+        self.assertEqual(entry["test-runs-on"], "")
 
     def test_test_amdgpu_families_limits_tests(self):
         """Only listed families run tests; ci:build:gfx* still turns GPU tests off."""
@@ -4907,32 +4901,6 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                 "mock-submodule-test",
             ]:
                 self.assertIn(f, tested, f"{f} should be tested with ci:run-all-archs")
-
-    def test_linux_test_amdgpu_families_limits_tests(self):
-        """Only listed families test (GPU and CPU), even with ci:run-all-archs."""
-        with patch(
-            "configure_multi_arch_ci.get_all_families_for_trigger_types",
-            side_effect=self._mock_get_all_families,
-        ):
-            ci_inputs = cm.CIInputs(
-                run_id="12345",
-                event_name="pull_request",
-                commit_ref="feature",
-                base_ref="main",
-                build_variant="release",
-                pr_labels=["ci:run-all-archs"],
-                linux_test_amdgpu_families=["mock-nightly-only"],
-                built_rocm_version="10.2.0.dev0+abcdef",
-            )
-            outputs = cm.configure(ci_inputs, cm.GitContext.empty())
-            self.assertEqual(len(self._get_built_families(outputs)), 4)
-            self.assertEqual(self._get_tested_families(outputs), ["mock-nightly-only"])
-            cpu_tested = [
-                f["amdgpu_family"]
-                for f in outputs.builds.linux.per_family_info
-                if f["test-runs-on-cpu"]
-            ]
-            self.assertEqual(cpu_tested, ["mock-nightly-only"])
 
     def test_submodule_changes_enable_submodule_tests(self):
         """Submodule changes activate submodule_bump trigger for tests."""
