@@ -22,8 +22,14 @@ import json
 import logging
 import os
 import platform as platform_module
+import sys
 from collections.abc import Collection
+from functools import cache
 from pathlib import Path
+
+# build_tools/, for _therock_utils.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _therock_utils.build_topology import get_topology
 
 from github_actions_api import *
 from amdgpu_family_matrix import (
@@ -63,6 +69,76 @@ TEST_LABEL_GROUPS: dict[str, list[str]] = {
     "rocgdb": ["rocgdb-cpu", "rocgdb-gpu"],
     "tensilelite": ["tensilelite", "tensilelite-common"],
 }
+
+
+# Test targets the build topology cannot place by name: ctest targets, split
+# jobs, and suites named after the thing under test rather than the artifact
+# carrying it. Everything else has its stage derived, so this is the only
+# hand-maintained half. A target missing from both halves drops out of every
+# partial build, so the mapping is required to be total.
+TEST_ONLY_TARGET_STAGES: dict[str, str] = {
+    "rocgdb-cpu": "debug-tools",  # split job
+    "rocgdb-gpu": "debug-tools",  # split job
+    "hipthreads_examples": "math-libs",  # ctest target
+    "miopen-dbsync": "math-libs",  # ctest target
+    "tensilelite": "math-libs",  # ships inside hipBLASLt
+    "tensilelite-common": "math-libs",  # ships inside hipBLASLt
+    "libhipcxx_amdclang": "math-libs",  # libhipcxx test mode
+    "libhipcxx_hiprtc": "math-libs",  # libhipcxx test mode
+    "hipdnn_install": "math-libs",  # consumes the hipdnn artifact
+    "hipdnn-cudnn-samples": "math-libs",  # consumes the hipdnn artifact
+}
+
+# Exempt from that totality: sanity is gated on no one stage, and the
+# availability check skips it.
+UNATTRIBUTED_TEST_SELECTORS: frozenset[str] = frozenset({"sanity"})
+
+
+@cache
+def _stage_test_components() -> dict[str, tuple[str, ...]]:
+    """Map each build stage to the test components it can run.
+
+    Derived from the build topology rather than hand-maintained, so it cannot
+    name a stage that does not exist or miss one that does. Keyed the way the
+    selector matches: a job's base_project when it declares one, else its own
+    name.
+    """
+    topology = get_topology()
+    aliases = topology.get_alias_to_artifact_map()
+    result: dict[str, set[str]] = {}
+    for key, entry in test_matrix.items():
+        for target in {key, entry.get("base_project", key)}:
+            stage = TEST_ONLY_TARGET_STAGES.get(target)
+            if stage is None:
+                artifact = aliases.get(target.lower())
+                stage = topology.get_stage_for_artifact(artifact) if artifact else None
+            if stage:
+                result.setdefault(stage, set()).add(target)
+    return {stage: tuple(sorted(targets)) for stage, targets in result.items()}
+
+
+def components_for_stages(build_stages: Collection[str]) -> list[str]:
+    """The test components the given build stages can run, sorted."""
+    allowed: set[str] = set()
+    for stage in build_stages:
+        allowed.update(_stage_test_components().get(stage, ()))
+    return sorted(allowed)
+
+
+def testable_components(skip_stages: Collection[str]) -> list[str]:
+    """The components this run has artifacts for, or [] when nothing is missing.
+
+    skip_stages names the stages that were neither built nor copied from a
+    baseline, so the complement is what exists. Deriving the ceiling from it
+    keeps the build and the tests reading the same signal instead of a second
+    input that could disagree with it.
+    """
+    skipped = {s for s in skip_stages if s}
+    if not skipped:
+        return []
+    return components_for_stages(
+        [s for s in get_topology().build_stages if s not in skipped]
+    )
 
 
 # Keys on a test_matrix entry that only drive the filtering in
@@ -1622,6 +1698,8 @@ def compute_test_configurations(
     amdgpu_targets = amdgpu_targets or []
     test_labels = test_labels or []
     skip_stages = skip_stages or []
+    # What this run has artifacts for. Empty means nothing was skipped.
+    available = testable_components(skip_stages)
 
     # Check for ci:run-multi-gpu label to force multi-GPU tests
     enable_multi_gpu_by_label = "ci:run-multi-gpu" in test_labels
@@ -1740,6 +1818,34 @@ def compute_test_configurations(
     # This string -> array conversion ensures no partial strings are detected during test selection (ex: "hipblas" in ["hipblaslt", "rocblas"] = false)
     project_array = [item.strip() for item in projects_to_test.split(",")]
 
+    # Component selectors named by test:* labels. ci:* are control labels, not
+    # selectors, and must be dropped *before* "test:" is stripped: stripping
+    # first turns ci:test:gfx94x into the apparent component "gfx94x", which
+    # matches no job and (with no scope) empties the matrix. Group labels
+    # expand last (test:rocgdb -> the two rocgdb jobs).
+    expanded_test_labels = [
+        member
+        for label in (
+            c.removeprefix("test:") for c in test_labels if not c.startswith("ci:")
+        )
+        for member in TEST_LABEL_GROUPS.get(label, [label])
+    ]
+
+    # test:* labels and projects_to_test combine as a union, not an
+    # intersection: a label requests an extra component, it does not narrow the
+    # components the changed files already selected.
+    #
+    # The exception is projects_to_test == "*", which means no scope was
+    # computed at all. There is nothing to add to, and a union would select
+    # every component, so the labels become the entire selection instead.
+    scope_is_known = "*" not in project_array
+    labels_are_the_scope = bool(expanded_test_labels) and not scope_is_known
+    if expanded_test_labels and not labels_are_the_scope:
+        logging.info(
+            f"Test labels {sorted(set(expanded_test_labels))} are added to the "
+            f"project scope {sorted(project_array)}"
+        )
+
     all_components = []
     for key in test_matrix:
         job_name = test_matrix[key]["job_name"]
@@ -1806,22 +1912,22 @@ def compute_test_configurations(
         # up the variant, which otherwise has no matching label of its own.
         selection_key = test_matrix[key].get("base_project", key)
 
-        # If test labels are populated, and the test job name is not in the test labels, skip the test
-        # Note: Benchmarks never use test_labels (always empty list)
-        # Filter out ci: control labels - they're not test component selectors
-        component_test_labels = [c for c in test_labels if not c.startswith("ci:")]
-        parsed_test_labels = [c.split("test:")[-1] for c in component_test_labels]
-        expanded_test_labels = [
-            member
-            for label in parsed_test_labels
-            for member in TEST_LABEL_GROUPS.get(label, [label])
-        ]
+        # When there is no projects_to_test scope, the labels are the whole
+        # selection, so drop anything they do not name. Benchmarks never use
+        # test_labels (always empty list).
         if (
             key != "sanity"
-            and expanded_test_labels
+            and labels_are_the_scope
             and selection_key not in expanded_test_labels
         ):
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
+            continue
+
+        # Each test needs artifacts from some build stage, but build jobs may be
+        # excluded for a number of reasons. Exclude test jobs whose build
+        # requirements are not available.
+        if key != "sanity" and available and selection_key not in available:
+            logging.info(f"Excluding job {job_name}: not built by this run's stages")
             continue
 
         # Tier gate: a component may declare which test tiers it runs on via
@@ -1841,8 +1947,16 @@ def compute_test_configurations(
         # into its own sanity_component GHA output after the loop (see gha_set_output below).
         # Split jobs match via selection_key (base_project) so PROJECTS_TO_TEST=hipfft
         # also selects hipfft-multi-gpu.
+        # A test:* label also selects a job on its own, in addition to whatever
+        # projects_to_test selected, so requesting an extra component never
+        # costs the run the components the changed files selected. The
+        # availability check above still applies: a label cannot schedule a test
+        # whose artifacts this run did not build.
         if platform in test_matrix[key]["platform"] and (
-            key == "sanity" or selection_key in project_array or "*" in project_array
+            key == "sanity"
+            or selection_key in project_array
+            or "*" in project_array
+            or selection_key in expanded_test_labels
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
 
