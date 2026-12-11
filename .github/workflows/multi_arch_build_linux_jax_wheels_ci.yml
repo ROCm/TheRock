@@ -186,7 +186,14 @@ jobs:
       contents: read
       id-token: write # Authenticate to AWS to upload wheels.
     name: Build JAX | ${{ inputs.artifact_group }} | jax ${{ inputs.jax_ref }} | py ${{ inputs.python_version }}
-    runs-on: ${{ github.repository_owner == 'ROCm' && 'azure-linux-scale-rocm' || 'ubuntu-26.04' }}
+    runs-on: ${{ github.repository_owner == 'ROCm' && 'az-linux-scale-rocm-default-prod' || 'ubuntu-26.04' }}
+    # The runner is a Kubernetes-mode ARC scale set with no Docker daemon,
+    # so the job runs in the build image instead of starting it by hand.
+    container:
+      image: ${{ inputs.build_image }}
+    defaults:
+      run:
+        shell: bash
     outputs:
       package_find_links_url: ${{ steps.upload_jax_wheels.outputs.package_find_links_url }}
       jax_version: ${{ steps.write_jax_versions.outputs.jax_version }}
@@ -197,8 +204,6 @@ jobs:
     env:
       ROCM_VERSION: ${{ inputs.rocm_version }}
       RELEASE_TYPE: ci
-      BUILD_IMAGE: ${{ inputs.build_image }}
-      PACKAGE_DIST_DIR: ${{ github.workspace }}/jax-source/dist
 
     steps:
       - name: Checkout TheRock
@@ -225,14 +230,19 @@ jobs:
           git config --global user.name "therockbot"
           git config --global user.email "therockbot@amd.com"
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ inputs.python_version }}
+      # github.workspace is the runner's path. Inside the job container the
+      # workspace is mounted elsewhere, which only GITHUB_WORKSPACE reflects.
+      - name: Set package dist dir
+        run: |
+          echo "PACKAGE_DIST_DIR=${GITHUB_WORKSPACE}/jax-source/dist" >> "${GITHUB_ENV}"
 
+      # A venv keeps the CI helper deps out of the image's Python, which
+      # builds the wheels.
       - name: Install python deps for CI
         run: |
-          pip install -r external-builds/jax/requirements-jax.txt
+          python3 -m venv "${RUNNER_TEMP}/ci-venv"
+          "${RUNNER_TEMP}/ci-venv/bin/pip" install -r external-builds/jax/requirements-jax.txt
+          echo "${RUNNER_TEMP}/ci-venv/bin" >> "${GITHUB_PATH}"
 
       - name: Resolve JAX wheel version
         id: resolve_jax_version
@@ -288,69 +298,49 @@ jobs:
           ROCM_PACKAGE_FIND_LINKS_URL: ${{ inputs.rocm_package_find_links_url }}
           ROCM_PACKAGE_INDEX_URL: ${{ inputs.rocm_package_index_url }}
         run: |
-          # configure_jax_bazel_cache.py reads the token from /data, staged
-          # in $RUNNER_TEMP.
-          credentials_mount=""
+          set -euo pipefail
+          # Build with the image's own Python, not the CI helper venv.
+          export PATH="${PATH//"${RUNNER_TEMP}/ci-venv/bin:"/}"
+          # configure_jax_bazel_cache.py reads the token from /data.
           if [[ -n "${CACHE_CREDENTIALS_DIR}" ]]; then
-            credentials_mount="--volume ${CACHE_CREDENTIALS_DIR}:/data:ro"
+            mkdir -p /data
+            cp "${CACHE_CREDENTIALS_DIR}/engflow-cache.jwt" /data/engflow-cache.jwt
+            chmod 600 /data/engflow-cache.jwt
           fi
-
-          docker run --rm \
-            --user root \
-            --env JAX_COMMIT \
-            --env ML_WHEEL_VERSION_SUFFIX \
-            --env JAX_WHEELS \
-            ${credentials_mount} \
-            --env GFX_ARCH \
-            --env ROCM_PACKAGE_FIND_LINKS_URL \
-            --env ROCM_PACKAGE_INDEX_URL \
-            --env ROCM_VERSION="${ROCM_VERSION}" \
-            --env PYTHON_VERSION="${PYTHON_VERSION}" \
-            --env RELEASE_TYPE="${RELEASE_TYPE}" \
-            --env GITHUB_EVENT_NAME \
-            --env GITHUB_REF \
-            --env JAX_BAZEL_REMOTE_CACHE_URL="${JAX_BAZEL_REMOTE_CACHE_URL}" \
-            --env PACKAGE_DIST_DIR="/workspace/jax-source/dist" \
-            --volume "${GITHUB_WORKSPACE}:/workspace" \
-            --workdir /workspace/jax-source \
-            "${BUILD_IMAGE}" \
-            bash -lc '
-              set -euo pipefail
-              if [[ -n "${ROCM_PACKAGE_FIND_LINKS_URL}" ]]; then
-                rocm_source=(--find-links "${ROCM_PACKAGE_FIND_LINKS_URL}")
-              elif [[ -n "${ROCM_PACKAGE_INDEX_URL}" ]]; then
-                rocm_source=(--index-url "${ROCM_PACKAGE_INDEX_URL}")
-              else
-                echo "Set rocm_package_find_links_url or rocm_package_index_url." >&2
-                exit 1
-              fi
-              python3 -m pip install --break-system-packages --pre \
-                "${rocm_source[@]}" \
-                "rocm[libraries,devel,${GFX_ARCH}]==${ROCM_VERSION}"
-              rocm-sdk init
-              ROCM_ROOT="$(rocm-sdk path --root)"
-              bazel_cache_options="$(python /workspace/build_tools/github_actions/configure_jax_bazel_cache.py)"
-              python build/build.py build \
-                --wheels="${JAX_WHEELS}" \
-                --python_version="${PYTHON_VERSION}" \
-                --bazel_startup_options=--bazelrc=build/rocm/rocm.bazelrc \
-                --bazel_options=--config=rocm_release_wheel \
-                --bazel_options=--repo_env=ROCM_PATH="${ROCM_ROOT}" \
-                --bazel_options=--repo_env=ML_WHEEL_TYPE=release \
-                --bazel_options=--repo_env=ML_WHEEL_VERSION_SUFFIX="${ML_WHEEL_VERSION_SUFFIX}" \
-                --bazel_options=--//jaxlib/tools:jaxlib_git_hash="${JAX_COMMIT}" \
-                ${bazel_cache_options} \
-                --verbose \
-                --detailed_timestamped_log \
-                --output_path="$(pwd)/dist"
-            '
+          if [[ -n "${ROCM_PACKAGE_FIND_LINKS_URL}" ]]; then
+            rocm_source=(--find-links "${ROCM_PACKAGE_FIND_LINKS_URL}")
+          elif [[ -n "${ROCM_PACKAGE_INDEX_URL}" ]]; then
+            rocm_source=(--index-url "${ROCM_PACKAGE_INDEX_URL}")
+          else
+            echo "Set rocm_package_find_links_url or rocm_package_index_url." >&2
+            exit 1
+          fi
+          python3 -m pip install --break-system-packages --pre \
+            "${rocm_source[@]}" \
+            "rocm[libraries,devel,${GFX_ARCH}]==${ROCM_VERSION}"
+          rocm-sdk init
+          ROCM_ROOT="$(rocm-sdk path --root)"
+          bazel_cache_options="$(python "${GITHUB_WORKSPACE}/build_tools/github_actions/configure_jax_bazel_cache.py")"
+          python build/build.py build \
+            --wheels="${JAX_WHEELS}" \
+            --python_version="${PYTHON_VERSION}" \
+            --bazel_startup_options=--bazelrc=build/rocm/rocm.bazelrc \
+            --bazel_options=--config=rocm_release_wheel \
+            --bazel_options=--repo_env=ROCM_PATH="${ROCM_ROOT}" \
+            --bazel_options=--repo_env=ML_WHEEL_TYPE=release \
+            --bazel_options=--repo_env=ML_WHEEL_VERSION_SUFFIX="${ML_WHEEL_VERSION_SUFFIX}" \
+            --bazel_options=--//jaxlib/tools:jaxlib_git_hash="${JAX_COMMIT}" \
+            ${bazel_cache_options} \
+            --verbose \
+            --detailed_timestamped_log \
+            --output_path="$(pwd)/dist"
 
       - name: Remove Bazel remote cache credentials
         if: ${{ always() && steps.cache_credentials.outputs.credentials_dir != '' }}
         env:
           CACHE_CREDENTIALS_DIR: ${{ steps.cache_credentials.outputs.credentials_dir }}
         run: |
-          rm -rf "${CACHE_CREDENTIALS_DIR}"
+          rm -rf "${CACHE_CREDENTIALS_DIR}" /data/engflow-cache.jwt
 
       - name: Extract JAX versions from built wheels
         id: write_jax_versions
