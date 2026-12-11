@@ -368,6 +368,27 @@ python build_tools/packaging/upload_release_packages.py \
   --use-release-buckets
 ```
 
+### Promoting RC tarballs with a server-side copy (10.x and later)
+
+For `X.Y.ZrcN` tarballs in the structured `rc` bucket, `promote_tarballs_s3.py` replaces the
+download, promote and upload steps above: it copies `tarball/` and `tarball-asan/` from
+`therock-repo-amd-rc-core` to `therock-repo-amd-stable-staging-core` under the final version
+name (`therock-dist-linux-gfx110X-all-10.2.0rc2.tar.gz` -> `therock-dist-linux-gfx110X-all-10.2.0.tar.gz`)
+without downloading anything. The RC objects are left in place, and `unsigned/` is ignored.
+
+Need:
+
+- `build_tools/packaging/promote_tarballs_s3.py`
+- IAM role: read access to the RC bucket, write access to the stable-staging bucket
+
+```bash
+# 1. Dry run (default): shows what would be copied, skipped, or in conflict
+python build_tools/packaging/promote_tarballs_s3.py --source-version=10.2.0rc2
+
+# 2. Perform the copy
+python build_tools/packaging/promote_tarballs_s3.py --source-version=10.2.0rc2 --execute
+```
+
 ## 4. Update index files for the release bucket
 
 ### Update Python package index
