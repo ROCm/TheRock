@@ -219,6 +219,24 @@ jobs:
         run: | # zizmor: ignore[template-injection]
           pip install ${{ steps.stage_config.outputs.pip_install_cmd }}
 
+      # MSYS2's UCRT64 gcc builds rocgdb and the autotools sysdeps it links,
+      # all in the debug-tools stage.  This installs MSYS2 from scratch, so it
+      # gets whatever packages the MSYS2 mirrors serve that day.
+      # TODO: unpack a pinned archive made with setup_msys2.ps1 -Pack instead.
+      - name: Set up MSYS2
+        if: ${{ inputs.stage_name == 'debug-tools' }}
+        timeout-minutes: 20
+        # On C:, the container's own drive, not on B:.  B: is a subst for
+        # C:\scratch-b, a volume mounted into the runner's container, where
+        # pacman cannot replace the programs and DLLs in use while it updates
+        # MSYS2 ("cannot remove ... (Permission denied)"): Cygwin moves such a
+        # file into C:\$Recycle.Bin, on another device, which fails with
+        # STATUS_NOT_SAME_DEVICE.
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass \
+            -File build_tools/setup_msys2.ps1 -Install -InstallDir 'C:\therock-msys64'
+          echo "THEROCK_MSYS2_CMAKE_ARGS=-DTHEROCK_MSYS2_ROOT=C:/therock-msys64" >> "$GITHUB_ENV"
+
       - name: Configure
         # configure_stage.py emits argument fragments from repository build configuration.
         # Trust that configuration and the caller-provided preset/external repo options
@@ -237,6 +255,7 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
             ${{ inputs.external_repo_config != '' && fromJSON(inputs.external_repo_config).extra_cmake_options || '' }} \
+            ${THEROCK_MSYS2_CMAKE_ARGS:-} \
             ${{ steps.stage_config.outputs.cmake_args }} \
             "${extra_cmake_options[@]}"
 
