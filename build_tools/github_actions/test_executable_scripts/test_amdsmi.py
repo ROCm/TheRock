@@ -154,36 +154,23 @@ elif privilege_tier == "unprivileged":
 test_type = os.getenv("TEST_TYPE", "standard")
 
 if test_type == "quick":
-    # Rename-agnostic: matches both the legacy AmdSmiDynamicMetricTest suite and
-    # the GpuUnit suite it is being renamed to. gtest treats unmatched patterns
-    # as a no-op, so listing both is safe before and after the rename.
     include_tests = [
-        "AmdSmiDynamicMetricTest.*",
         "*Unit*",
     ]
     include_filter = ":".join(include_tests)
     gtest_filter_arg = [f"--gtest_filter={include_filter}"]
     logging.info(f"Quick mode: include filter = {include_filter}")
 else:
-    # Full mode: rename-agnostic positive whitelist minus the sourced exclusions.
-    # Listing both the legacy amdsmitst* suites and the new *Functional*/*Unit*
-    # suites keeps the logical test set stable across the suite rename without
-    # automatically pulling in unrelated new suites (NIC/IFoE/etc.).
+    # Full mode: the functional (ReadOnly/ReadWrite) and unit suites of every
+    # component, minus the sourced exclusions.
     include_tests = [
-        "amdsmitstReadOnly.*",
-        "amdsmitstReadWrite.*",
-        "AmdSmiDynamicMetricTest.*",
         "*FunctionalReadOnly.*",
         "*FunctionalReadWrite.*",
         "*Unit*",
     ]
 
-    # Manual exclusions — always applied regardless of ASIC. Listed under both
-    # the legacy and renamed suite names so they survive the rename.
+    # Manual exclusions — always applied regardless of ASIC.
     exclude_tests = [
-        "amdsmitstReadOnly.TempRead",
-        "amdsmitstReadOnly.TestFrequenciesRead",
-        "amdsmitstReadWrite.TestPowerReadWrite",
         "GpuFunctionalReadOnly.TempRead",
         "GpuFunctionalReadOnly.TestFrequenciesRead",
         "GpuFunctionalReadWrite.TestPowerReadWrite",
