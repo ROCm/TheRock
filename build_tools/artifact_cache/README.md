@@ -78,7 +78,8 @@ Run the `record` subcommand manually with a CI run ID. It reads the run's
 fingerprint and checksum files through the artifact backend in
 `build_tools/_therock_utils` (the code `fetch_artifacts.py` uses), then saves
 their values and artifact locations in the artifact cache index. It never
-downloads the archives, and it needs `boto3` for S3 access (`pip install boto3`).
+downloads the archives. Every subcommand needs `boto3`, which is in
+`requirements.txt`.
 As in `artifact_manager.py`, it asks GitHub for the workflow run to pick the
 right bucket; set `GITHUB_TOKEN` or log in with the `gh` CLI to avoid API rate limits.
 
