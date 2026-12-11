@@ -423,6 +423,8 @@ class TestCIInputsFromEnviron(unittest.TestCase):
                 "THEROCK_CHECKOUT_COMMIT": "a" * 40,
                 "PULL_REQUEST_OPT_IN_LABEL": "ci:host-asan",
                 "PULL_REQUEST_OPT_OUT_LABEL": "ci:no-host-asan",
+                "LINUX_TEST_AMDGPU_FAMILIES": "gfx90a, gfx950",
+                "WINDOWS_TEST_AMDGPU_FAMILIES": "gfx1151",
             },
         )
         self.assertEqual(inputs.linux_amdgpu_families, ["gfx94x", "gfx120x"])
@@ -454,6 +456,8 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         self.assertEqual(inputs.checkout_commit, "a" * 40)
         self.assertEqual(inputs.pull_request_opt_in_label, "ci:host-asan")
         self.assertEqual(inputs.pull_request_opt_out_label, "ci:no-host-asan")
+        self.assertEqual(inputs.linux_test_amdgpu_families, ["gfx90a", "gfx950"])
+        self.assertEqual(inputs.windows_test_amdgpu_families, ["gfx1151"])
 
     def test_pull_request_extracts_labels(self):
         """PR labels are extracted from event.pull_request.labels."""
@@ -3521,6 +3525,57 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertEqual(entry["amdgpu_family"], "gfx94X-dcgpu")
         # But tests are disabled
         self.assertEqual(entry["test-runs-on"], "")
+
+    def test_test_amdgpu_families_limits_tests(self):
+        """Only listed families run tests; ci:build:gfx* still turns GPU tests off."""
+        # On presubmit gfx94x/gfx110x normally test and gfx950/gfx1151 do not.
+        # Expected values are (GPU tests, CPU tests) per family.
+        for platform, families, build_only, listed, expected in (
+            (
+                "linux",
+                ["gfx94x", "gfx950"],
+                [],
+                "gfx950",
+                {"gfx94X-dcgpu": (False, False), "gfx950-dcgpu": (True, True)},
+            ),
+            (
+                "windows",
+                ["gfx110x", "gfx1151"],
+                [],
+                "gfx1151",
+                {"gfx110X-all": (False, False), "gfx1151": (True, True)},
+            ),
+            (
+                "linux",
+                ["gfx94x"],
+                ["gfx94x"],
+                "gfx94x",
+                {"gfx94X-dcgpu": (False, True)},
+            ),
+        ):
+            with self.subTest(platform=platform, listed=listed):
+                result = cm.expand_build_configs(
+                    ci_inputs=self._inputs(
+                        event_name="pull_request",
+                        **{f"{platform}_test_amdgpu_families": [listed]},
+                    ),
+                    git_context=cm.GitContext(),
+                    targets=cm.TargetSelection(
+                        **{
+                            f"{platform}_families": families,
+                            f"{platform}_build_only_families": build_only,
+                        }
+                    ),
+                    jobs=_jobs(),
+                )
+                tests = {
+                    f["amdgpu_family"]: (
+                        bool(f["test-runs-on"]),
+                        bool(f["test-runs-on-cpu"]),
+                    )
+                    for f in getattr(result, platform).per_family_info
+                }
+                self.assertEqual(tests, expected)
 
     def test_test_only_family_force_enables_tests(self):
         """Family in test_only_families list has tests force-enabled."""

@@ -424,6 +424,9 @@ class CIInputs:
     # Per-platform GPU family selections parsed from reusable workflow inputs.
     linux_amdgpu_families: list[str] = field(default_factory=list)
     windows_amdgpu_families: list[str] = field(default_factory=list)
+    # Families allowed to run tests; empty means no restriction.
+    linux_test_amdgpu_families: list[str] = field(default_factory=list)
+    windows_test_amdgpu_families: list[str] = field(default_factory=list)
     linux_test_labels: list[str] = field(default_factory=list)
     windows_test_labels: list[str] = field(default_factory=list)
 
@@ -641,6 +644,12 @@ class CIInputs:
             ),
             windows_amdgpu_families=_parse_comma_list(
                 os.environ.get("WINDOWS_AMDGPU_FAMILIES", "")
+            ),
+            linux_test_amdgpu_families=_parse_comma_list(
+                os.environ.get("LINUX_TEST_AMDGPU_FAMILIES", "")
+            ),
+            windows_test_amdgpu_families=_parse_comma_list(
+                os.environ.get("WINDOWS_TEST_AMDGPU_FAMILIES", "")
             ),
             linux_test_labels=linux_test_labels,
             windows_test_labels=windows_test_labels,
@@ -1577,6 +1586,8 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
 
     _validate_family_names(linux_names, all_families)
     _validate_family_names(windows_names, all_families)
+    _validate_family_names(ci_inputs.linux_test_amdgpu_families, all_families)
+    _validate_family_names(ci_inputs.windows_test_amdgpu_families, all_families)
 
     # Validate that test-only families have corresponding build labels.
     # Tests depend on build artifacts, so ci:test:gfx* requires ci:gfx* or ci:build:gfx*.
@@ -2141,6 +2152,21 @@ def _expand_build_config_for_platform(
         build_only_families = []
     if test_only_families is None:
         test_only_families = []
+    # *_test_amdgpu_families: test only the listed families, like
+    # ci:test:gfx*; all others are build-only, even with ci:run-all-archs.
+    # Merged with the labels: a listed family labeled ci:build:gfx* (without
+    # ci:test:gfx*) stays build-only.
+    test_families = (
+        ci_inputs.linux_test_amdgpu_families
+        if platform == "linux"
+        else ci_inputs.windows_test_amdgpu_families
+    )
+    if test_families:
+        label_build_only = [
+            f for f in build_only_families if f not in test_only_families
+        ]
+        test_only_families = [f for f in test_families if f not in label_build_only]
+        build_only_families = [f for f in families if f not in test_only_families]
     build_variant = variant_config["build_variant_label"]
 
     # Extract kernel type from test_runner:<kernel> PR label (e.g. "oem").
@@ -2262,6 +2288,7 @@ def _expand_build_config_for_platform(
         test_runs_on_cpu = (
             ""
             if jobs.test_rocm.action == JobAction.SKIP
+            or (test_families and family_name not in test_families)
             else get_cpu_test_runner(platform)
         )
 
