@@ -1,0 +1,13 @@
+# Bump PR Failure Report Table Template
+
+Always use this three-column format in responses and saved Markdown reports, matching [TheRock PR #10229's reference comment](https://github.com/ROCm/TheRock/pull/10229#issuecomment-7124592899). Replace placeholders with observed evidence.
+
+| Failed job                                                                                          | What failed                                                                                                                                                                            | Tracking                                                                                                                                    |
+| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Linux gfx110X-all rocprofiler-sdk](https://github.com/ROCm/TheRock/actions/runs/RUN_ID/job/JOB_ID) | First CTest pass: FAILED_COUNT of TEST_COUNT failed. Name the primary failed tests and quote their causal diagnostics. Describe dependent Not Run cases and retry outcomes separately. | Counters: [TheRock #ISSUE_NUMBER](https://github.com/ROCm/TheRock/issues/ISSUE_NUMBER) **OPEN**. Other signature: **No exact issue found**. |
+
+- Use one row per failed build or component job, even when that job has several distinct failure groups. Link the job label and include platform, GPU and component when applicable; include shard when useful.
+- In **What failed**, distinguish first pass from retry, actual test failures from dependent Not Run cases, and individual test timeouts from outer job timeouts. Include short UTC evidence when useful; keep long log excerpts in the supporting analysis.
+- In **Tracking**, label each issue's covered signature and show **OPEN**, **CLOSED**, or a linked fix PR's verified status. Identify partial coverage and related-only issues explicitly. Use **No exact issue found** for uncovered signatures; never imply that one issue explains the entire job merely because some test names overlap.
+- Never include CI Summary in a failure table, even when it fails. Describe any relevant summary-job status or independent failure in prose outside the table.
+- Keep suspected commits, infrastructure/product classification, uncertainty and next actions outside the table, in the surrounding analysis and the **Commits of Interest** and **Tracking Gaps** sections required by `SKILL.md`.
