@@ -472,6 +472,22 @@ test_matrix = {
             "wsl": 4,
         },
     },
+    # hip-tests multi-GPU subset, on the family's 2-GPU pool. Shares artifacts
+    # with the single-GPU "hip-tests" job and is selected alongside it.
+    "hip-tests-multi-gpu": {
+        "job_name": "hip-tests-multi-gpu",
+        "base_project": "hip-tests",
+        "fetch_artifact_args": "--hip-tests --tests",
+        "timeout_minutes": 60,
+        "test_script": f"python {_get_script_path('test_hiptests.py')} --multi-gpu",
+        "platform": ["linux"],
+        "total_shards_dict": {
+            "linux": 1,
+        },
+        "test_types": ["standard", "comprehensive", "full"],
+        "multi_gpu": {"linux": ["gfx94X-dcgpu", "gfx950-dcgpu"]},
+        "multi_gpu_pool": "2gpu",
+    },
     # hipFile (storage-libs) unit tests. CPU-only (mocked), so they run quickly
     # and do not require a GPU runner.
     "hipfile": {
@@ -531,6 +547,8 @@ test_matrix = {
         # standard too, so submodule bumps run it (about 4 min of tests).
         "test_types": ["standard", "comprehensive", "full"],
         "multi_gpu": {"linux": ["gfx94X-dcgpu"]},
+        # The tests use up to 4 GPUs and run on as many as are visible.
+        "multi_gpu_pool": "2gpu",
     },
     "rocroller": {
         "job_name": "rocroller",
@@ -1010,7 +1028,10 @@ test_matrix = {
     # MIOpen tests
     "miopen": {
         "job_name": "miopen",
-        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --rand --tests",
+        # --hipkernelprovider: some ops the MIOpen shim tests forward to hipDNN are served only
+        # by hip-kernel-provider's engines (e.g. resample backward). Without it, hipDNN finds
+        # no engine for those graphs and the tests fail with "No engine configurations".
+        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests",
         # GHA step timeout: sized to allow nightly comprehensive runs (~2 hr).
         # Per-test CTest TIMEOUT in rocm-libraries/projects/miopen/test/gtest/
         # test_categories.yaml bounds individual tests (quick: 10 min,

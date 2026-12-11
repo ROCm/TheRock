@@ -649,6 +649,28 @@ class UpdateTheRockWorkflowFileTest(unittest.TestCase):
         self.assertIn(f"ref: {self.NEW_SHA}", result)
         self.assertNotIn(self.OLD_SHA, result)
 
+    def test_preserves_therock_pr_bot_refs(self):
+        content = textwrap.dedent(
+            f"""\
+            jobs:
+              setup:
+                uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@{self.OLD_SHA}
+              bot:
+                uses: ROCm/TheRock-PR-Bot/.github/workflows/pr_bot.yml@{self.OTHER_SHA} # 2026-01-02
+            """
+        )
+        result = self._run(content)
+        expected = textwrap.dedent(
+            f"""\
+            jobs:
+              setup:
+                uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@{self.NEW_SHA}
+              bot:
+                uses: ROCm/TheRock-PR-Bot/.github/workflows/pr_bot.yml@{self.OTHER_SHA} # 2026-01-02
+            """
+        )
+        self.assertEqual(result, expected)
+
     def test_updates_therock_ref_override_default(self):
         content = textwrap.dedent(
             f"""\
@@ -709,6 +731,18 @@ class FindTheRockWorkflowFilesTest(unittest.TestCase):
             root = Path(tmp)
             (root / "unrelated.yml").write_text(
                 "uses: actions/checkout@v4\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "No pinned TheRock workflow files"
+            ):
+                find_therock_workflow_files(root)
+
+    def test_ignores_workflow_with_only_therock_pr_bot_refs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bot.yml").write_text(
+                f"uses: ROCm/TheRock-PR-Bot/.github/workflows/pr_bot.yml@{'1' * 40}\n",
+                encoding="utf-8",
             )
             with self.assertRaisesRegex(
                 RuntimeError, "No pinned TheRock workflow files"

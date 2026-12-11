@@ -30,6 +30,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:exactly`               | Build and test only the architectures named by the `ci:gfx...` labels, dropping the defaults. See [Running exactly the architectures you label](#running-exactly-the-architectures-you-label).    |
 | `ci:asan`                  | Enable ASAN CI builds and tests. ASAN CI is skipped by default on PRs unless this label is present.                                                                                               |
 | `ci:host-asan`             | Alias for `ci:asan`. Enable ASAN CI builds and tests.                                                                                                                                             |
+| `ci:mpi`                   | Build the MPI variant (Linux only): the bundled OpenMPI, and every component that supports MPI built with it. Skipped on PRs unless this label is present.                                        |
 | `ci:run-multi-gpu`         | Opt-in to running multi-GPU tests.                                                                                                                                                                |
 | `ci:run-wsl`               | Also test the Linux build on the WSL GPU runner (`test-runs-on-wsl`), as non-blocking `Test <family> (WSL)` jobs for WSL-capable components (hip-tests, rocrtst). Adds to native tests.           |
 | `ci:cpu-test-only`         | Run only CPU tests (skip GPU tests). Useful for changes that don't require GPU testing.                                                                                                           |
@@ -267,7 +268,10 @@ CI runs on pushes to `main` if modified files pass the filters in
 The
 [`multi_arch_release.yml`](https://github.com/ROCm/rockrel/blob/main/.github/workflows/multi_arch_release.yml)
 workflow in https://github.com/ROCm/rockrel runs once a day. It selects _all_
-families, builds release artifacts, and runs comprehensive tests.
+families, builds release artifacts, and runs comprehensive tests. Families with
+a WSL runner (`test-runs-on-wsl`) are also tested on WSL, as with the
+`ci:run-wsl` label, in a separate non-blocking `test_artifacts.yml` run whose
+name includes the WSL runner label.
 
 ### Workflow dispatch
 

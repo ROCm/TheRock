@@ -270,8 +270,7 @@ all_build_variants = {
         },
         # A release build with MPI enabled: the bundled OpenMPI, and every component
         # that supports MPI built with it (rccl-tests, rocprofiler-sdk,
-        # rocprofiler-systems, rocFFT). Used by MPI tests such as rocfft-mpi. Not
-        # published.
+        # rocprofiler-systems, rocFFT). Runs on demand (ci:mpi). Not published.
         "mpi": {
             "build_variant_label": "mpi",
             "build_variant_suffix": "mpi",
@@ -947,21 +946,6 @@ def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
     if external_config is not None:
         result = _overlay_runner_config(result, external_config)
 
-    # These sandbox pools are reserved for rocm-systems PR testing. Apply the
-    # policy to both setup and component selection, including local fallbacks.
-    # TODO(#6624): Move sandbox repository/trigger restrictions into each
-    # family's dictionary so the policy is explicit and can vary by family.
-    if (
-        os.environ.get("GITHUB_REPOSITORY") != "ROCm/rocm-systems"
-        or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
-    ):
-        for family in ("gfx94x", "gfx950"):
-            runners = result.get(family, {}).get("linux", {})
-            for key in ("test-runs-on-sandbox", "test-runs-on-multi-gpu-sandbox"):
-                if key in runners:
-                    runners[key] = ""
-                    runners[f"{key}-labels"] = []
-
     _withhold_onboarding_runners(result, os.environ.get("GITHUB_REPOSITORY"))
     return result
 
@@ -1079,15 +1063,23 @@ CI_LABEL_REQUIRED_ARTIFACTS: dict[str, list[str]] = {
 
 
 def get_wsl_test_runner(
-    platform_info: dict, *, labels: list[str], test_runs_on: str, build_variant: str
+    platform_info: dict,
+    *,
+    labels: list[str],
+    test_runs_on: str,
+    build_variant: str,
+    release_type: str,
 ) -> str:
     """WSL runner that also tests a family's Linux build, or "" for none.
 
     platform_info is the family's "linux" entry, with runners from the CI config.
     WSL reuses the Linux artifacts, so it follows the family's Linux GPU test
-    decision (test_runs_on) and needs ci:run-wsl. ASAN builds are not tested on WSL.
+    decision (test_runs_on). It is requested by ci:run-wsl, and by nightly releases
+    for continuous coverage and dev releases for testing release changes. ASAN
+    builds are not tested on WSL.
     """
-    if WSL_RUN_LABEL not in labels or not test_runs_on or "asan" in build_variant:
+    requested = WSL_RUN_LABEL in labels or release_type in ("nightly", "dev")
+    if not requested or not test_runs_on or "asan" in build_variant:
         return ""
     return platform_info.get("test-runs-on-wsl", "")
 
