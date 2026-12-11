@@ -544,6 +544,8 @@ test_matrix = {
         # standard too, so submodule bumps run it (about 4 min of tests).
         "test_types": ["standard", "comprehensive", "full"],
         "multi_gpu": {"linux": ["gfx94X-dcgpu"]},
+        # The tests use up to 4 GPUs and run on as many as are visible.
+        "multi_gpu_pool": "2gpu",
     },
     "rocroller": {
         "job_name": "rocroller",
