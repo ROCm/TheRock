@@ -255,6 +255,54 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             {"rocblas", "rocblas-multi-gpu"},
         )
 
+    def test_ci_control_labels_are_not_component_selectors(self):
+        # "test:" used to be stripped before ci:* labels were dropped, so the
+        # architecture control ci:test:gfx94x read as the component "gfx94x" --
+        # and with no scope the labels are the whole selection, so it emptied
+        # the matrix and left sanity to carry the run green.
+        # https://github.com/ROCm/TheRock/pull/10434#discussion_r4881432694
+        os.environ["PROJECTS_TO_TEST"] = "*"
+        fetch_test_configurations.run()
+        unlabelled = {c["job_name"] for c in self._get_components()}
+        self.assertGreater(len(unlabelled), 1)
+
+        for labels, expected in [
+            (["ci:test:gfx94x"], unlabelled),
+            (["ci:build:gfx94x", "ci:test:gfx94x"], unlabelled),
+            (["ci:run-multi-gpu"], unlabelled),
+            # Dropping the control label leaves the real one the selection.
+            # rocblas-multi-gpu comes with rocblas (its base_project) here.
+            (["ci:test:gfx94x", "test:rocblas"], {"rocblas", "rocblas-multi-gpu"}),
+        ]:
+            with self.subTest(labels=labels):
+                self.gha_output.clear()
+                os.environ["TEST_LABELS"] = json.dumps(labels)
+                fetch_test_configurations.run()
+                self.assertEqual(
+                    {c["job_name"] for c in self._get_components()}, expected
+                )
+
+    def test_unrelated_skipped_stage_keeps_available_components(self):
+        # wsl-rocdxg builds none of these, so skipping it must select what
+        # skipping nothing selects. These six had no stage attributed, so any
+        # non-empty SKIP_STAGES dropped them from the availability gate.
+        # https://github.com/ROCm/TheRock/pull/10434#discussion_r4881441658
+        for projects in [
+            "libhipcxx_amdclang,libhipcxx_hiprtc",
+            "tensilelite,tensilelite-common",
+            "hipdnn_install,hipdnn-cudnn-samples",
+        ]:
+            for skipped in ["", "wsl-rocdxg"]:
+                with self.subTest(projects=projects, skipped=skipped):
+                    self.gha_output.clear()
+                    os.environ["PROJECTS_TO_TEST"] = projects
+                    os.environ["SKIP_STAGES"] = skipped
+                    fetch_test_configurations.run()
+                    self.assertEqual(
+                        {c["job_name"] for c in self._get_components()},
+                        set(projects.split(",")),
+                    )
+
     def test_stage_allowlist_does_not_widen_project_scope(self):
         # A partial build's allowlist covers every component of the stages it
         # ran: math-libs produces 20, but a rocblas diff only reaches 7 of them
@@ -2284,6 +2332,25 @@ class StageTestComponentsTest(unittest.TestCase):
         }
         for target in fetch_test_configurations.TEST_ONLY_TARGET_STAGES:
             self.assertIn(target, selectors, f"{target!r} is not a test job")
+
+    def test_every_selector_is_attributed_to_a_stage(self):
+        # Totality, not just validity: the assertions above only check entries
+        # that exist. A missing one drops its job from every partial build,
+        # however unrelated the skipped stage. Keyed as the availability gate
+        # keys it -- a split job is reached through base_project, not its name.
+        # https://github.com/ROCm/TheRock/pull/10434#discussion_r4881441658
+        mapped = {
+            target
+            for targets in fetch_test_configurations._stage_test_components().values()
+            for target in targets
+        }
+        unmapped = {
+            entry.get("base_project", key)
+            for key, entry in fetch_test_configurations.test_matrix.items()
+        } - mapped
+        self.assertEqual(
+            unmapped, fetch_test_configurations.UNATTRIBUTED_TEST_SELECTORS
+        )
 
     def test_declarations_do_not_shadow_the_topology(self):
         # Hand-declaring a target the topology can already place lets the two

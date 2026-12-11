@@ -71,15 +71,27 @@ TEST_LABEL_GROUPS: dict[str, list[str]] = {
 }
 
 
-# Test targets the build topology cannot place: ctest targets, split jobs and
-# test-only suites with no artifact of their own. Everything else has its stage
-# derived, so this is the only hand-maintained half of the mapping.
+# Test targets the build topology cannot place by name: ctest targets, split
+# jobs, and suites named after the thing under test rather than the artifact
+# carrying it. Everything else has its stage derived, so this is the only
+# hand-maintained half. A target missing from both halves drops out of every
+# partial build, so the mapping is required to be total.
 TEST_ONLY_TARGET_STAGES: dict[str, str] = {
-    "rocgdb-cpu": "debug-tools",
-    "rocgdb-gpu": "debug-tools",
-    "hipthreads_examples": "math-libs",
-    "miopen-dbsync": "math-libs",
+    "rocgdb-cpu": "debug-tools",  # split job
+    "rocgdb-gpu": "debug-tools",  # split job
+    "hipthreads_examples": "math-libs",  # ctest target
+    "miopen-dbsync": "math-libs",  # ctest target
+    "tensilelite": "math-libs",  # ships inside hipBLASLt
+    "tensilelite-common": "math-libs",  # ships inside hipBLASLt
+    "libhipcxx_amdclang": "math-libs",  # libhipcxx test mode
+    "libhipcxx_hiprtc": "math-libs",  # libhipcxx test mode
+    "hipdnn_install": "math-libs",  # consumes the hipdnn artifact
+    "hipdnn-cudnn-samples": "math-libs",  # consumes the hipdnn artifact
 }
+
+# Exempt from that totality: sanity is gated on no one stage, and the
+# availability check skips it.
+UNATTRIBUTED_TEST_SELECTORS: frozenset[str] = frozenset({"sanity"})
 
 
 @cache
@@ -1789,11 +1801,15 @@ def compute_test_configurations(
     project_array = [item.strip() for item in projects_to_test.split(",")]
 
     # Component selectors named by test:* labels. ci:* are control labels, not
-    # selectors. Group labels expand first (test:rocgdb -> the two rocgdb jobs).
+    # selectors, and must be dropped *before* "test:" is stripped: stripping
+    # first turns ci:test:gfx94x into the apparent component "gfx94x", which
+    # matches no job and (with no scope) empties the matrix. Group labels
+    # expand last (test:rocgdb -> the two rocgdb jobs).
     expanded_test_labels = [
         member
-        for label in (c.split("test:")[-1] for c in test_labels)
-        if not label.startswith("ci:")
+        for label in (
+            c.removeprefix("test:") for c in test_labels if not c.startswith("ci:")
+        )
         for member in TEST_LABEL_GROUPS.get(label, [label])
     ]
 
