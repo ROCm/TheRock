@@ -71,6 +71,14 @@ class TestIsCIRunRequired(unittest.TestCase):
         run_ci = is_ci_run_required(paths)
         self.assertTrue(run_ci)
 
+    def test_run_ci_for_windows_driver_workflow_and_validation(self):
+        for path in (
+            ".github/workflows/multi_arch_ci_windows_driver.yml",
+            "cmake/tests/validate_windows_driver.py",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(is_ci_run_required([path]))
+
     def test_dont_run_ci_if_unrelated_workflow_file_edited(self):
         paths = [".github/workflows/pre-commit.yml"]
         run_ci = is_ci_run_required(paths)
@@ -94,6 +102,8 @@ class TestIsCIRunRequired(unittest.TestCase):
             "build_tools/third_party/s3_management/tests/example_test.py",
             "external-builds/pytorch/tests/example_test.py",
             "test_tools/tests/example_test.py",
+            "cmake/tests/windows_driver_artifacts_test.py",
+            "cmake/tests/therock_fingerprint_test_utils.py",
         ]
 
         for path in unit_test_paths:
@@ -342,7 +352,7 @@ class TestGetGitCommitHash(unittest.TestCase):
 class TestGetCIWorkflowFilenames(unittest.TestCase):
     def test_ci_workflow_filenames_cover_all_transitive_uses(self):
         """CI workflow filenames in skip-ci-config.toml must exactly match
-        the set of workflows transitively called by multi_arch_ci.yml.
+        the set of workflows transitively called by the CI entry points.
 
         This is a change-detector test that can be removed if
         ci_workflows.filenames is computed dynamically instead of
@@ -353,7 +363,9 @@ class TestGetCIWorkflowFilenames(unittest.TestCase):
         workflow tree.
         """
         ci_workflow_filenames = get_ci_workflow_filenames()
-        all_used = get_transitive_workflow_uses(["multi_arch_ci.yml"])
+        all_used = get_transitive_workflow_uses(
+            ["multi_arch_ci.yml", "multi_arch_ci_windows_driver.yml"]
+        )
         missing = all_used - ci_workflow_filenames
         stale = ci_workflow_filenames - all_used
         errors = []

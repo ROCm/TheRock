@@ -105,6 +105,14 @@ on:
           reuse and test filtering (empty = run all tests).
   workflow_call:
     inputs:
+      build_variant:
+        description: "Build variant from amdgpu_family_matrix.py (e.g. windows-driver)."
+        type: string
+        default: release
+      pull_request_opt_in_label:
+        description: "PR label required for pull_request runs (empty = always run)."
+        type: string
+        default: ""
       linux_amdgpu_families:
         type: string
         default: ""
@@ -192,13 +200,14 @@ jobs:
   setup:
     uses: ./.github/workflows/setup_multi_arch.yml
     with:
-      build_variant: "release"
+      build_variant: ${{ inputs.build_variant || 'release' }}
       ref: ${{ inputs.ref || '' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
-      # No opt-in label (always runs) and no opt-out label (only ci:skip skips).
-      pull_request_opt_in_label: ""
+      # Callers may require an opt-in label; there is no opt-out label (only
+      # ci:skip skips).
+      pull_request_opt_in_label: ${{ inputs.pull_request_opt_in_label || '' }}
       pull_request_opt_out_label: ""
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
@@ -262,7 +271,7 @@ jobs:
     name: Manifest Diff
     # Refs are auto-derived from push / pull_request events only.
     # For manual runs, dispatch manifest-diff.yml directly with explicit refs.
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+    if: ${{ (inputs.build_variant || 'release') == 'release' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     uses: ./.github/workflows/manifest-diff.yml
     permissions:
       contents: read

@@ -1827,6 +1827,30 @@ def decide_jobs(
             build_jax=JobGroupDecision(action=build_jax_action),
         )
 
+    if ci_inputs.build_variant == "windows-driver":
+        # Driver binaries use different build settings from standard stage
+        # artifacts. Always rebuild them and leave distribution jobs off.
+        print("  Windows driver build: compiler-runtime only, without stage reuse")
+        return JobDecisions(
+            build_rocm=BuildRocmDecision(
+                action=JobAction.RUN,
+                stage_decisions={
+                    stage: (
+                        JobAction.RUN if stage == "compiler-runtime" else JobAction.SKIP
+                    )
+                    for stage in _get_all_build_stages()
+                },
+            ),
+            test_rocm=TestRocmDecision(
+                action=JobAction.SKIP,
+                test_type_reason="Windows driver artifacts are validated by the build",
+            ),
+            build_rocm_python=JobGroupDecision(action=JobAction.SKIP),
+            build_pytorch=JobGroupDecision(action=JobAction.SKIP),
+            test_pytorch=JobGroupDecision(action=JobAction.SKIP),
+            build_jax=JobGroupDecision(action=JobAction.SKIP),
+        )
+
     # Build ROCm.
     stage_reuse_mode = StageReuseMode.from_environ()
 

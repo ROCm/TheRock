@@ -73,6 +73,29 @@ function(therock_test_validate_imports)
   )
 endfunction()
 
+# Adds a test that a Windows driver build staged the Comgr and HIP/OpenCL
+# runtime binaries it ships.  Does nothing outside Windows driver builds.  The
+# test checks build outputs, so it is added even when THEROCK_BUILD_TESTING is
+# OFF.
+function(therock_test_validate_windows_driver)
+  if(NOT WIN32 OR NOT THEROCK_FLAG_WINDOWS_DRIVER_BUILD)
+    return()
+  endif()
+
+  set(_comgr_dll_name "${THEROCK_COMGR_DLL_NAME}")
+  if(NOT _comgr_dll_name)
+    set(_comgr_dll_name "amd_comgr.dll")
+  endif()
+
+  add_test(
+    NAME therock-validate-windows-driver
+    COMMAND
+      "${Python3_EXECUTABLE}" "${THEROCK_SOURCE_DIR}/cmake/tests/validate_windows_driver.py"
+        --build-dir "${THEROCK_BINARY_DIR}"
+        --comgr-dll-name "${_comgr_dll_name}"
+  )
+endfunction()
+
 # The check that therock_test_validate_imports() registers, run as
 #
 #   cmake -DFILE=<exe or dll> -DREADOBJ=<llvm-readobj> -DALLOW=<regex>

@@ -97,9 +97,10 @@ endif()
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME AND NOT DEFINED THEROCK_BUILD_TESTING)
   set(THEROCK_BUILD_TESTING ${BUILD_TESTING})
 endif()
+# Defined without tests too, where it builds nothing, so CI can always build it.
+therock_add_convenience_target(build-tests)
 if(THEROCK_BUILD_TESTING)
   message(STATUS "Enabling building tests")
-  therock_add_convenience_target(build-tests)
 endif()
 
 ################################################################################
@@ -657,6 +658,8 @@ endif()
 ################################################################################
 # Testing
 ################################################################################
+
+therock_test_validate_windows_driver()
 
 if(THEROCK_BUILD_TESTING)
   if(NOT WIN32)
