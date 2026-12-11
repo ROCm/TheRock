@@ -274,6 +274,40 @@ jobs:
               "quartz_tracking_id": "${{ inputs.quartz_tracking_id }}"
             }
 
+  # The same Linux build tested on WSL-hosted runners, for the families that
+  # configure_multi_arch_ci.py gave a WSL runner.
+  trigger_test_artifacts_wsl_per_family:
+    needs: [build_artifacts]
+    name: Trigger Test Artifacts (${{ matrix.family_info.amdgpu_family }}, WSL)
+    # Jobs can't read `matrix` in `if:`; this only avoids an empty matrix.
+    if: ${{ join(fromJSON(inputs.build_config).wsl_per_family_info.*.amdgpu_family, '') != '' }}
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        family_info: ${{ fromJSON(inputs.build_config).wsl_per_family_info }}
+    steps:
+      - name: Trigger test_artifacts (WSL)
+        if: ${{ matrix.family_info.test-runs-on != '' }}
+        uses: benc-uk/workflow-dispatch@d004979be141727c7a17c28f603e2facc40d0855 # v1.3.3
+        with:
+          workflow: test_artifacts.yml
+          inputs: |
+            { "artifact_group": "${{ matrix.family_info.amdgpu_family }}",
+              "artifact_run_id": "${{ github.run_id }}",
+              "amdgpu_families": "${{ matrix.family_info.amdgpu_family }}",
+              "amdgpu_targets": "${{ matrix.family_info.amdgpu_targets }}",
+              "test_runs_on": "${{ matrix.family_info.test-runs-on }}",
+              "test_type": "${{ matrix.family_info.test_type || inputs.test_type }}",
+              "release_type": "${{ inputs.release_type }}",
+              "repository": "${{ inputs.repository }}",
+              "ref": "${{ inputs.ref }}",
+              "build_variant": "${{ inputs.build_variant }}",
+              "quartz_tracking_id": "${{ inputs.quartz_tracking_id }}"
+            }
+
   # Install tests are dispatched asynchronously (sanity) so publish
   # is not blocked on GPU runner queues. See https://github.com/ROCm/TheRock/issues/5212
   trigger_test_native_install:
@@ -354,6 +388,7 @@ jobs:
           inputs: |
             {
               "test_amdgpu_family": "${{ contains(fromJSON(inputs.build_config).dist_amdgpu_families, 'gfx94X-dcgpu') && 'gfx94X-dcgpu' || '' }}",
+              "xla_test_amdgpu_family": "${{ contains(fromJSON(inputs.build_config).dist_amdgpu_families, 'gfx950-dcgpu') && 'gfx950-dcgpu' || '' }}",
               "release_type": "${{ inputs.release_type }}",
               "rocm_version": "${{ inputs.rocm_package_version }}",
               "rocm_package_find_links_url": "${{ needs.build_python_packages.outputs.package_find_links_url }}",
@@ -365,7 +400,7 @@ jobs:
 
   notify_quartz_completed:
     if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-    needs: [build_artifacts, build_tarballs, build_python_packages, build_native_deb_packages, build_native_rpm_packages, publish_to_release_buckets, trigger_test_artifacts_per_family, trigger_test_native_install, trigger_release_pytorch_wheels, trigger_release_jax_wheels]
+    needs: [build_artifacts, build_tarballs, build_python_packages, build_native_deb_packages, build_native_rpm_packages, publish_to_release_buckets, trigger_test_artifacts_per_family, trigger_test_artifacts_wsl_per_family, trigger_test_native_install, trigger_release_pytorch_wheels, trigger_release_jax_wheels]
     name: "Quartz - completed - release Linux"
     runs-on: ubuntu-26.04
     timeout-minutes: 10

@@ -30,6 +30,14 @@ skip_tests = {
             "test_mempool_limited_memory_with_allocator",
             "test_mempool_with_allocator",
             "test_tensor_delete_after_allocator_delete",
+            # These nightly-only tests JIT-compile throwing_free_allocator, and
+            # the link step fails because the runtime wheel ships
+            # libamdhip64.so.7 and not libamdhip64.so:
+            #   /usr/bin/ld: cannot find -lamdhip64
+            #   OSError: Could not load this library: .../throwing_free_allocator.so
+            # See #8889 and #10623.
+            "test_custom_mempool_free_exception_does_not_fail_malloc",
+            "test_custom_mempool_free_exception_propagates_from_empty_cache",
         ],
     },
     "windows": {
@@ -68,6 +76,11 @@ skip_tests = {
             # For Python 3.11, this fails with
             #   torch.AcceleratorError: HIP error: operation not permitted when stream is capturing
             "test_cuda_graph_tensor_item_not_allowed",
+            # JIT-compiles dummy_allocator, but the runners have no MSVC (cl), so
+            # the extension is never built and loading it fails:
+            #   OSError: Could not load this library: ...\dummy_allocator.pyd
+            # Passes on Linux. See #10600.
+            "test_deleted_mempool_not_used_on_oom",
             # *** Test hang (see above) ***
             "test_graph_error",
             # This test conflicts with how our test script and runners are

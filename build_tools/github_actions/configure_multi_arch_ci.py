@@ -70,6 +70,7 @@ sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 sys.path.insert(0, str(_BUILD_TOOLS_DIR / "packaging" / "python"))
 from _therock_utils.build_topology import get_topology
 from _therock_utils.external_repo_config import (
+    EXTERNAL_MONOREPO_ROOTS,
     REPOS_CONFIG_PATH,
     load_repos_config,
     parse_external_repo,
@@ -90,6 +91,7 @@ from amdgpu_family_matrix import (
     get_wsl_test_runner,
     select_build_runner,
 )
+from fetch_test_configurations import TEST_LABEL_GROUPS, components_for_stages
 from configure_ci_path_filters import (
     EXTERNAL_REPO_CONFIG_DIR,
     determine_changed_projects,
@@ -251,15 +253,19 @@ def _drop_stages_affected_by_changed_projects(
     applied to a static caller-supplied list and becomes a property of the
     cache lookup itself.
     """
-    affected = stages_affected_by_subprojects(changed_projects or repo_projects)
+    # A bare monorepo name is a test-selection scope, not a subproject, so it
+    # resolves to no stage. Dropping it here keeps that from reading as "no
+    # stage was invalidated" and falls back to the repo_projects upper bound.
+    narrowed = [p for p in changed_projects if p not in EXTERNAL_MONOREPO_ROOTS]
+    affected = stages_affected_by_subprojects(narrowed or repo_projects)
     dropped = [stage for stage in prebuilt_stages if stage in affected]
     if dropped:
         logging.info(
             "[STAGE-REUSE] rebuilding %s: affected by %s",
             ", ".join(dropped),
             (
-                f"changed projects {', '.join(changed_projects)}"
-                if changed_projects
+                f"changed projects {', '.join(narrowed)}"
+                if narrowed
                 else "the calling repo, whose scope could not be narrowed"
             ),
         )
@@ -308,56 +314,9 @@ def _resolve_effective_build_stages(
     return list(requested_stages) + sorted(required_stages - set(requested_stages))
 
 
-# Maps build stages to the test labels that can run with artifacts from those
-# stages. Used to auto-filter tests when build_stages narrows the build graph.
-# Test labels not listed here require a full build.
-STAGE_TO_TEST_LABELS: dict[str, list[str]] = {
-    "compiler-runtime": ["kfdtest"],
-    "runtime-tests": ["hip-tests", "rocrtst"],
-    "math-libs": [
-        "rocblas",
-        "hipblas",
-        "hipblaslt",
-        "rocfft",
-        "hipfft",
-        "rocrand",
-        "hiprand",
-        "rocsparse",
-        "hipsparse",
-        "rocsolver",
-        "hipsolver",
-        "rocprim",
-        "hipcub",
-        "rocthrust",
-        "rocalution",
-        "rocwmma",
-        "hiptensor",
-        "composable-kernel",
-        "hipthreads",
-        "hipthreads_examples",
-    ],
-    "ml-libs": ["miopen", "hipdnn", "miopenprovider", "hipblasltprovider"],
-    "comm-libs": ["rccl", "rocshmem"],
-    "storage-libs": ["hipfile"],
-    "profiler-apps": ["rocprofiler-systems", "rocprofiler-compute"],
-    "cv-libs": ["rpp"],
-    "media-libs": ["rocdecode", "rocjpeg"],
-    "debug-tools": ["rocgdb", "rocr-debug-agent"],
-}
-
-
 def _get_allowed_test_labels_for_stages(build_stages: list[str]) -> list[str] | None:
-    """Return the test labels allowed for a partial build, or None for full builds.
-
-    When build_stages is empty (full build), returns None to indicate no filtering.
-    When build_stages is set, returns the union of test labels for those stages.
-    """
-    if not build_stages:
-        return None
-    allowed = set()
-    for stage in build_stages:
-        allowed.update(STAGE_TO_TEST_LABELS.get(stage, []))
-    return sorted(allowed) if allowed else []
+    """Components a partial build can test, or None when nothing is narrowed."""
+    return components_for_stages(build_stages) if build_stages else None
 
 
 # ci:exactly makes the attached arch labels the complete family selection: the
@@ -384,26 +343,38 @@ DRAFT_SKIP_SUMMARY_FAILURE = (
 )
 
 
+def _expand_test_label(label: str) -> list[str]:
+    """Expand a test label into the matrix jobs it selects, as the matrix does.
+
+    A group label names no job of its own, so checking the bare name against a
+    stage's jobs would reject a label the matrix goes on to expand and run.
+    """
+    component = label.replace("test:", "")
+    return TEST_LABEL_GROUPS.get(component, [component])
+
+
 def _apply_stage_test_labels(
     platform: str,
     labels: list[str],
     build_stages: list[str],
     allowed_labels: list[str],
 ) -> list[str]:
-    """Validate or auto-select test labels for a partial build (build_stages set).
+    """Validate explicit test labels against a partial build (build_stages set).
 
-    Selection is decided by component labels (test:*) only. ci:* control labels
-    (ci:run-wsl, ci:run-multi-gpu, ...) are kept but never count as a selection:
-    with only control labels, the stage-compatible test labels are auto-selected,
-    so a partial build never schedules tests for components it did not build.
+    Only component labels (test:*) are checked; ci:* control labels pass through
+    untouched. Asking for a component the build cannot produce is a mistake
+    worth failing on, so it raises. A label is satisfiable once any job it
+    expands to was built, matching how the matrix drops the rest.
+
+    Bounding a partial build is a separate concern, derived downstream from
+    skip_stages: a label means someone asked for a test, and nothing downstream
+    could tell an invented one from a real request.
     """
     component_labels = [lbl for lbl in labels if not lbl.startswith("ci:")]
-    if not component_labels:
-        return [f"test:{lbl}" for lbl in allowed_labels] + labels
     invalid = [
         lbl
         for lbl in component_labels
-        if lbl.replace("test:", "") not in allowed_labels
+        if not any(member in allowed_labels for member in _expand_test_label(lbl))
     ]
     if invalid:
         raise ValueError(
@@ -779,6 +750,20 @@ class GitContext:
             return None
         return bool(set(self.submodule_paths) & set(self.changed_files))
 
+    @property
+    def bumped_monorepos(self) -> list[str]:
+        """The monorepo submodules this diff bumped, and nothing else.
+
+        Empty when the diff moved anything beyond such bumps: a loose file, or
+        a submodule that is not one of the monorepos (amd-llvm), carries no
+        attribution to scope by, so the run cannot be read as a bump at all.
+        """
+        if self.changed_files is None or self.submodule_paths is None:
+            return []
+        bumped = set(self.changed_files)
+        scopeable = set(self.submodule_paths) & set(EXTERNAL_MONOREPO_ROOTS)
+        return sorted(bumped) if bumped and bumped <= scopeable else []
+
     def log(self) -> None:
         """Log git context for CI diagnostics."""
         if self.changed_files is None:
@@ -1152,6 +1137,29 @@ def resolve_repo_projects(ci_inputs: CIInputs) -> list[str]:
     )
 
 
+def resolve_monorepo_scope(ci_inputs: CIInputs, git_context: GitContext) -> list[str]:
+    """The monorepos this run could have changed. Empty means *unknown*.
+
+    A run is confined to a monorepo for one of two reasons, and neither is a
+    property of its diff:
+
+      * an external repo run belongs to its calling repository, whatever that
+        run's diff touches and even when there is no diff at all, as on a
+        schedule;
+      * a TheRock run that only bumps monorepo submodules is confined to the
+        ones it bumped.
+
+    Coarse, but sound, and far tighter than "every project": rocm-systems is
+    upstream of rocm-libraries, so a rocm-libraries-only run cannot reach a
+    single rocm-systems component. determine_rocm_test_dependencies.py proves
+    that from the consumer graph rather than hardcoding it.
+    """
+    if ci_inputs.external_repo:
+        repo = parse_external_repo(ci_inputs.external_repo).repo_name
+        return [repo] if repo in EXTERNAL_MONOREPO_ROOTS else []
+    return git_context.bumped_monorepos
+
+
 def resolve_changed_projects(
     ci_inputs: CIInputs,
     git_context: GitContext,
@@ -1163,14 +1171,28 @@ def resolve_changed_projects(
     Deciding breadth here keeps it on the same diff and the same skip-CI
     patterns that depth selection reads, both already resolved for this run. An
     explicitly supplied changed_projects input still wins, so a caller can pin
-    the scope.
+    the scope. This is the sole owner of that precedence: callers pass their
+    input in and read the output back rather than choosing between the two.
+
+    Falling back to the monorepo the run belongs to matters as much as the
+    project scope itself. Project scope goes empty whenever the diff cannot be
+    attributed -- a caller-workflow edit, test-selection plumbing, a scheduled
+    run with no diff at all -- and empty otherwise means "test every project",
+    including every component of a monorepo this run provably cannot affect.
     """
-    if not ci_inputs.external_repo or ci_inputs.changed_projects:
+    if ci_inputs.changed_projects:
         return ci_inputs.changed_projects
 
-    return determine_changed_projects(
-        git_context.external_changed_files, set(repo_projects), external_skip_patterns
-    )
+    if ci_inputs.external_repo:
+        scoped = determine_changed_projects(
+            git_context.external_changed_files,
+            set(repo_projects),
+            external_skip_patterns,
+        )
+        if scoped:
+            return scoped
+
+    return resolve_monorepo_scope(ci_inputs, git_context)
 
 
 def should_skip_ci(
@@ -2182,7 +2204,8 @@ def _expand_build_config_for_platform(
     - test-runs-on: runner label for testing (empty = no test runner available)
     - sanity_check_only_for_family: whether to limit test scope
 
-    Families with a WSL runner (ci:run-wsl) are also listed in wsl_per_family_info.
+    Families with a WSL runner (ci:run-wsl, or a nightly or dev release) are also
+    listed in wsl_per_family_info.
     Families to emulate get rocjitsu_emulate in their per_family_info entry.
 
     Args:
@@ -2362,6 +2385,7 @@ def _expand_build_config_for_platform(
             labels=ci_inputs.pr_labels,
             test_runs_on=test_runs_on,
             build_variant=build_variant,
+            release_type=ci_inputs.release_type,
         )
         if test_runs_on_wsl:
             wsl_family_info = {

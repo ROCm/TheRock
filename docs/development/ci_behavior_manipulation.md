@@ -276,9 +276,7 @@ with:
 > the family's sandbox runner was blank, which is the case outside rocm-systems
 > pull requests, including nightly and `workflow_dispatch` runs. With
 > `run_rocm_tests` defaulting to `true`, they now run on the regular runner.
-> Callers that want the old behavior set `run_rocm_tests: false`; TheRock's
-> [`multi_arch_release_asan.yml`](../../.github/workflows/multi_arch_release_asan.yml)
-> does so.
+> Callers that want the old behavior set `run_rocm_tests: false`.
 
 #### Building frameworks with published ROCm
 
@@ -319,7 +317,10 @@ CI runs on pushes to `main` if modified files pass the filters in
 The
 [`multi_arch_release.yml`](https://github.com/ROCm/rockrel/blob/main/.github/workflows/multi_arch_release.yml)
 workflow in https://github.com/ROCm/rockrel runs once a day. It selects _all_
-families, builds release artifacts, and runs comprehensive tests.
+families, builds release artifacts, and runs comprehensive tests. Families with
+a WSL runner (`test-runs-on-wsl`) are also tested on WSL, as with the
+`ci:run-wsl` label, in a separate non-blocking `test_artifacts.yml` run whose
+name includes the WSL runner label.
 
 ### Workflow dispatch
 

@@ -73,17 +73,15 @@ on:
         description: >-
           Directly select which test components to run by name, e.g.
           "test:rocblas,test:hipblas" or '["test:rocblas"]'. Only the listed
-          components are tested. Leave empty to run all. When combined with
-          changed_projects, the effective test set is the intersection of
-          both filters.
+          components are tested, and a listed component runs even if
+          changed_projects scoped it out. Leave empty to run all.
         type: string
       changed_projects:
         description: >-
           Comma-separated list of changed projects used for dependency-graph
           scoping (e.g., "rocblas,hipblas"). Tests run for the listed projects
-          AND their downstream consumers. Leave empty to run all. When combined
-          with test_labels, the effective test set is the intersection of both
-          filters.
+          AND their downstream consumers. Leave empty to run all. An explicit
+          test_labels entry takes precedence over this scoping.
         type: string
         default: ""
       skip_stages:
@@ -227,10 +225,17 @@ jobs:
         with:
           python-version: 3.12
 
+      # Required by determine_rocm_test_dependencies.py, which parses the
+      # super-project CMake to attribute components to the monorepo they come
+      # from. Keep the pin in sync with requirements-test.txt.
+      - name: Installing Python requirements
+        run: pip install cmake-parser==0.9.2
+
       - name: "Determine test dependencies"
         id: test_deps
         # Reads the committed consumer graph directly (no fetch/configure); kept
-        # in sync by test_consumer_graph_drift.yml.
+        # in sync by test_consumer_graph_drift.yml. A whole-monorepo scope also
+        # parses the super-project CMake for per-component attribution.
         shell: bash
         env:
           CHANGED_PROJECTS: ${{ inputs.changed_projects }}

@@ -119,7 +119,8 @@ class BuildCtestCommandTest(unittest.TestCase):
         self.assertEqual(cmd[le_idx + 1], "ex_gpu")
 
     def test_common_params_present(self):
-        cmd = self._build("quick", "", set())
+        with patch.object(test_runner, "use_gtest_only_sharding", False):
+            cmd = self._build("quick", "", set())
         self.assertIn("--output-on-failure", cmd)
         self.assertIn("--parallel", cmd)
         self.assertIn("--timeout", cmd)
@@ -140,6 +141,12 @@ class BuildCtestCommandTest(unittest.TestCase):
         self.assertEqual(timeout(ROCM_TEST_TIMEOUT_MULTIPLIER="20"), 20 * base)
         self.assertEqual(timeout(ROCM_TEST_TIMEOUT_MULTIPLIER="0"), base)
         self.assertEqual(timeout(ROCM_TEST_TIMEOUT_MULTIPLIER="1.5"), base)
+
+    def test_gtest_only_sharding_runs_every_entry(self):
+        """GTEST_ONLY_SHARDING_COMPONENTS shard by gtest case, not by ctest entry."""
+        with patch.object(test_runner, "use_gtest_only_sharding", True):
+            cmd = self._build("comprehensive", "", set())
+        self.assertNotIn("--tests-information", cmd)
 
     def test_category_exclude_label_applied(self):
         exclude_labels = {"quick_exclude", "standard_exclude"}
@@ -211,7 +218,11 @@ class BuildCtestCommandTest(unittest.TestCase):
         # run only the multi-GPU subset defined in the component's yaml.
         original = test_runner.test_component_job_name
         try:
-            for component in ("hipfft-multi-gpu", "rocfft-multi-gpu"):
+            for component in (
+                "hipfft-multi-gpu",
+                "rocfft-multi-gpu",
+                "rocblas-multi-gpu",
+            ):
                 test_runner.test_component_job_name = component
                 cmd = self._build("full", "", set())
                 idx = cmd.index("-L")
