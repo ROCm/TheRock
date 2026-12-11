@@ -150,7 +150,9 @@ def test_checked_in_manifest_loads() -> None:
     )
     assert "jax-rocm7-plugin" not in index.packages
     assert "jax-rocm7-pjrt" not in index.packages
-    assert {"ml-dtypes", "opt-einsum", "tomli"}.isdisjoint(index.packages)
+    assert "tomli" not in index.packages
+    assert index.packages["ml-dtypes"].owner_path == "third-party/whl-next"
+    assert index.packages["opt-einsum"].owner_path == "third-party/whl-next"
     assert index.packages["jax-rocm10-plugin"].owner_path == "jax/whl-next"
     assert index.packages["filelock"].owner_path == "third-party/whl-next"
     assert index.packages["rocm-profiler"].owner_path == "core/whl-next"
@@ -169,12 +171,15 @@ def test_checked_in_manifest_bkc_contains_only_gfx1250_targets() -> None:
         "rocm-sdk-device-gfx1250",
     }
     # JAX has no bkc routes. Exclude it by owner path, not a "jax-" name
-    # prefix, which jax and jaxlib do not have.
+    # prefix, which jax and jaxlib do not have, and its mirrored dependencies
+    # by name.
+    jax_dependencies = {"ml-dtypes", "opt-einsum"}
     expected_bkc_packages = {
         package_name
         for package_name, package in index.packages.items()
         if target_package_marker not in package_name
         and package.owner_path != "jax/whl-next"
+        and package_name not in jax_dependencies
     } | expected_bkc_target_packages
 
     assert set(index.active_packages("bkc")) == expected_bkc_packages
