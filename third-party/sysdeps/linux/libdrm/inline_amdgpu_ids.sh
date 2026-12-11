@@ -17,6 +17,19 @@ set -euo pipefail
 
 SOURCE_DIR="${1:?Expected source directory}"
 
+# Strips a leading 0x/0X prefix, if any, so callers can always add exactly
+# one when formatting a C hex literal -- upstream's own file-based parser
+# accepts hex IDs written either way (strtoul with base 16), so a hand-
+# edited amdgpu.ids could legitimately have one.
+strip_0x_prefix() {
+  local value="$1"
+  if [[ "$value" =~ ^0[xX](.+)$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf '%s' "$value"
+  fi
+}
+
 generate() {
   echo '
 #include <ctype.h>
@@ -56,16 +69,22 @@ struct inline_amdgpu_subsystem_id {
 
     if [[ "$line" =~ ^[[:space:]] ]]; then
       # Subsystem child line of the most recently seen top-level entry.
+      [[ "$line" =~ ^[[:space:]]*(.*)$ ]]
+      content="${BASH_REMATCH[1]}"
+      if [[ -z "$content" || "${content:0:1}" == "#" ]]; then
+        # Blank or comment line between children -- ignore, same as upstream.
+        continue
+      fi
       if [[ "$current" -lt 0 ]]; then
         # Indented line before any 2-ID entry -- ignore, same as a comment.
         continue
       fi
-      IFS=$',\t' read -ra parts <<< "$line"
+      IFS=$',\t' read -ra parts <<< "$content"
       if [[ ${#parts[@]} != 3 ]]; then
         continue
       fi
-      child_svid+=("${parts[0]// /}")
-      child_sdid+=("${parts[1]// /}")
+      child_svid+=("$(strip_0x_prefix "${parts[0]// /}")")
+      child_sdid+=("$(strip_0x_prefix "${parts[1]// /}")")
       child_name+=("${parts[2]}")
       entry_child_count[current]=$(( entry_child_count[current] + 1 ))
       continue
@@ -77,8 +96,8 @@ struct inline_amdgpu_subsystem_id {
       # the file version leading line.
       continue
     fi
-    entry_did+=("${parts[0]// /}")
-    entry_rid+=("${parts[1]// /}")
+    entry_did+=("$(strip_0x_prefix "${parts[0]// /}")")
+    entry_rid+=("$(strip_0x_prefix "${parts[1]// /}")")
     entry_name+=("${parts[2]}")
     # This entry's children (if any) will be appended next, starting at the
     # current end of the children list.
