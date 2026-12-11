@@ -222,6 +222,43 @@ class CtestSelectionTest(unittest.TestCase):
                     records,
                 )
 
+    def test_auto_single_entry_runs_on_every_gtest_shard(self) -> None:
+        # rocBLAS schedules six shards of a single quick-suite CTest entry.
+        component_dir = self.bin_dir / "rocblas"
+        component_dir.mkdir()
+        fixture = (self.test_dir / "CTestTestfile.cmake").read_text(encoding="utf-8")
+        (component_dir / "CTestTestfile.cmake").write_text(fixture, encoding="utf-8")
+        for index in range(1, 7):
+            with self.subTest(index=index):
+                self.clear_records()
+                result = self.run_runner(
+                    TEST_COMPONENT="rocblas",
+                    CTEST_LABELS="bundle.api+basic",
+                    SHARD_INDEX=str(index),
+                    TOTAL_SHARDS="6",
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(
+                    self.read_records(),
+                    {
+                        "literal": {
+                            "GTEST_SHARD_INDEX": str(index - 1),
+                            "GTEST_TOTAL_SHARDS": "6",
+                        }
+                    },
+                )
+
+    def test_explicit_ctest_single_entry_later_shard_fails(self) -> None:
+        result = self.run_runner(
+            CTEST_LABELS="bundle.api+basic",
+            TEST_SHARD_MODE="ctest",
+            SHARD_INDEX="2",
+            TOTAL_SHARDS="6",
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("only 1 CTest entries", result.stderr)
+        self.assertEqual(self.read_records(), {})
+
     def test_out_of_range_ctest_shard_fails(self) -> None:
         for mode in ("auto", "ctest"):
             with self.subTest(mode=mode):

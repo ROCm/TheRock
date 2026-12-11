@@ -834,9 +834,6 @@ def main():
         ctest_labels=ctest_labels,
     )
 
-    print(f"# Running: {' '.join(cmd)}")
-    print()
-
     # Execute the command
     try:
         if use_ctest_sharding and TOTAL_SHARDS > 1:
@@ -854,11 +851,17 @@ def main():
                 check=True,
             )
             entry_count = len(json.loads(inventory.stdout)["tests"])
-            if SHARD_INDEX > entry_count:
+            if TEST_SHARD_MODE == "auto" and entry_count == 1:
+                # Legacy single-entry jobs (such as rocBLAS) rely on GTest
+                # partitioning the entry on every shard, including later ones.
+                del cmd[stride_pos : stride_pos + 2]
+            elif SHARD_INDEX > entry_count:
                 raise ValueError(
                     f"No tests were found for shard {SHARD_INDEX}/{TOTAL_SHARDS}: "
                     f"only {entry_count} CTest entries match the selection"
                 )
+        print(f"# Running: {' '.join(cmd)}")
+        print()
         logging.info(f"++ Exec [{THEROCK_DIR}]$ {shlex.join(cmd)}")
         result = subprocess.run(cmd, cwd=THEROCK_DIR, env=environ_vars, check=False)
         return result.returncode

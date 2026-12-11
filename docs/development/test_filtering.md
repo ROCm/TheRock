@@ -116,7 +116,9 @@ the entries within each selection.
 
 A selection matching zero CTest entries after filtering fails in every sharding
 mode. A CTest shard index beyond the selected entry count also fails, because
-CTest can otherwise execute the entire selection. These checks count CTest
+CTest can otherwise execute the entire selection. In `auto` mode, a selection
+with exactly one entry instead runs that entry on every GTest shard, preserving
+existing jobs such as rocBLAS. These checks count CTest
 entries, not the cases inside a test executable. Components must still detect
 empty GTest filters or unexpected skips when their test policy requires it.
 

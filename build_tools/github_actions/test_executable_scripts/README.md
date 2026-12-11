@@ -97,7 +97,7 @@ ______________________________________________________________________
 
    Common options include `--output-on-failure`, `--no-tests=error`, `--parallel <N>`, `--timeout <seconds>`, `--test-dir <TEST_DIR>`, and `-V`. Parallelism defaults to `1`; component overrides can change it or omit the parallel option, and can disable verbose output. Components with a resource-spec generator also receive `--resource-spec-file`.
 
-   When CTest sharding is active, add `--tests-information <SHARD_INDEX>,,<TOTAL_SHARDS>` to partition the filtered entries. Validate the one-based shard configuration; for multiple CTest shards, reject a starting index beyond the filtered entry count because CTest can otherwise execute the whole selection.
+   When CTest sharding is active, add `--tests-information <SHARD_INDEX>,,<TOTAL_SHARDS>` to partition the filtered entries. Validate the one-based shard configuration; for multiple CTest shards, reject a starting index beyond the filtered entry count because CTest can otherwise execute the whole selection. In `auto` mode, a selection with exactly one entry runs on every GTest shard, preserving existing jobs such as rocBLAS.
 
 1. **Run CTest**
    Execute the command in `THEROCK_DIR` with the component environment and `ROCM_PATH`. `TEST_SHARD_MODE=ctest` removes inherited GTest sharding variables so each entry runs all its cases. `gtest` sets `GTEST_SHARD_INDEX` and `GTEST_TOTAL_SHARDS` and disables CTest stride sharding. The default `auto` mode retains the existing per-component behavior. Every mode fails on an empty CTest selection and propagates CTest's result.
