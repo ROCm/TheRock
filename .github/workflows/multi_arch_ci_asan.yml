@@ -91,9 +91,6 @@ on:
       linux_test_amdgpu_families:
         type: string
         default: ""
-      ignore_pr_arch_labels:
-        type: boolean
-        default: false
       pr_labels:
         type: string
         default: ""
@@ -165,7 +162,6 @@ jobs:
       build_variant: ${{ inputs.build_variant || 'asan' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       linux_test_amdgpu_families: ${{ inputs.linux_test_amdgpu_families || '' }}
-      ignore_pr_arch_labels: ${{ inputs.ignore_pr_arch_labels || false }}
       pr_labels: ${{ inputs.pr_labels || '' }}
       # PRs run ASAN CI only with the ci:asan label; there is no opt-out label.
       pull_request_opt_in_label: ${{ inputs.pull_request_opt_in_label || 'ci:asan' }}

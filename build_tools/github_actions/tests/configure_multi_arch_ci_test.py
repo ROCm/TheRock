@@ -356,8 +356,6 @@ class TestCIInputsFromEnviron(unittest.TestCase):
                 "THEROCK_CHECKOUT_COMMIT": "a" * 40,
                 "PULL_REQUEST_OPT_IN_LABEL": "ci:host-asan",
                 "PULL_REQUEST_OPT_OUT_LABEL": "ci:no-host-asan",
-                "LINUX_TEST_AMDGPU_FAMILIES": "gfx90a, gfx950",
-                "IGNORE_PR_ARCH_LABELS": "true",
             },
         )
         self.assertEqual(inputs.linux_amdgpu_families, ["gfx94x", "gfx120x"])
@@ -389,8 +387,6 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         self.assertEqual(inputs.checkout_commit, "a" * 40)
         self.assertEqual(inputs.pull_request_opt_in_label, "ci:host-asan")
         self.assertEqual(inputs.pull_request_opt_out_label, "ci:no-host-asan")
-        self.assertEqual(inputs.linux_test_amdgpu_families, ["gfx90a", "gfx950"])
-        self.assertTrue(inputs.ignore_pr_arch_labels)
 
     def test_pull_request_extracts_labels(self):
         """PR labels are extracted from event.pull_request.labels."""
@@ -3316,24 +3312,18 @@ class TestExpandBuildConfigs(unittest.TestCase):
             linux_families=["gfx94x"],
             linux_build_only_families=["gfx94x"],
         )
-        # Also holds when linux_test_amdgpu_families lists the family.
-        for test_families in ([], ["gfx94x"]):
-            with self.subTest(linux_test_amdgpu_families=test_families):
-                result = cm.expand_build_configs(
-                    ci_inputs=self._inputs(
-                        event_name="pull_request",
-                        linux_test_amdgpu_families=test_families,
-                    ),
-                    git_context=cm.GitContext(),
-                    targets=targets,
-                    jobs=_jobs(),
-                )
-                self.assertIsNotNone(result.linux)
-                entry = result.linux.per_family_info[0]
-                # Build happened (family is in config)
-                self.assertEqual(entry["amdgpu_family"], "gfx94X-dcgpu")
-                # But tests are disabled
-                self.assertEqual(entry["test-runs-on"], "")
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(event_name="pull_request"),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+        self.assertIsNotNone(result.linux)
+        entry = result.linux.per_family_info[0]
+        # Build happened (family is in config)
+        self.assertEqual(entry["amdgpu_family"], "gfx94X-dcgpu")
+        # But tests are disabled
+        self.assertEqual(entry["test-runs-on"], "")
 
     def test_test_only_family_force_enables_tests(self):
         """Family in test_only_families list has tests force-enabled."""
@@ -4524,47 +4514,6 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                 "mock-submodule-test",
             ]:
                 self.assertIn(f, tested, f"{f} should be tested with ci:run-all-archs")
-
-    def test_linux_test_amdgpu_families_limits_tests(self):
-        """Only listed families test (GPU and CPU), even with ci:run-all-archs."""
-        with patch(
-            "configure_multi_arch_ci.get_all_families_for_trigger_types",
-            side_effect=self._mock_get_all_families,
-        ):
-            ci_inputs = cm.CIInputs(
-                run_id="12345",
-                event_name="pull_request",
-                commit_ref="feature",
-                base_ref="main",
-                build_variant="release",
-                pr_labels=["ci:run-all-archs"],
-                linux_test_amdgpu_families=["mock-nightly-only"],
-                built_rocm_version="10.2.0.dev0+abcdef",
-            )
-            outputs = cm.configure(ci_inputs, cm.GitContext.empty())
-            self.assertEqual(len(self._get_built_families(outputs)), 4)
-            self.assertEqual(self._get_tested_families(outputs), ["mock-nightly-only"])
-            cpu_tested = [
-                f["amdgpu_family"]
-                for f in outputs.builds.linux.per_family_info
-                if f["test-runs-on-cpu"]
-            ]
-            self.assertEqual(cpu_tested, ["mock-nightly-only"])
-
-            # ignore_pr_arch_labels: ci:run-all-archs no longer widens the
-            # build; linux_amdgpu_families alone selects families.
-            outputs = cm.configure(
-                replace(
-                    ci_inputs,
-                    ignore_pr_arch_labels=True,
-                    linux_amdgpu_families=["mock-primary", "mock-nightly-only"],
-                ),
-                cm.GitContext.empty(),
-            )
-            self.assertEqual(
-                self._get_built_families(outputs), ["mock-primary", "mock-nightly-only"]
-            )
-            self.assertEqual(self._get_tested_families(outputs), ["mock-nightly-only"])
 
     def test_submodule_changes_enable_submodule_tests(self):
         """Submodule changes activate submodule_bump trigger for tests."""

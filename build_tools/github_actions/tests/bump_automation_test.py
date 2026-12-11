@@ -1790,13 +1790,8 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
                     pr["title"],
                     f"Bump {submodule} from {self.OLD_SHA[:7]} to {self.NEW_SHA[:7]}",
                 )
-                # Bumps into main get ci:host-asan instead of ci:asan.
-                labels = [
-                    "ci:host-asan" if label == "ci:asan" else label
-                    for label in config["labels"]
-                ]
                 self.assertEqual(
-                    api.call_args_list[3].kwargs["data"], {"labels": labels}
+                    api.call_args_list[3].kwargs["data"], {"labels": config["labels"]}
                 )
 
     @unittest.skipUnless(
@@ -1853,7 +1848,7 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
             api.call_args_list[3].kwargs["data"]["labels"],
             [
                 "ci:run-all-archs",
-                "ci:asan",
+                "ci:host-asan",
                 "gfx950-dcgpu",
                 "gfx125X-dcgpu",
                 "bump-pr:release",
@@ -1879,23 +1874,6 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
                         "ci:gfx125X",
                         "ci:skip-jax",
                     ],
-                )
-
-    def test_main_bump_asan_label(self) -> None:
-        # Bumps into main get ci:host-asan, or the BUMP_ASAN_LABEL override.
-        # Separate submodules so each case pushes its own bump branch.
-        for submodule, override, expected in (
-            ("rocm-systems", "", "ci:host-asan"),
-            ("rocm-libraries", "ci:asan", "ci:asan"),
-        ):
-            with (
-                self.subTest(override=override),
-                patch.dict(os.environ, {"BUMP_ASAN_LABEL": override}),
-            ):
-                api = self.bump(submodule, self.NEW_SHA)
-                self.assertCountEqual(
-                    api.call_args_list[3].kwargs["data"]["labels"],
-                    ["ci:run-all-archs", expected, "gfx950-dcgpu", "gfx125X-dcgpu"],
                 )
 
     def test_noop_leaves_base_and_remote_unchanged(self) -> None:
