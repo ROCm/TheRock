@@ -313,7 +313,8 @@ class WorkflowOutputRoot:
     def python_package_logs_index(self) -> StorageLocation:
         """Location for the Python package log index (server-side generated)."""
         return StorageLocation(
-            self.bucket, f"{self.prefix}/logs/packaging/wheels/index.html"
+            self.bucket,
+            f"{self.python_package_logs_dir().relative_path}/index.html",
         )
 
     # -- Tarballs ---------------------------------------------------------------
