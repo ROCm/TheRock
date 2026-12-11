@@ -1,0 +1,23 @@
+diff --git a/data/amdgpu.ids b/data/amdgpu.ids
+--- a/data/amdgpu.ids
++++ b/data/amdgpu.ids
+@@ -624,6 +624,7 @@
+ 743F,	D7,	AMD Radeon RX 6400
+ 7448,	00,	AMD Radeon Pro W7900
+ 7449,	00,	AMD Radeon Pro W7800 48GB
++	4856,	87FF,	HVAT Radeon PRO W7800 48GB
+ 744A,	00,	AMD Radeon Pro W7900 Dual Slot
+ 744B,	00,	AMD Radeon Pro W7900D
+ 744C,	C8,	AMD Radeon RX 7900 XTX
+@@ -667,8 +668,10 @@
+ 7550,	C2,	AMD Radeon RX 9070 GRE
+ 7550,	C3,	AMD Radeon RX 9070
+ 7551,	C0,	AMD Radeon AI Pro R9700
++	4856,	68FF,	HVAT Radeon AI Pro R9700
+ 7551,	C1,	AMD Radeon AI Pro R9700S
+-7551,	C8,	AMD Radeon AI Pro R9600D
++7551,	C8,	AMD Radeon AI PRO R9600 Series
++	4856,	69FF,	HVAT Radeon AI Pro R9600
+ 7590,	C0,	AMD Radeon RX 9060 XT
+ 7590,	C1,	AMD Radeon RX 9060 XT LP
+ 7590,	C7,	AMD Radeon RX 9060
