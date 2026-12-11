@@ -40,6 +40,12 @@ on:
         type: string
       build_variant_suffix:
         type: string
+      extra_cmake_options:
+        type: string
+        default: ""
+        description: >-
+          Extra -D options appended to every stage's cmake configure,
+          after the preset and stage-derived arguments.
       rocm_package_version:
         type: string
       prebuilt_stages:
@@ -123,6 +129,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_large }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -152,6 +159,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_medium }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -183,6 +191,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_medium }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -214,6 +223,9 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      # No extra_cmake_options: this stage builds only the therock-wsl-rocdxg
+      # driver shim, so nothing selectable by ci:debug:<component> is built
+      # here and the called workflow takes no such input.
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
@@ -254,6 +266,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_large }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -290,6 +303,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_large }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -323,6 +337,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_small }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -354,6 +369,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_small }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -385,6 +401,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_small }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -416,6 +433,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_small }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -447,6 +465,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_small }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -478,6 +497,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_package_version }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
+      extra_cmake_options: ${{ inputs.extra_cmake_options }}
       build_runs_on: ${{ inputs.build_runs_on_small }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}

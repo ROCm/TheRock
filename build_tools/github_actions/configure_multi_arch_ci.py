@@ -1031,6 +1031,10 @@ class BuildConfig:
     # Families whose Linux build is also tested on WSL (ci:run-wsl). Same shape
     # as per_family_info, with the WSL runner as test-runs-on.
     wsl_per_family_info: list[dict] = field(default_factory=list)
+    # Extra -D options appended to every stage's cmake configure, after the
+    # preset and stage-derived arguments so they win. Currently carries
+    # THEROCK_DEBUG_SUBPROJECTS from the ci:debug:<component> labels.
+    extra_cmake_options: str = ""
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -1039,6 +1043,30 @@ class BuildConfig:
         d["reusable_artifacts"] = ",".join(self.reusable_artifacts)
         d["skip_stages"] = ",".join(self.skip_stages)
         return d
+
+
+def debug_subprojects_cmake_option(pr_labels: list[str]) -> str:
+    """The -D option selecting per-subproject debug builds, or "" for none.
+
+    Each ci:debug:<component> label contributes its suffix. CMake matches those
+    case-insensitively against declared subproject names, so the label can read
+    as the directory name (rocblas) rather than the declared one (rocBLAS).
+    Suffixes are passed through untranslated; keeping the name mapping in CMake
+    means it cannot drift away from the declarations the way a table here would.
+    """
+    DEBUG_SUBPROJECT_LABEL_PREFIX = "ci:debug:"
+
+    subprojects = sorted(
+        {
+            label[len(DEBUG_SUBPROJECT_LABEL_PREFIX) :]
+            for label in pr_labels
+            if label.startswith(DEBUG_SUBPROJECT_LABEL_PREFIX)
+            and label[len(DEBUG_SUBPROJECT_LABEL_PREFIX) :]
+        }
+    )
+    if not subprojects:
+        return ""
+    return f"-DTHEROCK_DEBUG_SUBPROJECTS={';'.join(subprojects)}"
 
 
 @dataclass(frozen=True)
@@ -2476,6 +2504,7 @@ def _expand_build_config_for_platform(
         baseline_repository=jobs.build_rocm.baseline_repository,
         rebuild_artifacts=jobs.build_rocm.rebuild_artifacts,
         reusable_artifacts=jobs.build_rocm.reusable_artifacts,
+        extra_cmake_options=debug_subprojects_cmake_option(ci_inputs.pr_labels),
     )
 
 

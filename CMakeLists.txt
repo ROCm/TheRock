@@ -208,6 +208,13 @@ cmake_dependent_option(
 option(THEROCK_SPLIT_DEBUG_INFO "Enables splitting of debug info into dbg artifacts (and strips primary packages)" OFF)
 option(THEROCK_MINIMAL_DEBUG_INFO "Enables compiler-specific flags for minimal debug symbols suitable for shipping in packages" OFF)
 option(THEROCK_COMPILER_RT_DEBUG "Enables compiler-rt debug build" OFF)
+# Named subprojects build with CMAKE_BUILD_TYPE=Debug while everything else
+# keeps the global build type. Matching is case-insensitive so callers can pass
+# the directory-style name (rocblas) rather than the declared one (rocBLAS);
+# names matching no subproject are a hard error, since a silently ignored entry
+# would otherwise look like a successful debug build.
+set(THEROCK_DEBUG_SUBPROJECTS "" CACHE STRING
+  "Semicolon-separated subprojects to build with CMAKE_BUILD_TYPE=Debug (case-insensitive)")
 option(THEROCK_QUIET_INSTALL "Enable quiet install logging (install logs only go to the logfile)" ON)
 option(THEROCK_USE_SAFE_DEPENDENCY_PROVIDER "Enable the safe dependency provider, performing strict package checks" ON)
 
@@ -676,6 +683,8 @@ endif()
 # Finalization
 ################################################################################
 therock_subproject_merge_compile_commands()
+
+therock_report_debug_subprojects()
 
 # Write artifact→subprojects manifest for Python scripts to use
 therock_write_subproject_manifest()

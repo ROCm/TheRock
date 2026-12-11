@@ -3195,6 +3195,51 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertNotIn("gfx110X-all", family_names)
         self.assertEqual(len(result.linux.per_family_info), 1)
 
+    def test_debug_subproject_labels_reach_the_build_config(self):
+        """ci:debug:<component> labels become a THEROCK_DEBUG_SUBPROJECTS option."""
+        targets = cm.TargetSelection(linux_families=["gfx94x"])
+        ci_inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="main",
+            base_ref="HEAD^1",
+            build_variant="release",
+            built_rocm_version="10.2.0.dev0+abcdef",
+            pr_labels=["ci:debug:rocblas", "ci:debug:hipfft"],
+        )
+        result = cm.expand_build_configs(
+            ci_inputs=ci_inputs,
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertEqual(
+            result.linux.extra_cmake_options,
+            "-DTHEROCK_DEBUG_SUBPROJECTS=hipfft;rocblas",
+        )
+
+    def test_no_debug_labels_leaves_cmake_options_empty(self):
+        """Without the labels the cmake command line is untouched."""
+        targets = cm.TargetSelection(linux_families=["gfx94x"])
+        ci_inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="main",
+            base_ref="HEAD^1",
+            build_variant="release",
+            built_rocm_version="10.2.0.dev0+abcdef",
+            pr_labels=["ci:gfx94X-dcgpu"],
+        )
+        result = cm.expand_build_configs(
+            ci_inputs=ci_inputs,
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertEqual(result.linux.extra_cmake_options, "")
+
     def test_host_asan_variant_from_matrix_is_plumbed_through(self):
         """A family listing host-asan in build_variants builds it; others are skipped.
 
