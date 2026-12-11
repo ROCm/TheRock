@@ -150,7 +150,9 @@ def test_checked_in_manifest_loads() -> None:
     )
     assert "jax-rocm7-plugin" not in index.packages
     assert "jax-rocm7-pjrt" not in index.packages
-    assert {"ml-dtypes", "opt-einsum", "tomli"}.isdisjoint(index.packages)
+    assert "tomli" not in index.packages
+    assert index.packages["ml-dtypes"].owner_path == "third-party/whl-next"
+    assert index.packages["opt-einsum"].owner_path == "third-party/whl-next"
     assert index.packages["jax-rocm10-plugin"].owner_path == "jax/whl-next"
     assert index.packages["filelock"].owner_path == "third-party/whl-next"
     assert index.packages["rocm-profiler"].owner_path == "core/whl-next"

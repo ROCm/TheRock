@@ -68,6 +68,9 @@ DEPENDENCIES: dict[str, DependencyPolicy] = {
     "filelock": DependencyPolicy(project="torch", versions=("latest",)),
     "fsspec": DependencyPolicy(project="torch", versions=("latest",)),
     "typing-extensions": DependencyPolicy(project="torch", versions=("latest",)),
+    # jax and jaxlib require them, and tip's jax installs from the aggregate index.
+    "ml-dtypes": DependencyPolicy(project="jax", versions=("latest",)),
+    "opt-einsum": DependencyPolicy(project="jax", versions=("latest",)),
     "rocm-bootstrap": DependencyPolicy(project="rocm", versions=("latest",)),
     # Required by the rocprof_trace_decoder Python API in rocm-profiler.
     "pyelftools": DependencyPolicy(project="rocm", versions=("latest",)),
