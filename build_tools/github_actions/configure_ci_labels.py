@@ -25,12 +25,6 @@ import json
 import sys
 from dataclasses import dataclass
 
-from amdgpu_family_matrix import (
-    ROCJITSU_LABEL_PREFIX,
-    ROCJITSU_RUN_LABEL,
-    get_all_families_for_trigger_types,
-)
-
 
 @dataclass
 class Label:
@@ -47,7 +41,7 @@ COLOR_CI_GENERAL = "FFFF00"  # Yellow - general CI behavior labels
 COLOR_CI_GFX = "5A4D41"  # Brown - GPU architecture opt-in labels (build + test)
 COLOR_CI_BUILD_GFX = "8B4513"  # Saddle brown - GPU architecture build-only labels
 COLOR_CI_TEST_GFX = "2E8B57"  # Sea green - GPU architecture test-only labels
-COLOR_CI_ROCJITSU = "6A5ACD"  # Slate blue - emulated (rocjitsu) test labels
+COLOR_CI_ROCJITSU_GFX = "6A5ACD"  # Slate blue - GPU architecture emulated test labels
 COLOR_CI_PACKAGING = "F28D35"  # Orange - packaging/build opt-in labels
 COLOR_CI_PLATFORM = "FF6B35"  # Orange - Platform selection labels
 COLOR_TEST = "3FA7D6"  # Blue - project-specific test labels
@@ -134,6 +128,11 @@ CI_LABELS: list[Label] = [
     Label("ci:test:gfx103x", COLOR_CI_TEST_GFX, "Opt-in to gfx103x tests only (requires build)"),
     Label("ci:test:gfx1150", COLOR_CI_TEST_GFX, "Opt-in to gfx1150 tests only (requires build)"),
     Label("ci:test:gfx1153", COLOR_CI_TEST_GFX, "Opt-in to gfx1153 tests only (requires build)"),
+    # ci:rocjitsu:gfx labels (GPU architecture emulated test opt-in)
+    # Adds the family's Linux build and runs its emulated tests on CPU runners,
+    # independently of its real-hardware tests. The family needs rocjitsu_enabled
+    # in amdgpu_family_matrix.py.
+    Label("ci:rocjitsu:gfx125x", COLOR_CI_ROCJITSU_GFX, "Opt-in to gfx125x tests on the rocjitsu GPU emulator (CPU runners, adds build)"),
     # test: labels (project-specific test opt-in)
     Label("test:hipblaslt", COLOR_TEST, "Run full tests for hipblaslt"),
     Label("test:hipcub", COLOR_TEST, "Run full tests for hipcub"),
@@ -212,37 +211,6 @@ CI_LABELS: list[Label] = [
     Label("ci:skip-native-windows", COLOR_CI_PACKAGING, "Skip native Windows package builds"),
 ]
 # fmt: on
-
-
-def rocjitsu_labels() -> list[Label]:
-    """ci:run-rocjitsu, and ci:rocjitsu:<family> for each family with a rocjitsu-config.
-
-    Generated from amdgpu_family_matrix.py, so a family gets its label when it
-    gets a rocjitsu-config. These are independent of the real-hardware labels.
-    """
-    families = get_all_families_for_trigger_types(
-        ["presubmit", "postsubmit", "nightly"]
-    )
-    labels = [
-        Label(
-            ROCJITSU_RUN_LABEL,
-            COLOR_CI_ROCJITSU,
-            "Opt-in to emulated (rocjitsu) tests on CPU runners for the default emulated families (adds builds)",
-        )
-    ]
-    for name in sorted(families):
-        if families[name].get("linux", {}).get("rocjitsu-config"):
-            labels.append(
-                Label(
-                    f"{ROCJITSU_LABEL_PREFIX}{name}",
-                    COLOR_CI_ROCJITSU,
-                    f"Opt-in to {name} tests under rocjitsu emulation on CPU runners (adds build)",
-                )
-            )
-    return labels
-
-
-CI_LABELS += rocjitsu_labels()
 
 
 def run_gh_command(args: list[str], check: bool = True) -> subprocess.CompletedProcess:

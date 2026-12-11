@@ -173,15 +173,6 @@ jobs:
               --artifacts-dir "${{ env.OUTPUT_ARTIFACTS_DIR }}" \
               --hsa-xnack "${HSA_XNACK}"
 
-      - name: Emulated GPU sanity check (rocjitsu)
-        if: ${{ fromJSON(inputs.component).rocjitsu_config }}
-        timeout-minutes: 10
-        env:
-          ROCJITSU_CONFIG: ${{ fromJSON(inputs.component).rocjitsu_config }}
-        run: |
-          python ./build_tools/print_driver_gpu_info.py \
-            --rocjitsu-config "${ROCJITSU_CONFIG}"
-
       - name: Driver / GPU sanity check
         if: ${{ !fromJSON(inputs.component).linux_cpu_runner }}
         timeout-minutes: 3
@@ -226,8 +217,7 @@ jobs:
           SHARD_INDEX: ${{ matrix.shard }}
           TOTAL_SHARDS: ${{ fromJSON(inputs.component).total_shards }}
           TEST_TYPE: ${{ fromJSON(inputs.component).test_type }}
-          # A derived job (e.g. "hipblaslt (rocjitsu)") names its component in test_component.
-          TEST_COMPONENT: ${{ fromJSON(inputs.component).test_component || fromJSON(inputs.component).job_name }}
+          TEST_COMPONENT: ${{ fromJSON(inputs.component).job_name }}
           # General CI debug mode. runner.debug == '1' when a job is re-run with
           # GitHub's "Enable debug logging" checkbox. Used to force turning debug
           # options on.
@@ -244,9 +234,7 @@ jobs:
           # Default unset components to the platform backend, mirroring the runtime fix
           # in ROCm/rocm-systems#8050 (Windows -> PAL, Linux -> ROCr).
           GPU_ENABLE_PAL: ${{ fromJSON(inputs.component).gpu_enable_pal || (inputs.platform == 'windows' && '1' || '0') }}
-          # Emulated (rocjitsu) jobs are not retried: their failures are not hardware
-          # flakes, and run_under_rocjitsu.py already spends the step's time budget.
-          RETRY_THIS_STEP: ${{ fromJSON(inputs.component).rocjitsu_config && 'false' || 'true' }}
+          RETRY_THIS_STEP: "true"
           RETRY_COUNT: "1"
           RETRY_DELAY: "7"
           STEP_TIMEOUT_MINUTES: ${{ fromJSON(inputs.component).timeout_minutes }}

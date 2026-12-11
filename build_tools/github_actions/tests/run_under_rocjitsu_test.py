@@ -25,16 +25,27 @@ _STUB_LAUNCHER = (
 )
 
 
-class GtestTestsRunTest(unittest.TestCase):
-    def test_sums_every_summary(self):
-        output = (
-            b"1: [==========] 10 tests from 3 test suites ran. (12 ms total)\n"
-            b"2: [==========] 1 test from 1 test case ran. (1 ms total)\n"
-        )
-        self.assertEqual(run_under_rocjitsu.gtest_tests_run(output), 11)
+# Writes a gtest JSON report with $1 tests, the way a test binary does when
+# GTEST_OUTPUT is "json:<dir>/".
+_REPORT = (
+    'd=${GTEST_OUTPUT#json:}; echo "{\\"tests\\": $1}" > "${d}report_$SHARD_INDEX.json"'
+)
 
-    def test_none_without_a_summary(self):
-        self.assertIsNone(run_under_rocjitsu.gtest_tests_run(b"100% tests passed\n"))
+
+def _report(tests: str) -> str:
+    return f"report() {{ {_REPORT}; }}; report {tests}"
+
+
+class GtestTestsRunTest(unittest.TestCase):
+    def test_sums_every_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.json").write_text('{"tests": 10, "failures": 0}')
+            Path(tmp, "b.json").write_text('{"tests": 1}')
+            self.assertEqual(run_under_rocjitsu.gtest_tests_run(Path(tmp)), 11)
+
+    def test_none_without_a_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(run_under_rocjitsu.gtest_tests_run(Path(tmp)))
 
 
 class SubShardsTest(unittest.TestCase):
@@ -74,22 +85,6 @@ class CappedParallelTest(unittest.TestCase):
         self.assertEqual(capped(8, 32), 2)
         self.assertEqual(capped(8, 4), 1)
         self.assertEqual(capped(1, 128), 1)
-
-
-class EmulatorEnvTest(unittest.TestCase):
-    def test_hotswap_removed_and_dxg_detection_off(self):
-        env = run_under_rocjitsu.emulator_env(
-            {"HSA_HOTSWAP_ENABLE": "1", "HSA_ENABLE_DXG_DETECTION": "1", "KEEP": "x"}
-        )
-        self.assertNotIn("HSA_HOTSWAP_ENABLE", env)
-        self.assertEqual(env["HSA_ENABLE_DXG_DETECTION"], "0")
-        self.assertEqual(env["KEEP"], "x")
-        self.assertNotIn("ROCM_TEST_TIMEOUT_MULTIPLIER", env)
-        self.assertEqual(env["ROCM_TEST_EMULATION"], "1")
-
-    def test_timeout_multiplier_exported(self):
-        env = run_under_rocjitsu.emulator_env({}, timeout_multiplier=20)
-        self.assertEqual(env["ROCM_TEST_TIMEOUT_MULTIPLIER"], "20")
 
 
 @unittest.skipIf(platform.system() == "Windows", "the stub launcher needs bash")
@@ -139,6 +134,7 @@ class MainTest(unittest.TestCase):
             str(timeout_multiplier),
             "--parallel",
             str(parallel),
+            "--skip-sanity-check",
             "--script",
             script,
         ]
@@ -177,13 +173,13 @@ class MainTest(unittest.TestCase):
     def test_script_sees_emulator_environment(self):
         rc, lines = self.run_main(
             f'echo "${{HSA_HOTSWAP_ENABLE:-unset}}:$HSA_ENABLE_DXG_DETECTION:'
-            f'$ROCM_TEST_TIMEOUT_MULTIPLIER" >> {self.out}',
+            f'$ROCM_TEST_EMULATION:$ROCM_TEST_TIMEOUT_MULTIPLIER" >> {self.out}',
             batches=1,
             timeout_multiplier=20,
             HSA_HOTSWAP_ENABLE="1",
         )
         self.assertEqual(rc, 0)
-        self.assertEqual(lines, ["unset:0:20"])
+        self.assertEqual(lines, ["unset:0:1:20"])
 
     def test_slow_batch_is_killed_and_later_batches_still_run(self):
         """A batch over its limit is killed with its children; the rest run."""
@@ -248,19 +244,12 @@ class MainTest(unittest.TestCase):
             self.assertEqual(lines[begin + 1], f"end {shard}")
 
     def test_shard_whose_gtest_batches_ran_no_tests_fails(self):
-        rc, _ = self.run_main(
-            'echo "1: [==========] 0 tests from 0 test suites ran. (0 ms total)"',
-            batches=3,
-            parallel=2,
-        )
+        rc, _ = self.run_main(_report("0"), batches=3, parallel=2)
         self.assertEqual(rc, 1)
         self.assertIn("ran 0 tests in total", self.messages.getvalue())
 
     def test_empty_batches_pass_when_others_ran_tests(self):
-        script = (
-            "n=0; [[ $SHARD_INDEX == 2 ]] && n=7; "
-            'echo "1: [==========] $n tests from 2 test suites ran. (5 ms total)"'
-        )
+        script = "n=0; [[ $SHARD_INDEX == 2 ]] && n=7; " + _report("$n")
         rc, _ = self.run_main(script, batches=3, parallel=3)
         self.assertEqual(rc, 0)
         messages = self.messages.getvalue()
@@ -268,10 +257,10 @@ class MainTest(unittest.TestCase):
         self.assertIn("rocjitsu batch 2 (shard 2 of 3) passed in", messages)
         self.assertIn(", 7 tests", messages)
 
-    def test_script_without_gtest_summary_only_warns(self):
+    def test_script_without_gtest_reports_only_warns(self):
         rc, _ = self.run_main(f"touch {self.out}", batches=2)
         self.assertEqual(rc, 0)
-        self.assertIn("no gtest summary found", self.messages.getvalue())
+        self.assertIn("no gtest reports found", self.messages.getvalue())
 
     def test_parallel_failure_and_timeout_are_reported(self):
         script = (
@@ -294,8 +283,18 @@ class MainTest(unittest.TestCase):
         }
         argv = ["--config", "nope.json", "--script", f"touch {self.out}"]
         with mock.patch.dict(os.environ, environ):
-            with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(run_under_rocjitsu.main(argv), 1)
+            with self.assertRaisesRegex(FileNotFoundError, "nope.json not found"):
+                run_under_rocjitsu.main(argv)
+        self.assertFalse(self.out.exists())
+
+    def test_failed_sanity_check_stops_before_running(self):
+        environ = {"THEROCK_BIN_DIR": str(self.tmp / "bin")}
+        argv = ["--config", "cfg.json", "--script", f"touch {self.out}"]
+        with mock.patch.dict(os.environ, environ), mock.patch.object(
+            run_under_rocjitsu, "run_sanity_check", return_value=False
+        ):
+            with self.assertRaisesRegex(SystemExit, "failed its sanity check"):
+                run_under_rocjitsu.main(argv)
         self.assertFalse(self.out.exists())
 
     def test_kill_session_tolerates_exited_batch(self):
@@ -313,6 +312,7 @@ class MainTest(unittest.TestCase):
                         run_under_rocjitsu.__file__,
                         "--config",
                         "cfg.json",
+                        "--skip-sanity-check",
                         "--script",
                         f"echo $$ > {pid_file}; exec sleep 60",
                     ],

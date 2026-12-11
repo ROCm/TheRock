@@ -41,11 +41,6 @@ VALID_TEST_CATEGORIES = {
     # emulation categories (AM/rocjitsu)
     "emu-fast",
     "emu-full",
-    # rocjitsu-tuned categories, chosen by a component's rocjitsu test_categories
-    "rocjitsu-quick",
-    "rocjitsu-standard",
-    "rocjitsu-comprehensive",
-    "rocjitsu-full",
 }
 # Normalize + validate TEST_TYPE once at module load so all downstream
 # consumers (apply_component_overrides at import time, main() at run
@@ -176,12 +171,11 @@ ctest_timeout_seconds = 7200
 def timeout_multiplier() -> int:
     """ROCM_TEST_TIMEOUT_MULTIPLIER, the factor slow runners (such as the rocjitsu
     emulator) stretch test timeouts by: a positive integer, 1 if unset or invalid."""
-    raw = os.getenv("ROCM_TEST_TIMEOUT_MULTIPLIER", "")
-    if raw.isdigit() and int(raw) >= 1:
-        return int(raw)
-    if raw:
+    raw = os.getenv("ROCM_TEST_TIMEOUT_MULTIPLIER", "1")
+    if not raw.isdigit() or int(raw) < 1:
         logging.warning(f"Ignoring invalid ROCM_TEST_TIMEOUT_MULTIPLIER={raw!r}")
-    return 1
+        return 1
+    return int(raw)
 
 
 environ_vars = os.environ.copy()

@@ -307,19 +307,9 @@ amdgpu_family_info_matrix dictionary fields:
 - test-runs-on-kernel: (optional) dict of kernel-specific runner labels, keyed by kernel type (e.g. "oem")
 - test-runs-on-wsl: (optional, linux only) GitHub runner label for WSL-hosted GPU runners. With the
     ci:run-wsl label, the Linux build is also tested there, for components listing "wsl" in their platform.
-- rocjitsu-config: (optional, linux only) rocjitsu emulator config (a file in share/rocjitsu/configs)
-    that emulates this family's GPU. Its presence makes the family emulatable: a generated
-    ci:rocjitsu:<family> label (or the family's triggers below) adds "<component> (rocjitsu)"
-    CPU-runner test jobs for components with a "rocjitsu" block, independently of the family's
-    real-hardware tests.
-- rocjitsu-default: (optional, linux only) True to include the family in the ci:run-rocjitsu
-    shorthand.
-- rocjitsu-tests-on-trigger: (optional, linux only) triggers (as in tests_on_trigger) on which the
-    family's emulated tests run without a label. Empty or absent means on request only.
-- rocjitsu-timeout-multiplier: (optional, linux only) how many times longer tests take under
-    emulation than on the family's GPU (default ROCJITSU_DEFAULT_TIMEOUT_MULTIPLIER). Emulated jobs
-    export it to tests as ROCM_TEST_TIMEOUT_MULTIPLIER. It does not change shard counts or the
-    component's step timeout.
+- rocjitsu_enabled: (optional, linux only) True if the rocjitsu GPU emulator can emulate this family.
+    With the ci:rocjitsu:<family> label, test entries marked "rocjitsu" run on CPU runners against the
+    family's Linux build. See docs/development/rocjitsu_emulated_tests.md.
 - family: (required) AMD GPU family name, used for test selection and artifact fetching
 - fetch-gfx-targets: (required) list of gfx targets to fetch split test artifacts for (e.g. ["gfx942", "gfx942:xnack+"])
 - build_variants: (optional) list of build variants to build for this architecture (e.g. ["release", "asan"])
@@ -505,11 +495,8 @@ amdgpu_family_info_matrix = {
         "linux": {
             # NOTE: MI455 runner supply is very limited.
             "test-runs-on": "linux-mi455-gpu-rocm",
-            # Must emulate the shipping gfx1250 revision (nonzero revision_id);
-            # amdgpu_family_matrix_test.py checks the config.
-            "rocjitsu-config": "gfx1250_mi455x.json",
-            "rocjitsu-default": True,
-            "rocjitsu-tests-on-trigger": [],
+            # ci:rocjitsu:gfx125x runs emulated tests on CPU runners.
+            "rocjitsu_enabled": True,
             "family": "gfx125X-dcgpu",
             "fetch-gfx-targets": ["gfx1250"],
             # gfx1250 has xnack enabled by default and is not in the
@@ -1018,22 +1005,24 @@ def get_build_runner_labels():
     return BUILD_RUNNER_LABELS
 
 
-def get_cpu_test_runner(platform: str) -> str:
+def get_cpu_test_runner(platform: str, pool: str | None = None) -> str:
     """Returns the CPU test runner label for components with linux_cpu_runner: True.
 
     Prefers an explicit cpu_test_runners config, then draws from the "medium" build
     runner pool. These tests need no GPU, so this keeps them off the default pool
-    that real builds compete for.
+    that real builds compete for. A component that needs a bigger machine names a
+    build runner pool instead (its "cpu_runner_pool", e.g. "sanitizer").
 
     Args:
         platform: "linux" or "windows"
+        pool: build runner pool to draw from, in place of the defaults above
 
     Returns:
         Runner label string, or empty string if not configured.
     """
     # First check for explicit cpu_test_runners in external config
     external_config = load_external_runner_config()
-    if external_config is not None:
+    if external_config is not None and pool is None:
         cpu_runners = external_config.get("cpu_test_runners", {})
         if platform in cpu_runners:
             return cpu_runners[platform]
@@ -1047,7 +1036,7 @@ def get_cpu_test_runner(platform: str) -> str:
     platform_config = build_runners.get(platform)
     if not platform_config:
         return ""
-    labels_config = (
+    labels_config = (platform_config.get(pool) if pool else None) or (
         platform_config.get("medium")
         or platform_config.get("small")
         or platform_config.get("default")
@@ -1065,73 +1054,12 @@ WSL_RUN_LABEL = "ci:run-wsl"
 
 # Artifacts that CI control labels need beyond the components' own artifacts.
 # Tests on WSL also install the WSL libhsakmt (see install_rocm_from_artifacts),
-# so a narrowed build adds the stage that produces it.
+# so a narrowed build adds the stage that produces it. Emulated tests likewise
+# install the rocjitsu emulator.
 CI_LABEL_REQUIRED_ARTIFACTS: dict[str, list[str]] = {
     WSL_RUN_LABEL: ["wsl-rocdxg"],
+    "ci:rocjitsu:gfx125x": ["rocjitsu"],
 }
-
-# Per-family opt-in label prefix for testing a family's Linux build under the
-# rocjitsu GPU emulator, e.g. ci:rocjitsu:gfx125x. The family part is trimmed
-# like the other arch labels (ci:rocjitsu:gfx125X-dcgpu -> gfx125x). One label is
-# generated per family with a rocjitsu-config (see configure_ci_labels.py).
-ROCJITSU_LABEL_PREFIX = "ci:rocjitsu:"
-
-# Shorthand for the families marked rocjitsu-default.
-ROCJITSU_RUN_LABEL = "ci:run-rocjitsu"
-
-# Emulated test jobs install and run the emulator from these artifacts.
-ROCJITSU_REQUIRED_ARTIFACTS = ["rocjitsu"]
-
-# How much to stretch test timeouts under rocjitsu emulation, for families
-# without their own rocjitsu-timeout-multiplier. One emulator runs a test about
-# 18x slower than gfx942 hardware, but batching runs only a small slice of a
-# suite per ctest call: hipBLASLt's slowest quick batch took 1014 s against a
-# 600 s ctest timeout. 5x (3000 s) covers that about 3 times over without letting
-# a hung test hold a runner for long.
-ROCJITSU_DEFAULT_TIMEOUT_MULTIPLIER = 5
-
-
-def family_from_label(label: str, prefix: str) -> str | None:
-    """Family key named by a <prefix><family> label (e.g. ci:build:gfx94x), or None.
-
-    The family part is lower-cased and trimmed at the first "-", the way the
-    ci:gfx*, ci:build:gfx* and ci:test:gfx* labels are read.
-    """
-    lowered = label.lower()
-    if not lowered.startswith(prefix + "gfx"):
-        return None
-    return lowered.removeprefix(prefix).split("-")[0]
-
-
-def get_ci_label_required_artifacts(labels: list[str]) -> list[str]:
-    """Artifacts that the CI control labels need beyond the components' own."""
-    required = {
-        a for label in labels for a in CI_LABEL_REQUIRED_ARTIFACTS.get(label, [])
-    }
-    if ROCJITSU_RUN_LABEL in labels or any(
-        family_from_label(label, ROCJITSU_LABEL_PREFIX) for label in labels
-    ):
-        required.update(ROCJITSU_REQUIRED_ARTIFACTS)
-    return sorted(required)
-
-
-def get_rocjitsu_test_runner(
-    platform_info: dict, *, build_variant: str, pool: str = "sanitizer"
-) -> str:
-    """CPU runner for a family's emulated (rocjitsu) test jobs, or "" for none.
-
-    platform_info is the family's "linux" entry. A family needs a rocjitsu-config
-    to be emulated, and ASAN builds are not tested under the emulator. The runner
-    comes from the named Linux CPU pool, by default "sanitizer" (the large-memory,
-    many-core runners ASAN tests use), else the default pool.
-    """
-    if not platform_info.get("rocjitsu-config") or "asan" in build_variant:
-        return ""
-    linux_runners = get_build_runner_labels().get("linux", {})
-    labels_config = linux_runners.get(pool) or linux_runners.get("default")
-    if not labels_config:
-        return ""
-    return select_weighted_label(labels_config, "rocjitsu-test-runner (linux)")
 
 
 def get_wsl_test_runner(

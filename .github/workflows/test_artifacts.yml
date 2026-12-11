@@ -44,12 +44,6 @@ on:
         description: "CPU test runner label (for components that don't need GPU)"
         type: string
         default: ""
-      rocjitsu_emulate:
-        description: >-
-          Also run "<component> (rocjitsu)" jobs: components with a rocjitsu
-          block, under the rocjitsu GPU emulator on CPU runners (Linux only).
-        type: boolean
-        default: false
       tests_enabled:
         description: "Whether tests should run (true when any runner is available)"
         type: boolean
@@ -135,9 +129,6 @@ on:
       test_runs_on_cpu:
         type: string
         default: ""
-      rocjitsu_emulate:
-        type: boolean
-        default: false
       tests_enabled:
         type: boolean
         default: true
@@ -261,7 +252,6 @@ jobs:
           # but CPU-only tests (linux_cpu_runner: True) can still run.
           TEST_RUNS_ON: ${{ inputs.test_runs_on }}
           TEST_RUNS_ON_CPU: ${{ inputs.test_runs_on_cpu }}
-          ROCJITSU_EMULATE: ${{ inputs.rocjitsu_emulate }}
         run: |
           python ./build_tools/github_actions/fetch_test_configurations.py \
             --platform=${{ (contains(inputs.test_runs_on, 'windows') || contains(inputs.test_runs_on_cpu, 'windows')) && 'windows' || contains(inputs.test_runs_on, 'wsl') && 'wsl' || 'linux' }}

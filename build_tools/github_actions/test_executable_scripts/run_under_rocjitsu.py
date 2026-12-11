@@ -2,92 +2,79 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Run a component's test script on a GPU emulated by rocjitsu.
+"""Run a test script on a GPU emulated by rocjitsu, in parallel batches.
 
-Emulated "<component> (rocjitsu)" jobs in fetch_test_configurations.py wrap each
-component's test script with this. The rocjitsu launcher, in daemon mode, makes
-the script and every process it starts (ctest, test executables) see one
-emulated GPU, as configured by a file in share/rocjitsu/configs.
+Emulated test jobs run their test script through this. It first checks that the
+emulator presents the expected GPU, then runs the script.
 
-Emulated device memory lives in host RAM, and a test process does not give it
-back until it exits. With --batches N, the job's shard runs as N consecutive
-sub-shards, each with a fresh emulator and test process: shard k of T becomes
-sub-shards k, k+T, ..., k+(N-1)T of N*T, passed to the script through
-SHARD_INDEX and TOTAL_SHARDS. Every batch runs; the exit status is nonzero if
-any batch failed.
+Batches: emulated device memory lives in host RAM, and a test process holds it
+until it exits. With --batches N, the job's shard runs as N sub-shards, each with a
+fresh emulator and test process: shard k of T becomes sub-shards k, k+T, ...,
+k+(N-1)T of N*T, passed to the script as SHARD_INDEX and TOTAL_SHARDS. One emulator
+keeps only a few host cores busy, so --parallel N runs up to N batches at once,
+capped at one per CORES_PER_EMULATOR host cores.
 
-Each batch's output is captured and printed whole when it ends. An empty gtest
-shard exits 0, so a filter that matches nothing would otherwise pass: the shard
-fails if the batches' gtest summaries add up to 0 tests. A script that prints no
-gtest summary gets a warning instead.
+Time budget: --time-budget-minutes bounds all batches together, so one slow batch
+cannot use up the job's step timeout and leave the rest unreported. Each batch gets
+the time left, less a reserve for each wave of batches after it. A batch that runs
+out of time is killed with its emulator; a batch with no time left is not run.
+SIGINT or SIGTERM (a cancelled or timed-out step) kills the running batches too.
 
-One emulator keeps only a few host cores busy most of the time, so --parallel N
-runs up to N batches at once, each with its own emulator. N is capped at one
-batch per CORES_PER_EMULATOR host cores, so a component tuned for a large runner
-does not overload a smaller one. At the end, the
-container's CPU use (from its cgroup) is reported, to show how busy the runner
-was.
+Results: each batch's output is printed whole when it ends. gtest writes a JSON
+report per test process (GTEST_OUTPUT). An empty gtest shard exits 0, so the run
+fails if the reports add up to 0 tests; a script with no gtest reports gets a
+warning instead.
 
-Tests take many times longer on the emulator than on a GPU. --timeout-multiplier
-is exported as ROCM_TEST_TIMEOUT_MULTIPLIER, which test runners and tests use to
-stretch their timeouts by that factor.
-
---time-budget-minutes bounds the whole shard, so one slow batch cannot use up the
-job's step timeout and leave later batches unrun and unreported. Each batch may
-use the budget that remains, less a reserve for every wave of --parallel batches
-still waiting after it: up to
-BATCH_RESERVE_SECONDS each, and never more than half the budget in total. A batch
-that runs out of time is killed with its emulator and reported as timed out; a
-batch with no time left is reported as not run. SIGINT or SIGTERM (a cancelled
-or timed-out step) kills the running batch's emulator and tests too.
-
-Environment: THEROCK_BIN_DIR (default build/bin in the TheRock checkout this
-script is in; the configs are under its parent's share/rocjitsu/configs),
-SHARD_INDEX and TOTAL_SHARDS (1-based, default 1).
+Environment: THEROCK_BIN_DIR (default build/bin in this checkout), SHARD_INDEX and
+TOTAL_SHARDS (1-based, default 1), AMDGPU_TARGETS (the GPU the sanity check
+expects).
 
 Example:
     python run_under_rocjitsu.py --config gfx1250_mi455x.json --batches 40 \\
-        --timeout-multiplier 20 --time-budget-minutes 175 \\
-        --script "python build_tools/github_actions/test_executable_scripts/test_runner.py"
+        --parallel 4 --script "python build_tools/github_actions/test_executable_scripts/test_runner.py"
 """
 
 import argparse
+import concurrent.futures
 import dataclasses
+import json
 import math
 import os
-import re
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import IO
 
 THEROCK_DIR = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(THEROCK_DIR / "build_tools"))
-from _therock_utils.rocjitsu import RocjitsuLauncher, emulator_env  # noqa: E402
-
-# gtest's end-of-run summary, e.g. "[==========] 10 tests from 3 test suites ran."
-# ctest -V prefixes it with the ctest test number.
-GTEST_SUMMARY_RE = re.compile(
-    rb"\[==========\] (\d+) tests? from \d+ test (?:suites?|cases?) ran"
+from _therock_utils.rocjitsu_helpers import (  # noqa: E402
+    DEFAULT_TIMEOUT_MULTIPLIER,
+    RocjitsuLauncher,
+    emulator_env,
+    run_sanity_check,
 )
 
-# Most time held back for each batch still waiting when a batch starts.
+# Most time held back for each wave of batches still waiting when a batch starts.
 BATCH_RESERVE_SECONDS = 60
 
+# Host cores to allow per emulator when capping --parallel: a hipBLASLt emulator
+# keeps about 10 cores busy on average.
+CORES_PER_EMULATOR = 12
 
-def batch_reserve_seconds(budget_seconds: float, batches: int) -> float:
-    """Reserve per waiting batch: BATCH_RESERVE_SECONDS, capped at half the budget."""
-    return min(BATCH_RESERVE_SECONDS, budget_seconds / (2 * batches))
+
+def batch_reserve_seconds(budget_seconds: float, waves: int) -> float:
+    """Reserve per waiting wave: BATCH_RESERVE_SECONDS, capped at half the budget."""
+    return min(BATCH_RESERVE_SECONDS, budget_seconds / (2 * waves))
 
 
 def batch_time_limit(
-    remaining_seconds: float, batches_after: int, reserve_seconds: float
+    remaining_seconds: float, waves_after: int, reserve_seconds: float
 ) -> float:
-    """Seconds the next batch may run, leaving a reserve for each later batch."""
-    return remaining_seconds - batches_after * reserve_seconds
+    """Seconds a batch may run, leaving a reserve for each later wave."""
+    return remaining_seconds - waves_after * reserve_seconds
 
 
 def sub_shards(
@@ -98,37 +85,6 @@ def sub_shards(
         (shard_index + total_shards * batch, total_shards * batches)
         for batch in range(batches)
     ]
-
-
-def gtest_tests_run(output: bytes) -> int | None:
-    """Tests run according to gtest's summaries in output, or None if it has none."""
-    counts = [int(n) for n in GTEST_SUMMARY_RE.findall(output)]
-    return sum(counts) if counts else None
-
-
-def kill_session(process: subprocess.Popen) -> None:
-    """Kill a batch's whole session: launcher, emulator daemon, and tests."""
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass  # The session already exited.
-
-
-def cgroup_cpu_seconds() -> float | None:
-    """CPU time used so far by this container's cgroup, if the host exposes it."""
-    try:
-        for line in Path("/sys/fs/cgroup/cpu.stat").read_text().splitlines():
-            key, value = line.split()
-            if key == "usage_usec":
-                return int(value) / 1e6
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-# Host cores to allow per emulator when capping --parallel: 8 emulators on a
-# 128-core runner kept about 95 cores busy for hipBLASLt.
-CORES_PER_EMULATOR = 16
 
 
 def capped_parallel(requested: int, cpu_count: int) -> int:
@@ -143,17 +99,202 @@ def host_cpu_count() -> int:
         return os.cpu_count() or 1
 
 
+def cgroup_cpu_seconds() -> float | None:
+    """CPU time used so far by this container's cgroup, if the host exposes it."""
+    try:
+        for line in Path("/sys/fs/cgroup/cpu.stat").read_text().splitlines():
+            key, value = line.split()
+            if key == "usage_usec":
+                return int(value) / 1e6
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def kill_session(process: subprocess.Popen) -> None:
+    """Kill a batch's whole session: launcher, emulator daemon, and tests."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # The session already exited.
+
+
+def gtest_tests_run(report_dir: Path) -> int | None:
+    """Tests run according to the gtest JSON reports in report_dir, or None if none."""
+    reports = sorted(report_dir.glob("*.json"))
+    if not reports:
+        return None
+    return sum(json.loads(report.read_text()).get("tests", 0) for report in reports)
+
+
 @dataclasses.dataclass
-class Batch:
+class BatchResult:
     number: int
     label: str
-    process: subprocess.Popen
-    started: float
-    kill_at: float | None
-    log: IO[bytes]
+    # "passed", "failed", "timed out" or "not run"
+    status: str
+    message: str
+    output: str = ""
+    tests_run: int | None = None
 
 
-def main(argv: list[str] | None = None) -> int:
+class BatchRunner:
+    """Runs batches of a test script, each on a fresh emulator, within a time budget.
+
+    run() is called from worker threads. stop() kills every running batch and keeps
+    any more from starting, for a cancelled step.
+    """
+
+    def __init__(
+        self,
+        command: list[str],
+        env: dict[str, str],
+        total_batches: int,
+        parallel: int,
+        budget_seconds: float | None,
+    ):
+        self.command = command
+        self.env = env
+        self.total_batches = total_batches
+        self.parallel = parallel
+        self.deadline = self.reserve = None
+        if budget_seconds is not None:
+            self.deadline = time.monotonic() + budget_seconds
+            waves = math.ceil(total_batches / parallel)
+            self.reserve = batch_reserve_seconds(budget_seconds, waves)
+        self._lock = threading.Lock()
+        self._running: set[subprocess.Popen] = set()
+        self._stopping = False
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopping = True
+            for process in self._running:
+                kill_session(process)
+
+    def time_limit(self, number: int) -> float | None:
+        """Seconds batch number (1-based, in start order) may run, or None for no limit."""
+        if self.deadline is None:
+            return None
+        waves_after = math.ceil((self.total_batches - number) / self.parallel)
+        return batch_time_limit(
+            self.deadline - time.monotonic(), waves_after, self.reserve
+        )
+
+    def run(self, number: int, index: int, total: int) -> BatchResult:
+        label = f"rocjitsu batch {number} (shard {index} of {total})"
+        limit = self.time_limit(number)
+        if limit is not None and limit <= 0:
+            return BatchResult(number, label, "not run", "not run: time budget used up")
+        with tempfile.TemporaryDirectory() as reports, tempfile.TemporaryFile() as log:
+            env = dict(self.env)
+            env.update(
+                SHARD_INDEX=str(index),
+                TOTAL_SHARDS=str(total),
+                GTEST_OUTPUT=f"json:{reports}/",
+            )
+            started = time.monotonic()
+            with self._lock:
+                if self._stopping:
+                    return BatchResult(number, label, "not run", "not run: cancelled")
+                process = subprocess.Popen(
+                    self.command,
+                    env=env,
+                    start_new_session=True,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                )
+                self._running.add(process)
+            try:
+                returncode = process.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                kill_session(process)
+                process.wait()
+                returncode = None
+            finally:
+                with self._lock:
+                    self._running.discard(process)
+            elapsed = time.monotonic() - started
+            log.seek(0)
+            output = log.read().decode(errors="replace")
+            tests_run = gtest_tests_run(Path(reports))
+        if returncode is None:
+            return BatchResult(
+                number, label, "timed out", f"timed out after {elapsed:.0f} s", output
+            )
+        if returncode != 0:
+            return BatchResult(
+                number, label, "failed", f"exited with {returncode}", output, tests_run
+            )
+        tests = "" if tests_run is None else f", {tests_run} tests"
+        return BatchResult(
+            number,
+            label,
+            "passed",
+            f"passed in {elapsed:.0f} s{tests}",
+            output,
+            tests_run,
+        )
+
+
+def report_batch(result: BatchResult, total_batches: int) -> None:
+    """Print a finished batch's output whole, then its result."""
+    if result.status != "not run":
+        print(f"::group::{result.label} of {total_batches} batches")
+        sys.stdout.write(result.output)
+        print("::endgroup::")
+    prefix = "" if result.status == "passed" else "error: "
+    print(f"{prefix}{result.label} {result.message}", flush=True)
+
+
+def report_summary(results: list[BatchResult], parallel: int, wall: float, cpu) -> int:
+    """Print the CPU use and any problems; return the exit status."""
+    if cpu is not None and wall > 0:
+        print(
+            f"rocjitsu CPU use: {cpu:.0f} CPU-seconds in {wall:.0f} s, "
+            f"{cpu / wall:.1f} of {host_cpu_count()} cores busy on average "
+            f"({len(results)} batches, {parallel} at a time)",
+            flush=True,
+        )
+    problems = False
+    for status in ("failed", "timed out", "not run"):
+        numbers = sorted(r.number for r in results if r.status == status)
+        if numbers:
+            problems = True
+            print(
+                f"error: {len(numbers)} of {len(results)} rocjitsu batches "
+                f"{status}: {numbers}",
+                flush=True,
+            )
+    counts = [r.tests_run for r in results if r.tests_run is not None]
+    if counts and sum(counts) == 0:
+        print("error: the rocjitsu batches ran 0 tests in total", flush=True)
+        problems = True
+    elif counts:
+        print(f"rocjitsu tests run: {sum(counts)} (from gtest reports)", flush=True)
+    else:
+        print("warning: no gtest reports found; cannot confirm tests ran", flush=True)
+    return 1 if problems else 0
+
+
+def run_batches(
+    runner: BatchRunner, batches: list[tuple[int, int]], parallel: int
+) -> list[BatchResult]:
+    """Run every batch, up to parallel at once, reporting each as it finishes."""
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as pool:
+        futures = [
+            pool.submit(runner.run, number, index, total)
+            for number, (index, total) in enumerate(batches, start=1)
+        ]
+        for future in concurrent.futures.as_completed(futures):
+            result = future.result()
+            report_batch(result, len(batches))
+            results.append(result)
+    return results
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run a test script on a GPU emulated by rocjitsu."
     )
@@ -166,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         "--batches",
         type=int,
         default=1,
-        help="Run the shard as this many consecutive sub-shards (default: 1)",
+        help="Run the shard as this many sub-shards (default: 1)",
     )
     parser.add_argument(
         "--parallel",
@@ -178,9 +319,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--timeout-multiplier",
         type=int,
-        default=1,
+        default=DEFAULT_TIMEOUT_MULTIPLIER,
         help="Export as ROCM_TEST_TIMEOUT_MULTIPLIER, the factor tests stretch "
-        "their timeouts by (default: 1)",
+        f"their timeouts by (default: {DEFAULT_TIMEOUT_MULTIPLIER})",
     )
     parser.add_argument(
         "--time-budget-minutes",
@@ -189,29 +330,33 @@ def main(argv: list[str] | None = None) -> int:
         help="Time budget for all batches together (default: no limit)",
     )
     parser.add_argument(
+        "--skip-sanity-check",
+        action="store_true",
+        help="Do not check the emulated GPU before running the script",
+    )
+    parser.add_argument(
         "--script",
         required=True,
         help="Shell program to run (with bash -c) on the emulated GPU",
     )
     args = parser.parse_args(argv)
-    if args.batches < 1:
-        parser.error("--batches must be at least 1")
-    if args.parallel < 1:
-        parser.error("--parallel must be at least 1")
-    if args.timeout_multiplier < 1:
-        parser.error("--timeout-multiplier must be at least 1")
+    for name in ("batches", "parallel", "timeout_multiplier"):
+        if getattr(args, name) < 1:
+            parser.error(f"--{name.replace('_', '-')} must be at least 1")
     if args.time_budget_minutes is not None and args.time_budget_minutes <= 0:
         parser.error("--time-budget-minutes must be positive")
+    return args
 
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     bin_dir = Path(os.environ.get("THEROCK_BIN_DIR", THEROCK_DIR / "build" / "bin"))
     rocjitsu = RocjitsuLauncher.from_install(bin_dir, args.config)
-    for path in rocjitsu.missing():
-        print(f"error: {path} not found", file=sys.stderr)
-        return 1
-
-    shard_index = int(os.environ.get("SHARD_INDEX") or 1)
-    total_shards = int(os.environ.get("TOTAL_SHARDS") or 1)
-    command = rocjitsu.command("bash", "-c", args.script)
+    rocjitsu.check_installed()
+    if not args.skip_sanity_check:
+        expected = [t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t]
+        if not run_sanity_check(rocjitsu, bin_dir, expected):
+            raise SystemExit("error: the emulated GPU failed its sanity check")
 
     parallel = capped_parallel(args.parallel, host_cpu_count())
     if parallel < args.parallel:
@@ -220,136 +365,35 @@ def main(argv: list[str] | None = None) -> int:
             f"{host_cpu_count()} host cores",
             flush=True,
         )
+    shard_index = int(os.environ.get("SHARD_INDEX") or 1)
+    total_shards = int(os.environ.get("TOTAL_SHARDS") or 1)
     batches = sub_shards(shard_index, total_shards, args.batches)
-    waves = math.ceil(len(batches) / parallel)
-    start = time.monotonic()
-    start_cpu = cgroup_cpu_seconds()
-    deadline = reserve = None
+    budget = None
     if args.time_budget_minutes is not None:
         budget = args.time_budget_minutes * 60
-        deadline = start + budget
-        reserve = batch_reserve_seconds(budget, waves)
+    runner = BatchRunner(
+        rocjitsu.command("bash", "-c", args.script),
+        emulator_env(dict(os.environ), args.timeout_multiplier),
+        len(batches),
+        parallel,
+        budget,
+    )
 
-    pending = list(enumerate(batches, start=1))
-    running: list[Batch] = []
-    tests_run: list[int] = []
-
-    def on_terminate(signum, _frame):
-        for batch in running:
-            kill_session(batch.process)
-        sys.exit(128 + signum)
-
-    def start_batch(number: int, index: int, total: int) -> None:
-        label = f"rocjitsu batch {number} (shard {index} of {total})"
-        kill_at = None
-        if deadline is not None:
-            # Leave a reserve for each wave of batches still waiting after this one.
-            waves_after = math.ceil(len(pending) / parallel)
-            limit = batch_time_limit(deadline - time.monotonic(), waves_after, reserve)
-            if limit <= 0:
-                print(f"error: {label} not run: time budget used up", flush=True)
-                not_run.append(number)
-                return
-            kill_at = time.monotonic() + limit
-        env = emulator_env(dict(os.environ), args.timeout_multiplier)
-        env["SHARD_INDEX"] = str(index)
-        env["TOTAL_SHARDS"] = str(total)
-        header = (
-            f"::group::rocjitsu batch {number}/{len(batches)}: shard {index} of {total}"
-        )
-        log = tempfile.TemporaryFile()
-        log.write(f"{header}\n".encode())
-        log.flush()
-        process = subprocess.Popen(
-            command,
-            env=env,
-            start_new_session=True,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        )
-        running.append(Batch(number, label, process, time.monotonic(), kill_at, log))
-
-    def finish_batch(batch: Batch, returncode: int | None) -> None:
-        running.remove(batch)
-        elapsed = time.monotonic() - batch.started
-        batch.log.seek(0)
-        output = batch.log.read()
-        batch.log.close()
-        sys.stdout.write(output.decode(errors="replace"))
-        print("::endgroup::", flush=True)
-        ran = gtest_tests_run(output)
-        if ran is not None:
-            tests_run.append(ran)
-        if returncode is None:
-            print(f"error: {batch.label} timed out after {elapsed:.0f} s", flush=True)
-            timed_out.append(batch.number)
-        elif returncode != 0:
-            print(f"error: {batch.label} exited with {returncode}", flush=True)
-            failed.append(batch.number)
-        else:
-            ran_text = "" if ran is None else f", {ran} tests"
-            print(f"{batch.label} passed in {elapsed:.0f} s{ran_text}", flush=True)
+    def on_signal(signum, _frame):
+        runner.stop()
+        raise SystemExit(128 + signum)
 
     # The runner sends SIGINT, then SIGTERM, to a cancelled or timed-out step.
-    previous_handlers = {
-        signum: signal.signal(signum, on_terminate)
-        for signum in (signal.SIGINT, signal.SIGTERM)
-    }
-    failed, timed_out, not_run = [], [], []
+    previous = {s: signal.signal(s, on_signal) for s in (signal.SIGINT, signal.SIGTERM)}
+    start, start_cpu = time.monotonic(), cgroup_cpu_seconds()
     try:
-        while pending or running:
-            while pending and len(running) < parallel:
-                number, (index, total) = pending.pop(0)
-                start_batch(number, index, total)
-            for batch in list(running):
-                returncode = batch.process.poll()
-                if returncode is None and batch.kill_at is not None:
-                    if time.monotonic() >= batch.kill_at:
-                        kill_session(batch.process)
-                        batch.process.wait()
-                        finish_batch(batch, None)
-                        continue
-                if returncode is not None:
-                    finish_batch(batch, returncode)
-            if running:
-                time.sleep(0.2)
+        results = run_batches(runner, batches, parallel)
     finally:
-        for signum, handler in previous_handlers.items():
+        for signum, handler in previous.items():
             signal.signal(signum, handler)
-
-    wall = time.monotonic() - start
     end_cpu = cgroup_cpu_seconds()
-    if start_cpu is not None and end_cpu is not None and wall > 0:
-        cpu = end_cpu - start_cpu
-        print(
-            f"rocjitsu CPU use: {cpu:.0f} CPU-seconds in {wall:.0f} s, "
-            f"{cpu / wall:.1f} of {host_cpu_count()} cores busy on average "
-            f"({len(batches)} batches, {parallel} at a time)",
-            flush=True,
-        )
-
-    problems = [
-        (failed, "failed"),
-        (timed_out, "timed out"),
-        (not_run, "not run: time budget used up"),
-    ]
-    for numbers, reason in problems:
-        if numbers:
-            print(
-                f"error: {len(numbers)} of {len(batches)} rocjitsu batches {reason}: "
-                f"{numbers}",
-                flush=True,
-            )
-    no_tests = bool(tests_run) and sum(tests_run) == 0
-    if no_tests:
-        print("error: the rocjitsu batches ran 0 tests in total", flush=True)
-    elif tests_run:
-        print(
-            f"rocjitsu tests run: {sum(tests_run)} (from gtest summaries)", flush=True
-        )
-    else:
-        print("warning: no gtest summary found; cannot confirm tests ran", flush=True)
-    return 1 if failed or timed_out or not_run or no_tests else 0
+    cpu = None if start_cpu is None or end_cpu is None else end_cpu - start_cpu
+    return report_summary(results, parallel, time.monotonic() - start, cpu)
 
 
 if __name__ == "__main__":

@@ -67,13 +67,7 @@ https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/test_execut
 ## Slow runners: `ROCM_TEST_TIMEOUT_MULTIPLIER`
 
 Some runners run the same tests many times slower than a GPU, such as the
-rocjitsu emulator in `<component> (rocjitsu)` jobs (see
-[Emulated (rocjitsu) Tests](./rocjitsu_emulated_tests.md)).
-Their jobs set `ROCM_TEST_TIMEOUT_MULTIPLIER` to a positive integer, the factor
-by which test timeouts should stretch. Unset means 1.
-
-- `test_runner.py` multiplies its default ctest `--timeout`, and
-  `pytest_runner.py` multiplies the category's pytest timeout, by it.
-- A test with its own deadline (a wait loop, a tuning time budget) should
-  multiply that deadline by it too, so it passes on a slow runner the same way it
-  does on a GPU.
+rocjitsu GPU emulator (see [Emulated (rocjitsu) Tests](./rocjitsu_emulated_tests.md)).
+Their jobs set `ROCM_TEST_TIMEOUT_MULTIPLIER`, and `test_runner.py` and
+`pytest_runner.py` stretch their test timeouts by it. A test with its own deadline
+should stretch that by it too.

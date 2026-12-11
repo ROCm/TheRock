@@ -17,14 +17,6 @@ On Linux inside WSL (kernel release contains "microsoft"):
 On Windows:
   - run "hipInfo.exe"
 
-With --rocjitsu-config (emulated jobs, Linux build under the rocjitsu GPU emulator on
-a CPU runner, so there is no amdgpu driver or amd-smi):
-  - run "rocminfo" under the emulator, for the log only
-  - check that the emulator presents a GPU agent for one of AMDGPU_TARGETS, and
-    that targets in _SHIPPING_REVISION_TARGETS report a nonzero ASIC revision;
-    this HSA query, not rocminfo, decides the result
-  - fail if HSA_HOTSWAP_ENABLE is set
-
 Driver commands (amd-smi, rocminfo, hipInfo) are run with check=True and will
 cause this script to exit non-zero if they fail. The KFD version check also
 causes a non-zero exit when the version is below the supported minimum or
@@ -32,8 +24,6 @@ cannot be queried. A version above the supported maximum produces a warning
 but does not fail.
 """
 
-import argparse
-import ctypes
 import os
 from pathlib import Path
 import platform
@@ -43,8 +33,6 @@ import struct
 import subprocess
 import sys
 from typing import List, Optional, Tuple
-
-from _therock_utils.rocjitsu import RocjitsuLauncher, emulator_env
 
 
 # AMDKFD_IOC_GET_VERSION = _IOR('K', 0x01, struct { u32 major; u32 minor; })
@@ -62,22 +50,6 @@ _ROCMINFO_EXCLUDED_FAMILIES = ["gfx125X-dcgpu"]
 # it finds none, which is always the case in a non-root Apptainer container with no
 # access to /dev/hsmp or /dev/cpu/*/msr -- the GPU itself is fine and reachable.
 _AMDSMI_EXCLUDED_FAMILIES = ["gfx125X-dcgpu"]
-
-# Emulated tests must emulate the revision of these targets that ships, which is any
-# nonzero ASIC revision.
-_SHIPPING_REVISION_TARGETS = {"gfx1250"}
-
-# Constants from the HSA runtime headers, for querying GPU agents through ctypes
-# (--print-hsa-gpu-agents) without the HSA Python bindings.
-# hsa_agent_info_t HSA_AGENT_INFO_NAME (hsa.h): the agent's name, e.g. "gfx1250".
-_HSA_AGENT_INFO_NAME = 0
-# hsa_agent_info_t HSA_AGENT_INFO_DEVICE (hsa.h): the agent's hsa_device_type_t.
-_HSA_AGENT_INFO_DEVICE = 17
-# hsa_device_type_t HSA_DEVICE_TYPE_GPU (hsa.h).
-_HSA_DEVICE_TYPE_GPU = 1
-# hsa_amd_agent_info_t HSA_AMD_AGENT_INFO_ASIC_REVISION (hsa_ext_amd.h): the
-# ASIC revision, checked against _SHIPPING_REVISION_TARGETS.
-_HSA_AMD_AGENT_INFO_ASIC_REVISION = 0xA012
 
 
 def _get_kfd_version() -> Tuple[int, int]:
@@ -267,136 +239,7 @@ def run_sanity(os_name: str) -> int:
     return 0
 
 
-def print_hsa_gpu_agents(hsa_runtime: Path) -> int:
-    """Print "<name> <asic_revision>" for each HSA GPU agent, one per line."""
-    hsa = ctypes.CDLL(str(hsa_runtime))
-    if hsa.hsa_init() != 0:
-        log("error: hsa_init failed")
-        return 1
-    agents: List[int] = []
-    callback_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p)
-
-    def collect(handle: int, _data: ctypes.c_void_p) -> int:
-        agents.append(handle)
-        return 0
-
-    callback = callback_type(collect)
-    hsa.hsa_iterate_agents(callback, None)
-    for handle in agents:
-        agent = ctypes.c_uint64(handle)
-        device_type = ctypes.c_uint32()
-        hsa.hsa_agent_get_info(agent, _HSA_AGENT_INFO_DEVICE, ctypes.byref(device_type))
-        if device_type.value != _HSA_DEVICE_TYPE_GPU:
-            continue
-        name = ctypes.create_string_buffer(64)
-        hsa.hsa_agent_get_info(agent, _HSA_AGENT_INFO_NAME, name)
-        revision = ctypes.c_uint32()
-        hsa.hsa_agent_get_info(
-            agent, _HSA_AMD_AGENT_INFO_ASIC_REVISION, ctypes.byref(revision)
-        )
-        print(f"{name.value.decode()} {revision.value}")
-    hsa.hsa_shut_down()
-    return 0
-
-
-def check_emulated_gpu(
-    agents_output: str, expected_targets: List[str]
-) -> Tuple[bool, str]:
-    """Check the GPU agents printed by print_hsa_gpu_agents.
-
-    Returns (ok, message). With expected_targets, one agent must be one of them.
-    Agents for _SHIPPING_REVISION_TARGETS must report a nonzero ASIC revision.
-    """
-    agents = []
-    for line in agents_output.splitlines():
-        fields = line.split()
-        if len(fields) == 2 and fields[1].isdigit():
-            agents.append((fields[0], int(fields[1])))
-    if not agents:
-        return False, "the emulator presented no GPU agent"
-    names = [name for name, _ in agents]
-    if expected_targets and not any(name in expected_targets for name in names):
-        return False, f"emulated GPU agents {names} are not in {expected_targets}"
-    for name, revision in agents:
-        if name in _SHIPPING_REVISION_TARGETS and revision == 0:
-            return False, (
-                f"emulated {name} reports ASIC revision 0; the rocjitsu config "
-                f"must emulate the shipping {name} (nonzero revision)"
-            )
-    return True, f"emulated GPU agents (name, ASIC revision): {agents}"
-
-
-def run_rocjitsu_sanity(rocjitsu_config: str) -> int:
-    THIS_SCRIPT_DIR = Path(__file__).resolve().parent
-    THEROCK_DIR = THIS_SCRIPT_DIR.parent
-    bin_dir = Path(os.getenv("THEROCK_BIN_DIR", THEROCK_DIR / "build" / "bin"))
-    rocjitsu = RocjitsuLauncher.from_install(bin_dir, rocjitsu_config)
-
-    log("=== Sanity check: emulated GPU (rocjitsu) ===")
-    hotswap = os.getenv("HSA_HOTSWAP_ENABLE", "")
-    if hotswap not in ("", "0"):
-        log(f"error: HSA_HOTSWAP_ENABLE={hotswap!r} must not be set in emulated jobs")
-        return 1
-    for path in rocjitsu.missing():
-        log(f"error: {path} not found (is the rocjitsu artifact installed?)")
-        return 1
-
-    env = emulator_env(dict(os.environ))
-
-    log(f"\n=== rocminfo (emulated, {rocjitsu.config.name}) ===")
-    rocminfo = subprocess.run(
-        rocjitsu.command(str(bin_dir / "rocminfo")),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
-    log(rocminfo.stdout.rstrip())
-
-    log("\n=== Emulated GPU agents ===")
-    agents = subprocess.run(
-        rocjitsu.command(
-            sys.executable,
-            str(Path(__file__).resolve()),
-            "--print-hsa-gpu-agents",
-            str(bin_dir.parent / "lib" / "libhsa-runtime64.so"),
-        ),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
-    log(agents.stdout.rstrip())
-    if agents.returncode != 0:
-        log(f"error: querying emulated GPU agents failed ({agents.returncode})")
-        return 1
-    expected = [t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t]
-    ok, message = check_emulated_gpu(agents.stdout, expected)
-    log(message if ok else f"error: {message}")
-    log("\n=== End of sanity check ===")
-    return 0 if ok else 1
-
-
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    parser.add_argument(
-        "--rocjitsu-config",
-        help="rocjitsu config (name in share/rocjitsu/configs, or a path): "
-        "check the emulated GPU instead of the driver",
-    )
-    parser.add_argument(
-        "--print-hsa-gpu-agents",
-        metavar="LIBHSA",
-        type=Path,
-        help=argparse.SUPPRESS,
-    )
-    args = parser.parse_args(argv)
-    if args.print_hsa_gpu_agents:
-        return print_hsa_gpu_agents(args.print_hsa_gpu_agents)
-    if args.rocjitsu_config:
-        return run_rocjitsu_sanity(args.rocjitsu_config)
     detected = platform.system()
     return run_sanity(detected)
 
