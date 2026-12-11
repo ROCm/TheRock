@@ -1223,5 +1223,86 @@ class PopulateTest(CacheTestCase):
                     artifact_cache.load_plan(self.plan_path)
 
 
+def s3_entry(uri: str, run_id: str = RUN_ID) -> artifact_cache.CacheEntry:
+    """An `amd-llvm_lib_generic` index entry whose archive is at `uri`."""
+    return artifact_cache.CacheEntry(
+        platform="linux",
+        name="amd-llvm",
+        component="lib",
+        target="generic",
+        fingerprint=sha("a"),
+        provenance=artifact_cache.Provenance(repository="ROCm/TheRock", run_id=run_id),
+        outputs=[
+            artifact_cache.Output(
+                key="amd-llvm_lib_generic.tar.zst", uri=uri, digest=sha("d")
+            )
+        ],
+    )
+
+
+class S3SourceTest(unittest.TestCase):
+    """Populate finds S3 sources from the index, without the GitHub API."""
+
+    ARCHIVE = "amd-llvm_lib_generic.tar.zst"
+
+    def destination(self, s3_client: object) -> S3Backend:
+        root = WorkflowOutputRoot(
+            bucket="therock-ci-artifacts",
+            external_repo="",
+            run_id="48000000000",
+            platform="linux",
+        )
+        return S3Backend(root, s3_client=s3_client)
+
+    def test_bucket_and_folder_come_from_the_index_location(self):
+        for bucket, external_repo in (
+            ("therock-ci-artifacts", ""),
+            ("therock-ci-artifacts-external", "owner-repo/"),
+        ):
+            with self.subTest(bucket=bucket):
+                uri = (
+                    f"https://{bucket}.s3.amazonaws.com/"
+                    f"{external_repo}{RUN_ID}-linux/{self.ARCHIVE}"
+                )
+                source = artifact_cache.s3_backend_from_uri(s3_entry(uri), None)
+                self.assertEqual(source.bucket, bucket)
+                self.assertEqual(source.s3_prefix, f"{external_repo}{RUN_ID}-linux")
+                self.assertEqual(artifact_cache.archive_uri(source, self.ARCHIVE), uri)
+
+    def test_a_location_outside_the_run_folder_is_an_error(self):
+        for uri in (
+            f"https://example.com/{RUN_ID}-linux/{self.ARCHIVE}",
+            f"https://b.s3.amazonaws.com/43936062999-linux/{self.ARCHIVE}",
+            f"https://b.s3.amazonaws.com/x{RUN_ID}-linux/{self.ARCHIVE}",
+        ):
+            with self.subTest(uri=uri):
+                with self.assertRaises(CacheError):
+                    artifact_cache.s3_backend_from_uri(s3_entry(uri), None)
+
+    def test_sources_share_the_destination_client_and_skip_github(self):
+        client = object()
+        sources = artifact_cache.SourceBackends(self.destination(client))
+        other_run = "43936062999"
+        entries = [
+            s3_entry(
+                f"https://therock-ci-artifacts.s3.amazonaws.com/{run}-linux/{self.ARCHIVE}",
+                run_id=run,
+            )
+            for run in (RUN_ID, RUN_ID, other_run)
+        ]
+        with mock.patch.object(
+            artifact_cache, "_create_source_backend"
+        ) as create_backend, mock.patch.object(
+            WorkflowOutputRoot, "from_workflow_run"
+        ) as from_workflow_run:
+            backends = [sources.for_entry(entry) for entry in entries]
+        create_backend.assert_not_called()
+        from_workflow_run.assert_not_called()
+        self.assertIs(backends[0], backends[1])
+        self.assertIsNot(backends[0], backends[2])
+        for backend in backends:
+            self.assertIs(backend.s3_client, client)
+
+
 if __name__ == "__main__":
     unittest.main()
