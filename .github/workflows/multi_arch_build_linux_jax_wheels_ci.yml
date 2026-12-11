@@ -190,7 +190,8 @@ jobs:
     # The runner is a Kubernetes-mode ARC scale set with no Docker daemon,
     # so the job runs in the build image instead of starting it by hand.
     container:
-      image: ${{ inputs.build_image }}
+      # The build matrix passes a digest-pinned image (configure_jax_release_matrix.py).
+      image: ${{ inputs.build_image }} # zizmor: ignore[unpinned-images]
     defaults:
       run:
         shell: bash
