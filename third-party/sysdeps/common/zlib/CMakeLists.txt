@@ -67,6 +67,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     bash "${CMAKE_CURRENT_SOURCE_DIR}/patch_source.sh" "${CMAKE_CURRENT_BINARY_DIR}/s")
 endif()
 
+set(zlib_shared_args)
+if(WIN32)
+  # On Windows we only use the static library; skip the shared build
+  # to avoid having to track the DLL alongside the static artifact.
+  list(APPEND zlib_shared_args -DZLIB_BUILD_SHARED=OFF)
+endif()
+
 # Driver builds link zlib into comgr, which uses the static MSVC runtime.
 set(driver_msvc_runtime_args)
 if(WIN32 AND THEROCK_FLAG_WINDOWS_DRIVER_BUILD)
@@ -112,9 +119,7 @@ add_custom_target(
       "-DCMAKE_PROJECT_INCLUDE=${THEROCK_SOURCE_DIR}/cmake/therock_compiler_hardening.cmake"
       # Force lib/ to match the hardcoded paths throughout this file.
       -DCMAKE_INSTALL_LIBDIR=lib
-      # On Windows we only use the static library; skip the shared build
-      # to avoid having to track the DLL alongside the static artifact.
-      "$<$<BOOL:${WIN32}>:-DZLIB_BUILD_SHARED=OFF>"
+      ${zlib_shared_args}
       ${driver_msvc_runtime_args}
       # zlib 1.3.2 dropped SKIP_INSTALL_FILES, so it always installs its own
       # zlib.pc. patch_install.py removes it; we install our own below.

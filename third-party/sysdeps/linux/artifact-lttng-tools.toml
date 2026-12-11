@@ -1,7 +1,6 @@
 [options]
 unmatched_exclude = [
   "lib/rocm_sysdeps/share/man/**",
-  "lib/rocm_sysdeps/share/doc/**",
 ]
 
 # lttng-tools: the daemons and the lttng command ship with the library, since the
@@ -13,3 +12,6 @@ include = [
   "**/share/xml/lttng/*",
 ]
 [components.dev."third-party/sysdeps/linux/lttng-tools/build/stage"]
+
+# The license texts, in share/doc/lttng-tools.
+[components.doc."third-party/sysdeps/linux/lttng-tools/build/stage"]
