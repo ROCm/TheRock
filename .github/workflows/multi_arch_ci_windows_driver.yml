@@ -39,9 +39,6 @@ on:
       - ready_for_review
       - converted_to_draft
 
-permissions:
-  contents: read
-
 jobs:
   ci_windows_driver:
     uses: ./.github/workflows/multi_arch_ci.yml
