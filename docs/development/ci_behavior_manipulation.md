@@ -53,7 +53,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:skip-pytorch`          | Skip PyTorch package builds.                                                                                                                                                                      |
 | `ci:test-pytorch`          | Run PyTorch GPU tests against the wheels built by this run. Implies `ci:build-pytorch`. See [Testing PyTorch on a pull request](#testing-pytorch-on-a-pull-request).                              |
 | `ci:test-pytorch-all`      | Run the PyTorch GPU tests on every built AMDGPU family instead of just the default. Requires `ci:test-pytorch`.                                                                                   |
-| `ci:test-pytorch-standard` | Run the full nightly PyTorch module set instead of the reduced pull request set. Requires `ci:test-pytorch`.                                                                                      |
+| `ci:test-pytorch-standard` | Run the `standard` PyTorch test level instead of the `reduced` pull request level. Requires `ci:test-pytorch`.                                                                                    |
 | `ci:build-jax`             | Opt-in to building JAX packages.                                                                                                                                                                  |
 | `ci:skip-jax`              | Skip JAX package builds.                                                                                                                                                                          |
 
@@ -277,10 +277,10 @@ ci:test-pytorch
 
 Two knobs widen the default, independently of each other:
 
-| Label                      | Default             | With the label         |
-| -------------------------- | ------------------- | ---------------------- |
-| `ci:test-pytorch-all`      | `gfx94X-dcgpu` only | Every built family     |
-| `ci:test-pytorch-standard` | Reduced module set  | The nightly module set |
+| Label                      | Default                  | With the label               |
+| -------------------------- | ------------------------ | ---------------------------- |
+| `ci:test-pytorch-all`      | `gfx94X-dcgpu` only      | Every built family           |
+| `ci:test-pytorch-standard` | The `reduced` test level | The `standard` nightly level |
 
 ```
 ci:test-pytorch
@@ -291,7 +291,7 @@ ci:test-pytorch-standard
 The default keeps a pull request to one GPU runner and the modules a ROCm-side
 change is most likely to break:
 
-| Suite      | Modules                                                                                                                    |
+| Test level | Modules                                                                                                                    |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `reduced`  | `test_cuda`, `test_unary_ufuncs`, `test_binary_ufuncs`                                                                     |
 | `standard` | `test_nn`, `test_torch`, `test_cuda`, `test_unary_ufuncs`, `test_binary_ufuncs`, `test_autograd`, plus `test_transformers` |
@@ -299,7 +299,7 @@ change is most likely to break:
 `test_cuda` covers the HIP runtime, stream and memory surface; the ufunc modules
 cover elementwise kernel codegen. The modules `standard` adds are the largest and
 the least likely to fail for reasons specific to this repository, which is why
-they are opt-in. Membership is defined by `WHEEL_TEST_SUITES` in
+they are opt-in. Membership is defined by `WHEEL_TEST_LEVELS` in
 [`run_pytorch_tests_full.py`](../../external-builds/pytorch/run_pytorch_tests_full.py).
 
 Notes:

@@ -33,9 +33,12 @@ return an incorrect finite output without raising at all
 [#7992](https://github.com/ROCm/TheRock/issues/7992)).
 
 Each test forces a single fused backend with `torch.nn.attention.sdpa_kernel`,
-preventing a silent fallback to MATH. The tests first apply the same AOTriton
-architecture-family policy as `build_prod_wheels.py`: gfx1030 and other
-unsupported families are skipped. On the known expected targets gfx942 and
+preventing a silent fallback to MATH. `test_fused_sdpa` skips itself entirely
+for wheels built without Triton: `build_prod_wheels.py` then turns
+`USE_FLASH_ATTENTION`/`USE_MEM_EFF_ATTENTION` off, and the resulting wheel has
+no AOTriton kernels to validate. Otherwise the tests first apply the same
+AOTriton architecture-family policy as `build_prod_wheels.py`: gfx1030 and
+other unsupported families are skipped. On the known expected targets gfx942 and
 gfx1151, both `flash_sdp_enabled()` and `mem_efficient_sdp_enabled()` (for
 their corresponding cases), as well as input-level `can_use_*` eligibility,
 must pass or the test **fails**. This catches accidental disablement. Other

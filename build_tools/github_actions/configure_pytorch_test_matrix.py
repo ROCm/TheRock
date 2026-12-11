@@ -214,7 +214,8 @@ def main(argv: list[str]) -> None:
         default="standard",
         help=(
             "Test coverage level. 'none' stops after build-time wheel "
-            "validation; 'standard' runs the GPU test matrix."
+            "validation; every other level runs the GPU test matrix and "
+            "selects the module set the jobs run."
         ),
     )
     parser.add_argument(

@@ -443,10 +443,10 @@ jobs:
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
       # Opt-in via ci:test-pytorch. configure_multi_arch_ci.py owns the coverage
-      # policy and resolves it against the built families; forward it verbatim.
-      run_pytorch_tests: ${{ fromJSON(inputs.build_config).test_pytorch }}
-      test_amdgpu_families: ${{ fromJSON(inputs.build_config).pytorch_test_amdgpu_families }}
-      pytorch_test_suite: ${{ fromJSON(inputs.build_config).pytorch_test_suite }}
+      # policy and resolves it per row against that row's built families;
+      # forward it verbatim. Rows stay at test_level 'none' without the label.
+      test_level: ${{ matrix.test_level }}
+      test_amdgpu_families: ${{ matrix.test_amdgpu_families }}
     permissions:
       contents: read
       id-token: write

@@ -118,16 +118,17 @@ THEROCK_ENV_VARS = [
 
 PYTEST_TIMEOUT_SECONDS = 900  # 15 minutes per test function
 
-# Named module sets for test_pytorch_wheels.yml, which runs a fixed list rather
-# than a whole test config.
+# Module sets per PyTorch test level, for test_pytorch_wheels.yml, which runs a
+# fixed list rather than a whole test config. The levels are additive and are
+# the same names configure_pytorch_release_matrix.py selects between.
 #
-# "standard" is what the nightly and release flows run. "reduced" is the pull
-# request set behind ci:test-pytorch: it keeps the modules a ROCm-side change is
-# most likely to break -- the HIP runtime surface and elementwise kernel codegen
-# -- and drops the large framework-level modules, which cost most of the runtime
-# and rarely fail for reasons specific to this repository. test_transformers is
-# standard-only and runs as its own invocation; see WHEEL_TEST_SUITE_TRANSFORMERS.
-WHEEL_TEST_SUITES: dict[str, list[str]] = {
+# "standard" is what the nightly and release flows run, and additionally runs
+# test_transformers as its own invocation in the workflow. "reduced" is the pull
+# request level behind ci:test-pytorch: it keeps the modules a ROCm-side change
+# is most likely to break -- the HIP runtime surface and elementwise kernel
+# codegen -- and drops the large framework-level modules, which cost most of the
+# runtime and rarely fail for reasons specific to this repository.
+WHEEL_TEST_LEVELS: dict[str, list[str]] = {
     "standard": [
         "test_nn",
         "test_torch",
@@ -142,10 +143,6 @@ WHEEL_TEST_SUITES: dict[str, list[str]] = {
         "test_binary_ufuncs",
     ],
 }
-
-# Suites that also run the transformer tests. Those need their own run_test.py
-# invocation because they bypass upstream's Windows blocklist.
-WHEEL_TEST_SUITE_TRANSFORMERS = frozenset({"standard"})
 
 # Test modules excluded at the run_test.py level (--exclude).  These are
 # modules that hang or crash the subprocess in ways that pytest-timeout
@@ -302,12 +299,12 @@ def cmd_arguments(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
         "run_test.py runs all tests for the given test config.",
     )
     parser.add_argument(
-        "--suite",
-        choices=sorted(WHEEL_TEST_SUITES),
+        "--test-level",
+        choices=sorted(WHEEL_TEST_LEVELS),
         default=None,
-        help="Run a named module set from WHEEL_TEST_SUITES instead of listing "
-        "modules with --include. Used by test_pytorch_wheels.yml so the module "
-        "policy lives here rather than in the workflow.",
+        help="Run a test level's module set from WHEEL_TEST_LEVELS instead of "
+        "listing modules with --include. Used by test_pytorch_wheels.yml so the "
+        "module policy lives here rather than in the workflow.",
     )
     parser.add_argument(
         "--exclude",
@@ -406,10 +403,10 @@ def cmd_arguments(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     if not run_test_path.exists():
         parser.error(f"run_test.py not found at '{run_test_path}'.")
 
-    if args.suite:
+    if args.test_level:
         if args.include:
-            parser.error("--suite and --include are mutually exclusive.")
-        args.include = list(WHEEL_TEST_SUITES[args.suite])
+            parser.error("--test-level and --include are mutually exclusive.")
+        args.include = list(WHEEL_TEST_LEVELS[args.test_level])
 
     if (args.shard > 0) != (args.num_shards > 0):
         parser.error("--shard and --num-shards must both be set or both be unset.")

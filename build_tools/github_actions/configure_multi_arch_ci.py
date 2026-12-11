@@ -397,19 +397,19 @@ TEST_PYTORCH_ALL_LABEL = "ci:test-pytorch-all"
 # only forward the resolved list.
 DEFAULT_PYTORCH_TEST_FAMILIES = ("gfx94X-dcgpu",)
 
-# Pull requests run the reduced module set; this label asks for the same set the
-# nightly and release flows run. Module membership lives in WHEEL_TEST_SUITES in
-# external-builds/pytorch/run_pytorch_tests_full.py.
+# Pull requests run the 'reduced' test level; this label asks for the same
+# level the nightly and release flows run. Module membership per level lives in
+# WHEEL_TEST_LEVELS in external-builds/pytorch/run_pytorch_tests_full.py.
 TEST_PYTORCH_STANDARD_LABEL = "ci:test-pytorch-standard"
-DEFAULT_PYTORCH_TEST_SUITE = "reduced"
-STANDARD_PYTORCH_TEST_SUITE = "standard"
+DEFAULT_PYTORCH_TEST_LEVEL = "reduced"
+STANDARD_PYTORCH_TEST_LEVEL = "standard"
 
 
-def resolve_pytorch_test_suite(pr_labels: list[str]) -> str:
-    """Module set for the PyTorch GPU tests; see WHEEL_TEST_SUITES."""
+def resolve_pytorch_test_level(pr_labels: list[str]) -> str:
+    """Test level for the PyTorch GPU tests; see PYTORCH_TEST_LEVELS."""
     if TEST_PYTORCH_STANDARD_LABEL in pr_labels:
-        return STANDARD_PYTORCH_TEST_SUITE
-    return DEFAULT_PYTORCH_TEST_SUITE
+        return STANDARD_PYTORCH_TEST_LEVEL
+    return DEFAULT_PYTORCH_TEST_LEVEL
 
 
 def resolve_pytorch_test_families(
@@ -1057,15 +1057,6 @@ class BuildConfig:
     build_python_packages: bool
     build_pytorch: bool
     build_jax: bool
-    # Opt-in via ci:test-pytorch. Always false when build_pytorch is false,
-    # since the tests install the wheels this run builds.
-    test_pytorch: bool = False
-    # Semicolon-separated subset of dist_amdgpu_families to run PyTorch tests
-    # on; see resolve_pytorch_test_families. Empty when test_pytorch is false.
-    pytorch_test_amdgpu_families: str = ""
-    # Module set for those tests; see resolve_pytorch_test_suite and
-    # WHEEL_TEST_SUITES. Empty when test_pytorch is false.
-    pytorch_test_suite: str = ""
     # ROCm Python packages used by Python framework builds: use --find-links
     # for packages built by this run, or --index-url for published packages when
     # skipping package builds in this workflow run.
@@ -2401,6 +2392,25 @@ def _expand_build_config_for_platform(
         # Flip back to False if the generated matrix is empty.
         build_pytorch = bool(pytorch_build_matrix)
 
+        # The test policy rides on the build matrix rows that schedule the
+        # builds it tests, so every path below that empties the matrix also
+        # drops the tests. Rows already carry a ref-filtered family list; each
+        # resolves its test families out of that list.
+        if jobs.test_pytorch.action == JobAction.RUN:
+            test_level = resolve_pytorch_test_level(ci_inputs.pr_labels)
+            for row in pytorch_build_matrix:
+                row["test_level"] = test_level
+                row["test_amdgpu_families"] = ";".join(
+                    resolve_pytorch_test_families(
+                        built_families=row["amdgpu_families"].split(";"),
+                        pr_labels=ci_inputs.pr_labels,
+                    )
+                )
+            print(
+                f"  {platform} PyTorch tests: level={test_level} families="
+                + "; ".join(row["test_amdgpu_families"] for row in pytorch_build_matrix)
+            )
+
     jax_build_matrix: list[dict[str, str]] = []
     build_jax = jobs.build_jax.action == JobAction.RUN and platform == "linux"
     if build_jax:
@@ -2519,22 +2529,6 @@ def _expand_build_config_for_platform(
             )
         print(f"  {platform} framework ROCm package version: {framework_rocm_version}")
 
-    # Derived last, so every path that disables the build above (empty matrix,
-    # skipped stages, missing ROCm artifacts) also disables the tests.
-    test_pytorch = jobs.test_pytorch.action == JobAction.RUN and build_pytorch
-    pytorch_test_amdgpu_families = ""
-    pytorch_test_suite = ""
-    if test_pytorch:
-        pytorch_test_families = resolve_pytorch_test_families(
-            built_families=family_names, pr_labels=ci_inputs.pr_labels
-        )
-        pytorch_test_amdgpu_families = ";".join(pytorch_test_families)
-        pytorch_test_suite = resolve_pytorch_test_suite(ci_inputs.pr_labels)
-        print(
-            f"  {platform} PyTorch tests: suite={pytorch_test_suite} "
-            f"families={pytorch_test_amdgpu_families}"
-        )
-
     return BuildConfig(
         per_family_info=per_family_info,
         wsl_per_family_info=wsl_per_family_info,
@@ -2549,9 +2543,6 @@ def _expand_build_config_for_platform(
         build_python_packages=build_python_packages,
         build_pytorch=build_pytorch,
         build_jax=build_jax,
-        test_pytorch=test_pytorch,
-        pytorch_test_amdgpu_families=pytorch_test_amdgpu_families,
-        pytorch_test_suite=pytorch_test_suite,
         rocm_package_find_links_url=rocm_package_find_links_url,
         rocm_package_index_url=rocm_package_index_url,
         framework_rocm_version=framework_rocm_version,

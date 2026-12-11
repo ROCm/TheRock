@@ -85,7 +85,7 @@ FAKE_PRIMARY_TEST_PYTHON_VERSIONS = {
     UNSUPPORTED_AMDGPU_FAMILIES=FAKE_UNSUPPORTED_AMDGPU_FAMILIES,
 )
 class ConfigurePytorchReleaseMatrixTest(unittest.TestCase):
-    def test_ci_uses_platform_defaults_and_standard_tests(self):
+    def test_ci_uses_platform_defaults_and_opt_in_tests(self):
         cases = (
             ("linux", "3.12", "release/fake-new", "fake-target-z"),
             ("windows", "3.13", "release/fake-latest", ""),
@@ -105,7 +105,9 @@ class ConfigurePytorchReleaseMatrixTest(unittest.TestCase):
                             "pytorch_git_ref": ref,
                             "amdgpu_families": "fake-family-stable",
                             "exclude_implicit_targets": exclusions,
-                            "test_level": "standard",
+                            # CI tests are opt-in; configure_multi_arch_ci.py
+                            # raises the level from the PR's labels.
+                            "test_level": "none",
                             "test_amdgpu_families": "auto",
                         }
                     ],
@@ -306,7 +308,8 @@ class ConfigurePytorchReleaseMatrixTest(unittest.TestCase):
             [("3.11", "none"), ("3.12", "none"), ("3.13", "standard")],
         )
 
-    def test_ci_keeps_standard_tests_for_non_primary_python_version(self):
+    def test_ci_ignores_the_primary_python_version_policy(self):
+        """CI opts in by label, so the primary-version rule does not apply."""
         matrix = m.generate_pytorch_matrix_for_release_type(
             release_type="ci",
             python_versions=["3.13"],
@@ -317,7 +320,7 @@ class ConfigurePytorchReleaseMatrixTest(unittest.TestCase):
         self.assertEqual(len(matrix), 1)
         self.assertEqual(matrix[0]["python_version"], "3.13")
         self.assertEqual(matrix[0]["pytorch_git_ref"], "release/fake-old")
-        self.assertEqual(matrix[0]["test_level"], "standard")
+        self.assertEqual(matrix[0]["test_level"], "none")
 
     def test_empty_families_produce_no_rows(self):
         matrix = m.generate_pytorch_matrix_for_release_type(
