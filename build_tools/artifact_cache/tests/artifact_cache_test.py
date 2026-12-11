@@ -20,6 +20,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from boto3.exceptions import S3UploadFailedError
+
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent.parent))
 
@@ -35,10 +37,6 @@ from artifact_cache import (
 )
 from _therock_utils.workflow_outputs import WorkflowOutputRoot
 
-try:
-    from boto3.exceptions import S3UploadFailedError
-except ImportError:
-    S3UploadFailedError = None
 
 LLVM = [f"amd-llvm_{c}_generic" for c in ("dbg", "dev", "doc", "lib", "run")]
 BASE = [f"base_{c}_generic" for c in ("dev", "lib")]
@@ -962,7 +960,6 @@ class PopulateTest(CacheTestCase):
             self.group_results(result)["amd-llvm_generic"], ("failed", "copy_failed")
         )
 
-    @unittest.skipIf(S3UploadFailedError is None, "boto3 is not installed")
     def test_an_s3_upload_error_is_reported_as_a_failed_copy(self):
         """S3 uploads raise boto3's S3UploadFailedError, which is not a ClientError."""
         self.make_plan(dict.fromkeys(LLVM, sha("a")))
