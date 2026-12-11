@@ -115,6 +115,11 @@ if(THEROCK_ENABLE_ROCPROFV3)
       "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/shared/sha256"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocprofiler-sdk"
     BACKGROUND_BUILD
+    EXTRA_DEPENDS
+      artifact-base
+      artifact-sysdeps
+      artifact-amd-llvm
+      artifact-core-hip
     CMAKE_ARGS
       -DHIP_PLATFORM=amd
       -DROCPROFILER_BUILD_CI=ON
