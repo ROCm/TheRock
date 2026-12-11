@@ -268,6 +268,14 @@ all_build_variants = {
             "build_variant_suffix": "tsan",
             "build_variant_cmake_preset": "linux-release-tsan",
         },
+        # A release build with MPI enabled: the bundled OpenMPI, and every component
+        # that supports MPI built with it (rccl-tests, rocprofiler-sdk,
+        # rocprofiler-systems). Runs on demand (ci:mpi). Not published.
+        "mpi": {
+            "build_variant_label": "mpi",
+            "build_variant_suffix": "mpi",
+            "build_variant_cmake_preset": "linux-release-mpi",
+        },
     },
     "windows": {
         "release": {
@@ -368,6 +376,7 @@ amdgpu_family_info_matrix = {
                 "host-asan",
                 "host-asan-debug",
                 "tsan",
+                "mpi",
             ],
             "builds_on_trigger": [
                 "presubmit",
