@@ -7,15 +7,16 @@ downloading those outputs.
 ## Overview
 
 Every CI workflow run produces a set of outputs (build artifacts, logs,
-manifests, python packages) that are uploaded to S3. Three modules in
-`_therock_utils` handle the path computation and I/O:
+manifests, python packages) that are uploaded to S3. Four modules in
+[`build_tools/_therock_utils/`](/build_tools/_therock_utils/) handle the path
+computation and I/O:
 
-| Module             | Role                         | Key types                                                   |
-| ------------------ | ---------------------------- | ----------------------------------------------------------- |
-| `storage_location` | Backend-agnostic location    | `StorageLocation`                                           |
-| `workflow_outputs` | CI path computation (no I/O) | `WorkflowOutputRoot`                                        |
-| `storage_backend`  | Upload I/O (write)           | `StorageBackend`, `S3StorageBackend`, `LocalStorageBackend` |
-| `artifact_backend` | Download I/O (read)          | `ArtifactBackend`, `S3Backend`, `LocalDirectoryBackend`     |
+| Module                                                                | Role                         | Key types                                                   |
+| --------------------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------- |
+| [`storage_location`](/build_tools/_therock_utils/storage_location.py) | Backend-agnostic location    | `StorageLocation`                                           |
+| [`workflow_outputs`](/build_tools/_therock_utils/workflow_outputs.py) | CI path computation (no I/O) | `WorkflowOutputRoot`                                        |
+| [`storage_backend`](/build_tools/_therock_utils/storage_backend.py)   | Upload I/O (write)           | `StorageBackend`, `S3StorageBackend`, `LocalStorageBackend` |
+| [`artifact_backend`](/build_tools/_therock_utils/artifact_backend.py) | Download I/O (read)          | `ArtifactBackend`, `S3Backend`, `LocalDirectoryBackend`     |
 
 `StorageLocation` is the bridge between path computation and I/O.
 `WorkflowOutputRoot` produces `StorageLocation` instances; backends consume them.
@@ -144,7 +145,8 @@ Example for a run with compiler-runtime + runtime-tests + math-libs stages:
 
 ### Bucket selection
 
-The bucket is determined by `_retrieve_bucket_info()` in `workflow_outputs.py`.
+The bucket is determined by `_retrieve_bucket_info()` in
+[`workflow_outputs.py`](/build_tools/_therock_utils/workflow_outputs.py).
 See [S3 Buckets](s3_buckets.md) for the full list of buckets and authentication
 details.
 
@@ -276,7 +278,6 @@ To add a new output type:
 | [`post_stage_upload.py`](/build_tools/github_actions/post_stage_upload.py)                  | `WorkflowOutputRoot` + `StorageBackend` for multi-arch stage logs             |
 | [`upload_tarballs.py`](/build_tools/github_actions/upload_tarballs.py)                      | `WorkflowOutputRoot` + `StorageBackend` for tarballs                          |
 | [`upload_python_packages.py`](/build_tools/github_actions/upload_python_packages.py)        | `WorkflowOutputRoot` + `StorageBackend` for Python wheels and sdists          |
-| [`upload_pytorch_manifest.py`](/build_tools/github_actions/upload_pytorch_manifest.py)      | `WorkflowOutputRoot` + `StorageBackend` for PyTorch manifests                 |
 | [`upload_test_report_script.py`](/build_tools/github_actions/upload_test_report_script.py)  | `WorkflowOutputRoot` for S3 base URI (upload not yet migrated to backend)     |
 
 ### Download scripts
