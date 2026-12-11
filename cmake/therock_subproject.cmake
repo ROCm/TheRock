@@ -870,17 +870,20 @@ function(therock_cmake_subproject_activate target_name)
     endforeach()
   endif()
 
-  set(_init_contents)
+  _therock_subproject_build_root_init(_init_contents "${_cmake_project_init_file}")
+  foreach(_path_var _build_stamp_file _stage_stamp_file ROCM_BUILD_FLAGS_STATE_FILE _prefix_dir _private_pkg_config_dirs)
+    _therock_subproject_render_build_paths(_init${_path_var} "${${_path_var}}")
+  endforeach()
   string(APPEND _init_contents "set(THEROCK_PRIVATE_BUILD_RPATH_DIRS)\n")
-  string(APPEND _init_contents "set(THEROCK_BUILD_STAMP_FILE \"@_build_stamp_file@\")\n")
-  string(APPEND _init_contents "set(THEROCK_STAGE_STAMP_FILE \"@_stage_stamp_file@\")\n")
+  string(APPEND _init_contents "set(THEROCK_BUILD_STAMP_FILE \"@_init_build_stamp_file@\")\n")
+  string(APPEND _init_contents "set(THEROCK_STAGE_STAMP_FILE \"@_init_stage_stamp_file@\")\n")
   string(APPEND _init_contents "set(THEROCK_SUBPROJECT_TARGET \"@target_name@\")\n")
   string(APPEND _init_contents
     "set(THEROCK_HARDENING_EXCLUDED @_hardening_excluded@)\n"
     "include(\"@_hardening_module@\")\n"
   )
   string(APPEND _init_contents
-    "set(ROCM_BUILD_FLAGS_STATE_FILE \"@ROCM_BUILD_FLAGS_STATE_FILE@\")\n")
+    "set(ROCM_BUILD_FLAGS_STATE_FILE \"@_initROCM_BUILD_FLAGS_STATE_FILE@\")\n")
 
   # Support generator expressions in install CODE
   # We rely on this for debug symbol separation and some of our very old projects
@@ -888,7 +891,12 @@ function(therock_cmake_subproject_activate target_name)
   # must be set globally vs in a block scope to have effect.
   string(APPEND _init_contents "cmake_policy(SET CMP0087 NEW)\n")
   foreach(_var_name ${_mirror_cmake_vars})
-    string(APPEND _init_contents "set(${_var_name} \"@${_var_name}@\" CACHE STRING \"\" FORCE)\n")
+    if(_var_name STREQUAL "THEROCK_BINARY_DIR" OR _var_name STREQUAL "CMAKE_PROGRAM_PATH")
+      _therock_subproject_render_build_paths(_rendered_value "${${_var_name}}")
+      string(APPEND _init_contents "set(${_var_name} \"${_rendered_value}\" CACHE STRING \"\" FORCE)\n")
+    else()
+      string(APPEND _init_contents "set(${_var_name} \"@${_var_name}@\" CACHE STRING \"\" FORCE)\n")
+    endif()
   endforeach()
   # Process dependencies. We process runtime deps first so that they take precedence
   # over build deps (first wins). Both come from the dist directory because if
@@ -903,7 +911,7 @@ function(therock_cmake_subproject_activate target_name)
   string(APPEND _init_contents "${_deps_contents}")
   string(APPEND _init_contents "set(THEROCK_IGNORE_PACKAGES \"@_ignore_packages@\")\n")
   string(APPEND _init_contents "list(PREPEND CMAKE_MODULE_PATH \"${THEROCK_SOURCE_DIR}/cmake/finders\")\n")
-  string(APPEND _init_contents "list(PREPEND CMAKE_PREFIX_PATH \"@_prefix_dir@\")\n")
+  string(APPEND _init_contents "list(PREPEND CMAKE_PREFIX_PATH \"@_init_prefix_dir@\")\n")
   get_property(_all_provided_packages GLOBAL PROPERTY THEROCK_ALL_PROVIDED_PACKAGES)
   string(APPEND _init_contents "set(THEROCK_STRICT_PROVIDED_PACKAGES \"@_all_provided_packages@\")\n")
 
@@ -926,6 +934,7 @@ function(therock_cmake_subproject_activate target_name)
     if(THEROCK_VERBOSE)
       message(STATUS "  INCLUDE_DIR: ${_private_include_dir}")
     endif()
+    _therock_subproject_render_build_paths(_private_include_dir "${_private_include_dir}")
     string(APPEND _init_contents "include_directories(BEFORE \"${_private_include_dir}\")\n")
     string(APPEND _init_contents "list(PREPEND CMAKE_REQUIRED_INCLUDES \"${_private_include_dir}\")\n")
     string(APPEND _init_contents "list(APPEND THEROCK_SUPERPROJECT_INCLUDE_DIRS \"${_private_include_dir}\")\n")
@@ -937,6 +946,7 @@ function(therock_cmake_subproject_activate target_name)
       message(STATUS "  LINK_DIR: ${_private_link_dir}")
     endif()
     # Make the link dir visible to CMake find_library.
+    _therock_subproject_render_build_paths(_private_link_dir "${_private_link_dir}")
     string(APPEND _init_contents "list(APPEND CMAKE_LIBRARY_PATH \"${_private_link_dir}\")\n")
     if(NOT MSVC)
       # The normal way.
@@ -960,7 +970,7 @@ function(therock_cmake_subproject_activate target_name)
   if(THEROCK_VERBOSE AND _private_pkg_config_dirs)
     message(STATUS "  PKG_CONFIG_DIRS: ${_private_pkg_config_dirs}")
   endif()
-  string(APPEND _init_contents "set(THEROCK_PKG_CONFIG_DIRS \"@_private_pkg_config_dirs@\")\n")
+  string(APPEND _init_contents "set(THEROCK_PKG_CONFIG_DIRS \"@_init_private_pkg_config_dirs@\")\n")
 
   string(APPEND _init_contents "${_compiler_toolchain_init_contents}")
 
@@ -1647,6 +1657,31 @@ function(_therock_cmake_subproject_build_env_pairs out_var)
   set("${out_var}" "${_build_env_pairs}" PARENT_SCOPE)
 endfunction()
 
+function(_therock_subproject_build_root_init out_contents generated_file)
+  cmake_path(GET generated_file PARENT_PATH _generated_dir)
+  cmake_path(RELATIVE_PATH THEROCK_BINARY_DIR BASE_DIRECTORY "${_generated_dir}" OUTPUT_VARIABLE _relative_root)
+  set(${out_contents}
+    "get_filename_component(_therock_build_root \"\${CMAKE_CURRENT_LIST_DIR}/${_relative_root}\" ABSOLUTE)\n"
+    PARENT_SCOPE)
+endfunction()
+
+function(_therock_subproject_render_build_paths out_value value)
+  set(_result)
+  foreach(_path IN LISTS value)
+    cmake_path(IS_PREFIX THEROCK_BINARY_DIR "${_path}" NORMALIZE _in_build)
+    if(IS_ABSOLUTE "${_path}" AND _in_build)
+      cmake_path(RELATIVE_PATH _path BASE_DIRECTORY "${THEROCK_BINARY_DIR}" OUTPUT_VARIABLE _relative)
+      if(_relative STREQUAL "." OR _relative STREQUAL "")
+        set(_path "\${_therock_build_root}")
+      else()
+        set(_path "\${_therock_build_root}/${_relative}")
+      endif()
+    endif()
+    list(APPEND _result "${_path}")
+  endforeach()
+  set(${out_value} "${_result}" PARENT_SCOPE)
+endfunction()
+
 # Builds a CMake language fragment to set up a dependency provider such that
 # it handles super-project provided dependencies locally.
 function(_therock_cmake_subproject_setup_deps out_contents out_provided dep_dir_property)
@@ -1674,7 +1709,8 @@ function(_therock_cmake_subproject_setup_deps out_contents out_provided dep_dir_
         if(THEROCK_VERBOSE)
           message(STATUS "INJECT ${_package_name} = ${_find_package_path} (from ${dep_target})")
         endif()
-        string(APPEND _contents "set(THEROCK_PACKAGE_DIR_${_package_name} \"${_find_package_path}\")\n")
+        _therock_subproject_render_build_paths(_rendered_package_path "${_find_package_path}")
+        string(APPEND _contents "set(THEROCK_PACKAGE_DIR_${_package_name} \"${_rendered_package_path}\")\n")
         string(APPEND _contents "list(APPEND THEROCK_PROVIDED_PACKAGES ${_package_name})\n")
 
         # Now write a trampoline package config file into the prefix so that normal
@@ -1892,7 +1928,7 @@ function(_therock_cmake_subproject_setup_toolchain
     target_name compiler_toolchain toolchain_file)
   string(APPEND CMAKE_MESSAGE_INDENT "  ")
   set(_build_env_pairs "${_build_env_pairs}")
-  set(_toolchain_contents)
+  _therock_subproject_build_root_init(_toolchain_contents "${toolchain_file}")
 
   get_target_property(_disable_amdgpu_targets "${target_name}" THEROCK_DISABLE_AMDGPU_TARGETS)
   set(_filtered_gpu_targets)
@@ -2057,7 +2093,7 @@ function(_therock_cmake_subproject_setup_toolchain
     list(APPEND _compiler_toolchain_addl_depends "${_amd_llvm_stamp_dir}/stage.stamp")
     # We inject a toolchain root into the subproject so that magic overrides can
     # use it (i.e. for old projects that require path munging, etc).
-    string(APPEND _toolchain_contents "set(THEROCK_TOOLCHAIN_ROOT \"${_amd_llvm_dist_dir}\")\n")
+    string(APPEND _toolchain_contents "set(THEROCK_TOOLCHAIN_ROOT \"@_amd_llvm_dist_dir@\")\n")
     string(APPEND _toolchain_contents "set(CMAKE_C_COMPILER \"@AMD_LLVM_C_COMPILER@\")\n")
     string(APPEND _toolchain_contents "set(CMAKE_CXX_COMPILER \"@AMD_LLVM_CXX_COMPILER@\")\n")
     string(APPEND _toolchain_contents "set(CMAKE_LINKER \"@AMD_LLVM_LINKER@\")\n")
@@ -2161,6 +2197,9 @@ function(_therock_cmake_subproject_setup_toolchain
   set(_compiler_toolchain_addl_depends "${_compiler_toolchain_addl_depends}" PARENT_SCOPE)
   set(_compiler_toolchain_init_contents "${_compiler_toolchain_init_contents}" PARENT_SCOPE)
   set(_build_env_pairs "${_build_env_pairs}" PARENT_SCOPE)
+  foreach(_path_var _amd_llvm_dist_dir AMD_LLVM_C_COMPILER AMD_LLVM_CXX_COMPILER AMD_LLVM_LINKER _hip_dist_dir _amd_llvm_device_lib_path)
+    _therock_subproject_render_build_paths(${_path_var} "${${_path_var}}")
+  endforeach()
   file(CONFIGURE OUTPUT "${toolchain_file}" CONTENT "${_toolchain_contents}" @ONLY ESCAPE_QUOTES)
 endfunction()
 
