@@ -343,21 +343,30 @@ class TestExternalConfig(unittest.TestCase):
         self.assertIn("release", result["gfx94x"]["linux"]["build_variants"])
 
     def test_get_all_families_falls_back_to_local_when_no_external_config(self):
-        """Local fallback applies sandbox scope without mutating shared definitions."""
+        """Local fallback keeps ASAN sandbox runners for any caller, unshared."""
         os.environ.pop("CI_CONFIG_PATH", None)
-        os.environ["GITHUB_REPOSITORY"] = "ROCm/rocm-systems"
         local = amdgpu_family_matrix.amdgpu_family_info_matrix
-        # A disabled call followed by a PR catches shared-state mutation.
-        for event in ["schedule", "workflow_dispatch", "pull_request"]:
+        for repository, event in [
+            ("ROCm/rocm-systems", "pull_request"),
+            ("ROCm/rocm-systems", "schedule"),
+            ("ROCm/rockrel", "schedule"),
+            ("ROCm/TheRock", "workflow_dispatch"),
+        ]:
+            os.environ["GITHUB_REPOSITORY"] = repository
             os.environ["GITHUB_EVENT_NAME"] = event
-            result = get_all_families_for_trigger_types([])
-            for family in ("gfx94x", "gfx950"):
-                label = local[family]["linux"]["test-runs-on-sandbox"]
-                self.assertTrue(label)
-                self.assertEqual(
-                    result[family]["linux"]["test-runs-on-sandbox"],
-                    label if event == "pull_request" else "",
-                )
+            with self.subTest(repository=repository, event=event):
+                result = get_all_families_for_trigger_types([])
+                for family in ("gfx94x", "gfx950"):
+                    label = local[family]["linux"]["test-runs-on-sandbox"]
+                    self.assertTrue(label)
+                    self.assertEqual(
+                        result[family]["linux"]["test-runs-on-sandbox"], label
+                    )
+                    # Editing the result must not edit the shared definitions.
+                    result[family]["linux"]["test-runs-on-sandbox"] = ""
+                    self.assertEqual(
+                        local[family]["linux"]["test-runs-on-sandbox"], label
+                    )
 
     def test_get_build_runner_labels_uses_external_config_when_available(self):
         """get_build_runner_labels uses external config when available."""
@@ -411,7 +420,7 @@ class TestExternalConfig(unittest.TestCase):
         self.assertIn("release", result["gfx94x"]["linux"]["build_variants"])
 
     def test_runner_labels_overlays_all_keys(self):
-        """Overlay runner keys while reserving sandbox pools for rocm-systems PRs."""
+        """Overlay runner keys, including ASAN sandbox pools, for any caller."""
         fake_config = {
             "runner_labels": {
                 "gfx94x": {
@@ -427,12 +436,11 @@ class TestExternalConfig(unittest.TestCase):
                 }
             }
         }
-        for repository, event, enabled in [
-            ("ROCm/rocm-systems", "pull_request", True),
-            ("ROCm/rocm-systems", "schedule", False),
-            ("ROCm/rocm-systems", "workflow_dispatch", False),
-            ("ROCm/rocm-systems", "push", False),
-            ("ROCm/TheRock", "pull_request", False),
+        for repository, event in [
+            ("ROCm/rocm-systems", "pull_request"),
+            ("ROCm/rocm-systems", "schedule"),
+            ("ROCm/rockrel", "schedule"),
+            ("ROCm/TheRock", "pull_request"),
         ]:
             os.environ["GITHUB_REPOSITORY"] = repository
             os.environ["GITHUB_EVENT_NAME"] = event
@@ -443,19 +451,18 @@ class TestExternalConfig(unittest.TestCase):
             ):
                 result = get_all_families_for_trigger_types(["presubmit"])
                 runners = result["gfx94x"]["linux"]
+                # All keys from runner_labels should be overlaid
                 self.assertEqual(runners["test-runs-on"], "external-runner")
                 self.assertEqual(
                     runners["test-runs-on-multi-gpu"], "external-multi-gpu"
                 )
                 self.assertEqual(runners["custom-runner-key"], "custom-value")
-                self.assertEqual(
-                    runners["test-runs-on-sandbox"],
-                    "external-sandbox" if enabled else "",
-                )
+                self.assertEqual(runners["test-runs-on-sandbox"], "external-sandbox")
                 self.assertEqual(
                     runners["test-runs-on-sandbox-labels"],
-                    [{"label": "external-sandbox", "count": 4}] if enabled else [],
+                    [{"label": "external-sandbox", "count": 4}],
                 )
+                # Local build config should still be present (not in runner_labels)
                 self.assertEqual(runners["family"], "gfx94X-dcgpu")
                 self.assertIn("release", runners["build_variants"])
 
