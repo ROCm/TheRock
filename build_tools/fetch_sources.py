@@ -517,9 +517,23 @@ def run(args):
             reference_dir = resolve_reference_dir(args)
             if reference_dir:
                 log(f"Using reference directory: {reference_dir}")
+                # NO-MERGE git-cache PoC: --depth with a full-history --reference is the
+                # slow path (shallow + alternates connectivity walk). Objects come from the
+                # local mirror anyway, so drop --depth in reference mode.
+                ref_update_args = []
+                skip_next = False
+                for a in update_args:
+                    if skip_next:
+                        skip_next = False
+                        continue
+                    if a == "--depth":
+                        skip_next = True
+                        continue
+                    ref_update_args.append(a)
+                log(f"Reference mode update args (no --depth): {ref_update_args}")
                 _update_submodules_with_reference(
                     submodule_paths,
-                    update_args,
+                    ref_update_args,
                     reference_dir,
                     jobs=args.jobs if args.jobs is not None else 4,
                 )
