@@ -20,6 +20,9 @@ from unittest.mock import call, patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 import configure_multi_arch_ci as cm
+
+# configure_multi_arch_ci puts build_tools/ on sys.path, so this has to follow it.
+from _therock_utils.build_topology import get_topology
 import configure_pytorch_release_matrix as pytorch_release_matrix
 from amdgpu_family_matrix import (
     MULTI_GPU_RUNNER_KEYS,
@@ -5199,6 +5202,61 @@ class TestNarrowToChangedProjects(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             cm.narrow_to_changed_projects(inputs, ["projects/rdc"])
+
+
+class StageTestLabelsInSyncTest(unittest.TestCase):
+    """Verify STAGE_TO_TEST_LABELS agrees with BUILD_TOPOLOGY.toml.
+
+    The table decides which tests a partial build may run, so an entry filed
+    under a stage that does not build it is silent lost coverage: the label is
+    dropped from auto-selection and the run goes green having tested nothing.
+    That is how "ml-libs" -- an artifact group, never a build stage -- hid
+    MIOpen and hipDNN from every narrowed build.
+    """
+
+    # Test labels that name a test job rather than a subproject, so the
+    # topology cannot resolve them. hipthreads_examples builds consumer
+    # samples against several artifacts (--hipthreads --prim --rand --tests)
+    # and has no single subproject of its own.
+    _NOT_SUBPROJECTS = frozenset({"hipthreads_examples"})
+
+    def test_keys_are_real_build_stages(self):
+        """Keys must be build stages, not artifact groups."""
+        unknown = set(cm.STAGE_TO_TEST_LABELS) - set(get_topology().build_stages)
+        self.assertEqual(
+            unknown,
+            set(),
+            f"Not build stages in BUILD_TOPOLOGY.toml: {sorted(unknown)}. "
+            "An unknown key is unreachable, so its labels never run.",
+        )
+
+    def test_labels_are_built_by_the_stage_they_sit_under(self):
+        """Every label must be reachable from the stage it is filed under."""
+        topology = get_topology()
+        misfiled = []
+        for stage, labels in cm.STAGE_TO_TEST_LABELS.items():
+            for label in labels:
+                if label in self._NOT_SUBPROJECTS:
+                    continue
+                scope = topology.get_stages_required_for_subprojects([label])
+                if scope.unresolved:
+                    misfiled.append(f"{label}: unresolved (filed under {stage})")
+                elif stage not in scope.stages:
+                    misfiled.append(
+                        f"{label}: filed under {stage}, built by {sorted(scope.stages)}"
+                    )
+        self.assertEqual(misfiled, [], "Misfiled test labels: " + "; ".join(misfiled))
+
+    def test_exceptions_are_still_needed(self):
+        """Drop an exception once the topology can resolve it."""
+        topology = get_topology()
+        for label in self._NOT_SUBPROJECTS:
+            scope = topology.get_stages_required_for_subprojects([label])
+            self.assertTrue(
+                scope.unresolved,
+                f"{label} now resolves to {sorted(scope.stages)}; remove it from "
+                "_NOT_SUBPROJECTS so it is checked.",
+            )
 
 
 if __name__ == "__main__":

@@ -309,6 +309,12 @@ def _resolve_effective_build_stages(
 # Maps build stages to the test labels that can run with artifacts from those
 # stages. Used to auto-filter tests when build_stages narrows the build graph.
 # Test labels not listed here require a full build.
+#
+# Keys must be build stages from BUILD_TOPOLOGY.toml, not artifact groups: the
+# "math-libs" stage covers both the "math-libs" and "ml-libs" artifact groups,
+# so MIOpen and hipDNN are filed under the stage that builds them. Both halves
+# of that -- real stage keys, and each label reachable from the stage it sits
+# under -- are enforced by StageTestLabelsInSyncTest.
 STAGE_TO_TEST_LABELS: dict[str, list[str]] = {
     "compiler-runtime": ["kfdtest"],
     "runtime-tests": ["hip-tests", "rocrtst"],
@@ -333,8 +339,12 @@ STAGE_TO_TEST_LABELS: dict[str, list[str]] = {
         "composable-kernel",
         "hipthreads",
         "hipthreads_examples",
+        # ml-libs artifact group, built by the math-libs stage.
+        "miopen",
+        "hipdnn",
+        "miopenprovider",
+        "hipblasltprovider",
     ],
-    "ml-libs": ["miopen", "hipdnn", "miopenprovider", "hipblasltprovider"],
     "comm-libs": ["rccl", "rocshmem"],
     "storage-libs": ["hipfile"],
     "profiler-apps": ["rocprofiler-systems", "rocprofiler-compute"],
