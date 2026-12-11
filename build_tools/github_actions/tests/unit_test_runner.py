@@ -124,6 +124,9 @@ class BuildCtestCommandTest(unittest.TestCase):
         self.assertIn("--output-on-failure", cmd)
         self.assertIn("--parallel", cmd)
         self.assertIn("--timeout", cmd)
+        # Imported as miopen, which sets no per-component timeout.
+        timeout_idx = cmd.index("--timeout")
+        self.assertEqual(cmd[timeout_idx + 1], str(test_runner.ctest_timeout_seconds))
         self.assertIn("--test-dir", cmd)
         self.assertIn("-V", cmd)
         self.assertIn("--tests-information", cmd)
@@ -348,6 +351,39 @@ class ApplyComponentOverridesTest(unittest.TestCase):
             env["PATH"],
             os.pathsep.join([os.path.join("/rocm", "bin"), existing]),
         )
+
+
+class CtestTimeoutTest(unittest.TestCase):
+    """Per-component ctest --timeout, including the hip-tests legacy limit."""
+
+    def _timeout(self, job_name, build_variant=""):
+        with patch.dict(os.environ, {"BUILD_VARIANT": build_variant}):
+            return test_runner.ctest_timeout_for_component(job_name)
+
+    def test_hip_tests_matches_legacy_script(self):
+        # test_hiptests.py uses 600s, and 1500s when BUILD_VARIANT contains asan.
+        self.assertEqual(self._timeout("hip-tests"), 600)
+        self.assertEqual(self._timeout("hip-tests", "asan"), 1500)
+        self.assertEqual(self._timeout("hip-tests (PAL)", "host-asan"), 1500)
+
+    def test_windows_backend_suffix_shares_the_hip_tests_limit(self):
+        self.assertEqual(self._timeout("hip-tests (PAL)"), 600)
+        self.assertEqual(self._timeout("hip-tests (ROCR)"), 600)
+
+    def test_component_without_override_keeps_module_default(self):
+        self.assertEqual(self._timeout("miopen"), test_runner.ctest_timeout_seconds)
+        self.assertEqual(self._timeout("rocblas"), 7200)
+
+    def test_build_ctest_command_emits_hip_tests_timeout(self):
+        original = test_runner.test_component_job_name
+        try:
+            test_runner.test_component_job_name = "hip-tests (ROCR)"
+            with patch.dict(os.environ, {"BUILD_VARIANT": ""}):
+                cmd = test_runner.build_ctest_command("standard", "", set(), set())
+            timeout_idx = cmd.index("--timeout")
+            self.assertEqual(cmd[timeout_idx + 1], "600")
+        finally:
+            test_runner.test_component_job_name = original
 
 
 class CopyWindowsDllsTest(unittest.TestCase):
