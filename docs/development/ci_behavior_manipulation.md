@@ -39,6 +39,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:gfx...`                | Opt-in to building and testing the specified gfx family (e.g. `ci:gfx120X-all`, `ci:gfx950-dcgpu`)                                                                                                |
 | `ci:build:gfx...`          | Opt-in to building only (no tests) for the specified gfx family (e.g. `ci:build:gfx94x`, `ci:build:gfx950`). See [Build/Test-specific labels](#buildtest-specific-architecture-labels).           |
 | `ci:test:gfx...`           | Opt-in to testing only for the specified gfx family (e.g. `ci:test:gfx94x`). Requires a corresponding build label. See [Build/Test-specific labels](#buildtest-specific-architecture-labels).     |
+| `ci:rocjitsu:gfx...`       | Opt-in to emulated tests for the specified gfx family on CPU runners (e.g. `ci:rocjitsu:gfx125x`). See [Build/Test-specific labels](#buildtest-specific-architecture-labels).                     |
 | `test:...`                 | Run tests only for the specified projects (e.g. `test:rocthrust`, `test:hipblaslt`). Multiple `test:` labels can be combined.                                                                     |
 | `test_runner:...`          | Run tests on only custom test machines (e.g. `test_runner:oem`). Single-arch CI only.                                                                                                             |
 | `test_filter:...`          | Override the test level (e.g. `test_filter:comprehensive`, `test_filter:quick`). Takes priority over all other test level logic. See [test_filtering.md](./test_filtering.md) for allowed values. |
@@ -140,8 +141,8 @@ TheRock's own workflows set the inputs as follows:
 #### Build/Test-specific architecture labels
 
 For fine-grained control over which architectures build vs. test, you can use
-`ci:build:gfx...` and `ci:test:gfx...` labels instead of (or in addition to) the
-standard `ci:gfx...` labels.
+`ci:build:gfx...`, `ci:test:gfx...` and `ci:rocjitsu:gfx...` labels instead of
+(or in addition to) the standard `ci:gfx...` labels.
 
 **Use cases:**
 
@@ -154,6 +155,14 @@ standard `ci:gfx...` labels.
   requires a corresponding build label (`ci:gfx...` or `ci:build:gfx...`) since
   tests depend on build artifacts.
 
+- **Emulated (`ci:rocjitsu:gfx...`)**: Build the architecture for Linux and run
+  its emulated tests on CPU runners, under the rocjitsu GPU emulator. This works
+  like any other architecture label and is independent of real-hardware tests,
+  so it is a way to test an architecture whose GPUs are scarce or not available
+  in CI. Only families with `rocjitsu_enabled` in `amdgpu_family_matrix.py` have
+  the label, and emulated jobs are advisory. See
+  [Emulated (rocjitsu) Tests](rocjitsu_emulated_tests.md).
+
 **Examples:**
 
 | Labels                               | Result                                             |
@@ -163,6 +172,10 @@ standard `ci:gfx...` labels.
 | `ci:gfx950` + `ci:test:gfx950`       | Build for gfx950 and force-enable tests            |
 | `ci:build:gfx90a` + `ci:test:gfx90a` | Build for gfx90a and force-enable tests            |
 | `ci:test:gfx950` (alone)             | **Error**: test label requires corresponding build |
+| `ci:rocjitsu:gfx125x`                | Build for gfx125x and run its emulated tests       |
+| `ci:gfx950` + `ci:rocjitsu:gfx125x`  | Real gfx950 tests and emulated gfx125x tests       |
+| `ci:gfx125x` + `ci:rocjitsu:gfx125x` | Real and emulated gfx125x tests, from one build    |
+| `ci:rocjitsu:gfx950`                 | **Error**: gfx950 has no rocjitsu emulation        |
 
 > [!NOTE]
 > The `ci:test:gfx...` label will only enable tests if test hardware is available
@@ -173,7 +186,8 @@ standard `ci:gfx...` labels.
 
 The architecture labels above _add to_ the default presubmit families. Add
 `ci:exactly` to drop those defaults, making the `ci:gfx...`, `ci:build:gfx...`,
-and `ci:test:gfx...` labels the complete architecture selection.
+`ci:test:gfx...` and `ci:rocjitsu:gfx...` labels the complete architecture
+selection.
 
 | Labels                                             | Result                                 |
 | -------------------------------------------------- | -------------------------------------- |
@@ -185,6 +199,7 @@ and `ci:test:gfx...` labels the complete architecture selection.
 | `ci:exactly` (alone)                               | **Error**: no architecture would build |
 | `ci:exactly` + `ci:test:gfx950`                    | **Error**: no build label              |
 | `ci:exactly` + `ci:gfx94x` + `ci:platform:windows` | **Error**: gfx94x has no Windows build |
+| `ci:exactly` + `ci:rocjitsu:gfx125x`               | gfx125x only, emulated tests only      |
 
 Only the architecture selection is narrowed. Package builds, `test:...`,
 `test_filter:...`, and `ci:platform:...` keep their usual meaning. `ci:exactly`

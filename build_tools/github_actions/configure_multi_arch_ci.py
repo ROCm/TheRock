@@ -460,13 +460,14 @@ class CIInputs:
         # whole selection. Without one, nothing would build and CI would report
         # a green run that did no work.
         if self.contains_ci_exactly_label and not any(
-            label.lower().startswith(("ci:gfx", "ci:build:gfx"))
+            label.lower().startswith(("ci:gfx", "ci:build:gfx", "ci:rocjitsu:gfx"))
             or label == "ci:run-all-archs"
             for label in self.pr_labels
         ):
             raise ValueError(
                 f"{EXACTLY_LABEL} requires at least one arch label "
-                f"(ci:gfx* or ci:build:gfx*), otherwise nothing would build. "
+                f"(ci:gfx*, ci:build:gfx* or ci:rocjitsu:gfx*), otherwise nothing "
+                f"would build. "
                 f"Add an arch label or remove {EXACTLY_LABEL}."
             )
 
@@ -1306,7 +1307,7 @@ def _apply_arch_labels(
     linux_names: list[str],
     windows_names: list[str],
 ) -> tuple[list[str], list[str], list[str], list[str]]:
-    """Apply PR arch labels (ci:gfx*, ci:build:gfx*, ci:test:gfx*) to family lists.
+    """Apply PR arch labels (ci:gfx*, ci:build:gfx*, ci:test:gfx*, ci:rocjitsu:gfx*).
 
     Labels are classified into batches and applied in priority order so that
     behavior is deterministic regardless of label iteration order:
@@ -1316,6 +1317,8 @@ def _apply_arch_labels(
       2. ci:gfx* — adds family to builds AND tests (bypasses trigger gating)
       3. ci:build:gfx* — adds family to builds only
       4. ci:test:gfx* — adds family to tests only (requires build label)
+      5. ci:rocjitsu:gfx* — adds family to the Linux build, for its emulated
+         (rocjitsu) tests on CPU runners; real-hardware tests are unaffected
 
     Mutates linux_names/windows_names in place and returns the build_only /
     test_only lists.
@@ -1335,6 +1338,7 @@ def _apply_arch_labels(
     gfx_targets: list[tuple[str, str]] = []  # (label, normalized_target)
     build_targets: list[tuple[str, str]] = []
     test_targets: list[tuple[str, str]] = []
+    rocjitsu_targets: list[tuple[str, str]] = []
 
     for label in ci_inputs.pr_labels:
         if label == "ci:run-all-archs":
@@ -1345,6 +1349,9 @@ def _apply_arch_labels(
         elif label.lower().startswith("ci:test:gfx"):
             target = label.lower().removeprefix("ci:test:").split("-")[0]
             test_targets.append((label, target))
+        elif label.lower().startswith("ci:rocjitsu:gfx"):
+            target = label.lower().removeprefix("ci:rocjitsu:").split("-")[0]
+            rocjitsu_targets.append((label, target))
         elif label.lower().startswith("ci:gfx"):
             # Trim suffixes: ci:gfx94X-dcgpu -> gfx94x
             target = label.lower().removeprefix("ci:").split("-")[0]
@@ -1385,6 +1392,19 @@ def _apply_arch_labels(
         linux_test_only.append(target)
         windows_test_only.append(target)
         print(f"  Label '{label}' -> adding test-only target {target}")
+
+    # 5. ci:rocjitsu:gfx* — Linux build, for emulated tests. fetch_test_configurations.py
+    # schedules the emulated test entries for families with this label.
+    for label, target in rocjitsu_targets:
+        if not all_families.get(target, {}).get("linux", {}).get("rocjitsu_enabled"):
+            raise ValueError(
+                f"Label '{label}': {target} has no rocjitsu emulation "
+                f"(rocjitsu_enabled in amdgpu_family_matrix.py)"
+            )
+        linux_names.append(target)
+        print(
+            f"  Label '{label}' -> adding target {target} (Linux build + emulated tests)"
+        )
 
     return linux_build_only, windows_build_only, linux_test_only, windows_test_only
 

@@ -7,9 +7,20 @@ GPU emulator. The test binaries and scripts are the same ones the GPU runners
 use: rocjitsu stands in for the kernel driver, so the tests see an emulated GPU of
 that family. Emulated tests supplement real-GPU testing; they do not replace it.
 
+## Requesting emulated tests
+
+An emulated architecture is requested just like a real one, with an architecture
+label: `ci:rocjitsu:gfx125x` builds gfx125x for Linux and runs its emulated test
+entries on CPU runners. It combines with the other architecture labels, and it
+does not change the family's real-hardware tests. See
+[Build/Test-specific labels](ci_behavior_manipulation.md#buildtest-specific-architecture-labels).
+
+Emulated jobs are on request only, and advisory: a failing emulated test does not
+fail the run.
+
 ## How an emulated job runs
 
-An emulated test job runs its test script through
+An emulated test entry runs its test script through
 [`run_under_rocjitsu.py`](../../build_tools/github_actions/test_executable_scripts/run_under_rocjitsu.py),
 using the emulator from the `rocjitsu` artifact:
 
@@ -38,6 +49,42 @@ Tests run several times slower under emulation. The wrapper exports
 [Test Filtering](test_filtering.md#slow-runners-rocm_test_timeout_multiplier)),
 and `ROCM_TEST_EMULATION=1`, so tests and test runners can leave out
 hardware-only tests.
+
+## Adding a test entry
+
+Add an entry to `test_matrix` in
+[`fetch_test_configurations.py`](../../build_tools/github_actions/fetch_test_configurations.py),
+named `<component>-rocjitsu`. `hipblaslt-rocjitsu` is the example:
+
+- `"rocjitsu": True`, so the entry runs only for families with a
+  `ci:rocjitsu:<family>` label, and keeps its shards on the quick tier.
+- `"linux_cpu_runner": True`, and a `"cpu_runner_pool"` with enough cores and
+  memory (`"default"` for hipBLASLt).
+- `"base_project"`: the component, so its `test:` label and its changes select
+  the entry.
+- `"include_family"` for the families its emulator config covers,
+  `"skip_build_variant"` for ASAN, and `"expect_failure"` while it is advisory.
+- A test script that runs the component's usual one under `run_under_rocjitsu.py`
+  with the family's emulator config. The script must honor `SHARD_INDEX` and
+  `TOTAL_SHARDS`. Size `--batches` from the peak memory per test process,
+  `--parallel` from the runner's memory, and `"total_shards_dict"` and
+  `"timeout_minutes"` from measured times.
+
+## Adding an architecture
+
+1. Find a rocjitsu config that emulates the family's GPU, in
+   `emulation/rocjitsu/configs/` in rocm-systems. Check it locally (see
+   [Running locally](#running-locally)) and time a component's tests.
+1. Set `"rocjitsu_enabled": True` in the family's `linux` entry in
+   [`amdgpu_family_matrix.py`](../../build_tools/github_actions/amdgpu_family_matrix.py),
+   and add its `ci:rocjitsu:<family>` label to `CI_LABEL_REQUIRED_ARTIFACTS`
+   there and to
+   [`configure_ci_labels.py`](../../build_tools/github_actions/configure_ci_labels.py).
+   After the change merges, a maintainer runs
+   `configure_ci_labels.py --repo <OWNER/REPO> --create` to create the label.
+1. If only some revisions of the target ship, add it to
+   `SHIPPING_REVISION_TARGETS`.
+1. Add or extend test entries for the family, as above.
 
 ## Running locally
 

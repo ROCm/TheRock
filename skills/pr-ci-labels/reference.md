@@ -84,14 +84,19 @@ Add these where the diff needs them, even on a narrowed run:
   release). A fix for one of these is the strongest signal: it should be tested under ASAN.
 - Opt-in features such as `ci:run-wsl` or `ci:run-multi-gpu`: only when the diff touches that
   feature (its code or the workflow that runs it), and say which file needs it.
+- Emulated tests: `ci:rocjitsu:<family>` (an architecture label; the family's emulated test
+  entries run on CPU runners, advisory) when the diff touches emulated testing
+  (`run_under_rocjitsu.py`, `rocjitsu_helpers.py`, `-rocjitsu` entries in
+  `fetch_test_configurations.py`), or as a supplement for a family without free GPU runners. It
+  is not a substitute for real-GPU tests.
 
 ## Combination hazards
 
 - `test:` labels intersect with the changed-project selection, so they can only narrow it. With
   `ci:no-downstream-test` the intersection can be empty: on a nested project such as TensileLite,
   "changed project only" may not include the project named by the `test:` label.
-- `ci:exactly` needs at least one `ci:gfx...` or `ci:build:gfx...` label; a `ci:test:gfx...` label
-  alone is an error.
+- `ci:exactly` needs at least one `ci:gfx...`, `ci:build:gfx...` or `ci:rocjitsu:gfx...` label; a
+  `ci:test:gfx...` label alone is an error.
 - `ci:skip` wins over `ci:run-on-draft`.
 - Draft PRs skip CI, and the Multi-Arch summary check fails on a draft skip so it never passes a
   required check without a build. Iterate in draft, and add `ci:run-on-draft` only when a run is

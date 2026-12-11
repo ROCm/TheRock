@@ -764,5 +764,42 @@ class TestDisabledFrameworkTests(unittest.TestCase):
             )
 
 
+class TestRocjitsu(unittest.TestCase):
+    """Families the rocjitsu GPU emulator can emulate (ci:rocjitsu:<family>)."""
+
+    def test_rocjitsu_enabled_is_linux_only_and_not_explicit_only(self):
+        for name, family in _get_all_families_local_only().items():
+            for platform, info in family.items():
+                if platform != "linux":
+                    self.assertNotIn("rocjitsu_enabled", info, f"{name}/{platform}")
+        for (
+            name,
+            family,
+        ) in amdgpu_family_matrix.amdgpu_family_info_matrix_explicit_only.items():
+            for platform, info in family.items():
+                self.assertNotIn("rocjitsu_enabled", info, f"{name}/{platform}")
+
+    def test_every_rocjitsu_label_installs_the_emulator(self):
+        for name, family in _get_all_families_local_only().items():
+            if family.get("linux", {}).get("rocjitsu_enabled"):
+                with self.subTest(family=name):
+                    self.assertEqual(
+                        amdgpu_family_matrix.CI_LABEL_REQUIRED_ARTIFACTS.get(
+                            f"ci:rocjitsu:{name}"
+                        ),
+                        ["rocjitsu"],
+                    )
+
+    def test_cpu_runner_pool(self):
+        runner = amdgpu_family_matrix.get_cpu_test_runner
+        with patch.object(
+            amdgpu_family_matrix, "load_external_runner_config", return_value=None
+        ):
+            self.assertEqual(runner("linux", "default"), "aws-linux-scale-rocm-prod")
+            self.assertEqual(runner("linux", "sanitizer"), "aws-linux-scale-rocm-large")
+            # An unknown pool falls back to the usual CPU test pools.
+            self.assertEqual(runner("linux", "nope"), runner("linux"))
+
+
 if __name__ == "__main__":
     unittest.main()

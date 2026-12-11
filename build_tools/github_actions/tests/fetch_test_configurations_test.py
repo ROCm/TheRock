@@ -7,6 +7,7 @@ import os
 import shlex
 import sys
 import json
+import re
 import unittest
 from unittest.mock import patch
 
@@ -1997,6 +1998,68 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(set(jobs), {"hip-tests", "rocrtst"})
         for job in jobs.values():
             self.assertFalse(job["expect_failure"], job["job_name"])
+
+    # -----------------------
+    # Emulated (rocjitsu) entries: opted in per family by ci:rocjitsu:<family>
+    # -----------------------
+
+    def _run_gfx1250(self, labels, build_variant=None):
+        os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
+        # gfx1250's real-hardware tests are gated on PRs; CPU runners still run.
+        os.environ["TEST_RUNS_ON"] = ""
+        os.environ["TEST_TYPE"] = "quick"
+        os.environ["TEST_LABELS"] = json.dumps(labels)
+        if build_variant:
+            os.environ["BUILD_VARIANT"] = build_variant
+        fetch_test_configurations.run()
+        return {job["job_name"]: job for job in self._get_components()}
+
+    def test_rocjitsu_entry_runs_only_with_its_family_label(self):
+        self.assertNotIn("hipblaslt-rocjitsu", self._run_gfx1250([]))
+        self.assertNotIn(
+            "hipblaslt-rocjitsu", self._run_gfx1250(["ci:rocjitsu:gfx950"])
+        )
+        self.assertIn("hipblaslt-rocjitsu", self._run_gfx1250(["ci:rocjitsu:gfx125x"]))
+
+    def test_rocjitsu_entry_is_an_advisory_cpu_job_with_shards_on_quick(self):
+        job = self._run_gfx1250(["ci:rocjitsu:gfx125x"])["hipblaslt-rocjitsu"]
+        self.assertTrue(job["linux_cpu_runner"])
+        self.assertTrue(job["test_runner"])
+        self.assertEqual(job["shard_arr"], [1, 2, 3])
+        self.assertTrue(job["expect_failure"])
+        self.assertNotIn("/dev/kfd", job["container_options"])
+
+    def test_rocjitsu_entry_follows_hipblaslt_test_labels(self):
+        jobs = self._run_gfx1250(["ci:rocjitsu:gfx125x", "test:hipblaslt"])
+        self.assertIn("hipblaslt-rocjitsu", jobs)
+        jobs = self._run_gfx1250(["ci:rocjitsu:gfx125x", "test:rocblas"])
+        self.assertNotIn("hipblaslt-rocjitsu", jobs)
+
+    def test_rocjitsu_entry_skips_asan(self):
+        jobs = self._run_gfx1250(["ci:rocjitsu:gfx125x"], build_variant="host-asan")
+        self.assertNotIn("hipblaslt-rocjitsu", jobs)
+
+    def test_rocjitsu_configs_emulate_the_shipping_revision(self):
+        """Each emulated entry's config exists and emulates a GPU that ships."""
+        configs_dir = (
+            Path(__file__).resolve().parents[3]
+            / "rocm-systems"
+            / "emulation"
+            / "rocjitsu"
+            / "configs"
+        )
+        if not configs_dir.is_dir():
+            self.skipTest("rocm-systems submodule not checked out")
+        for name, job in fetch_test_configurations.test_matrix.items():
+            if not job.get("rocjitsu"):
+                continue
+            argv = shlex.split(job["test_script"])
+            config = configs_dir / argv[argv.index("--config") + 1]
+            with self.subTest(job=name):
+                self.assertTrue(config.is_file(), config)
+                revisions = re.findall(r'"revision_id"\s*:\s*(\d+)', config.read_text())
+                self.assertTrue(revisions, f"{config.name} sets no revision_id")
+                self.assertNotIn("0", revisions, f"{config.name} emulates revision 0")
 
     # -----------------------
     # ASAN sandbox runner selection

@@ -452,7 +452,15 @@ _rocgdb_common = {
 #
 # Similarly, "linux_cpu_runner: True" routes a component to a CPU-only machine
 # (currently aws-linux-scale-rocm-prod) via the test_artifacts.yml routing
-# expression. "multi_gpu_runner" routes to multi-GPU machines.
+# expression. "multi_gpu_runner" routes to multi-GPU machines. A CPU-only
+# component that needs a bigger machine names a build runner pool in
+# "cpu_runner_pool" (e.g. "default").
+#
+# "rocjitsu": True marks an emulated test entry: it runs on a CPU runner against a
+# GPU emulated by rocjitsu, only for families with a ci:rocjitsu:<family> label,
+# the way ci:gfx<family> opts in real hardware. Its shards run on every tier,
+# including quick, since they use CPU runners. See
+# docs/development/rocjitsu_emulated_tests.md.
 #
 # "whole_node" is set by the loop below, not in test_matrix: on a 1-GPU
 # Apptainer label (see _APPTAINER_WHOLE_NODE_LABELS), multi-GPU components move
@@ -778,6 +786,33 @@ test_matrix = {
                 "gfx1250",
             ],
         },
+    },
+    # hipBLASLt's quick tests on emulated gfx1250 (rocjitsu), on CPU runners. Runs
+    # only with the ci:rocjitsu:gfx125x label, and is advisory for now.
+    "hipblaslt-rocjitsu": {
+        "job_name": "hipblaslt-rocjitsu",
+        # Selected by test:hipblaslt and hipBLASLt changes, like hipblaslt.
+        "base_project": "hipblaslt",
+        "fetch_artifact_args": "--blas --tests --rocjitsu",
+        # Shards take about 6 minutes, one with a slow test about 15.
+        "timeout_minutes": 30,
+        # Always hipBLASLt's quick set. Each test holds about 1 to 1.5 GB of host
+        # RAM until its process exits, so a shard runs as 130 processes of about
+        # 10 tests, several at once.
+        "test_script": (
+            f"python {_get_script_path('run_under_rocjitsu.py')} "
+            "--config gfx1250_mi455x.json --batches 130 --parallel 6 "
+            "--time-budget-minutes 25 --script "
+            f"'TEST_COMPONENT=hipblaslt TEST_TYPE=quick python {_get_script_path('test_runner.py')}'"
+        ),
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "cpu_runner_pool": "default",
+        "rocjitsu": True,
+        "include_family": {"linux": ["gfx125X-dcgpu"]},
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "expect_failure": {"linux": ["gfx125X-dcgpu"]},
+        "total_shards_dict": {"linux": 3},
     },
     # SOLVER tests
     "hipsolver": {
@@ -1662,6 +1697,17 @@ test_matrix = {
 }
 
 
+def _rocjitsu_requested(test_labels: list[str], amdgpu_families: str | None) -> bool:
+    """True if a ci:rocjitsu:<family> label asks for this family's emulated tests."""
+    family = (amdgpu_families or "").split("-")[0].lower()
+    requested = {
+        label.lower().removeprefix("ci:rocjitsu:").split("-")[0]
+        for label in test_labels
+        if label.lower().startswith("ci:rocjitsu:")
+    }
+    return family in requested
+
+
 def compute_test_configurations(
     *,
     platform: str,
@@ -1887,6 +1933,14 @@ def compute_test_configurations(
         # whether a job runs: it runs only when it matches an include (if any are
         # listed for this platform) and matches no exclude. Matching is exact
         # membership.
+        if test_matrix[key].get("rocjitsu") and not _rocjitsu_requested(
+            test_labels, amdgpu_families
+        ):
+            logging.info(
+                f"Excluding job {job_name}: no ci:rocjitsu label for this family"
+            )
+            continue
+
         _include_list = test_matrix[key].get("include_family", {}).get(platform, [])
         if _include_list and not _family_matches(
             _include_list, amdgpu_families, _family_gfx_targets
@@ -2043,8 +2097,9 @@ def compute_test_configurations(
             job_config_data["shard_arr"] = [i + 1 for i in range(total_shards)]
             job_config_data["total_shards"] = total_shards
 
-            # If the test type is quick tests, we only need one shard for the test job
-            if test_type == "quick":
+            # If the test type is quick tests, we only need one shard for the test job,
+            # except on CPU runners under emulation, which are slower but plentiful.
+            if test_type == "quick" and not job_config_data.get("rocjitsu"):
                 job_config_data["total_shards"] = 1
                 job_config_data["shard_arr"] = [1]
 
@@ -2115,7 +2170,14 @@ def compute_test_configurations(
             # Regular components use standard runner labels.
             # Skip if test_runner is already pre-pinned (e.g. rocgdb-corefile).
             is_cpu_only = component.get("linux_cpu_runner", False)
-            if is_cpu_only:
+            if is_cpu_only and component.get("cpu_runner_pool"):
+                component["test_runner"] = get_cpu_test_runner(
+                    platform, component["cpu_runner_pool"]
+                )
+                logging.info(
+                    f"  {job_name}: CPU-only, using runner: {component['test_runner']}"
+                )
+            elif is_cpu_only:
                 if test_runs_on_cpu:
                     component["test_runner"] = test_runs_on_cpu
                     logging.info(
