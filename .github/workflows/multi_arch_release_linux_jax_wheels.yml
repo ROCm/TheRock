@@ -191,8 +191,8 @@ jobs:
     # all" (dev-bkc/nightly-bkc produce an empty matrix). XLA tests don't
     # depend on the python_version/jax_ref matrix, so this runs once, in
     # parallel with the whole build_jax_wheels matrix, rather than riding
-    # along inside one of its cells.
-    if: ${{ needs.setup_matrix.outputs.jax_matrix != '[]' && inputs.xla_test_amdgpu_family == 'gfx950-dcgpu' }}
+    # along inside one of its cells. ASAN releases stay build-only.
+    if: ${{ needs.setup_matrix.outputs.jax_matrix != '[]' && inputs.xla_test_amdgpu_family == 'gfx950-dcgpu' && !contains(inputs.build_variant, 'asan') }}
     uses: ./.github/workflows/test_multi_arch_linux_xla.yml
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
