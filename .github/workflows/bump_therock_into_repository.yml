@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 # Reverse bump: open a PR targeting a branch in the selected repository,
-# advancing its TheRock CI refs and the libraries baseline run ID, when available.
+# advancing its TheRock CI refs. Libraries commit pins require a matching baseline
+# run ID; literal ref pins clear it because the ref may change.
 name: Bump TheRock into repository
 run-name: >-
   Bump TheRock ${{ inputs.therock_ref || 'main' }} (${{ inputs.pin_mode }})
@@ -30,7 +31,8 @@ on:
       pin_mode:
         description: >-
           Pin a resolved commit SHA, or a literal ref without checking existence.
-          Literal refs keep the existing libraries baseline.
+          Libraries commit pins require a compatible CI baseline;
+          literal refs clear the baseline run ID.
         default: 'commit'
         type: choice
         options:
