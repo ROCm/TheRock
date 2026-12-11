@@ -773,7 +773,7 @@ def _tree_entries(revision: str) -> list[bytes]:
 
 
 def _commit_gitlink_bump(
-    submodule: str, old_sha: str, new_sha: str, branch: str, title: str
+    *, submodule: str, old_sha: str, new_sha: str, branch: str, title: str
 ) -> None:
     """Commit the gitlink update without fetching blobs or submodule commits.
 
@@ -895,7 +895,13 @@ def create_therock_bump(
             # Commit and push
             title = f"Bump {submodule} from {current_sha[:7]} to {latest[:7]}"
             body = generate_pr_body(repo, current_sha, latest)
-            _commit_gitlink_bump(submodule, current_sha, latest, branch_name, title)
+            _commit_gitlink_bump(
+                submodule=submodule,
+                old_sha=current_sha,
+                new_sha=latest,
+                branch=branch_name,
+                title=title,
+            )
             run(["git", "-c", "push.negotiate=true", "push", "origin", branch_name])
 
             # Create PR
