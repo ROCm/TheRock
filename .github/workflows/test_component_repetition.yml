@@ -4,14 +4,153 @@
 name: Test Component Repetition
 
 on:
+  schedule:
+    - cron: "0 0 * * 6"
   workflow_dispatch:
+    inputs:
+      amdgpu_families:
+        description: "Comma-separated AMDGPU family keys or canonical names from the shared GPU configuration."
+        type: string
+        required: true
+      platform:
+        description: "Platform(s) to run the selected tests on."
+        type: choice
+        options:
+          - linux
+          - windows
+          - "linux,windows"
+        default: linux
+      test_labels:
+        description: "Comma-separated component labels (e.g., test:rocblas,test:hipblas)."
+        type: string
+        required: true
+      ci_config_ref:
+        description: "Custom CI-config branch, tag, or SHA mapping dedicated triage runners."
+        type: string
+        required: true
+        default: main
+      repetitions:
+        description: "Independent executions per component (1–100; matrix limit applies)."
+        type: number
+        default: 20
+      test_type:
+        description: "Test tier controlling coverage and duration."
+        type: choice
+        options:
+          - quick
+          - standard
+          - comprehensive
+          - full
+        default: quick
 
 permissions:
   contents: read
 
+# Keep campaigns from overlapping on the dedicated triage hardware.
+concurrency:
+  group: component-test-repetition
+  cancel-in-progress: false
+
 jobs:
-  placeholder:
+  configure:
+    name: Configure component repetitions
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_run_id: ${{ steps.configure.outputs.artifact_run_id }}
+      target_matrix: ${{ steps.configure.outputs.target_matrix }}
+      expected_manifest: ${{ steps.configure.outputs.expected_manifest }}
     steps:
-      - run: echo "Placeholder—component tests are not implemented yet."
+      - name: Checkout TheRock
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Resolve manual or scheduled inputs
+        id: settings
+        env:
+          amdgpu_families: ${{ inputs.amdgpu_families }}
+          platform: ${{ inputs.platform }}
+          test_labels: ${{ inputs.test_labels }}
+          ci_config_ref: ${{ inputs.ci_config_ref }}
+          repetitions: ${{ inputs.repetitions }}
+          test_type: ${{ inputs.test_type }}
+        run: python build_tools/github_actions/configure_test_component_repetition.py
+      - name: Checkout custom CI config
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ROCm/therock-ci-config
+          ref: ${{ steps.settings.outputs.ci_config_ref }}
+          path: ci-config
+          persist-credentials: false
+      - name: Install configuration dependencies
+        run: python -m pip install PyYAML==6.0.2
+      - name: Resolve baseline, components, and repetitions
+        id: configure
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          amdgpu_families: ${{ steps.settings.outputs.amdgpu_families }}
+          platform: ${{ steps.settings.outputs.platform }}
+          test_labels: ${{ steps.settings.outputs.test_labels }}
+          ci_config_ref: ${{ steps.settings.outputs.ci_config_ref }}
+          repetitions: ${{ steps.settings.outputs.repetitions }}
+          test_type: ${{ steps.settings.outputs.test_type }}
+          CI_CONFIG_PATH: ${{ github.workspace }}/ci-config
+        run: python build_tools/github_actions/configure_test_component_repetition.py
+
+  repeat:
+    name: ${{ matrix.platform }} ${{ matrix.family }} / ${{ matrix.component }}
+    needs: configure
+    strategy:
+      fail-fast: false
+      # Each selected component/target starts independently. The called
+      # workflow serializes only that component's repetitions.
+      matrix: ${{ fromJSON(needs.configure.outputs.target_matrix) }}
+    uses: ./.github/workflows/test_component_repetition_target.yml
+    # Maintainer-dispatched campaigns use the existing Quartz credentials.
+    secrets: inherit # zizmor: ignore[secrets-inherit]
+    with:
+      repetition_matrix: ${{ toJSON(matrix.repetition_matrix) }}
+      artifact_run_id: ${{ needs.configure.outputs.artifact_run_id }}
+      amdgpu_families: ${{ matrix.family }}
+      family_key: ${{ matrix.family_key }}
+      platform: ${{ matrix.platform }}
+      repository: ${{ github.repository }}
+      ref: ${{ github.sha }}
+
+  summarize:
+    name: Summarize component repetitions
+    if: ${{ always() }}
+    needs: [configure, repeat]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout TheRock
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Summarize current run attempt
+        if: ${{ always() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CONFIGURATION_RESULT: ${{ needs.configure.result }}
+          EXPECTED_MANIFEST: ${{ needs.configure.outputs.expected_manifest }}
+        run: python build_tools/github_actions/summarize_test_component_repetition.py
