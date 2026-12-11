@@ -12,6 +12,8 @@ import sys
 import tempfile
 import unittest
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 import configure_jax_test_matrix as matrix_script
 
@@ -176,8 +178,7 @@ class EndToEndTest(unittest.TestCase):
     def assert_budget_covers_the_list(self, job: dict) -> None:
         # The step must outlast every workload hitting run_jax_e2e.py's own
         # timeout, or it is killed before the results are collected.
-        repo_root = Path(__file__).resolve().parents[3]
-        count = len(matrix_script.read_workload_list(repo_root / job["e2e_list"]))
+        count = len(matrix_script.read_workload_list(REPO_ROOT / job["e2e_list"]))
         self.assertGreaterEqual(
             job["e2e_timeout_minutes"],
             count * matrix_script.WORKLOAD_TIMEOUT_MINUTES,
@@ -206,7 +207,7 @@ class EndToEndTest(unittest.TestCase):
 
         self.assertEqual(job["e2e_list"], "")
         self.assertEqual(job["e2e_timeout_minutes"], 0)
-        self.assertEqual(job["job_timeout_minutes"], 240)
+        self.assertEqual(job["job_timeout_minutes"], matrix_script.TIMEOUT_MINUTES_JOB)
 
     def test_the_single_gpu_job_runs_none(self):
         matrix = matrix_script.build_test_matrix(
@@ -219,13 +220,12 @@ class EndToEndTest(unittest.TestCase):
         job = job_for(matrix, "all")
 
         self.assertEqual(job["e2e_list"], "")
-        self.assertEqual(job["job_timeout_minutes"], 240)
+        self.assertEqual(job["job_timeout_minutes"], matrix_script.TIMEOUT_MINUTES_JOB)
 
     def test_every_list_exists(self):
-        repo_root = Path(__file__).resolve().parents[3]
         for size, path in matrix_script.E2E_LISTS.items():
             with self.subTest(size=size):
-                self.assertTrue((repo_root / path).is_file())
+                self.assertTrue((REPO_ROOT / path).is_file())
 
 
 class OutputsTest(unittest.TestCase):
@@ -268,7 +268,7 @@ class OutputsTest(unittest.TestCase):
                     "test_list": "",
                     "e2e_list": "",
                     "e2e_timeout_minutes": 0,
-                    "job_timeout_minutes": 240,
+                    "job_timeout_minutes": matrix_script.TIMEOUT_MINUTES_JOB,
                 },
                 {
                     "test_subset": "multi",
@@ -296,7 +296,7 @@ class OutputsTest(unittest.TestCase):
                         "test_list": matrix_script.SMALL_TEST_LIST,
                         "e2e_list": "",
                         "e2e_timeout_minutes": 0,
-                        "job_timeout_minutes": 240,
+                        "job_timeout_minutes": matrix_script.TIMEOUT_MINUTES_JOB,
                     }
                 ]
             },
@@ -345,8 +345,7 @@ class OutputsTest(unittest.TestCase):
 
 class SmallTestSelectionTest(unittest.TestCase):
     def test_pr_small_selection_includes_rocprofiler_smoke(self):
-        repo_root = Path(__file__).resolve().parents[3]
-        listed = (repo_root / matrix_script.SMALL_TEST_LIST).read_text().splitlines()
+        listed = (REPO_ROOT / matrix_script.SMALL_TEST_LIST).read_text().splitlines()
         paths = {line.partition("#")[0].strip() for line in listed if line.strip()}
         self.assertIn("tests/logging_test.py", paths)
         self.assertIn("tests/profiler_test.py", paths)

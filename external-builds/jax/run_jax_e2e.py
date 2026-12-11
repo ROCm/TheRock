@@ -33,6 +33,7 @@ Example usage:
 """
 
 import argparse
+import contextlib
 import importlib.metadata
 import os
 import re
@@ -44,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-# What jax-lab's own CI gives each workload. configure_jax_test_matrix.py sizes
+# What jax-lab's own CI gives each workload. `configure_jax_test_matrix.py` sizes
 # the workflow step from this.
 WORKLOAD_TIMEOUT_MINUTES = 60
 
@@ -169,17 +170,20 @@ def workload_command(workload: Workload) -> list[str]:
 def run_workload(
     jax_lab_dir: Path, workload: Workload, env: dict[str, str], timeout_minutes: float
 ) -> Outcome:
-    """Runs one workload, killing its whole process group if it overruns."""
+    """Runs one workload, then kills whatever is left of its process group."""
     proc = subprocess.Popen(
         workload_command(workload), cwd=jax_lab_dir, env=env, start_new_session=True
     )
     try:
         returncode = proc.wait(timeout=timeout_minutes * 60)
     except subprocess.TimeoutExpired:
-        # A hung rank holds the GPUs, so take the whole process group down.
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
         return "timed out"
+    finally:
+        # A hung rank or a leftover child holds GPUs and host memory, on an
+        # overrun, a cancelled run, or a clean exit alike.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
     return "passed" if returncode == 0 else "failed"
 
 
@@ -252,8 +256,11 @@ def cmd_arguments(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     if os.name == "nt":
-        # run_workload ends a hung workload with os.killpg, which is POSIX-only.
+        # `run_workload` ends a workload with `os.killpg`, which is POSIX-only.
         raise RuntimeError("jax-lab workloads run on Linux only")
+    # Python raises nothing on SIGTERM, which a cancelled step can get; exiting
+    # instead lets `run_workload` kill the running workload's group.
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     args = cmd_arguments(argv)
     jax_lab_dir = args.jax_lab_dir.resolve()
     workloads = read_workload_list(args.workload_list)
@@ -295,7 +302,9 @@ def main(argv: list[str]) -> int:
         outcomes[workload.label] = outcome
         now = installed_jax_stack()
         if now != stack:
-            # Every later workload would test something else.
+            # Every later workload would test something else, so stop, after
+            # reporting the ones that ran.
+            summarize(outcomes)
             raise RuntimeError(
                 f"{workload.label} replaced the JAX wheels under test:"
                 f" {stack} -> {now}"

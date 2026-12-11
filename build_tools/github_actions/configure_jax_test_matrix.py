@@ -151,9 +151,12 @@ def e2e_workloads(size: str, python_version: str) -> E2EWorkloads:
         )
         return E2EWorkloads("", 0)
     count = len(read_workload_list(_THEROCK_DIR / e2e_list))
-    # Every workload's own budget, plus room for the script to collect the
-    # results and print its summary after a run of timeouts.
-    return E2EWorkloads(e2e_list, count * WORKLOAD_TIMEOUT_MINUTES + 10)
+    # Room for the script to collect the results and print its summary after a
+    # run of timeouts.
+    summary_margin_minutes = 10
+    return E2EWorkloads(
+        e2e_list, count * WORKLOAD_TIMEOUT_MINUTES + summary_margin_minutes
+    )
 
 
 def build_test_matrix(

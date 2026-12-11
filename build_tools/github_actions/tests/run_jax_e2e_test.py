@@ -8,6 +8,7 @@ import io
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -161,6 +162,16 @@ class WorkloadEnvTest(unittest.TestCase):
         self.assertEqual(self.env["USE_TF"], "0")
 
 
+def running(pid: int) -> bool:
+    """Whether pid still runs. A killed orphan stays a zombie where PID 1 does
+    not reap, as in a container started with `sleep infinity`."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rpartition(")")[2].split()[0] != "Z"
+
+
 @unittest.skipIf(os.name == "nt", "jax-lab runs on Linux only")
 class RunWorkloadTest(unittest.TestCase):
     def run_script(self, script: str, timeout_minutes: float) -> str:
@@ -179,6 +190,19 @@ class RunWorkloadTest(unittest.TestCase):
     def test_a_hang_is_killed_with_its_children(self):
         # 0.02 minutes is about a second.
         self.assertEqual(self.run_script("sleep 60 &\nwait\n", 0.02), "timed out")
+
+    def test_a_child_left_after_a_clean_exit_is_killed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "child.pid"
+            script = f"sleep 60 &\necho $! > {pid_file}\n"
+
+            self.assertEqual(self.run_script(script, 1), "passed")
+
+            pid = int(pid_file.read_text())
+            deadline = time.monotonic() + 5
+            while running(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(running(pid))
 
 
 @unittest.skipIf(os.name == "nt", "jax-lab runs on Linux only")
@@ -290,9 +314,12 @@ class MainTest(unittest.TestCase):
         stacks = iter([STACK, {**STACK, "jax": "0.12.0"}])
 
         with mock.patch.object(e2e, "installed_jax_stack", lambda: next(stacks)):
-            with contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
                 with self.assertRaisesRegex(RuntimeError, "replaced"):
                     e2e.main(self.argv())
+
+        # The workloads that ran are still reported.
+        self.assertIn("passed  maxtext_release/llama3_1_8b", out.getvalue())
 
 
 if __name__ == "__main__":
