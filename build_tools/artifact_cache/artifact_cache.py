@@ -70,6 +70,9 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
+from boto3.exceptions import Boto3Error
+from botocore.exceptions import BotoCoreError, ClientError
+
 # Add build_tools to the path for sibling package imports.
 sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent))
 
@@ -91,21 +94,15 @@ from artifact_manager import (
 )
 from fetch_artifacts import filter_artifacts
 
-try:
-    from boto3.exceptions import Boto3Error
-    from botocore.exceptions import BotoCoreError, ClientError
-
-    # Errors a transfer can raise: file system errors for a local backend, and
-    # for S3 `botocore` errors plus `boto3`'s own, such as `S3UploadFailedError`,
-    # which S3 uploads raise instead of `ClientError`.
-    TRANSFER_ERRORS: tuple[type[Exception], ...] = (
-        OSError,
-        BotoCoreError,
-        ClientError,
-        Boto3Error,
-    )
-except ImportError:  # boto3 is only needed for S3.
-    TRANSFER_ERRORS = (OSError,)
+# Errors a transfer can raise: file system errors for a local backend, and for
+# S3 `botocore` errors plus `boto3`'s own, such as `S3UploadFailedError`, which
+# S3 uploads raise instead of `ClientError`.
+TRANSFER_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    BotoCoreError,
+    ClientError,
+    Boto3Error,
+)
 
 SCHEMA_VERSION = 1
 PLAN_VERSION = 1
