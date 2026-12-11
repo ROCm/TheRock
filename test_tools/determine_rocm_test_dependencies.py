@@ -84,6 +84,10 @@ _EXTERNAL_SUBTREE_ALIASES = {
     # emulation stack; kpack is the ROCm packaging tool (rocm-kpack).
     "shared/kpack": ["rocm-kpack"],
     "shared/machine-readable-isa": ["rocjitsu"],
+    # amdsmi's CUIDs are built from shared/cuid (core/CMakeLists.txt pulls it in
+    # via ADDITIONAL_SOURCE_INPUTS), mirroring artifacts.core-amdsmi's
+    # source_paths in BUILD_TOPOLOGY.toml. A cuid change is an amdsmi change.
+    "shared/cuid": ["amdsmi"],
     # rocPRIM is built inside the unified hipCCL superbuild, so walk from the
     # hipccl graph node; the hipccl selector alias maps it to the prim test jobs.
     "shared/primbench": ["hipccl", "rocrand"],

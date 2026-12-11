@@ -547,6 +547,7 @@ class TestCliInputParsing(_FixtureTestCase):
     def test_rocm_systems_prefixes_mapped(self) -> None:
         graph = {
             "amd-dbgapi": {"consumers": []},
+            "amdsmi": {"consumers": []},
             "hip-clr": {"consumers": []},
             "mirage": {"consumers": []},
             "rdc": {"consumers": []},
@@ -568,6 +569,7 @@ class TestCliInputParsing(_FixtureTestCase):
                 "projects/rocm-smi-lib": "rocm_smi_lib",
                 "projects/rocprofiler": "rocprofiler-sdk",
                 "shared/amdgpu-windows-interop": "hip-clr",
+                "shared/cuid": "amdsmi",
                 "shared/kpack": "rocm-kpack",
                 "shared/machine-readable-isa": "rocjitsu",
             }
