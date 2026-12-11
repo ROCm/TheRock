@@ -205,6 +205,32 @@ if not AMDSMITST_BIN.exists():
 if not os.access(AMDSMITST_BIN, os.X_OK):
     raise PermissionError(f"amdsmitst is not executable: {AMDSMITST_BIN}")
 
+
+# -----------------------------
+# Check that the filter selects tests
+# -----------------------------
+# gtest ignores a pattern that matches no test and passes a run of 0 tests, so a
+# renamed suite would silently drop out of this job. Listing runs no test.
+def count_tests(gtest_filter):
+    listing = subprocess.run(
+        [str(AMDSMITST_BIN), "--gtest_list_tests", f"--gtest_filter={gtest_filter}"],
+        cwd=THEROCK_DIR,
+        env=environ_vars,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return sum(1 for line in listing.splitlines() if line.startswith("  "))
+
+
+unmatched = [pattern for pattern in include_tests if count_tests(pattern) == 0]
+if unmatched:
+    raise RuntimeError(f"amdsmitst filter patterns match no test: {unmatched}")
+selected = count_tests(gtest_filter_arg[0].split("=", 1)[1])
+if selected == 0:
+    raise RuntimeError("amdsmitst filter selects no test")
+logging.info(f"Filter selects {selected} tests")
+
 # -----------------------------
 # Run tests
 # -----------------------------
