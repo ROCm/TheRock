@@ -538,6 +538,112 @@ therock_cmake_subproject_provide_package(ROCR-Runtime hsa-runtime64 lib/cmake/hs
 therock_cmake_subproject_activate(ROCR-Runtime)
 ```
 
+### Fingerprint stability
+
+Sub-project fingerprints describe build inputs, not checksums of the resulting
+binaries. They include source identities, configure arguments, generated init
+and toolchain files, and dependency fingerprints. Artifact fingerprints include
+the artifact descriptor and contributing sub-project fingerprints. A difference
+near the start of the graph can therefore cause cache misses far downstream.
+
+#### Sources of fingerprint instability
+
+When otherwise equivalent builds produce different fingerprints, watch for:
+
+- **Absolute paths in generated files or configure arguments.** Build and
+  checkout locations can differ between local builds and CI repository
+  workspaces. Prefer relative references with an explicit base, resolved by the
+  consuming code before use. Generated `_init.cmake` and `_toolchain.cmake`
+  files derive the build root from `CMAKE_CURRENT_LIST_DIR`; recipe-specific
+  arguments need the same agreement between producer and consumer. For example,
+  the sysdeps wrappers resolve build-relative `SOURCE_DIR` after `project()`
+  loads the generated init. Hash the actual configuration, not a separately
+  normalized copy.
+- **Relative paths anchored to the wrong root.** A downloaded source inside the
+  build tree, expressed relative to the checkout, still encodes the relationship
+  between those two directories. Use build-root-relative identities for
+  build-tree sources and checkout-relative identities for checkout sources.
+  Keep external paths distinct. Build-directory independence does not
+  automatically provide source-checkout independence.
+- **Build bookkeeping included in source identities.** Generated stamp-touch
+  commands and byproduct locations can vary without changing the fetched
+  sources. Keep these out of fetch source identities, while retaining
+  meaningful inputs such as download URLs, hashes, and caller-provided patch
+  commands.
+- **Source identity scope and working-tree state.** A repository-wide revision
+  changes when unrelated projects change. Prefer the relevant directory's Git
+  tree or its source-fetch identity, and declare other directories read by the
+  project as [additional source inputs](#sources-outside-the-sub-project-directory).
+  Tracked edits in a fingerprinted directory invalidate its Git-derived
+  fingerprint; this is different from producing an unequal valid fingerprint.
+- **Configuration and environment differences.** Existing CMake caches, changed
+  defaults, compiler paths, GPU targets, or flags can make apparently similar
+  builds use different inputs. Compare the effective settings, not just the
+  configure command line. Align unintended differences; retain differences
+  that can change outputs rather than suppressing them to obtain a cache hit.
+
+Do not replace path substrings in arbitrary `CMAKE_ARGS` or file contents.
+For example, `-DMESSAGE=/work/build/output` could be a literal string installed
+in a file, not a path to resolve. Fingerprint-only replacement could give
+different outputs the same key. A fixed workspace path can mask this issue but
+does not address other layouts; explicit relative references preserve the
+connection between executed and hashed configuration.
+
+The opposite problem is also important: a path argument alone does not
+fingerprint the referenced contents. Use `FPRINT_SOURCE_DIR`,
+`FPRINT_FILE_GLOBS`, or `ADDITIONAL_SOURCE_INPUTS` as appropriate, and declare
+build dependencies separately. Matching fingerprints alone do not prove
+bit-identical or relocatable artifacts.
+
+#### Checking and diagnosing stability
+
+Fingerprints are computed during CMake configuration; no component compilation
+is needed. Enable verbose output to see their inputs, using the options
+appropriate to your build. For example, from the repository root in Bash:
+
+```bash
+cmake -S . -B build-fprint -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DTHEROCK_AMDGPU_FAMILIES=gfx1100 \
+  -DTHEROCK_VERBOSE=ON > configure.log 2>&1
+```
+
+Compare successful configurations while varying the input you are investigating.
+For a build-path check, use two fresh build directories with the same sources,
+toolchain, and options. For a source or option change, check that affected
+projects and their dependents change while unrelated projects remain stable.
+
+Useful places to look:
+
+- **Verbose logs:** `Including subproject <name>`, `FPRINT`, and
+  `FPRINT CONTENT` show the project and its fingerprint inputs. If only
+  `DEP ...` fields differ, follow those dependencies toward the first differing
+  input.
+- **Generated configuration:** diff `_init.cmake` or `_toolchain.cmake` when
+  their hashes differ. For `CMAKE_ARGS_V1`, inspect child configure arguments
+  in the generated build commands; the fingerprint contains argument hashes,
+  not their text.
+- **Source identities:** inspect the Git tree or sibling `.smrev` file for
+  `SOURCE` differences, and the reference root for
+  `CMAKE_SOURCE_ROOT`/`CMAKE_SOURCE_DIR` differences.
+- **Artifact fingerprints:** compare `artifacts/*.fprint` by filename and
+  content. `artifact_subprojects.json` maps groups to contributing projects.
+  Missing or empty fingerprints are not matches. Target-specific artifacts
+  currently do not emit these files when `KPACK_SPLIT_ARTIFACTS` is enabled,
+  the default; their sub-project fingerprints can still be inspected.
+
+After a fix, reconfigure and check both the intended equivalence and sensitivity
+to meaningful changes. For path handling, verify that the executed configuration
+still resolves to the intended inputs. A small producer/consumer fixture can
+exercise these cases without a full-source integration test. Existing focused
+tests cover argument sensitivity, prebuilt behavior, and source identities:
+
+```bash
+python cmake/tests/therock_subproject_cmake_args_test.py
+python cmake/tests/therock_subproject_prebuilt_test.py
+python cmake/tests/therock_subproject_source_deps_test.py
+python cmake/tests/therock_subproject_fprint_git_test.py
+```
+
 ### Sources outside the sub-project directory
 
 Each sub-project has a fingerprint, computed at configure time, that build
