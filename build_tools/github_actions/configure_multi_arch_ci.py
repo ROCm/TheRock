@@ -1016,6 +1016,9 @@ class BuildConfig:
     # Families whose Linux build is also tested on WSL (ci:run-wsl). Same shape
     # as per_family_info, with the WSL runner as test-runs-on.
     wsl_per_family_info: list[dict] = field(default_factory=list)
+    # Tier for the rocm-tests system tests (test_system.yml), selected from the
+    # active CI triggers: "quick", "standard", or "comprehensive".
+    system_tests_filters: str = "standard"
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -2049,6 +2052,23 @@ def _get_current_triggers(ci_inputs: CIInputs, git_context: GitContext) -> set[s
     return triggers
 
 
+def _determine_system_tests_filters(triggers: set[str]) -> str:
+    """Select the rocm-tests system test tier for the active CI triggers.
+
+    submodule_bump is checked first because it always stacks on top of
+    presubmit or postsubmit.
+    """
+    if "submodule_bump" in triggers:
+        return "standard"
+    if "nightly" in triggers:
+        return "comprehensive"
+    if "presubmit" in triggers:
+        return "quick"
+    if "postsubmit" in triggers:
+        return "standard"
+    return "standard"
+
+
 def _should_run_tests_for_family(
     platform_info: dict,
     ci_inputs: CIInputs,
@@ -2498,6 +2518,7 @@ def _expand_build_config_for_platform(
         baseline_repository=jobs.build_rocm.baseline_repository,
         rebuild_artifacts=jobs.build_rocm.rebuild_artifacts,
         reusable_artifacts=jobs.build_rocm.reusable_artifacts,
+        system_tests_filters=_determine_system_tests_filters(triggers),
     )
 
 

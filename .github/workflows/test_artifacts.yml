@@ -105,6 +105,15 @@ on:
           - host-asan
           - host-asan-debug
         default: release
+      system_tests_filters:
+        description: "System test tier for test_system.yml."
+        type: choice
+        options:
+          - quick
+          - standard
+          - comprehensive
+          - full
+        default: standard
       quartz_tracking_id:
         description: >-
           Leave empty. Internal Quartz tracking id, set automatically by the
@@ -159,6 +168,10 @@ on:
         description: "Build variant (e.g., release, asan)."
         type: string
         default: "release"
+      system_tests_filters:
+        description: "System test tier (quick, standard, comprehensive, full) or a raw pytest -m expression."
+        type: string
+        default: "standard"
       quartz_tracking_id:
         type: string
         default: ""
@@ -280,6 +293,37 @@ jobs:
       build_variant: ${{ inputs.build_variant }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
 
+  test_system:
+    name: 'Test System (e2e)'
+    needs: [test_sanity_check, configure_test_matrix]
+    # Runs the ROCm/rocm-tests end-to-end suite on Linux GPU runners for
+    # release builds, alongside the per-component tests.
+    if: >-
+      ${{
+        !failure() &&
+        !cancelled() &&
+        inputs.test_runs_on != '' &&
+        inputs.test_type != 'quick' &&
+        inputs.build_variant == 'release' &&
+        needs.configure_test_matrix.outputs.platform == 'linux' &&
+        !inputs.sanity_check_only_for_family
+      }}
+    uses: './.github/workflows/test_system.yml'
+    secrets: inherit # zizmor: ignore[secrets-inherit]
+    with:
+      tests_filters: ${{ inputs.system_tests_filters }}
+      artifact_run_id: ${{ inputs.artifact_run_id }}
+      artifact_group: ${{ inputs.artifact_group }}
+      amdgpu_families: ${{ inputs.amdgpu_families }}
+      amdgpu_targets: ${{ inputs.amdgpu_targets }}
+      test_runs_on: ${{ inputs.test_runs_on }}
+      platform: ${{ needs.configure_test_matrix.outputs.platform }}
+      release_type: ${{ inputs.release_type }}
+      repository: ${{ inputs.repository }}
+      ref: ${{ inputs.ref }}
+      build_variant: ${{ inputs.build_variant }}
+      quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
+
   test_components:
     name: 'Test ${{ matrix.components.job_name }}'
     needs: [test_sanity_check, configure_test_matrix]
@@ -338,7 +382,7 @@ jobs:
 
   notify_quartz_completed:
     if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-    needs: [configure_test_matrix, test_sanity_check, test_components]
+    needs: [configure_test_matrix, test_sanity_check, test_components, test_system]
     name: "Quartz - completed - test ROCm artifacts"
     runs-on: ubuntu-26.04
     timeout-minutes: 10
