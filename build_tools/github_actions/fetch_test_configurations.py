@@ -65,6 +65,28 @@ TEST_LABEL_GROUPS: dict[str, list[str]] = {
 }
 
 
+# Keys on a test_matrix entry that only drive the filtering in
+# compute_test_configurations(). Nothing downstream reads them, and they are
+# repeated for every component, so they are dropped before the configs are
+# handed back to the workflows. "platform" is deliberately kept: it is cheap
+# and makes a serialized config self-describing when debugging a run.
+_INTERNAL_ONLY_KEYS = frozenset(
+    {
+        "exclude_family",
+        "include_family",
+        "multi_gpu",
+        "skip_build_variant",
+        "skip_stages",
+        "test_types",
+        "total_shards_dict",
+    }
+)
+
+
+def _strip_internal_keys(component: dict) -> dict:
+    return {k: v for k, v in component.items() if k not in _INTERNAL_ONLY_KEYS}
+
+
 def _parse_test_labels(raw: str) -> list[str]:
     """Parse the TEST_LABELS environment variable into a list of strings.
 
@@ -286,12 +308,16 @@ def _manual_test_runs_on(
     return test_runs_on or ""
 
 
-def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) -> str:
+def _select_multi_gpu_runner(
+    *, job_name: str, pool: str | None, pools: dict, is_asan_build: bool = False
+) -> str:
     """Pick the runner label for a multi-GPU component, or "" if none is configured.
 
     `pools` holds the family's multi-GPU runner pools keyed by config key (see
     MULTI_GPU_RUNNER_KEYS). `pool` is the component's "multi_gpu_pool" (e.g.
-    "2gpu"), or None for the default 8-GPU pool.
+    "2gpu"), or None for the default 8-GPU pool. On ASan builds the "2gpu" tier
+    prefers "test-runs-on-multi-gpu-sandbox", whose machines are the only
+    multi-GPU ones sized for it.
     """
     if pool is not None and pool not in MULTI_GPU_POOL_NAMES:
         # Catch typos here: an unknown pool would otherwise match nothing and
@@ -304,6 +330,11 @@ def _select_multi_gpu_runner(*, job_name: str, pool: str | None, pools: dict) ->
 
     # e.g. "rccl-2gpu", "rocshmem-multi-gpu"
     context_name = f"{job_name}-{pool or 'multi-gpu'}"
+    if is_asan_build and pool == "2gpu":
+        sandbox_runner = pools.get("test-runs-on-multi-gpu-sandbox")
+        if sandbox_runner:
+            print(f"  {context_name}: selected ASAN sandbox runner: {sandbox_runner}")
+            return sandbox_runner
     labels = pools.get(f"{key}-labels")
     if labels:
         return select_weighted_label(labels, context_name)
@@ -438,6 +469,22 @@ test_matrix = {
             "wsl": 4,
         },
     },
+    # hip-tests multi-GPU subset, on the family's 2-GPU pool. Shares artifacts
+    # with the single-GPU "hip-tests" job and is selected alongside it.
+    "hip-tests-multi-gpu": {
+        "job_name": "hip-tests-multi-gpu",
+        "base_project": "hip-tests",
+        "fetch_artifact_args": "--hip-tests --tests",
+        "timeout_minutes": 60,
+        "test_script": f"python {_get_script_path('test_hiptests.py')} --multi-gpu",
+        "platform": ["linux"],
+        "total_shards_dict": {
+            "linux": 1,
+        },
+        "test_types": ["standard", "comprehensive", "full"],
+        "multi_gpu": {"linux": ["gfx94X-dcgpu", "gfx950-dcgpu"]},
+        "multi_gpu_pool": "2gpu",
+    },
     # hipFile (storage-libs) unit tests. CPU-only (mocked), so they run quickly
     # and do not require a GPU runner.
     "hipfile": {
@@ -474,6 +521,31 @@ test_matrix = {
                 "gfx125X-dcgpu",
             ],
         },
+    },
+    # rocBLAS multi-GPU subset: only the *multi_gpu* rocblas tests, scheduled on
+    # 8-GPU runners. Shares the rocblas-test binary/artifacts with the single-GPU
+    # "rocblas" job above. test_runner.py rewrites the ctest label to
+    # "multigpu_<category>" for this job (see MULTI_GPU_COMPONENTS), so it selects
+    # only the multigpu_* labelled tests from rocblas's test_categories.yaml.
+    # gfx94X only, the one family math-ci runs these tests on (8x gfx942).
+    "rocblas-multi-gpu": {
+        "job_name": "rocblas-multi-gpu",
+        # Selected whenever the base rocblas component is (test:rocblas /
+        # PROJECTS_TO_TEST=rocblas), since this variant has no label of its own.
+        "base_project": "rocblas",
+        "fetch_artifact_args": "--blas --tests",
+        "rocm_kpack_debug": "0",
+        "timeout_minutes": 30,
+        "test_script": f"python {_get_script_path('test_runner.py')}",
+        "platform": ["linux"],
+        "total_shards_dict": {
+            "linux": 1,
+        },
+        # standard too, so submodule bumps run it (about 4 min of tests).
+        "test_types": ["standard", "comprehensive", "full"],
+        "multi_gpu": {"linux": ["gfx94X-dcgpu"]},
+        # The tests use up to 4 GPUs and run on as many as are visible.
+        "multi_gpu_pool": "2gpu",
     },
     "rocroller": {
         "job_name": "rocroller",
@@ -934,7 +1006,10 @@ test_matrix = {
     # MIOpen tests
     "miopen": {
         "job_name": "miopen",
-        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --rand --tests",
+        # --hipkernelprovider: some ops the MIOpen shim tests forward to hipDNN are served only
+        # by hip-kernel-provider's engines (e.g. resample backward). Without it, hipDNN finds
+        # no engine for those graphs and the tests fail with "No engine configurations".
+        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests",
         # GHA step timeout: sized to allow nightly comprehensive runs (~2 hr).
         # Per-test CTest TIMEOUT in rocm-libraries/projects/miopen/test/gtest/
         # test_categories.yaml bounds individual tests (quick: 10 min,
@@ -994,7 +1069,13 @@ test_matrix = {
     "rccl": {
         "job_name": "rccl",
         "fetch_artifact_args": "--rccl --tests",
-        "timeout_minutes": 15,
+        # Suppress per-test kpack debug logging (test_component.yml defaults it to
+        # "1" for diagnostics, which floods rccl-UnitTests output and slows the
+        # job down).
+        "rocm_kpack_debug": "0",
+        # rccl-UnitTests takes ~14 min on 2-GPU runners and is ~1.7x slower on
+        # the 8-GPU nightly runners (ROCM-35753).
+        "timeout_minutes": 30,
         "test_script": f"pytest {_get_script_path('test_rccl.py')} -v -s --log-cli-level=info",
         "platform": ["linux"],
         "total_shards_dict": {
@@ -1905,6 +1986,7 @@ def compute_test_configurations(
                 job_name=job_name,
                 pool=pool,
                 pools=multi_gpu_pools,
+                is_asan_build=is_asan_build,
             )
             if not runner:
                 # No matching runner for this family; skip the component rather
@@ -1987,6 +2069,8 @@ def compute_test_configurations(
         _build_container_options(c, platform, amdgpu_families, apptainer_labels)
         for c in components_with_runners
     ]
+
+    all_components = [_strip_internal_keys(c) for c in all_components]
 
     # Separate sanity from the regular component matrix.
     sanity_component = next(

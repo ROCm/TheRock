@@ -655,6 +655,28 @@ class UpdateTheRockWorkflowFileTest(unittest.TestCase):
         self.assertIn(f"ref: {self.NEW_SHA}", result)
         self.assertNotIn(self.OLD_SHA, result)
 
+    def test_preserves_therock_pr_bot_refs(self):
+        content = textwrap.dedent(
+            f"""\
+            jobs:
+              setup:
+                uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@{self.OLD_SHA}
+              bot:
+                uses: ROCm/TheRock-PR-Bot/.github/workflows/pr_bot.yml@{self.OTHER_SHA} # 2026-01-02
+            """
+        )
+        result = self._run(content)
+        expected = textwrap.dedent(
+            f"""\
+            jobs:
+              setup:
+                uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@{self.NEW_SHA}
+              bot:
+                uses: ROCm/TheRock-PR-Bot/.github/workflows/pr_bot.yml@{self.OTHER_SHA} # 2026-01-02
+            """
+        )
+        self.assertEqual(result, expected)
+
     def test_updates_therock_ref_override_default(self):
         content = textwrap.dedent(
             f"""\
@@ -715,6 +737,18 @@ class FindTheRockWorkflowFilesTest(unittest.TestCase):
             root = Path(tmp)
             (root / "unrelated.yml").write_text(
                 "uses: actions/checkout@v4\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "No pinned TheRock workflow files"
+            ):
+                find_therock_workflow_files(root)
+
+    def test_ignores_workflow_with_only_therock_pr_bot_refs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bot.yml").write_text(
+                f"uses: ROCm/TheRock-PR-Bot/.github/workflows/pr_bot.yml@{'1' * 40}\n",
+                encoding="utf-8",
             )
             with self.assertRaisesRegex(
                 RuntimeError, "No pinned TheRock workflow files"
@@ -1810,11 +1844,37 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
         pr = api.call_args_list[2].kwargs["data"]
         self.assertEqual(pr["head"], branch)
         self.assertEqual(pr["base"], target)
-        self.assertIn("bump-pr:release", api.call_args_list[3].kwargs["data"]["labels"])
+        self.assertCountEqual(
+            api.call_args_list[3].kwargs["data"]["labels"],
+            [
+                "ci:run-all-archs",
+                "ci:asan",
+                "gfx950-dcgpu",
+                "gfx125X-dcgpu",
+                "bump-pr:release",
+            ],
+        )
         expected = self.tree(target)
         expected["rocm-libraries"] = f"160000 commit {self.NEW_SHA}"
         self.assert_commit(branch, self.develop, expected)
         self.assert_no_fetch_after_preparation()
+
+    def test_bkc_bump_labels_select_only_linux_gfx125x(self) -> None:
+        target = "release/bkc/therock-10.3-20261117"
+        self.git(self.remote, "branch", target, self.develop)
+        for submodule in ("rocm-libraries", "rocm-systems"):
+            with self.subTest(submodule=submodule):
+                api = self.bump(submodule, self.NEW_SHA, target)
+                self.assertCountEqual(
+                    api.call_args_list[3].kwargs["data"]["labels"],
+                    [
+                        "bump-pr:bkc",
+                        "ci:platform:linux",
+                        "ci:exactly",
+                        "ci:gfx125X",
+                        "ci:skip-jax",
+                    ],
+                )
 
     def test_noop_leaves_base_and_remote_unchanged(self) -> None:
         refs = self.git(self.remote, "show-ref")

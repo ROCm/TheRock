@@ -35,6 +35,8 @@ BOT_NAME = "therockbot"
 BOT_EMAIL = "therockbot@amd.com"
 
 COMMON_CI_LABELS = ["ci:run-all-archs"]
+# BKC bumps only need Linux gfx125X coverage, without ASAN or JAX.
+BKC_CI_LABELS = ["ci:platform:linux", "ci:exactly", "ci:gfx125X", "ci:skip-jax"]
 
 ROCM_LIBRARIES_CI_ENV_FILE = ".github/actions/ci-env/action.yml"
 
@@ -455,7 +457,11 @@ def _find_therock_workflow_refs(content: str) -> set[str]:
         if re.fullmatch(r"""repository:\s*["']?ROCm/TheRock["']?""", stripped):
             therock_checkout_indent = indent
 
-        if "ROCm/TheRock" in line or "therock_ref_override" in line:
+        # Match ROCm/TheRock only when neither neighbor is a name character:
+        # \w (letters, digits, underscore), dot, or hyphen. This allows workflow
+        # paths after '/' while excluding repositories such as TheRock-PR-Bot.
+        therock_repo_match = re.search(r"(?<![\w.-])ROCm/TheRock(?![\w.-])", line)
+        if therock_repo_match or "therock_ref_override" in line:
             refs.update(FULL_COMMIT_SHA_PATTERN.findall(line))
 
     return refs
@@ -907,12 +913,16 @@ def create_therock_bump(
 
             labels = list(config["labels"])
             if target_branch.startswith("release/bkc/"):
-                labels.append("bump-pr:bkc")
+                labels = [*BKC_CI_LABELS, "bump-pr:bkc"]
             elif target_branch.startswith("release/"):
                 labels.append("bump-pr:release")
 
             try:
                 # Add CI labels and identify release bumps in the PR overview.
+                print(
+                    f"[INFO] Applying labels to PR #{pr['number']} "
+                    f"targeting {target_branch}: {', '.join(labels)}"
+                )
                 gh_api(
                     token,
                     f"repos/{THEROCK_REPO}/issues/{pr['number']}/labels",
