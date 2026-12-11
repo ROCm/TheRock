@@ -200,7 +200,7 @@ function(therock_subproject_fetch target_name)
   cmake_path(GET ARG_SOURCE_DIR PARENT_PATH _source_parent)
   cmake_path(GET ARG_SOURCE_DIR FILENAME _source_basename)
   set(_smrev_file "${_source_parent}/.${_source_basename}.smrev")
-  file(WRITE "${_smrev_file}" "${_extra};${ARG_UNPARSED_ARGUMENTS}")
+  file(WRITE "${_smrev_file}" "FETCH_V2;${ARG_UNPARSED_ARGUMENTS}")
 endfunction()
 
 # Maps a COMPILER_TOOLCHAIN name to the subproject that backs it: "amd-hip" ->
