@@ -532,7 +532,8 @@ class TestBuildWxs(unittest.TestCase):
     def test_discovery_key_shared_version_scoped(self):
         # The discovery key is the shared, package-agnostic Software\AMD\ROCm\{X.Y}
         # (NOT the old per-package ...\runtime\... / ...\core\... form), holding
-        # InstallDir + Version. Guards the RFC0014 discovery contract.
+        # InstallDir + Version. Guards the discovery contract from the Windows
+        # packaging RFC (#3973).
         with tempfile.TemporaryDirectory() as tmp:
             root = self._run(tmp, self._minimal_specs("runtime"))  # version 1.2.3
             _, vals = self._discovery_values(root)
@@ -545,7 +546,7 @@ class TestBuildWxs(unittest.TestCase):
 
     def test_discovery_version_is_release_segment(self):
         # A release candidate build writes the bare release version to the
-        # discovery key (RFC0014 consumers compare X.Y.Z), not the rc tag; the
+        # discovery key (its consumers compare X.Y.Z), not the rc tag; the
         # tag is carried by the filename only.
         with tempfile.TemporaryDirectory() as tmp:
             root = self._run(

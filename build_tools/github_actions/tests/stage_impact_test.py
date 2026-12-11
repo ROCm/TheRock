@@ -14,7 +14,7 @@ from pathlib import Path
 # build_tools/github_actions/tests -> build_tools
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent.parent))
 
-from _therock_utils.build_topology import BuildTopology
+from _therock_utils.build_topology import BuildTopology, get_topology
 from github_actions.stage_impact import (
     analyze_stage_impact,
     stages_affected_by_subprojects,
@@ -887,6 +887,23 @@ class StagesAffectedBySubprojectsTest(unittest.TestCase):
         self.assertEqual(
             stages_affected_by_subprojects(["projects/rpp", "projects/rocblas"]),
             {"cv-libs", "math-libs"},
+        )
+
+    def test_dependencies_are_excluded_unlike_the_build_scope(self):
+        """RPP does not invalidate compiler-runtime, but needs it to build."""
+        self.assertNotIn("compiler-runtime", stages_affected_by_subprojects(["rpp"]))
+        self.assertIn(
+            "compiler-runtime",
+            get_topology().get_stages_required_for_subprojects(["rpp"]).stages,
+        )
+
+    def test_consumers_are_excluded_unlike_the_build_scope(self):
+        """A HIP change invalidates one stage but obliges you to build all."""
+        self.assertEqual(len(stages_affected_by_subprojects(["projects/hip"])), 1)
+        topology = get_topology()
+        self.assertEqual(
+            topology.get_stages_required_for_subprojects(["projects/hip"]).stages,
+            topology.get_all_stage_names(),
         )
 
 
