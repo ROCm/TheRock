@@ -603,9 +603,9 @@ test_matrix = {
             _get_artifact_path("share/hipblaslt/tensilelite/requirements-test.txt"),
         ],
         "test_script": (
-            "TEST_CATEGORY=rocjitsu-quick ROCJITSU_SUITE_TIMEOUT=11700 "
-            # 16 workers x 8 cores = the 128-core runner; 8 engine threads each.
-            "PYTEST_NUM_WORKERS=16 ROCJITSU_ENGINE_THREADS=8 python "
+            "TEST_CATEGORY=rocjitsu-standard ROCJITSU_SUITE_TIMEOUT=11700 "
+            # 10 workers x 8 cores = the 80-core default runner; 8 engine threads each.
+            "PYTEST_NUM_WORKERS=10 ROCJITSU_ENGINE_THREADS=8 python "
             + _get_artifact_path(
                 "share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py"
             )
@@ -615,7 +615,7 @@ test_matrix = {
         "linux_cpu_runner": True,
         # The "sanitizer" build pool is the 128-core, ~1 TB runners (ROCm/TheRock#10417
         # runs its rocjitsu lanes there too); these jobs are not sanitizer builds.
-        "cpu_runner_pool": "sanitizer",
+        "cpu_runner_pool": "default",
         # Too slow for the quick tier; quick would also force a single shard.
         "test_types": ["standard", "comprehensive", "full"],
         # gfx125X forces "quick" for its scarce GPU runners; this CPU job keeps
@@ -632,7 +632,7 @@ test_matrix = {
         # Run 9e: one shard. A shard's time is set by its slowest config (~21 min at
         # 8 CPUs per worker), so the whole suite should fit in about the time of a half.
         "total_shards_dict": {
-            "linux": 1,
+            "linux": 3,
         },
     },
     # EXPERIMENT (not for merge): the whole hipBLASLt binary (like the gfx1250
@@ -666,7 +666,7 @@ test_matrix = {
         "timeout_minutes": 210,
         "test_script": (
             "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
-            "ROCJITSU_GTEST_BATCHES=420 ROCJITSU_GTEST_PARALLEL=8 "
+            "ROCJITSU_GTEST_BATCHES=165 ROCJITSU_GTEST_PARALLEL=5 "
             "ROCJITSU_SUITE_TIMEOUT=1800 ROCJITSU_REPORT_DIR=rocjitsu-report "
             "python ../share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py -- "
             "./hipblaslt-test "
@@ -681,7 +681,7 @@ test_matrix = {
         ),
         "platform": ["linux"],
         "linux_cpu_runner": True,
-        "cpu_runner_pool": "sanitizer",
+        "cpu_runner_pool": "default",
         "test_types": ["standard", "comprehensive", "full"],
         "ignore_test_type_for_family": True,
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
@@ -689,7 +689,7 @@ test_matrix = {
             "linux": ["gfx1250"],
         },
         "total_shards_dict": {
-            "linux": 7,
+            "linux": 18,
         },
     },
     # EXPERIMENT (not for merge): hipSPARSELt under rocjitsu, blocking.
@@ -702,7 +702,7 @@ test_matrix = {
         "timeout_minutes": 210,
         "test_script": (
             "cd build/bin && THEROCK_BIN_DIR=. ROCJITSU_GTEST=1 ROCJITSU_ENGINE_THREADS=8 "
-            "ROCJITSU_GTEST_BATCHES=840 ROCJITSU_GTEST_PARALLEL=8 "
+            "ROCJITSU_GTEST_BATCHES=420 ROCJITSU_GTEST_PARALLEL=5 "
             "ROCJITSU_SUITE_TIMEOUT=1800 ROCJITSU_REPORT_DIR=rocjitsu-report "
             # Standard tier (hipSPARSELt clients/test/test_categories.yaml: smoke + quick +
             # pre_checkin), minus known bugs.
@@ -711,7 +711,7 @@ test_matrix = {
         ),
         "platform": ["linux"],
         "linux_cpu_runner": True,
-        "cpu_runner_pool": "sanitizer",
+        "cpu_runner_pool": "default",
         "test_types": ["standard", "comprehensive", "full"],
         "ignore_test_type_for_family": True,
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
@@ -719,7 +719,7 @@ test_matrix = {
             "linux": ["gfx1250"],
         },
         "total_shards_dict": {
-            "linux": 2,
+            "linux": 4,
         },
     },
     "origami": {
