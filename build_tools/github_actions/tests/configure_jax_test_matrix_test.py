@@ -12,6 +12,8 @@ import sys
 import tempfile
 import unittest
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 import configure_jax_test_matrix as matrix_script
 
@@ -23,6 +25,8 @@ GFX94X_MULTI_GPU = "linux-gfx942-8gpu-ossci-rocm"
 
 SUNDAY = date(2026, 8, 9)
 TUESDAY = date(2026, 8, 11)
+
+PY312 = ["--python-version", "3.12"]
 
 
 def subsets(matrix: dict) -> list[str]:
@@ -64,10 +68,19 @@ class WantsMultiGpuTest(unittest.TestCase):
 
 class BuildTestMatrixTest(unittest.TestCase):
     def matrix(
-        self, target="gfx94X-dcgpu", platform="linux", size="small", today=TUESDAY
+        self,
+        target="gfx94X-dcgpu",
+        platform="linux",
+        size="small",
+        python_version="3.12",
+        today=TUESDAY,
     ) -> dict:
         return matrix_script.build_test_matrix(
-            target=target, platform=platform, size=size, today=today
+            target=target,
+            platform=platform,
+            size=size,
+            python_version=python_version,
+            today=today,
         )
 
     def test_a_pull_request_runs_only_the_single_gpu_job(self):
@@ -149,6 +162,72 @@ class BuildTestMatrixTest(unittest.TestCase):
         self.assertEqual(job["test_timeout_minutes"], 90)
 
 
+class EndToEndTest(unittest.TestCase):
+    """Which ROCm/jax-lab workloads the multi-GPU job runs, and its budget."""
+
+    def multi_job(self, size, python_version="3.12", today=SUNDAY) -> dict:
+        matrix = matrix_script.build_test_matrix(
+            target="gfx94X-dcgpu",
+            platform="linux",
+            size=size,
+            python_version=python_version,
+            today=today,
+        )
+        return job_for(matrix, "multi")
+
+    def assert_budget_covers_the_list(self, job: dict) -> None:
+        # The step must outlast every workload hitting run_jax_e2e.py's own
+        # timeout, or it is killed before the results are collected.
+        count = len(matrix_script.read_workload_list(REPO_ROOT / job["e2e_list"]))
+        self.assertGreaterEqual(
+            job["e2e_timeout_minutes"],
+            count * matrix_script.WORKLOAD_TIMEOUT_MINUTES,
+        )
+        self.assertEqual(
+            job["job_timeout_minutes"],
+            matrix_script.TIMEOUT_MINUTES_JOB + job["e2e_timeout_minutes"],
+        )
+
+    def test_medium_runs_the_medium_list(self):
+        job = self.multi_job("medium")
+
+        self.assertEqual(job["e2e_list"], matrix_script.E2E_LISTS["medium"])
+        self.assert_budget_covers_the_list(job)
+
+    def test_large_runs_the_large_list(self):
+        job = self.multi_job("large", today=TUESDAY)
+
+        self.assertEqual(job["e2e_list"], matrix_script.E2E_LISTS["large"])
+        self.assert_budget_covers_the_list(job)
+
+    def test_other_python_versions_run_none(self):
+        # jax-lab runs and pins Python 3.12 alone.
+        with contextlib.redirect_stdout(io.StringIO()):
+            job = self.multi_job("large", python_version="3.13")
+
+        self.assertEqual(job["e2e_list"], "")
+        self.assertEqual(job["e2e_timeout_minutes"], 0)
+        self.assertEqual(job["job_timeout_minutes"], matrix_script.TIMEOUT_MINUTES_JOB)
+
+    def test_the_single_gpu_job_runs_none(self):
+        matrix = matrix_script.build_test_matrix(
+            target="gfx94X-dcgpu",
+            platform="linux",
+            size="large",
+            python_version="3.12",
+            today=TUESDAY,
+        )
+        job = job_for(matrix, "all")
+
+        self.assertEqual(job["e2e_list"], "")
+        self.assertEqual(job["job_timeout_minutes"], matrix_script.TIMEOUT_MINUTES_JOB)
+
+    def test_every_list_exists(self):
+        for size, path in matrix_script.E2E_LISTS.items():
+            with self.subTest(size=size):
+                self.assertTrue((REPO_ROOT / path).is_file())
+
+
 class OutputsTest(unittest.TestCase):
     def outputs(self, argv: list[str], today=TUESDAY) -> dict[str, str]:
         with open(os.environ["GITHUB_OUTPUT"], "w") as f:
@@ -168,31 +247,43 @@ class OutputsTest(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def test_the_matrix_a_workflow_consumes(self):
-        outputs = self.outputs(["--target", "gfx94X-dcgpu", "--test-size", "large"])
+        outputs = self.outputs(
+            ["--target", "gfx94X-dcgpu", "--test-size", "large", *PY312]
+        )
 
         self.assertEqual(outputs["enabled"], "true")
+        jobs = json.loads(outputs["matrix"])["include"]
+        # The end-to-end budget follows the list's length; EndToEndTest checks it.
+        e2e_minutes = jobs[1].pop("e2e_timeout_minutes")
+        job_minutes = jobs[1].pop("job_timeout_minutes")
+        self.assertGreater(e2e_minutes, 0)
+        self.assertEqual(job_minutes, matrix_script.TIMEOUT_MINUTES_JOB + e2e_minutes)
         self.assertEqual(
-            json.loads(outputs["matrix"]),
-            {
-                "include": [
-                    {
-                        "test_subset": "all",
-                        "test_runs_on": GFX94X_SINGLE_GPU,
-                        "test_timeout_minutes": 120,
-                        "test_list": "",
-                    },
-                    {
-                        "test_subset": "multi",
-                        "test_runs_on": GFX94X_MULTI_GPU,
-                        "test_timeout_minutes": 90,
-                        "test_list": "",
-                    },
-                ]
-            },
+            jobs,
+            [
+                {
+                    "test_subset": "all",
+                    "test_runs_on": GFX94X_SINGLE_GPU,
+                    "test_timeout_minutes": 120,
+                    "test_list": "",
+                    "e2e_list": "",
+                    "e2e_timeout_minutes": 0,
+                    "job_timeout_minutes": matrix_script.TIMEOUT_MINUTES_JOB,
+                },
+                {
+                    "test_subset": "multi",
+                    "test_runs_on": GFX94X_MULTI_GPU,
+                    "test_timeout_minutes": 90,
+                    "test_list": "",
+                    "e2e_list": matrix_script.E2E_LISTS["large"],
+                },
+            ],
         )
 
     def test_a_pull_request_gets_one_job_on_the_single_gpu_runner(self):
-        outputs = self.outputs(["--target", "gfx94X-dcgpu", "--test-size", "small"])
+        outputs = self.outputs(
+            ["--target", "gfx94X-dcgpu", "--test-size", "small", *PY312]
+        )
 
         self.assertEqual(
             json.loads(outputs["matrix"]),
@@ -203,6 +294,9 @@ class OutputsTest(unittest.TestCase):
                         "test_runs_on": GFX94X_SINGLE_GPU,
                         "test_timeout_minutes": 45,
                         "test_list": matrix_script.SMALL_TEST_LIST,
+                        "e2e_list": "",
+                        "e2e_timeout_minutes": 0,
+                        "job_timeout_minutes": matrix_script.TIMEOUT_MINUTES_JOB,
                     }
                 ]
             },
@@ -210,10 +304,12 @@ class OutputsTest(unittest.TestCase):
 
     def test_the_nightly_picks_up_the_multi_gpu_job_on_its_day(self):
         weekday = self.outputs(
-            ["--target", "gfx94X-dcgpu", "--test-size", "medium"], today=TUESDAY
+            ["--target", "gfx94X-dcgpu", "--test-size", "medium", *PY312],
+            today=TUESDAY,
         )
         weekly = self.outputs(
-            ["--target", "gfx94X-dcgpu", "--test-size", "medium"], today=SUNDAY
+            ["--target", "gfx94X-dcgpu", "--test-size", "medium", *PY312],
+            today=SUNDAY,
         )
 
         self.assertEqual(len(json.loads(weekday["matrix"])["include"]), 1)
@@ -222,7 +318,7 @@ class OutputsTest(unittest.TestCase):
     def test_a_nightly_off_the_day_says_how_to_get_those_tests(self):
         # A nightly re-run onto another day loses the week of multi-accelerator
         # coverage, so the run says so and names the way back.
-        argv = ["--target", "gfx94X-dcgpu", "--test-size", "medium"]
+        argv = ["--target", "gfx94X-dcgpu", "--test-size", "medium", *PY312]
         with contextlib.redirect_stdout(io.StringIO()) as weekday:
             self.outputs(argv, today=TUESDAY)
         with contextlib.redirect_stdout(io.StringIO()) as weekly:
@@ -235,17 +331,21 @@ class OutputsTest(unittest.TestCase):
     def test_a_size_is_required_and_checked(self):
         # Defaulting it would quietly drop the multi-accelerator job.
         for argv in [
-            ["--target", "gfx94X-dcgpu"],
-            ["--target", "gfx94X-dcgpu", "--test-size", "meduim"],
+            ["--target", "gfx94X-dcgpu", *PY312],
+            ["--target", "gfx94X-dcgpu", "--test-size", "meduim", *PY312],
         ]:
             with self.subTest(argv=argv), self.assertRaises(SystemExit):
                 self.outputs(argv)
 
+    def test_a_python_version_is_required(self):
+        # It decides whether the end-to-end workloads run.
+        with self.assertRaises(SystemExit):
+            self.outputs(["--target", "gfx94X-dcgpu", "--test-size", "large"])
+
 
 class SmallTestSelectionTest(unittest.TestCase):
     def test_pr_small_selection_includes_rocprofiler_smoke(self):
-        repo_root = Path(__file__).resolve().parents[3]
-        listed = (repo_root / matrix_script.SMALL_TEST_LIST).read_text().splitlines()
+        listed = (REPO_ROOT / matrix_script.SMALL_TEST_LIST).read_text().splitlines()
         paths = {line.partition("#")[0].strip() for line in listed if line.strip()}
         self.assertIn("tests/logging_test.py", paths)
         self.assertIn("tests/profiler_test.py", paths)
