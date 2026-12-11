@@ -107,6 +107,27 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         for job in components:
             self.assertIn("windows", job["platform"])
 
+    def test_internal_only_keys_are_not_emitted(self):
+        # These only drive filtering inside compute_test_configurations(), but
+        # are repeated on every component in a payload the workflows pass
+        # around, so they are stripped before being handed back.
+        fetch_test_configurations.run()
+        components = self._get_components()
+        components.append(json.loads(self.gha_output["sanity_component"]))
+        self.assertGreater(len(components), 1)
+
+        for job in components:
+            leaked = fetch_test_configurations._INTERNAL_ONLY_KEYS & job.keys()
+            self.assertEqual(leaked, set(), f"{job['job_name']} leaked {leaked}")
+            # Keys the workflows read must survive the stripping. Multi-GPU
+            # components carry multi_gpu_runner in place of test_runner, which
+            # is the fallback test_artifacts.yml already encodes.
+            self.assertTrue(
+                job.keys() & {"test_runner", "multi_gpu_runner"},
+                f"{job['job_name']} has no runner key",
+            )
+            self.assertIn("platform", job)
+
     def test_rocprofiler_sdk_submits_to_cdash(self):
         config = fetch_test_configurations.test_matrix["rocprofiler-sdk"]
         self.assertIn("--enable-cdash", config["test_script"])
@@ -157,12 +178,14 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             fetch_test_configurations.test_matrix["hipblas"],
             {"skip_stages": ["math-libs", "primitives"]},
         ):
+            # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+            rocblas = {"rocblas", "rocblas-multi-gpu"}
             for skipped, expected in [
-                ("", {"hipblas", "rocblas"}),
-                ("emulation", {"hipblas", "rocblas"}),
-                ("math-libs", {"rocblas"}),
-                ("primitives", {"rocblas"}),
-                ("emulation,primitives", {"rocblas"}),
+                ("", {"hipblas"} | rocblas),
+                ("emulation", {"hipblas"} | rocblas),
+                ("math-libs", rocblas),
+                ("primitives", rocblas),
+                ("emulation,primitives", rocblas),
             ]:
                 with self.subTest(skipped=skipped):
                     os.environ["SKIP_STAGES"] = skipped
@@ -178,7 +201,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         components = self._get_components()
 
         names = {job["job_name"] for job in components}
-        self.assertEqual(names, {"rocblas", "hipblas"})
+        # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+        self.assertEqual(names, {"rocblas", "rocblas-multi-gpu", "hipblas"})
 
     # -----------------------
     # TEST_LABELS handling
@@ -1018,6 +1042,43 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("hipfft", names)
         self.assertIn("rocfft", names)
 
+    def test_rocblas_multi_gpu_selected_on_gfx94x(self):
+        """`test:rocblas` selects the rocblas multi-GPU split job through its
+        base_project, and the job runs on the family's 2-GPU runner."""
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocblas"])
+
+        def fake_get_all_families(_):
+            return _families(**{"test-runs-on": "linux-mi300-1gpu"})
+
+        fetch_test_configurations.get_all_families_for_trigger_types = (
+            fake_get_all_families
+        )
+
+        fetch_test_configurations.run()
+        components = self._get_components()
+
+        names = {job["job_name"] for job in components}
+        self.assertIn("rocblas", names)
+        job = next(j for j in components if j["job_name"] == "rocblas-multi-gpu")
+        self.assertEqual(job["multi_gpu_runner"], "linux-mi300-2gpu")
+
+    def test_rocblas_multi_gpu_skipped_outside_gfx94x(self):
+        """The rocblas multi-GPU job runs on gfx94X only, so gfx950 skips it even
+        though it has a multi-GPU pool and runs the FFT multi-GPU jobs."""
+        os.environ["AMDGPU_FAMILIES"] = "gfx950-dcgpu"
+
+        def fake_get_all_families(_):
+            return _families(family="gfx950", prefix="linux-gfx950")
+
+        fetch_test_configurations.get_all_families_for_trigger_types = (
+            fake_get_all_families
+        )
+
+        fetch_test_configurations.run()
+        names = {job["job_name"] for job in self._get_components()}
+        self.assertNotIn("rocblas-multi-gpu", names)
+        self.assertIn("rocfft-multi-gpu", names)
+
     def test_multi_gpu_job_excluded_for_quick_tests(self):
         """Multi-GPU tests are skipped on quick runs (temporary capacity constraint)."""
         os.environ["TEST_TYPE"] = "quick"
@@ -1036,6 +1097,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         # Multi-GPU jobs like rccl/rocshmem should be excluded for quick runs
         self.assertNotIn("rccl", names)
         self.assertNotIn("rocshmem", names)
+        self.assertNotIn("rocblas-multi-gpu", names)
 
     def test_multi_gpu_job_included_for_standard_tests(self):
         """Multi-GPU tests run on standard (and higher) tiers."""
@@ -1052,9 +1114,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         components = self._get_components()
 
         names = {job["job_name"] for job in components}
-        # Both multi-GPU jobs should be included for standard tier
+        # rccl, rocshmem and rocblas-multi-gpu run on the standard tier
         self.assertIn("rccl", names)
         self.assertIn("rocshmem", names)
+        self.assertIn("rocblas-multi-gpu", names)
 
     # -----------------------
     # ci:run-multi-gpu label forcing

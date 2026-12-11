@@ -267,7 +267,10 @@ CI runs on pushes to `main` if modified files pass the filters in
 The
 [`multi_arch_release.yml`](https://github.com/ROCm/rockrel/blob/main/.github/workflows/multi_arch_release.yml)
 workflow in https://github.com/ROCm/rockrel runs once a day. It selects _all_
-families, builds release artifacts, and runs comprehensive tests.
+families, builds release artifacts, and runs comprehensive tests. Families with
+a WSL runner (`test-runs-on-wsl`) are also tested on WSL, as with the
+`ci:run-wsl` label, in a separate non-blocking `test_artifacts.yml` run whose
+name includes the WSL runner label.
 
 ### Workflow dispatch
 

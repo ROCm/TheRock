@@ -1,6 +1,7 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
+import argparse
 import logging
 import os
 import shlex
@@ -21,6 +22,9 @@ SHARD_INDEX = int(os.getenv("SHARD_INDEX", 1)) - 1
 TOTAL_SHARDS = int(os.getenv("TOTAL_SHARDS", 1))
 AMDGPU_FAMILIES = os.getenv("AMDGPU_FAMILIES")
 TEST_TYPE = os.getenv("TEST_TYPE", "standard")
+# Catch2 tag for tests needing >1 GPU, exposed as a CTest label by
+# ADD_TAGS_AS_LABELS in catch/cmake/hip-tests.cmake.
+MULTI_GPU_LABEL = "multigpu"
 os_type = platform.system().lower()
 # WSL (kernel release "...-microsoft-standard-WSL2", also seen in containers)
 # runs the Linux build and has its own TEST_TO_IGNORE entries.
@@ -181,7 +185,7 @@ def setup_env(env):
         env["HSA_ENABLE_SDMA"] = "1"
 
 
-def execute_tests(env):
+def execute_tests(env, multi_gpu=False):
     # Allow for more time in ASAN mode to run the tests.
     timeout = 1500 if is_asan() else 600
     cmd = [
@@ -195,8 +199,11 @@ def execute_tests(env):
         f"{timeout}",
     ]
 
-    # If quick tests are enabled, run only the smoke test subset
-    if TEST_TYPE == "quick":
+    # --multi-gpu runs only the multi-GPU tests; otherwise quick runs only the
+    # smoke test subset.
+    if multi_gpu:
+        cmd.extend(["-L", MULTI_GPU_LABEL])
+    elif TEST_TYPE == "quick":
         cmd.extend(["-L", "smoke"])
 
     ignored_tests = list(GENERIC_TEST_TO_IGNORE)
@@ -210,5 +217,13 @@ def execute_tests(env):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Run the hip-tests catch suite.")
+    parser.add_argument(
+        "--multi-gpu",
+        action="store_true",
+        help=f"Run only the [{MULTI_GPU_LABEL}] tagged tests, which require >1 GPU.",
+    )
+    args = parser.parse_args()
+
     setup_env(env)
-    execute_tests(env)
+    execute_tests(env, multi_gpu=args.multi_gpu)
