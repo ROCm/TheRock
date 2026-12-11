@@ -300,7 +300,8 @@ in the plan:
 
 1. The source location comes from the index, using the run in each entry's
    `provenance`. Locations in the plan are ignored. The index location must match
-   that run.
+   that run. For S3, the bucket and folder are read from the index location, so
+   populate makes no GitHub API calls, however many runs the artifacts come from.
 1. Before copying anything, every archive, checksum, and fingerprint file must
    exist at the source, the checksum must equal the index digest, and the
    fingerprint must equal the indexed fingerprint. Only the small checksum and
@@ -310,6 +311,9 @@ in the plan:
    downloaded.
 1. Only then are the fingerprints copied. A fingerprint in the destination
    therefore means its archives were copied.
+
+Artifact groups are independent, so populate checks and copies up to 16 groups
+at a time. All S3 sources share the destination's S3 client.
 
 Uploads come from TheRock's own CI, so populate trusts a successful copy: it does
 not read the copied files back or download the archives to hash them.

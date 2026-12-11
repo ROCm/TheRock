@@ -57,6 +57,7 @@ files are read; archives are copied within the backend, never downloaded.
 """
 
 import argparse
+import concurrent.futures
 from dataclasses import asdict, dataclass
 import json
 import os
@@ -64,6 +65,7 @@ import platform as platform_module
 import re
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -79,6 +81,7 @@ from _therock_utils.artifact_backend import (
     create_backend_from_env,
 )
 from _therock_utils.artifacts import ArtifactName
+from _therock_utils.workflow_outputs import WorkflowOutputRoot
 from artifact_manager import (
     CopyRequest,
     DownloadRequest,
@@ -115,6 +118,10 @@ SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 NAME_PART = re.compile(r"[^_\s/\\:]+\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 RUN_ID = re.compile(r"[0-9]+\Z")
+# Host suffix of the public S3 URLs recorded in the index.
+S3_HOST_SUFFIX = ".s3.amazonaws.com"
+# Artifact groups that populate checks and copies at the same time.
+POPULATE_CONCURRENCY = 16
 
 
 class CacheError(ValueError):
@@ -810,11 +817,9 @@ def find_archive_problem(entry: CacheEntry, backend: ArtifactBackend) -> str | N
     try:
         for output in entry.outputs:
             checksum_key = output.key + ".sha256sum"
-            if not (
-                backend.artifact_exists(output.key)
-                and backend.artifact_exists(checksum_key)
-            ):
+            if not backend.artifact_exists(output.key):
                 return "unavailable"
+            # A missing checksum file fails the download: no separate check.
             text = read_remote_text(backend, checksum_key)
             if parse_checksum(text, checksum_key, output.key) != output.digest:
                 return "checksum_mismatch"
@@ -834,8 +839,7 @@ def find_fingerprint_problem(entry: CacheEntry, backend: ArtifactBackend) -> str
     """
     key = fingerprint_key(entry.artifact)
     try:
-        if not backend.artifact_exists(key):
-            return "unavailable"
+        # A missing fingerprint file fails the download: no separate check.
         text = read_remote_text(backend, key)
         if digest(text.strip(), key) != entry.fingerprint:
             return "fingerprint_mismatch"
@@ -855,35 +859,87 @@ def same_location(first: ArtifactBackend, second: ArtifactBackend) -> bool:
     return first.base_uri.rstrip("/") == second.base_uri.rstrip("/")
 
 
-def source_backend_for(
-    entry: CacheEntry,
-    destination: ArtifactBackend,
-    sources: dict[SourceKey, ArtifactBackend],
-) -> ArtifactBackend:
-    """Return the backend of the CI run that produced an indexed artifact."""
-    key = SourceKey(
-        repository=entry.provenance.repository,
+def s3_backend_from_uri(entry: CacheEntry, s3_client: object | None) -> S3Backend:
+    """Return the S3 backend of the run that produced an entry, from the index.
+
+    The index records each archive's public URL,
+    `https://<bucket>.s3.amazonaws.com/<external_repo><run_id>-<platform>/<key>`,
+    so the bucket and folder are known without asking GitHub for the run.
+    """
+    location = entry.outputs[0].uri
+    uri = urlsplit(location)
+    bucket = uri.netloc.removesuffix(S3_HOST_SUFFIX)
+    require(
+        uri.scheme == "https" and bool(bucket) and bucket != uri.netloc,
+        f"{entry.artifact.stem}: not an S3 location: {location}",
+    )
+    prefix = uri.path.lstrip("/").rpartition("/")[0]
+    run_folder = f"{entry.provenance.run_id}-{entry.platform}"
+    external_repo = prefix.removesuffix(run_folder)
+    require(
+        prefix.endswith(run_folder)
+        and (not external_repo or external_repo.endswith("/")),
+        f"{entry.artifact.stem}: {location} is not in the folder of run {run_folder}",
+    )
+    root = WorkflowOutputRoot(
+        bucket=bucket,
+        external_repo=external_repo,
         run_id=entry.provenance.run_id,
         platform=entry.platform,
     )
-    if key not in sources:
-        sources[key] = _create_source_backend(
-            platform=key.platform,
-            source_run_id=key.run_id,
-            source_repository=key.repository,
-            local_staging_dir=None,
+    return S3Backend(root, s3_client=s3_client)
+
+
+class SourceBackends:
+    """The backends of the CI runs that produced indexed artifacts.
+
+    One backend per run. S3 backends are built from the locations in the index
+    and share the destination's S3 client, so many source runs cost no GitHub
+    API calls and no extra clients. Safe to use from several threads.
+    """
+
+    def __init__(self, destination: ArtifactBackend):
+        self.destination = destination
+        self._backends: dict[SourceKey, ArtifactBackend] = {}
+        self._lock = threading.Lock()
+
+    def for_entry(self, entry: CacheEntry) -> ArtifactBackend:
+        """Return the backend of the CI run that produced an indexed artifact."""
+        key = SourceKey(
+            repository=entry.provenance.repository,
+            run_id=entry.provenance.run_id,
+            platform=entry.platform,
         )
-    source = sources[key]
-    require(
-        type(source) is type(destination),
-        f"Cannot copy from {type(source).__name__} to {type(destination).__name__}; "
-        "set THEROCK_LOCAL_STAGING_DIR for both or for neither",
-    )
-    require(
-        not same_location(source, destination),
-        "Destination must differ from every source location",
-    )
-    return source
+        with self._lock:
+            if key not in self._backends:
+                self._backends[key] = self._create(entry)
+            source = self._backends[key]
+        require(
+            type(source) is type(self.destination),
+            f"Cannot copy from {type(source).__name__} to "
+            f"{type(self.destination).__name__}; "
+            "set THEROCK_LOCAL_STAGING_DIR for both or for neither",
+        )
+        require(
+            not same_location(source, self.destination),
+            "Destination must differ from every source location",
+        )
+        return source
+
+    def _create(self, entry: CacheEntry) -> ArtifactBackend:
+        if urlsplit(entry.outputs[0].uri).scheme == "file":
+            return _create_source_backend(
+                platform=entry.platform,
+                source_run_id=entry.provenance.run_id,
+                source_repository=entry.provenance.repository,
+                local_staging_dir=None,
+            )
+        s3_client = (
+            self.destination.s3_client
+            if isinstance(self.destination, S3Backend)
+            else None
+        )
+        return s3_backend_from_uri(entry, s3_client)
 
 
 def copy_fingerprint(
@@ -897,12 +953,12 @@ def copy_fingerprint(
 
 def copy_archives(
     entries: list[CacheEntry],
-    sources: dict[SourceKey, ArtifactBackend],
+    sources: SourceBackends,
     destination: ArtifactBackend,
 ) -> str | None:
     """Copy each archive and its checksum. Return a failure reason, or None."""
     for entry in entries:
-        source = source_backend_for(entry, destination, sources)
+        source = sources.for_entry(entry)
         for output in entry.outputs:
             request = CopyRequest(
                 artifact_key=output.key, source_backend=source, dest_backend=destination
@@ -914,12 +970,12 @@ def copy_archives(
 
 def copy_fingerprints(
     entries: list[CacheEntry],
-    sources: dict[SourceKey, ArtifactBackend],
+    sources: SourceBackends,
     destination: ArtifactBackend,
 ) -> str | None:
     """Copy each fingerprint file. Return a failure reason, or None."""
     for entry in entries:
-        source = source_backend_for(entry, destination, sources)
+        source = sources.for_entry(entry)
         try:
             copy_fingerprint(source, destination, fingerprint_key(entry.artifact))
         except TRANSFER_ERRORS:
@@ -931,7 +987,7 @@ def populate_group(
     group: GroupKey,
     matches: list[ArtifactMatch],
     index: CacheIndex,
-    sources: dict[SourceKey, ArtifactBackend],
+    sources: SourceBackends,
     destination: ArtifactBackend,
 ) -> PopulateGroup:
     """Copy one artifact group, or say why it was not reused.
@@ -988,7 +1044,7 @@ def populate_group(
         return outcome("skipped", "incomplete_group")
 
     for entry in entries:
-        source = source_backend_for(entry, destination, sources)
+        source = sources.for_entry(entry)
         if any(
             output.uri != archive_uri(source, output.key) for output in entry.outputs
         ):
@@ -1023,17 +1079,24 @@ def populate_artifacts_from_plan(
     for match in plan.artifacts:
         group = GroupKey(platform=plan.platform, name=match.name, target=match.target)
         plan_groups.setdefault(group, []).append(match)
-    sources: dict[SourceKey, ArtifactBackend] = {}
-    groups = [
-        populate_group(
+    sources = SourceBackends(destination)
+
+    def populate(item: tuple[GroupKey, list[ArtifactMatch]]) -> PopulateGroup:
+        group, matches = item
+        return populate_group(
             group=group,
             matches=matches,
             index=index,
             sources=sources,
             destination=destination,
         )
-        for group, matches in plan_groups.items()
-    ]
+
+    # Groups are independent, so check and copy them in parallel. `map` keeps
+    # the plan's order and raises the first error.
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=POPULATE_CONCURRENCY
+    ) as executor:
+        groups = list(executor.map(populate, plan_groups.items()))
     reused = sum(group.status == "reused" for group in groups)
     if groups and reused == len(groups):
         status = "reused"
