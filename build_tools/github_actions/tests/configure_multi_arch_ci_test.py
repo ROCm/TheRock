@@ -2517,7 +2517,7 @@ class TestSelectTargets(unittest.TestCase):
         self.assertNotIn("gfx950", result.linux_build_only_families)
 
     def test_test_only_label_without_build_raises_error(self):
-        """ci:test:gfx* labels without corresponding build label raises error."""
+        """Test families without a corresponding build raise an error."""
         inputs = cm.CIInputs(
             run_id="12345",
             event_name="pull_request",
@@ -2531,6 +2531,15 @@ class TestSelectTargets(unittest.TestCase):
             ValueError, "ci:test:gfx950 label requires a corresponding build label"
         ):
             cm.select_targets(inputs)
+        # Likewise for *_test_amdgpu_families: gfx1151 is listed but not built.
+        for platform in ("linux", "windows"):
+            families = {
+                f"{platform}_amdgpu_families": ["gfx110x"],
+                f"{platform}_test_amdgpu_families": ["gfx1151"],
+            }
+            with self.subTest(platform=platform):
+                with self.assertRaisesRegex(ValueError, f"not built on {platform}"):
+                    cm.select_targets(replace(inputs, pr_labels=[], **families))
 
     def test_test_only_label_with_build_only_label_is_valid(self):
         """ci:test:gfx* works when paired with ci:build:gfx* (not just ci:gfx*)."""
