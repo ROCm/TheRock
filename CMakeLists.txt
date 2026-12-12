@@ -321,27 +321,21 @@ therock_validate_amdgpu_targets()
 # Size reduction options
 # Like THEROCK_BUILD_TESTING, defaults are set here in code and an explicit
 # -D<OPTION>=ON|OFF on the command line wins. Edit the defaults below to change
-# them. ICF defaults to ON only on Linux when every target is gfx1150-gfx1153,
-# so other architectures (e.g. MI series) are unaffected. Slim artifacts default
-# to OFF for every target; -DTHEROCK_SLIM_ARTIFACTS=ON enables it on any target.
+# them. All options are OFF for every GPU target, except that ICF follows
+# THEROCK_SLIM_ARTIFACTS on Linux.
 ################################################################################
 
-set(_therock_size_default OFF)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND THEROCK_AMDGPU_TARGETS AND NOT "${THEROCK_AMDGPU_TARGETS}" MATCHES "-NOTFOUND$")
-  set(_therock_non_gfx115x_targets ${THEROCK_AMDGPU_TARGETS})
-  list(FILTER _therock_non_gfx115x_targets EXCLUDE REGEX "^gfx115[0-3]")
-  if(NOT _therock_non_gfx115x_targets)
-    set(_therock_size_default ON)
-  endif()
-endif()
-
-# Enable LLD identical code folding for AMD toolchains.
-if(NOT DEFINED THEROCK_ENABLE_ICF)
-  set(THEROCK_ENABLE_ICF ${_therock_size_default})
-endif()
 # Link without .symtab (only .dynsym) and leave THEROCK_SLIM_EXCLUDES out of artifacts.
 if(NOT DEFINED THEROCK_SLIM_ARTIFACTS)
   set(THEROCK_SLIM_ARTIFACTS OFF)
+endif()
+# Enable LLD identical code folding for AMD toolchains.
+if(NOT DEFINED THEROCK_ENABLE_ICF)
+  if(THEROCK_SLIM_ARTIFACTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(THEROCK_ENABLE_ICF ON)
+  else()
+    set(THEROCK_ENABLE_ICF OFF)
+  endif()
 endif()
 # Hide inline symbols in HIP compilation.
 if(NOT DEFINED THEROCK_HIP_HIDE_INLINE_SYMBOLS)
