@@ -521,6 +521,12 @@ print(jax.devices())
 > The script edits the installed files in place, is idempotent, and is a no-op on ROCm 7
 > or once a fixed `jaxlib` is installed.
 
+> [!NOTE]
+> The dev and nightly indexes also carry `.dev` builds of `jax`, `jaxlib`, and the
+> ROCm plugin and PJRT, built from upstream `jax-ml/jax` `main`. Installing `jax` or
+> `jaxlib` from those indexes alone without a version pin resolves to that build, so
+> pin versions and take `jax` from PyPI as shown above to get a release.
+
 ### Installing multi-arch native packages
 
 Native packages are installable via operating system package managers.

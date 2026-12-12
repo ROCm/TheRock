@@ -98,9 +98,6 @@ JAX_REF_CONFIGS = {
         # Published to rocm/jax/whl-next for these alone: publication to the
         # bkc stream fails for every JAX row today.
         "publish_release_types": ["dev", "nightly"],
-        # The tests install jax and jaxlib from the aggregate whl-next, which
-        # does not route them yet (rocm_whl_next_ownership.yaml).
-        "run_tests": False,
         # JAX dropped Python 3.11 support in 0.11.0.
         "exclude_python_versions": ["3.11"],
     },
