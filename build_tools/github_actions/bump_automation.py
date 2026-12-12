@@ -162,9 +162,7 @@ def gh_api(
     """Make a GitHub API request and return the parsed JSON response.
 
     GET requests are retried on transient server errors (502/503/504) with
-    exponential backoff.  The run-jobs endpoint on large Multi-Arch CI runs
-    (~900 jobs) frequently returns 502 on individual pages; retrying lets
-    ``_list_run_jobs`` paginate through them reliably.
+    exponential backoff.
     """
     url = f"https://api.github.com/{endpoint}"
     headers = {
@@ -202,54 +200,37 @@ def gh_api(
     )
 
 
-LIBRARIES_BASELINE_GATE_JOB_NAME = "Libraries Baseline Ready"
-# A Multi-Arch CI run has ~900 jobs, and the run-jobs endpoint reliably
-# answers 502 for those runs at the API maximum of 100 per page. 50 serves.
-RUN_JOBS_PAGE_SIZE = 50
+LIBRARIES_BASELINE_GATE_JOB_NAMES = (
+    "Linux::release / Build Multi-Arch Stages / Libraries Baseline Ready",
+    "Windows::release / Build Multi-Arch Stages / Libraries Baseline Ready",
+)
 
 
-def _list_run_jobs(repo: str, token: str, run_id: str | int) -> list[dict[str, Any]]:
-    """Return every job in a workflow run, following pagination."""
-    jobs: list[dict[str, Any]] = []
-    page = 1
-
-    while True:
-        result = gh_api(
-            token,
-            f"repos/{repo}/actions/runs/{run_id}/jobs"
-            f"?per_page={RUN_JOBS_PAGE_SIZE}&page={page}",
-        )
-        page_jobs = result.get("jobs", [])
-        jobs.extend(page_jobs)
-
-        if len(page_jobs) < RUN_JOBS_PAGE_SIZE or len(jobs) >= result.get(
-            "total_count", 0
-        ):
-            return jobs
-
-        page += 1
-
-
-def _baseline_gate_jobs_succeeded(repo: str, token: str, run_id: str | int) -> bool:
-    """Return whether every "Libraries Baseline Ready" job in this run succeeded.
+def _baseline_gate_jobs_succeeded(repo: str, token: str, check_suite_id: int) -> bool:
+    """Require successful Linux and Windows baseline gates in this check suite.
 
     That job (defined in multi_arch_build_portable_linux.yml and
     multi_arch_build_windows.yml) depends on exactly the stages rocm-libraries
     reuses via `baseline_run_id`. Checking it instead of the whole run's
     `conclusion` means an unrelated math-libs/compiler-runtime failure
     elsewhere in the matrix does not block a baseline that is otherwise fine
-    to reuse. If no such job is found at all, treat the run as unsafe to use;
-    that should only happen for a run that predates this gate.
+    to reuse. Exact-name Checks API queries avoid downloading hundreds of
+    unrelated jobs. Scoping to the workflow run's check suite prevents mixing
+    results from different runs on the same commit. Missing gates are unsafe.
     """
-    gate_jobs = [
-        job
-        for job in _list_run_jobs(repo, token, run_id)
-        if job["name"].endswith(LIBRARIES_BASELINE_GATE_JOB_NAME)
-    ]
-    if not gate_jobs:
-        log(f"[WARN] Run {run_id} has no '{LIBRARIES_BASELINE_GATE_JOB_NAME}' job")
-        return False
-    return all(job.get("conclusion") == "success" for job in gate_jobs)
+    for name in LIBRARIES_BASELINE_GATE_JOB_NAMES:
+        result = gh_api(
+            token,
+            f"repos/{repo}/check-suites/{check_suite_id}/check-runs"
+            f"?check_name={quote(name, safe='')}&filter=latest&per_page=100",
+        )
+        checks = result.get("check_runs", [])
+        if len(checks) != 1 or checks[0].get("conclusion") != "success":
+            log(
+                f"[INFO] Check suite {check_suite_id}: {name!r} missing or unsuccessful"
+            )
+            return False
+    return True
 
 
 def gh_api_paginate(token: str, endpoint: str) -> list:
@@ -293,8 +274,7 @@ def get_baseline_run_id_from_merged_pr(
     have no gate job (see #9402). Those duplicates can also come back first
     in the list, so the gate job, not list order, decides which run is used.
 
-    Returns ``None`` when no matching run's gate job succeeded; the caller
-    preserves the existing ``baseline-run-id`` in that case.
+    Returns ``None`` when no matching run has both successful platform gates.
     """
     # Find the PR that produced this merge commit
     prs = gh_api(token, f"repos/{repo}/commits/{merge_commit_sha}/pulls")
@@ -327,12 +307,11 @@ def get_baseline_run_id_from_merged_pr(
 
     for run in matching_runs:
         try:
-            gate_succeeded = _baseline_gate_jobs_succeeded(repo, token, run["id"])
+            gate_succeeded = _baseline_gate_jobs_succeeded(
+                repo, token, run["check_suite_id"]
+            )
         except RuntimeError as e:
-            # The jobs endpoint is flaky on runs this large. Skipping the run
-            # costs a baseline refresh; letting the error escape would abort
-            # the whole pin PR.
-            log(f"[WARN] Could not read jobs for run {run['id']}: {e}")
+            log(f"[WARN] Could not read baseline checks for run {run['id']}: {e}")
             continue
         if gate_succeeded:
             log(
@@ -342,7 +321,7 @@ def get_baseline_run_id_from_merged_pr(
             )
             return str(run["id"])
         log(
-            f"[WARN] Run {run['id']} (status={run.get('status')}, "
+            f"[INFO] Run {run['id']} (status={run.get('status')}, "
             f"conclusion={run.get('conclusion')}) does not have all reused "
             f"stages succeeded; skipping"
         )
@@ -412,7 +391,7 @@ def _update_ref_date_comment(line: str, new_ref: str) -> str:
 def update_ci_env_file(
     file_path: str, new_ref: str, baseline_run_id: str | None = None
 ) -> None:
-    """Update therock-ref and baseline-run-id in a ci-env composite action file."""
+    """Update therock-ref and set baseline-run-id, clearing it when none is given."""
     with open(file_path, "r") as f:
         lines = f.readlines()
 
@@ -459,11 +438,8 @@ def update_ci_env_file(
                     f'{indent}value: "{baseline_run_id}" # Updated by assistant-librarian[bot] on submodule bumps\n'
                 )
             else:
-                # Preserve the existing baseline-run-id when no successful run
-                # is found.  A stale-but-valid baseline is better than none:
-                # blanking the field disables stage reuse and forces a full
-                # rebuild in rocm-libraries CI.
-                updated_lines.append(line)
+                indent = line[: line.find("value:")]
+                updated_lines.append(f'{indent}value: ""\n')
             in_baseline_run_id = False
             continue
 
@@ -476,8 +452,7 @@ def update_ci_env_file(
         f.writelines(updated_lines)
 
     log(f"[INFO] Updated {file_path}")
-    if baseline_run_id:
-        log(f"[INFO] Set baseline-run-id to {baseline_run_id}")
+    log(f"[INFO] Set baseline-run-id to {baseline_run_id or '(empty)'}")
 
 
 def _therock_workflow_ref_matches(content: str) -> list[re.Match[str]]:
@@ -1113,9 +1088,10 @@ def create_reverse_bump(
         if baseline_run_id:
             log(f"[INFO] Using baseline run ID {baseline_run_id} from merged PR")
         else:
-            log(
-                f"[WARN] Could not find baseline run ID from merged PR; "
-                f"keeping existing baseline-run-id in ci-env"
+            raise RuntimeError(
+                f"No compatible rocm-libraries baseline found for TheRock commit "
+                f"{pinned_ref}; both Linux and Windows baseline gates must succeed. "
+                "No reverse bump was prepared."
             )
 
     # Update workflow YAML
@@ -1193,17 +1169,11 @@ def create_reverse_bump(
             pr_body += "\n\nThis literal ref was not checked for existence in TheRock."
         if therock_ref is not None and updater == "ci-env":
             pr_body += (
-                "\n\nThe existing `baseline-run-id` is preserved when pinning a "
-                "literal ref. Review its compatibility before relying on stage reuse."
+                "\n\nCleared `baseline-run-id` because a fixed baseline cannot track "
+                "a literal ref that may change."
             )
         elif baseline_run_id:
             pr_body += f"\n\nBaseline run ID: [{baseline_run_id}](https://github.com/{THEROCK_REPO}/actions/runs/{baseline_run_id})"
-        else:
-            pr_body += (
-                "\n\n**Note:** No successful baseline run was found for the "
-                "merged PR. The existing `baseline-run-id` in ci-env was "
-                "preserved (not cleared)."
-            )
 
         pr = gh_api(
             token,
