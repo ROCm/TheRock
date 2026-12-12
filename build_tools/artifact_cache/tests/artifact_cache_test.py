@@ -9,7 +9,7 @@ layout as S3: {staging}/{run_id}-{platform}/{artifact files}.
 """
 
 from collections.abc import Callable
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import AbstractContextManager, redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
@@ -19,8 +19,12 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from boto3.exceptions import S3UploadFailedError
+from botocore.client import BaseClient
+from botocore.exceptions import ClientError
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent.parent))
@@ -724,7 +728,6 @@ class IndexTest(CacheTestCase):
             "credentials": with_output(uri="https://user:pw@example.com/" + archive),
             "query": with_output(uri="https://example.com/" + archive + "?x=1"),
             "relative file": with_output(uri="file://relative/" + archive),
-            "uri/key mismatch": with_output(uri="https://example.com/other.tar.zst"),
             "checksum_uri scheme": with_output(checksum_uri="ftp://example.com/x"),
             "fingerprint_uri scheme": [
                 self.entry(fingerprint_uri="ftp://example.com/x")
@@ -867,6 +870,21 @@ class PopulateTest(CacheTestCase):
     def edit_source(self, name: str, text: str) -> None:
         (self.source_dir / name).write_text(text)
 
+    def failing_copies(
+        self, error: Exception, fails: Callable[[str], bool]
+    ) -> AbstractContextManager[None]:
+        """Makes copies to destination names for which `fails` is true raise."""
+        real = artifact_cache.copy_file
+
+        def copy(
+            file_copy: artifact_cache.FileCopy, s3_client: BaseClient | None
+        ) -> None:
+            if fails(file_copy.destination.path.name):
+                raise error
+            real(file_copy, s3_client)
+
+        return mock.patch.object(artifact_cache, "copy_file", copy)
+
     def test_hit_copies_archives_checksums_and_fingerprints(self):
         self.make_plan(dict.fromkeys(LLVM, sha("a")))
         code, out, _, result = self.populate()
@@ -970,9 +988,9 @@ class PopulateTest(CacheTestCase):
 
     def test_a_copy_failure_is_reported_and_not_reused(self):
         self.make_plan(dict.fromkeys(LLVM, sha("a")))
-        with mock.patch.object(
-            artifact_cache, "copy_single_artifact", return_value=False
-        ):
+        with self.failing_copies(
+            OSError("disk full"), lambda name: True
+        ), mock.patch.object(artifact_cache, "_delay_for_retry"):
             code, _, _, result = self.populate()
         self.assertEqual(code, 0)
         self.assertEqual(result["status"], "none")
@@ -982,9 +1000,9 @@ class PopulateTest(CacheTestCase):
 
     def test_a_failed_fingerprint_copy_is_reported(self):
         self.make_plan(dict.fromkeys(LLVM, sha("a")))
-        with mock.patch.object(
-            artifact_cache, "copy_fingerprint", side_effect=OSError("disk full")
-        ):
+        with self.failing_copies(
+            OSError("disk full"), lambda name: name.endswith(".fprint")
+        ), mock.patch.object(artifact_cache, "_delay_for_retry"):
             _, _, _, result = self.populate()
         self.assertEqual(result["status"], "none")
         self.assertEqual(
@@ -994,11 +1012,9 @@ class PopulateTest(CacheTestCase):
     def test_an_s3_upload_error_is_reported_as_a_failed_copy(self):
         """S3 uploads raise boto3's S3UploadFailedError, which is not a ClientError."""
         self.make_plan(dict.fromkeys(LLVM, sha("a")))
-        with mock.patch.object(
-            LocalDirectoryBackend,
-            "upload_artifact",
-            side_effect=S3UploadFailedError("upload failed"),
-        ):
+        with self.failing_copies(
+            S3UploadFailedError("upload failed"), lambda name: True
+        ), mock.patch.object(artifact_cache, "_delay_for_retry"):
             code, _, _, result = self.populate()
         self.assertEqual(code, 0)
         self.assertEqual(result["status"], "none")
@@ -1062,16 +1078,37 @@ class PopulateTest(CacheTestCase):
         self.assertEqual(result["status"], "reused")
         self.assertEqual(self.dest_files(), self.expected_llvm_files())
 
-    def test_an_index_location_that_does_not_match_the_run_fails(self):
+    def test_files_are_copied_from_their_recorded_locations(self):
+        """Locations are used as recorded, in any layout and with any names."""
+        self.make_plan(dict.fromkeys(LLVM, sha("a")))
+        elsewhere = self.root / "elsewhere" / "linux" / "artifacts"
+        elsewhere.mkdir(parents=True)
+        index = self.index()
+        for entry in index["entries"]:
+            for field, holder in [("fingerprint_uri", entry)] + [
+                (f, output)
+                for output in entry["outputs"]
+                for f in ("uri", "checksum_uri")
+            ]:
+                source = Path(url2pathname(urlsplit(holder[field]).path))
+                moved = elsewhere / ("moved-" + source.name)
+                source.rename(moved)
+                holder[field] = moved.as_uri()
+        self.index_path.write_text(json.dumps(index))
+        _, _, _, result = self.populate()
+        self.assertEqual(result["status"], "reused")
+        self.assertEqual(self.dest_files(), self.expected_llvm_files())
+
+    def test_a_location_populate_cannot_copy_fails_the_group(self):
         self.make_plan(dict.fromkeys(LLVM, sha("a")))
         index = self.index()
         output = index["entries"][0]["outputs"][0]
-        output["uri"] = "file:///elsewhere/" + output["key"]
+        output["uri"] = "https://example.com/" + output["key"]
         self.index_path.write_text(json.dumps(index))
         _, _, _, result = self.populate()
         self.assertEqual(
             self.group_results(result)["amd-llvm_generic"],
-            ("failed", "location_mismatch"),
+            ("failed", "unsupported_location"),
         )
         self.assertEqual(self.dest_files(), [])
 
@@ -1094,59 +1131,43 @@ class PopulateTest(CacheTestCase):
         )
         self.assertIn("amd-llvm_lib_generic.tar.zst", self.dest_files())
 
-    def test_populate_creates_one_source_backend_per_run_with_the_upstream_helper(self):
-        other_run = "43936062999"
-        make_run(
-            self.staging, run_id=other_run, fingerprints=dict.fromkeys(BASE, sha("c"))
-        )
-        self.record("base", run_id=other_run)
-        self.make_plan(
-            {**dict.fromkeys(LLVM, sha("a")), **dict.fromkeys(BASE, sha("c"))}, "."
-        )
-        real = artifact_cache._create_source_backend
-        with mock.patch.object(
-            artifact_cache, "_create_source_backend", wraps=real
-        ) as create_backend:
-            _, _, _, result = self.populate()
-        self.assertEqual(result["status"], "reused")
-        self.assertEqual(
-            sorted(
-                call.kwargs["source_run_id"] for call in create_backend.call_args_list
-            ),
-            sorted([RUN_ID, other_run]),
-        )
-
-    def flaky_downloads(
+    def flaky_reads(
         self, failures_allowed: int
-    ) -> tuple[Callable[[LocalDirectoryBackend, str, Path], None], list[str]]:
-        """Makes downloads of checksum files fail with OSError a number of times."""
-        real = LocalDirectoryBackend.download_artifact
+    ) -> tuple[
+        Callable[[artifact_cache.FileLocation, BaseClient | None], str], list[str]
+    ]:
+        """Makes reads of checksum files fail with OSError a number of times."""
+        real = artifact_cache.read_text
         failures: list[str] = []
 
-        def download(backend: LocalDirectoryBackend, key: str, dest_path: Path) -> None:
-            if key.endswith(".sha256sum") and len(failures) < failures_allowed:
-                failures.append(key)
+        def read(
+            location: artifact_cache.FileLocation, s3_client: BaseClient | None
+        ) -> str:
+            if location.path.name.endswith(".sha256sum") and (
+                len(failures) < failures_allowed
+            ):
+                failures.append(location.path.name)
                 raise OSError("temporary failure")
-            return real(backend, key, dest_path)
+            return real(location, s3_client)
 
-        return download, failures
+        return read, failures
 
-    def test_a_transient_download_error_is_retried(self):
+    def test_a_transient_read_error_is_retried(self):
         self.make_plan(dict.fromkeys(LLVM, sha("a")))
-        download, failures = self.flaky_downloads(failures_allowed=1)
-        with mock.patch.object(
-            LocalDirectoryBackend, "download_artifact", download
-        ), mock.patch.object(artifact_manager, "_delay_for_retry"):
+        read, failures = self.flaky_reads(failures_allowed=1)
+        with mock.patch.object(artifact_cache, "read_text", read), mock.patch.object(
+            artifact_cache, "_delay_for_retry"
+        ):
             _, _, _, result = self.populate()
         self.assertEqual(len(failures), 1)
         self.assertEqual(result["status"], "reused")
 
-    def test_a_download_that_keeps_failing_is_reported_as_unavailable(self):
+    def test_a_read_that_keeps_failing_is_reported_as_unavailable(self):
         self.make_plan(dict.fromkeys(LLVM, sha("a")))
-        download, failures = self.flaky_downloads(failures_allowed=10**6)
-        with mock.patch.object(
-            LocalDirectoryBackend, "download_artifact", download
-        ), mock.patch.object(artifact_manager, "_delay_for_retry"):
+        read, failures = self.flaky_reads(failures_allowed=10**6)
+        with mock.patch.object(artifact_cache, "read_text", read), mock.patch.object(
+            artifact_cache, "_delay_for_retry"
+        ):
             code, _, _, result = self.populate()
         self.assertEqual(code, 0)
         self.assertEqual(
@@ -1172,7 +1193,7 @@ class PopulateTest(CacheTestCase):
         ):
             code, _, err, result = self.populate()
         self.assertEqual(code, 2)
-        self.assertIn("Cannot copy from LocalDirectoryBackend to S3Backend", err)
+        self.assertIn("set THEROCK_LOCAL_STAGING_DIR for both or for neither", err)
         self.assertIsNone(result)
 
     def test_an_error_removes_a_previous_result(self):
@@ -1197,16 +1218,9 @@ class PopulateTest(CacheTestCase):
     def test_no_fingerprint_is_copied_when_an_archive_copy_fails(self):
         """Fingerprints are copied last, so a failed group publishes none."""
         self.make_plan(dict.fromkeys(LLVM, sha("a")))
-        original = artifact_cache.copy_single_artifact
-
-        def copy(request: artifact_manager.CopyRequest) -> bool:
-            if request.artifact_key == "amd-llvm_lib_generic.tar.zst":
-                return False
-            return original(request)
-
-        with mock.patch.object(
-            artifact_cache, "copy_single_artifact", side_effect=copy
-        ):
+        with self.failing_copies(
+            OSError("disk full"), lambda name: name == "amd-llvm_lib_generic.tar.zst"
+        ), mock.patch.object(artifact_cache, "_delay_for_retry"):
             _, _, _, result = self.populate()
         self.assertEqual(
             self.group_results(result)["amd-llvm_generic"], ("failed", "copy_failed")
@@ -1251,89 +1265,131 @@ class PopulateTest(CacheTestCase):
                     artifact_cache.load_plan(self.plan_path)
 
 
-def s3_entry(uri: str, run_id: str = RUN_ID) -> artifact_cache.CacheEntry:
-    """An `amd-llvm_lib_generic` index entry whose archive is at `uri`."""
-    return artifact_cache.CacheEntry(
-        platform="linux",
-        name="amd-llvm",
-        component="lib",
-        target="generic",
-        fingerprint=sha("a"),
-        fingerprint_uri=uri.rpartition("/")[0] + "/amd-llvm_lib_generic.fprint",
-        provenance=artifact_cache.Provenance(repository="ROCm/TheRock", run_id=run_id),
-        outputs=[
-            artifact_cache.Output(
-                key="amd-llvm_lib_generic.tar.zst",
-                uri=uri,
-                checksum_uri=uri + ".sha256sum",
-                digest=sha("d"),
-            )
-        ],
-    )
+class FakeS3Client:
+    """The S3 calls populate makes, on objects kept in memory."""
+
+    def __init__(self, objects: dict[tuple[str, str], bytes]) -> None:
+        self.objects = dict(objects)
+        self.calls: list[str] = []
+
+    def _get(self, bucket: str, key: str, operation: str) -> bytes:
+        self.calls.append(operation)
+        if (bucket, key) not in self.objects:
+            raise ClientError({"Error": {"Code": "404"}}, operation)
+        return self.objects[(bucket, key)]
+
+    def head_object(self, Bucket: str, Key: str) -> dict[str, object]:
+        self._get(Bucket, Key, "HeadObject")
+        return {}
+
+    def get_object(self, Bucket: str, Key: str) -> dict[str, object]:
+        return {"Body": io.BytesIO(self._get(Bucket, Key, "GetObject"))}
+
+    def copy(self, CopySource: dict[str, str], Bucket: str, Key: str) -> None:
+        data = self._get(CopySource["Bucket"], CopySource["Key"], "CopyObject")
+        self.objects[(Bucket, Key)] = data
 
 
-class S3SourceTest(unittest.TestCase):
-    """Populate finds S3 sources from the index, without the GitHub API."""
+class S3PopulateTest(unittest.TestCase):
+    """Populate copies S3 objects from their recorded URLs with one client."""
 
-    ARCHIVE = "amd-llvm_lib_generic.tar.zst"
-
-    def destination(self, s3_client: object) -> S3Backend:
-        root = WorkflowOutputRoot(
-            bucket="therock-ci-artifacts",
-            external_repo="",
-            run_id="48000000000",
-            platform="linux",
-        )
-        return S3Backend(root, s3_client=s3_client)
-
-    def test_bucket_and_folder_come_from_the_index_location(self):
-        for bucket, external_repo in (
-            ("therock-ci-artifacts", ""),
-            ("therock-ci-artifacts-external", "owner-repo/"),
-        ):
-            with self.subTest(bucket=bucket):
-                uri = (
-                    f"https://{bucket}.s3.amazonaws.com/"
-                    f"{external_repo}{RUN_ID}-linux/{self.ARCHIVE}"
+    def test_parse_location(self):
+        cases = {
+            "https://b.s3.amazonaws.com/1-linux/x.tar.zst": ("b", "1-linux/x.tar.zst"),
+            "https://b.s3.us-east-2.amazonaws.com/a/b/x": ("b", "a/b/x"),
+            "s3://b/any/layout/x": ("b", "any/layout/x"),
+            "https://example.com/x": None,
+            "https://b.s3.amazonaws.com/": None,
+        }
+        for location, expected in cases.items():
+            with self.subTest(location):
+                parsed = artifact_cache.parse_location(location)
+                self.assertEqual(
+                    None if parsed is None else (parsed.bucket, parsed.key), expected
                 )
-                source = artifact_cache.s3_backend_from_uri(s3_entry(uri), None)
-                self.assertEqual(source.bucket, bucket)
-                self.assertEqual(source.s3_prefix, f"{external_repo}{RUN_ID}-linux")
-                self.assertEqual(artifact_cache.archive_uri(source, self.ARCHIVE), uri)
 
-    def test_a_location_outside_the_run_folder_is_an_error(self):
-        for uri in (
-            f"https://example.com/{RUN_ID}-linux/{self.ARCHIVE}",
-            f"https://b.s3.amazonaws.com/43936062999-linux/{self.ARCHIVE}",
-            f"https://b.s3.amazonaws.com/x{RUN_ID}-linux/{self.ARCHIVE}",
-        ):
-            with self.subTest(uri=uri):
-                with self.assertRaises(CacheError):
-                    artifact_cache.s3_backend_from_uri(s3_entry(uri), None)
-
-    def test_sources_share_the_destination_client_and_skip_github(self):
-        client = object()
-        sources = artifact_cache.SourceBackends(self.destination(client))
-        other_run = "43936062999"
-        entries = [
-            s3_entry(
-                f"https://therock-ci-artifacts.s3.amazonaws.com/{run}-linux/{self.ARCHIVE}",
-                run_id=run,
-            )
-            for run in (RUN_ID, RUN_ID, other_run)
+    def test_hits_from_several_runs_are_copied_with_one_client(self):
+        """Sources in different buckets and layouts; no per-run setup."""
+        archive_bytes = b"archive"
+        digest = hashlib.sha256(archive_bytes).hexdigest()
+        # Two runs in different buckets, one in today's layout and one in another.
+        sources = [
+            ("dev", "old-bucket", "100-linux/"),
+            ("lib", "new-bucket", "200/linux/a/"),
         ]
+        entries, objects = [], {}
+        for component, bucket, folder in sources:
+            stem = f"amd-llvm_{component}_generic"
+            files = {
+                f"{stem}.tar.zst": archive_bytes,
+                f"{stem}.tar.zst.sha256sum": f"{digest}  {stem}.tar.zst\n".encode(),
+                f"{stem}.fprint": (sha("a") + "\n").encode(),
+            }
+            for name, data in files.items():
+                objects[(bucket, folder + name)] = data
+            url = f"https://{bucket}.s3.amazonaws.com/{folder}"
+            entries.append(
+                artifact_cache.CacheEntry(
+                    platform="linux",
+                    name="amd-llvm",
+                    component=component,
+                    target="generic",
+                    fingerprint=sha("a"),
+                    fingerprint_uri=url + f"{stem}.fprint",
+                    provenance=artifact_cache.Provenance(
+                        repository="ROCm/TheRock", run_id=RUN_ID
+                    ),
+                    outputs=[
+                        artifact_cache.Output(
+                            key=f"{stem}.tar.zst",
+                            uri=url + f"{stem}.tar.zst",
+                            checksum_uri=url + f"{stem}.tar.zst.sha256sum",
+                            digest=digest,
+                        )
+                    ],
+                )
+            )
+        index = CacheIndex(schema_version=2, status="prototype", entries=entries)
+        plan = artifact_cache.LookupPlan(
+            plan_version=1, platform="linux", status="hit", action="populate",
+            reason="", includes=[], excludes=[],
+            artifacts=[
+                artifact_cache.ArtifactMatch(
+                    name="amd-llvm", component=c, target="generic", status="hit",
+                    reason="matching_index_entry", fingerprint=sha("a"),
+                )
+                for c in ("dev", "lib")
+            ],
+        )  # fmt: skip
+        destination = S3Backend(
+            WorkflowOutputRoot(
+                bucket="dest", external_repo="", run_id="300", platform="linux"
+            )
+        )
+        client = FakeS3Client(objects)
         with mock.patch.object(
             artifact_cache, "_create_source_backend"
-        ) as create_backend, mock.patch.object(
-            WorkflowOutputRoot, "from_workflow_run"
-        ) as from_workflow_run:
-            backends = [sources.for_entry(entry) for entry in entries]
+        ) as create_backend:
+            result = artifact_cache.populate_artifacts_from_plan(
+                plan, index, destination, s3_client=client
+            )
         create_backend.assert_not_called()
-        from_workflow_run.assert_not_called()
-        self.assertIs(backends[0], backends[1])
-        self.assertIsNot(backends[0], backends[2])
-        for backend in backends:
-            self.assertIs(backend.s3_client, client)
+        self.assertEqual(result.status, "reused")
+        copied = sorted(key for bucket, key in client.objects if bucket == "dest")
+        self.assertEqual(
+            copied,
+            sorted(
+                f"300-linux/amd-llvm_{c}_generic{suffix}"
+                for c in ("dev", "lib")
+                for suffix in (".tar.zst", ".tar.zst.sha256sum", ".fprint")
+            ),
+        )
+        # Per artifact: check the archive, read the checksum and fingerprint,
+        # copy the archive, checksum, and fingerprint.
+        self.assertEqual(
+            sorted(client.calls),
+            sorted(["HeadObject", "GetObject", "GetObject"] * 2 + ["CopyObject"] * 6),
+        )
 
 
 if __name__ == "__main__":

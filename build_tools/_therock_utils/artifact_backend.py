@@ -203,11 +203,9 @@ class S3Backend(ArtifactBackend):
             {artifact_name}_{component}_{target_family}.tar.zst
     """
 
-    def __init__(self, output_root: WorkflowOutputRoot, s3_client=None):
+    def __init__(self, output_root: WorkflowOutputRoot):
         self.output_root = output_root
-        # An existing boto3 client to use, e.g. one shared by several backends.
-        # When None, a client is created on first use.
-        self._s3_client = s3_client
+        self._s3_client = None
 
     @property
     def bucket(self) -> str:

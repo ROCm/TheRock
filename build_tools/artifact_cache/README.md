@@ -283,8 +283,8 @@ which checks that they are still available before reusing them.
 ### Copy the hits into the current run with the `populate` subcommand
 
 `populate` copies the artifacts that hit in a plan into the current run's
-artifact location, using the artifact backend in `build_tools/_therock_utils`
-and the copy code in `artifact_manager.py`.
+artifact location. Each file is copied from the location recorded for it in the
+index, so hits can come from any number of runs, buckets, or artifact layouts.
 
 ```bash
 python build_tools/artifact_cache/artifact_cache.py populate \
@@ -308,22 +308,24 @@ be the same location as a source.
 For each artifact group (all components with the same name and target) that hit
 in the plan:
 
-1. The source location comes from the index, using the run in each entry's
-   `provenance`. Locations in the plan are ignored. The index location must match
-   that run. For S3, the bucket and folder are read from the index location, so
-   populate makes no GitHub API calls, however many runs the artifacts come from.
-1. Before copying anything, every archive, checksum, and fingerprint file must
-   exist at the source, the checksum must equal the index digest, and the
-   fingerprint must equal the indexed fingerprint. Only the small checksum and
-   fingerprint files are read, not the archives.
-1. Archives and checksums are copied with the `artifact_manager.py` copy code,
-   including its retries. In S3 this is a copy within S3; the archives are never
-   downloaded.
+1. The source of each file is its `uri`, `checksum_uri`, or `fingerprint_uri`
+   in the index, used as recorded. Locations in the plan are ignored. S3 sources
+   are `s3://<bucket>/<key>` or `https://<bucket>.s3.amazonaws.com/<key>`; a
+   group with any other location fails with `unsupported_location`. In the
+   destination, files get the standard artifact names that `fetch` looks for.
+1. Before copying anything, every archive must exist, the checksum file must
+   equal the index digest, and the fingerprint file must equal the indexed
+   fingerprint. Only the small checksum and fingerprint files are read, not the
+   archives.
+1. Archives and checksums are copied. In S3 this is a copy within S3; the
+   archives are never downloaded.
 1. Only then are the fingerprints copied. A fingerprint in the destination
    therefore means its archives were copied.
 
-Artifact groups are independent, so populate checks and copies up to 16 groups
-at a time. All S3 sources share the destination's S3 client.
+Each step runs over all groups at once, up to 16 files at a time, and every
+transfer uses one S3 client. Nothing is created per source run, and no GitHub API
+calls are made. Transient errors are retried up to 3 times; a missing file is not
+retried.
 
 Uploads come from TheRock's own CI, so populate trusts a successful copy: it does
 not read the copied files back or download the archives to hash them.
@@ -353,11 +355,11 @@ so a failed copy can leave some files behind.
 }
 ```
 
-| Group `status` | `reason`                                                                                                            |
-| -------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `reused`       | `all_files_copied`                                                                                                  |
-| `skipped`      | `group_not_a_hit`, `incomplete_group`, `inconsistent_group_fingerprints`                                            |
-| `failed`       | `location_mismatch`, `source_unavailable`, `source_checksum_mismatch`, `source_fingerprint_mismatch`, `copy_failed` |
+| Group `status` | `reason`                                                                                                               |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `reused`       | `all_files_copied`                                                                                                     |
+| `skipped`      | `group_not_a_hit`, `incomplete_group`, `inconsistent_group_fingerprints`                                               |
+| `failed`       | `unsupported_location`, `source_unavailable`, `source_checksum_mismatch`, `source_fingerprint_mismatch`, `copy_failed` |
 
 The overall `status` is `reused` when every group was reused, `partial` when only
 some were, and `none` otherwise.
