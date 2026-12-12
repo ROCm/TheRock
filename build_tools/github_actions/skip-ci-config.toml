@@ -105,7 +105,7 @@ jax = [
 # unrelated workflows are never accidentally included.
 #
 # This list is maintained manually and a unit test verifies that every
-# workflow transitively called by multi_arch_ci.yml is listed here.
+# workflow transitively called by a CI entry workflow is listed here.
 #
 # TODO: Compute this set dynamically by scanning workflow files for
 # ``uses: ./.github/workflows/...`` references instead of maintaining it
@@ -125,6 +125,8 @@ filenames = [
     "multi_arch_build_windows_pytorch_wheels_ci.yml",
     "multi_arch_build_windows.yml",
     "multi_arch_build_wsl_rocdxg_artifacts.yml",
+    "multi_arch_ci_asan.yml",
+    "multi_arch_ci_host_asan.yml",
     "multi_arch_ci_linux.yml",
     "multi_arch_ci_windows.yml",
     "multi_arch_ci.yml",
