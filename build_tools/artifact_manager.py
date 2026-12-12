@@ -447,7 +447,17 @@ def do_fetch(args: argparse.Namespace):
     topology = get_topology(args.topology)
 
     # Determine which artifacts to fetch
-    if args.stage == "all":
+    if args.artifacts:
+        # Named artifacts, e.g. a stage's own artifacts restored from the
+        # artifact cache, instead of a stage's inbound artifacts.
+        if args.stage != "all":
+            raise ValueError("--artifacts cannot be combined with --stage")
+        # Same name syntax and validation as --exclude-artifacts.
+        inbound = parse_excluded_artifacts(
+            args.artifacts, set(topology.artifacts.keys())
+        )
+        log(f"Fetching {len(inbound)} named artifacts: {', '.join(sorted(inbound))}")
+    elif args.stage == "all":
         # Fetch all artifacts in the topology
         inbound = set(topology.artifacts.keys())
         log(f"Fetching all {len(inbound)} artifacts")
@@ -1382,6 +1392,13 @@ def main(argv: Optional[List[str]] = None):
         default="",
         help="Comma- or semicolon-separated artifact components to exclude "
         f"when fetching. Valid components: {', '.join(ARTIFACT_COMPONENTS)}",
+    )
+    fetch_parser.add_argument(
+        "--artifacts",
+        type=str,
+        default="",
+        help="Comma- or semicolon-separated artifact names to fetch instead of "
+        "the stage's inbound artifacts",
     )
     fetch_parser.add_argument(
         "--exclude-artifacts",

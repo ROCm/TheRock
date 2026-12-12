@@ -16,7 +16,7 @@ on:
           build_native_linux, test_python_packages_matrix,
           build_rocm, rocm_package_find_links_url, rocm_package_index_url,
           pytorch_build_matrix,
-          prebuilt_stages, baseline_run_id.
+          prebuilt_stages, baseline_run_id, artifact_cache.
       test_labels:
         type: string
       rocm_package_version:
@@ -107,9 +107,28 @@ jobs:
             --amdgpu-families="${BUILD_CONFIG_DIST_AMDGPU_FAMILIES}" \
             --expand-family-to-targets
 
+  # Experimental artifact cache (#8651), for pull requests labeled
+  # `ci:artifact-cache`: copies amd-llvm from an earlier run when its
+  # fingerprints match, so compiler-runtime does not build it.
+  artifact_cache:
+    name: Setup Artifact Cache
+    if: ${{ fromJSON(inputs.build_config).artifact_cache == true }}
+    uses: ./.github/workflows/multi_arch_setup_artifact_cache.yml
+    with:
+      platform: windows
+      dist_amdgpu_families: ${{ fromJSON(inputs.build_config).dist_amdgpu_families }}
+      cmake_preset: ${{ fromJSON(inputs.build_config).build_variant_cmake_preset }}
+      runs_on: ${{ fromJSON(inputs.build_config).build_runs_on_large }}
+      release_type: ${{ inputs.release_type }}
+      repository: ${{ inputs.repository }}
+      ref: ${{ inputs.ref }}
+    permissions:
+      contents: read
+      id-token: write
+
   build_multi_arch_stages:
     name: Build Multi-Arch Stages
-    needs: copy_prebuilt_stages
+    needs: [copy_prebuilt_stages, artifact_cache]
     if: >-
       ${{
         !failure() &&
@@ -127,6 +146,8 @@ jobs:
       build_variant_suffix: ${{ fromJSON(inputs.build_config).build_variant_suffix }}
       prebuilt_stages: ${{ fromJSON(inputs.build_config).prebuilt_stages }}
       rebuild_artifacts: ${{ fromJSON(inputs.build_config).rebuild_artifacts }}
+      reused_artifacts: ${{ needs.artifact_cache.outputs.reused_artifacts }}
+      reused_fingerprints: ${{ needs.artifact_cache.outputs.reused_fingerprints }}
       skip_stages: ${{ fromJSON(inputs.build_config).skip_stages }}
       build_runs_on_large: ${{ fromJSON(inputs.build_config).build_runs_on_large }}
       build_runs_on_small: ${{ fromJSON(inputs.build_config).build_runs_on_small }}
