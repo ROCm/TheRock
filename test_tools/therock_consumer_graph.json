@@ -40,6 +40,8 @@
       "rocrtst",
       "therock-elfio",
       "therock-grpc",
+      "therock-host-blas",
+      "therock-host-blas64",
       "therock-spdlog"
     ]
   },
