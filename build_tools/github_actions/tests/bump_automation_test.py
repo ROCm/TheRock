@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 import argparse
+import json
 import os
 import subprocess
 from contextlib import AbstractContextManager, nullcontext
@@ -21,9 +22,11 @@ from bump_automation import (
     run,
     _baseline_gate_jobs_succeeded,
     _clone_url,
+    _fail_if_cancel_errors,
     _GH_API_MAX_RETRIES,
     _list_run_jobs,
     _list_workflow_runs_for_head,
+    cancel_pr_workflow_runs,
     close_stale_prs,
     close_stale_therock_ref_prs,
     create_therock_bump,
@@ -989,6 +992,61 @@ class CloseStalePrsTest(unittest.TestCase):
         ]
         self.assertEqual(len(patch_calls), 1)
         self.assertIn("pulls/42", patch_calls[0].args[1])
+
+    @patch("bump_automation.requests.request")
+    @patch("bump_automation._list_workflow_runs_for_head")
+    def test_cancel_ignores_only_unscheduled_workflow_conflict(
+        self, list_runs, request
+    ):
+        head_sha = "c" * 40
+        pr = self._stale_pr(head_sha)
+        list_runs.return_value = [
+            {
+                "id": run_id,
+                "status": "queued",
+                "head_sha": head_sha,
+                "head_branch": pr["head"]["ref"],
+            }
+            for run_id in (777, 778)
+        ]
+        message = "Cannot cancel a workflow run that has not been queued yet."
+        unscheduled = f'{{"message": "{message}"}}'
+        cases = (
+            (409, unscheduled, None, False),
+            (409, '{"message": "Another workflow conflict."}', None, True),
+            (500, unscheduled, None, True),
+            (409, message, None, True),
+            (409, "[]", None, True),
+            (
+                409,
+                f'{{"message": "Different conflict", "detail": "{message}"}}',
+                None,
+                True,
+            ),
+            (409, "{}", ValueError("integer conversion limit"), True),
+            (409, "{}", RecursionError("nesting limit"), True),
+        )
+
+        for status, body, decode_error, fatal in cases:
+            with self.subTest(status=status, body=body, decode_error=decode_error):
+                request.reset_mock()
+                request.side_effect = [
+                    _mock_response(status, text=body),
+                    _mock_response(204),
+                ]
+                with patch("json.loads", wraps=json.loads, side_effect=decode_error):
+                    errors = cancel_pr_workflow_runs(pr, "actions-token")
+
+                self.assertEqual(request.call_count, 2)
+                self.assertTrue(request.call_args.args[1].endswith("/778/cancel"))
+                if fatal:
+                    with self.assertRaisesRegex(
+                        RuntimeError, f"GitHub API failed: {status}"
+                    ):
+                        _fail_if_cancel_errors(errors)
+                else:
+                    self.assertEqual(errors, [])
+                    _fail_if_cancel_errors(errors)
 
     def test_list_failure_still_closes_and_reports_the_error(self):
         head_sha = "d" * 40
