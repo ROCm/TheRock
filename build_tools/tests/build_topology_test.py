@@ -1362,5 +1362,137 @@ class RealTopologyTest(unittest.TestCase):
         self.assertIn("hipkernelprovider", hkp.split_databases)
 
 
+class GetArtifactsConsumingTest(unittest.TestCase):
+    """The reverse of artifact_deps, against the real BUILD_TOPOLOGY.toml."""
+
+    def setUp(self):
+        self.topology = get_topology()
+
+    def test_a_leaf_artifact_reaches_only_itself(self):
+        """Seeds are always included; nothing declares rdc as a dependency."""
+        self.assertEqual(self.topology.get_artifacts_consuming(["rdc"]), {"rdc"})
+
+    def test_consumers_are_reached_transitively(self):
+        """Consumers of consumers count too, so the closure is strictly larger
+        than core-hip plus its direct dependents."""
+        direct = {
+            name
+            for name, artifact in self.topology.artifacts.items()
+            if "core-hip" in artifact.artifact_deps
+        }
+        reached = self.topology.get_artifacts_consuming(["core-hip"])
+        self.assertTrue(reached.issuperset(direct | {"core-hip"}))
+        self.assertGreater(len(reached), len(direct) + 1)
+
+    def test_no_artifacts_reaches_nothing(self):
+        self.assertEqual(self.topology.get_artifacts_consuming([]), set())
+
+
+class GetStagesRequiredForSubprojectsTest(unittest.TestCase):
+    """The build scope of a change, against the real BUILD_TOPOLOGY.toml."""
+
+    def setUp(self):
+        self.topology = get_topology()
+
+    def _stages(self, *projects):
+        return self.topology.get_stages_required_for_subprojects(list(projects)).stages
+
+    def test_scope_is_the_consumer_closure_plus_its_dependencies(self):
+        for project, expected in {
+            # Nothing consumes rdc, so the scope stops at its dependencies.
+            "projects/rdc": {"compiler-runtime", "dctools-core"},
+            # Why this method exists: core-hip's consumers are every stage.
+            "projects/hip": self.topology.get_all_stage_names(),
+        }.items():
+            with self.subTest(project=project):
+                self.assertEqual(self._stages(project), expected)
+
+    def test_partial_fan_out_is_neither_a_leaf_nor_everything(self):
+        """The scope a hardcoded "build everything" list cannot express."""
+        self.assertTrue(
+            self._stages("projects/rdc")
+            < self._stages("projects/amdsmi")
+            < self.topology.get_all_stage_names()
+        )
+
+    def test_unresolvable_subprojects_are_reported_not_dropped(self):
+        """Else a narrow scope is indistinguishable from a misread diff."""
+        scope = self.topology.get_stages_required_for_subprojects(
+            ["projects/rdc", "projects/nope"]
+        )
+        self.assertEqual(scope.unresolved, ("projects/nope",))
+        self.assertEqual(scope.stages, {"compiler-runtime", "dctools-core"})
+
+    def test_an_empty_scope_when_nothing_resolves(self):
+        for projects, unresolved in [(["projects/nope"], ("projects/nope",)), ([], ())]:
+            with self.subTest(projects=projects):
+                scope = self.topology.get_stages_required_for_subprojects(projects)
+                self.assertEqual(scope.stages, frozenset())
+                self.assertEqual(scope.artifacts, frozenset())
+                self.assertEqual(scope.unresolved, unresolved)
+
+    def test_several_subprojects_union_their_scopes(self):
+        self.assertEqual(
+            self._stages("projects/rdc", "projects/rpp"),
+            self._stages("projects/rdc") | self._stages("projects/rpp"),
+        )
+
+    def test_a_shared_source_path_seeds_every_artifact_it_builds(self):
+        """The 1:1 alias map keeps only the first artifact and drops the rest."""
+        for source_path in ["amdgpu-windows-interop", "primbench"]:
+            with self.subTest(source_path=source_path):
+                artifacts = self.topology.get_artifacts_for_source_path(source_path)
+                self.assertGreater(len(artifacts), 1, "not a shared source path")
+                scope = self.topology.get_stages_required_for_subprojects([source_path])
+                self.assertTrue(set(artifacts) <= scope.artifacts)
+
+
+class IsAnySubprojectEnabledOnPlatformTest(unittest.TestCase):
+    """Platform gating, against the real BUILD_TOPOLOGY.toml."""
+
+    def setUp(self):
+        self.topology = get_topology()
+
+    def test_windows_gating(self):
+        for projects, expected in [
+            (["projects/rdc"], False),  # linux-only
+            (["projects/hip"], True),  # cross-platform
+            (["projects/rdc", "projects/hip"], True),  # one enabled is enough
+            (["projects/nope"], True),  # unknown: never skip on a guess
+            ([], False),
+            # Shared source path: core-runtime is windows-gated behind a flag
+            # but core-hip is not, so windows cannot be skipped.
+            (["amdgpu-windows-interop"], True),
+            # Not a source path, so this exercises the alias-map fallback.
+            (["core-amdsmi"], False),
+        ]:
+            with self.subTest(projects=projects):
+                self.assertIs(
+                    self.topology.is_any_subproject_enabled_on_platform(
+                        projects, "windows"
+                    ),
+                    expected,
+                )
+
+    def test_a_shared_source_path_is_skippable_only_if_all_artifacts_are(self):
+        """Resolving to one arbitrary artifact would skip a platform too eagerly."""
+        for source_path in ["amdgpu-windows-interop", "primbench"]:
+            for platform in ["windows", "linux"]:
+                with self.subTest(source_path=source_path, platform=platform):
+                    artifacts = self.topology.get_artifacts_for_source_path(source_path)
+                    self.assertGreater(len(artifacts), 1, "not a shared source path")
+                    self.assertIs(
+                        self.topology.is_any_subproject_enabled_on_platform(
+                            [source_path], platform
+                        ),
+                        any(
+                            not self.topology.is_artifact_disabled_on_platform(
+                                self.topology.artifacts[name], platform
+                            )
+                            for name in artifacts
+                        ),
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

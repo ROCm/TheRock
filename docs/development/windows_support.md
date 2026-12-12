@@ -50,13 +50,14 @@ mainline, in open source, using MSVC, etc.).
 |                     |                                                                                                                          |                |           |                                                            |
 | core                | [amdsmi](https://github.com/ROCm/rocm-systems/tree/develop/projects/amdsmi)                                              | rocm-systems   | ❌        | Unsupported                                                |
 | core                | [ROCR-Runtime](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocr-runtime)                                  | rocm-systems   | ❌        | Unsupported                                                |
+| core                | [rocddi runtimes](https://github.com/ROCm/rocm-systems/tree/develop/runtimes)                                            | rocm-systems   | ❌        | Linux only                                                 |
 | core                | [rocminfo](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocminfo)                                          | rocm-systems   | ❌        | Unsupported                                                |
 | core                | [hipInfo (hip-tests)](https://github.com/ROCm/rocm-systems/tree/develop/projects/hip-tests)                              | rocm-systems   | ✅        |                                                            |
 | core                | [clr](https://github.com/ROCm/rocm-systems/tree/develop/projects/clr)                                                    | rocm-systems   | 🟡        | Needs a folder with prebuilt static libraries              |
 |                     |                                                                                                                          |                |           |                                                            |
 | debug-tools         | [amd-dbgapi](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocdbgapi)                                       | rocm-systems   | ✅        |                                                            |
 | debug-tools         | [rocr-debug-agent](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocr-debug-agent)                          | rocm-systems   | ❌        | Unsupported                                                |
-| debug-tools         | [rocgdb](https://github.com/ROCm/rocgdb)                                                                                 | standalone     | ❌        | Unsupported                                                |
+| debug-tools         | [rocgdb](https://github.com/ROCm/rocgdb)                                                                                 | standalone     | ✅        | Opt-in, needs MSYS2, see [Install tools](#install-tools)   |
 |                     |                                                                                                                          |                |           |                                                            |
 | profiler            | [aqlprofile](https://github.com/ROCm/rocm-systems/tree/develop/projects/aqlprofile)                                      | rocm-systems   | ❌        | Unsupported                                                |
 | profiler            | [rocprofiler-sdk](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-sdk)                            | rocm-systems   | ❌        | Unsupported                                                |
@@ -127,7 +128,9 @@ powershell.exe .\build_tools\validate_windows_install.ps1
 
 The script checks RAM, disk space, long path support, symlink capability, MSVC,
 CMake, Ninja, Git, Python, DVC, Strawberry Perl/gfortran, ccache, and git
-configuration. It is safe to re-run at any time.
+configuration. It is safe to re-run at any time. It does not check MSYS2, which
+building rocgdb needs: run `build_tools\setup_msys2.ps1` with no arguments for
+that (see [Install tools](#install-tools)).
 
 ### Prerequisites
 
@@ -173,7 +176,10 @@ configuration. It is safe to re-run at any time.
 - A Dev Drive is recommended, due to how many source and build files are used.
   See the
   [Set up a Dev Drive on Windows 11](https://learn.microsoft.com/en-us/windows/dev-drive/)
-  article for setup instructions.
+  article for setup instructions. A Dev Drive still has its files scanned, so
+  also exclude the build directory from real-time antivirus scanning, as
+  [Antivirus real-time scanning](../environment_setup_guide.md#antivirus-real-time-scanning-windows)
+  describes.
 
 - Symlink support is recommended. If symlink support is not enabled, enable
   developer mode and/or grant your
@@ -240,6 +246,39 @@ If you prefer to install tools manually, you will need:
   `choco install winflexbison3` — provides the `flex` and `bison` tools that
   Meson uses when building Mesa's gallium/D3D12 driver. Not needed if
   `THEROCK_ENABLE_SYSDEPS_AMD_MESA` is `OFF`.
+
+- MSYS2 (**required to build rocgdb**): https://www.msys2.org/.
+  rocgdb and the autotools sysdeps it links (gmp, mpfr, expat, ncurses and
+  libiconv) are built by MSYS2's UCRT64 gcc. They are built on Windows only
+  when configured with `-DTHEROCK_FLAG_ROCGDB_WINDOWS=ON`, so a build without
+  that flag needs no MSYS2. `build_tools/setup_msys2.ps1`
+  installs MSYS2 with the packages the build uses, in `C:\msys64` by
+  default:
+
+  ```bash
+  powershell.exe .\build_tools\setup_msys2.ps1 -Install
+  ```
+
+  To put it elsewhere, name the directory with `-InstallDir`, as `-Install`
+  takes no value, and configure TheRock with `-DTHEROCK_MSYS2_ROOT=<dir>`:
+
+  ```bash
+  powershell.exe .\build_tools\setup_msys2.ps1 -Install -InstallDir D:\msys64
+  ```
+
+  Without `-Install`, the script only reports whether the installation is
+  ready for the build. An MSYS2 installation of your own works too, such as
+  one from the installer at https://www.msys2.org/, as long as it has the
+  packages the build uses. Run the script without `-Install` (with
+  `-InstallDir <dir>` if it is not in `C:\msys64`): it lists the packages
+  that are missing, and the `pacman` command to run in an MSYS2 shell to
+  install them. `-Install` leaves such an installation alone unless given
+  `-Force`. Run the script with `-Help` for the details.
+
+  With the flag, rocgdb and those sysdeps follow the usual feature switches,
+  as on Linux: `THEROCK_ENABLE_DEBUG_TOOLS`, on by default, turns them all on.
+  `-DTHEROCK_ENABLE_ROCGDB=OFF` alone keeps the sysdeps, and so still needs
+  MSYS2.
 
 - Python: https://www.python.org/downloads/ (3.11+ recommended)
 
