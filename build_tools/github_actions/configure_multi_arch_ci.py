@@ -1603,6 +1603,17 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
                 f"ci:test:{target} label requires a corresponding build label "
                 f"(ci:{target} or ci:build:{target}). Tests depend on build artifacts."
             )
+    # Likewise, *_test_amdgpu_families can only list families that are built.
+    for platform, test_families, names in (
+        ("linux", ci_inputs.linux_test_amdgpu_families, linux_names),
+        ("windows", ci_inputs.windows_test_amdgpu_families, windows_names),
+    ):
+        missing = [f for f in test_families if f not in names]
+        if missing:
+            raise ValueError(
+                f"{platform}_test_amdgpu_families lists families that are not "
+                f"built on {platform}: {missing}. Tests depend on build artifacts."
+            )
 
     # TODO: For workflow_dispatch, a family requested for a specific platform
     # but not available there (e.g. gfx94x on windows) is silently dropped.
@@ -2152,20 +2163,21 @@ def _expand_build_config_for_platform(
         build_only_families = []
     if test_only_families is None:
         test_only_families = []
-    # *_test_amdgpu_families: test only the listed families, like
-    # ci:test:gfx*; all others are build-only, even with ci:run-all-archs.
-    # Merged with the labels: a listed family labeled ci:build:gfx* (without
-    # ci:test:gfx*) stays build-only.
+    # *_test_amdgpu_families narrows which families run tests.
     test_families = (
         ci_inputs.linux_test_amdgpu_families
         if platform == "linux"
         else ci_inputs.windows_test_amdgpu_families
     )
     if test_families:
+        # Families a ci:build:gfx* label (without ci:test:gfx*) made build-only.
         label_build_only = [
             f for f in build_only_families if f not in test_only_families
         ]
+        # Test only the listed families, like ci:test:gfx*, unless a label above
+        # made them build-only.
         test_only_families = [f for f in test_families if f not in label_build_only]
+        # All other families are build-only, even with ci:run-all-archs.
         build_only_families = [f for f in families if f not in test_only_families]
     build_variant = variant_config["build_variant_label"]
 
