@@ -355,6 +355,24 @@ jobs:
           echo "CC=${ROCM_HOME}/lib/llvm/bin/clang" >> "${GITHUB_ENV}"
           echo "CXX=${ROCM_HOME}/lib/llvm/bin/clang++" >> "${GITHUB_ENV}"
 
+      # rocm-sdk-core ships the amdsmi Python module under share/amd_smi but
+      # does not put it on sys.path. Without it torch falls back to
+      # HIP-initializing device counting (breaks test_cuda_nvml_based_avail).
+      # Mirrors upstream PyTorch's .ci/docker/common/install_amdsmi.sh.
+      - name: (Linux) Make amdsmi importable
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          AMDSMI_PY_DIR="$(python -c '
+          import importlib, pathlib
+          from rocm_sdk._dist_info import ALL_PACKAGES
+          core = importlib.import_module(ALL_PACKAGES["core"].get_py_package_name())
+          print(pathlib.Path(core.__file__).parent / "share" / "amd_smi")
+          ')"
+          SITE_PACKAGES="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          echo "Adding ${AMDSMI_PY_DIR} to ${SITE_PACKAGES}/amdsmi.pth"
+          echo "${AMDSMI_PY_DIR}" > "${SITE_PACKAGES}/amdsmi.pth"
+          python -c "import amdsmi; print(amdsmi.__file__)"
+
       # export_test_times.py must run from the PyTorch repo root with
       # PYTHONPATH=. because it imports internal PyTorch modules (e.g.
       # tools.stats.*) that expect the repo root on sys.path.
