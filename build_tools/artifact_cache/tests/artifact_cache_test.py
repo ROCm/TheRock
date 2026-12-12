@@ -83,7 +83,7 @@ class CacheTestCase(unittest.TestCase):
         self.root = Path(temp.name)
         self.staging = self.root / "staging"
         self.index_path = self.root / "index.json"
-        self.index_path.write_text('{"schema_version": 1, "entries": []}\n')
+        self.index_path.write_text('{"schema_version": 2, "entries": []}\n')
         env = mock.patch.dict(
             os.environ, {"THEROCK_LOCAL_STAGING_DIR": str(self.staging)}
         )
@@ -156,8 +156,19 @@ class RecordTest(CacheTestCase):
         )
         self.assertEqual(entry["outputs"][0]["key"], archive)
         self.assertEqual(entry["outputs"][0]["digest"], archive_digest())
-        self.assertTrue(entry["outputs"][0]["uri"].startswith("file://"))
-        self.assertTrue(entry["outputs"][0]["uri"].endswith("/" + archive))
+        run_dir = self.staging / f"{RUN_ID}-linux"
+        self.assertEqual(
+            (
+                entry["outputs"][0]["uri"],
+                entry["outputs"][0]["checksum_uri"],
+                entry["fingerprint_uri"],
+            ),
+            (
+                (run_dir / archive).resolve().as_uri(),
+                (run_dir / (archive + ".sha256sum")).resolve().as_uri(),
+                (run_dir / "amd-llvm_lib_generic.fprint").resolve().as_uri(),
+            ),
+        )
         self.assertEqual(self.index()["status"], "prototype")
 
     def test_include_and_exclude_patterns_select_other_artifacts(self):
@@ -371,7 +382,7 @@ class RecordTest(CacheTestCase):
                 {e["provenance"]["repository"] for e in self.index()["entries"]},
                 {"env-owner/env-repo"},
             )
-            self.index_path.write_text('{"schema_version": 1, "entries": []}\n')
+            self.index_path.write_text('{"schema_version": 2, "entries": []}\n')
             self.record("--run-github-repo", "flag-owner/flag-repo")
             self.assertEqual(
                 {e["provenance"]["repository"] for e in self.index()["entries"]},
@@ -659,11 +670,13 @@ class IndexTest(CacheTestCase):
             "component": "lib",
             "target": "generic",
             "fingerprint": sha("a"),
+            "fingerprint_uri": "https://example.com/amd-llvm_lib_generic.fprint",
             "provenance": {"repository": "ROCm/TheRock", "run_id": RUN_ID},
             "outputs": [
                 {
                     "key": archive,
                     "uri": "https://example.com/" + RUN_ID + "-linux/" + archive,
+                    "checksum_uri": "https://example.com/" + archive + ".sha256sum",
                     "digest": sha("d"),
                 }
             ],
@@ -671,7 +684,7 @@ class IndexTest(CacheTestCase):
         entry.update(overrides)
         return entry
 
-    def load(self, *entries: dict, schema_version: int = 1) -> CacheIndex:
+    def load(self, *entries: dict, schema_version: int = 2) -> CacheIndex:
         self.index_path.write_text(
             json.dumps({"schema_version": schema_version, "entries": list(entries)})
         )
@@ -681,6 +694,7 @@ class IndexTest(CacheTestCase):
         index = self.load(self.entry(), self.entry(component="dev", outputs=[{
             "key": "amd-llvm_dev_generic.tar.xz",
             "uri": "file:///cache/amd-llvm_dev_generic.tar.xz",
+            "checksum_uri": "s3://cache/sums/amd-llvm_dev_generic.tar.xz.sha256sum",
             "digest": sha("d"),
         }]))  # fmt: skip
         self.assertEqual(len(index.entries), 2)
@@ -691,6 +705,7 @@ class IndexTest(CacheTestCase):
         output = {
             "key": archive,
             "uri": "https://example.com/" + archive,
+            "checksum_uri": "https://example.com/" + archive + ".sha256sum",
             "digest": sha("d"),
         }
 
@@ -699,6 +714,9 @@ class IndexTest(CacheTestCase):
 
         missing_provenance = self.entry()
         del missing_provenance["provenance"]
+        missing_fingerprint_uri = self.entry()
+        del missing_fingerprint_uri["fingerprint_uri"]
+        missing_checksum_uri = {k: v for k, v in output.items() if k != "checksum_uri"}
         cases = {
             "fingerprint": [self.entry(fingerprint="ABC")],
             "digest": with_output(digest="abc"),
@@ -707,6 +725,12 @@ class IndexTest(CacheTestCase):
             "query": with_output(uri="https://example.com/" + archive + "?x=1"),
             "relative file": with_output(uri="file://relative/" + archive),
             "uri/key mismatch": with_output(uri="https://example.com/other.tar.zst"),
+            "checksum_uri scheme": with_output(checksum_uri="ftp://example.com/x"),
+            "fingerprint_uri scheme": [
+                self.entry(fingerprint_uri="ftp://example.com/x")
+            ],
+            "missing checksum_uri": [self.entry(outputs=[missing_checksum_uri])],
+            "missing fingerprint_uri": [missing_fingerprint_uri],
             "key/artifact mismatch": with_output(key="base_lib_generic.tar.zst"),
             "no outputs": [self.entry(outputs=[])],
             "underscore in name": [self.entry(name="amd_llvm")],
@@ -723,13 +747,18 @@ class IndexTest(CacheTestCase):
                     self.load(*entries)
 
     def test_unsupported_schema_version_is_rejected(self):
-        with self.assertRaisesRegex(CacheError, "Unsupported index schema_version"):
-            self.load(self.entry(), schema_version=2)
+        # Version 1 entries had no checksum or fingerprint locations.
+        for version in (1, 3):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(
+                    CacheError, "Unsupported index schema_version"
+                ):
+                    self.load(self.entry(), schema_version=version)
 
     def test_invalid_index_gives_exit_code_2(self):
         self.index_path.write_text(
             json.dumps(
-                {"schema_version": 1, "entries": [self.entry(fingerprint="bad")]}
+                {"schema_version": 2, "entries": [self.entry(fingerprint="bad")]}
             )
         )
         code, plan = self.lookup(self.root)
@@ -743,6 +772,7 @@ class IndexTest(CacheTestCase):
             component="lib",
             target="generic",
             fingerprint=sha("a"),
+            fingerprint_uri="s3://b/amd-llvm_lib_generic.fprint",
             provenance=artifact_cache.Provenance(
                 repository="ROCm/TheRock", run_id=RUN_ID
             ),
@@ -750,11 +780,12 @@ class IndexTest(CacheTestCase):
                 artifact_cache.Output(
                     key="amd-llvm_lib_generic.tar.zst",
                     uri="s3://b/amd-llvm_lib_generic.tar.zst",
+                    checksum_uri="s3://b/amd-llvm_lib_generic.tar.zst.sha256sum",
                     digest=sha("d"),
                 )
             ],
         )
-        index = CacheIndex(schema_version=1, status="prototype", entries=[entry])
+        index = CacheIndex(schema_version=2, status="prototype", entries=[entry])
         path = self.root / "out" / "index.json"
         artifact_cache.write_json(path, index)
         self.assertNotIn("epoch", json.loads(path.read_text())["entries"][0])
@@ -1228,10 +1259,14 @@ def s3_entry(uri: str, run_id: str = RUN_ID) -> artifact_cache.CacheEntry:
         component="lib",
         target="generic",
         fingerprint=sha("a"),
+        fingerprint_uri=uri.rpartition("/")[0] + "/amd-llvm_lib_generic.fprint",
         provenance=artifact_cache.Provenance(repository="ROCm/TheRock", run_id=run_id),
         outputs=[
             artifact_cache.Output(
-                key="amd-llvm_lib_generic.tar.zst", uri=uri, digest=sha("d")
+                key="amd-llvm_lib_generic.tar.zst",
+                uri=uri,
+                checksum_uri=uri + ".sha256sum",
+                digest=sha("d"),
             )
         ],
     )
