@@ -35,6 +35,14 @@ on:
         description: "Insert comma-separated list of Windows GPU families to build and test. ex: gfx94X, gfx120X (empty = skip windows)"
         default: ""
       # --- CI labels ---
+      linux_test_amdgpu_families:
+        type: string
+        description: "TEST ONLY - DO NOT MERGE: Linux families allowed to run tests"
+        default: ""
+      windows_test_amdgpu_families:
+        type: string
+        description: "TEST ONLY - DO NOT MERGE: Windows families allowed to run tests"
+        default: ""
       pr_labels:
         type: string
         description: "Comma-separated PR labels (e.g. ci:skip-pytorch,test:rocprim,test_filter:quick)."
@@ -196,6 +204,8 @@ jobs:
       ref: ${{ inputs.ref || '' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       windows_amdgpu_families: ${{ inputs.windows_amdgpu_families || '' }}
+      linux_test_amdgpu_families: ${{ inputs.linux_test_amdgpu_families || '' }}
+      windows_test_amdgpu_families: ${{ inputs.windows_test_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
       # No opt-in label (always runs) and no opt-out label (only ci:skip skips).
       pull_request_opt_in_label: ""
