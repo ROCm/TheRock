@@ -15,18 +15,20 @@ if(NOT WIN32)
     "${THEROCK_SOURCE_DIR}/compiler/amd-llvm/cmake/Modules")
 endif()
 
+cmake_path(RELATIVE_PATH THEROCK_FLAG_SETTINGS_FILE BASE_DIRECTORY "${THEROCK_BINARY_DIR}" OUTPUT_VARIABLE _flag_settings_arg)
 therock_cmake_subproject_declare(therock-aux-overlay
   FPRINT_SOURCE_HASH
   ADDITIONAL_SOURCE_INPUTS ${_aux_overlay_source_inputs}
   FPRINT_FILE_GLOBS
     "${THEROCK_SOURCE_DIR}/cmake/ROCMBuildFlags.cmake"
+    "${THEROCK_FLAG_SETTINGS_FILE}"
   EXTRA_DEPENDS
     "${THEROCK_SOURCE_DIR}/cmake/ROCMBuildFlags.cmake"
   EXTERNAL_SOURCE_DIR "aux-overlay"
   USE_DIST_AMDGPU_TARGETS
   BACKGROUND_BUILD
   CMAKE_ARGS
-    "-DTHEROCK_FLAG_SETTINGS_FILE=${THEROCK_FLAG_SETTINGS_FILE}"
+    "-DTHEROCK_FLAG_SETTINGS_FILE=${_flag_settings_arg}"
     "-DTHEROCK_PACKAGE_VERSION=${THEROCK_PACKAGE_VERSION}"
 )
 therock_cmake_subproject_activate(therock-aux-overlay)

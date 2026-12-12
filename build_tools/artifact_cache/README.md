@@ -16,6 +16,19 @@ matching artifacts and writes a reuse plan.
 | `prototype_artifact_cache_index.json` | Prototype index of known CI artifacts          |
 | `artifact_cache_test.py`              | Unit tests (no network or AWS access required) |
 
+## Diagnosing unexpected cache misses
+
+Unexpected cache misses can come from path-dependent inputs, source identities,
+or configuration differences. Dependency fingerprints propagate these differences
+to downstream artifacts. Diagnose and fix unintended differences in build inputs
+rather than rewriting fingerprints in the cache index or lookup logic.
+
+See [Fingerprint stability](../../docs/development/build_system.md#fingerprint-stability)
+for known sources of instability, fixes, and configure-time diagnostics.
+Missing fingerprints are distinct from mismatches: target-specific kpack-split
+artifacts currently do not emit `.fprint` files. A matching input fingerprint
+is also not an archive checksum or proof of bit-identical, relocatable output.
+
 ## Experimental LLVM artifact cache
 
 This prototype finds reusable artifacts by comparing a build's fingerprints with
