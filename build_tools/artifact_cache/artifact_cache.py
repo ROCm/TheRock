@@ -104,7 +104,7 @@ TRANSFER_ERRORS: tuple[type[Exception], ...] = (
     Boto3Error,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 PLAN_VERSION = 1
 RESULT_VERSION = 1
 INDEX_STATUS = "prototype"
@@ -161,6 +161,7 @@ class Provenance:
 class Output:
     key: str  # Archive filename, e.g. amd-llvm_lib_generic.tar.zst
     uri: str  # Where to get the archive.
+    checksum_uri: str  # Where to get the archive's `.sha256sum` file.
     digest: str  # SHA-256 of the archive, as lowercase hex.
 
 
@@ -171,6 +172,7 @@ class CacheEntry:
     component: str
     target: str
     fingerprint: str
+    fingerprint_uri: str  # Where to get the `.fprint` file.
     provenance: Provenance
     outputs: list[Output]
     # THEROCK_FPRINT_EPOCH the producer used. The epoch is already part of the
@@ -330,19 +332,20 @@ def archive_names(artifact: ArtifactId) -> tuple[str, ...]:
     return tuple(artifact.stem + suffix for suffix in ARTIFACT_EXTENSIONS)
 
 
-def check_output(output: Output, artifact: ArtifactId) -> None:
-    """Check that an output is a supported archive with an absolute location."""
-    for part in artifact:
-        name_part(part, "artifact name part")
-    require(output.key in archive_names(artifact), "Output key must match its artifact")
-    uri = urlsplit(output.uri)
+def check_location(location: str, name: str) -> None:
+    """Check that a recorded file location is a supported absolute URL.
+
+    Locations are recorded in full, so they do not depend on how CI lays out its
+    artifacts when they are read.
+    """
+    uri = urlsplit(location)
     require(
         uri.scheme in ("s3", "https", "file"),
-        "output uri must be an s3://, https://, or file:// location",
+        f"{name} must be an s3://, https://, or file:// location",
     )
     require(
         not uri.query and not uri.fragment and not uri.username and not uri.password,
-        "output uri must not contain credentials, a query, or a fragment",
+        f"{name} must not contain credentials, a query, or a fragment",
     )
     require(
         (
@@ -350,12 +353,21 @@ def check_output(output: Output, artifact: ArtifactId) -> None:
             if uri.scheme != "file"
             else uri.netloc in ("", "localhost") and uri.path.startswith("/")
         ),
-        "output uri must identify an absolute location",
+        f"{name} must identify an absolute location",
     )
+
+
+def check_output(output: Output, artifact: ArtifactId) -> None:
+    """Check that an output is a supported archive with absolute locations."""
+    for part in artifact:
+        name_part(part, "artifact name part")
+    require(output.key in archive_names(artifact), "Output key must match its artifact")
+    check_location(output.uri, "output uri")
     require(
-        uri.path.rsplit("/", 1)[-1] == output.key,
+        urlsplit(output.uri).path.rsplit("/", 1)[-1] == output.key,
         "output uri must end with the output key",
     )
+    check_location(output.checksum_uri, "output checksum_uri")
 
 
 def to_json(value: CacheIndex | LookupPlan | PopulateResult) -> dict[str, object]:
@@ -391,6 +403,9 @@ def load_index(path: Path) -> CacheIndex:
                 component=name_part(entry_data["component"], "component"),
                 target=name_part(entry_data["target"], "target"),
                 fingerprint=digest(entry_data["fingerprint"], "fingerprint"),
+                fingerprint_uri=text_field(
+                    entry_data["fingerprint_uri"], "fingerprint_uri"
+                ),
                 epoch=None if epoch is None else text_field(epoch, "epoch"),
                 provenance=Provenance(
                     repository=text_field(
@@ -402,12 +417,16 @@ def load_index(path: Path) -> CacheIndex:
                     Output(
                         key=text_field(output["key"], "output.key"),
                         uri=text_field(output["uri"], "output.uri"),
+                        checksum_uri=text_field(
+                            output["checksum_uri"], "output.checksum_uri"
+                        ),
                         digest=digest(output["digest"], "output.digest"),
                     )
                     for output in entry_data["outputs"]
                 ],
             )
             require(entry.outputs, "An entry needs at least one output")
+            check_location(entry.fingerprint_uri, "fingerprint_uri")
             for output in entry.outputs:
                 check_output(output, entry.artifact)
             entries.append(entry)
@@ -580,7 +599,7 @@ def lookup_artifacts_by_fingerprint(
 
 
 def archive_uri(backend: ArtifactBackend, archive: str) -> str:
-    """Return the location to record for an archive in a backend."""
+    """Return the full location to record for a file of a run in a backend."""
     if isinstance(backend, S3Backend):
         return backend.output_root.artifact(archive).https_url
     if isinstance(backend, LocalDirectoryBackend):
@@ -661,12 +680,14 @@ def collect_ci_run_entries(
                     paths[fingerprint_name].read_text(encoding="utf-8").strip(),
                     fingerprint_name,
                 ),
+                fingerprint_uri=archive_uri(backend, fingerprint_name),
                 epoch=epoch,
                 provenance=Provenance(repository=repository, run_id=run_id),
                 outputs=[
                     Output(
                         key=archive,
                         uri=archive_uri(backend, archive),
+                        checksum_uri=archive_uri(backend, checksum_key),
                         digest=read_checksum(paths[checksum_key], archive),
                     )
                 ],

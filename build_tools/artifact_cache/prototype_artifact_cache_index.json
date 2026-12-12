@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "status": "prototype",
   "entries": [
     {
@@ -8,6 +8,7 @@
       "component": "dbg",
       "target": "generic",
       "fingerprint": "54c0a7451e358241c8cbf2cc9e2256b09559b9c7dfc7ce381d5a8e985268c9e0",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_dbg_generic.fprint",
       "provenance": {
         "repository": "ROCm/TheRock",
         "run_id": "48867731274"
@@ -16,6 +17,7 @@
         {
           "key": "amd-llvm_dbg_generic.tar.zst",
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_dbg_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_dbg_generic.tar.zst.sha256sum",
           "digest": "821c4104a491d36f11701201762ab08215f0d3954328e1d134de4044b0f8e335"
         }
       ]
@@ -26,6 +28,7 @@
       "component": "dev",
       "target": "generic",
       "fingerprint": "54c0a7451e358241c8cbf2cc9e2256b09559b9c7dfc7ce381d5a8e985268c9e0",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_dev_generic.fprint",
       "provenance": {
         "repository": "ROCm/TheRock",
         "run_id": "48867731274"
@@ -34,6 +37,7 @@
         {
           "key": "amd-llvm_dev_generic.tar.zst",
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_dev_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_dev_generic.tar.zst.sha256sum",
           "digest": "c2fcacfbda2abaab1083d90c009ffea697e074f0af0ddbccb66780b65095bec4"
         }
       ]
@@ -44,6 +48,7 @@
       "component": "doc",
       "target": "generic",
       "fingerprint": "54c0a7451e358241c8cbf2cc9e2256b09559b9c7dfc7ce381d5a8e985268c9e0",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_doc_generic.fprint",
       "provenance": {
         "repository": "ROCm/TheRock",
         "run_id": "48867731274"
@@ -52,6 +57,7 @@
         {
           "key": "amd-llvm_doc_generic.tar.zst",
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_doc_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_doc_generic.tar.zst.sha256sum",
           "digest": "bbda5fd4ca31721f004bb40ce8c59ef4c43f42866db7c0894d6241cc347bea5e"
         }
       ]
@@ -62,6 +68,7 @@
       "component": "lib",
       "target": "generic",
       "fingerprint": "54c0a7451e358241c8cbf2cc9e2256b09559b9c7dfc7ce381d5a8e985268c9e0",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_lib_generic.fprint",
       "provenance": {
         "repository": "ROCm/TheRock",
         "run_id": "48867731274"
@@ -70,6 +77,7 @@
         {
           "key": "amd-llvm_lib_generic.tar.zst",
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_lib_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_lib_generic.tar.zst.sha256sum",
           "digest": "77cb5127c4bc1a92c82b4009c3810740601ee772973d891ada69b8b9cfa4d9a7"
         }
       ]
@@ -80,6 +88,7 @@
       "component": "run",
       "target": "generic",
       "fingerprint": "54c0a7451e358241c8cbf2cc9e2256b09559b9c7dfc7ce381d5a8e985268c9e0",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_run_generic.fprint",
       "provenance": {
         "repository": "ROCm/TheRock",
         "run_id": "48867731274"
@@ -88,6 +97,7 @@
         {
           "key": "amd-llvm_run_generic.tar.zst",
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_run_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-linux/amd-llvm_run_generic.tar.zst.sha256sum",
           "digest": "049d98ce7a4306b602bbee4f8493c8f2815553575688884058f92f46e6e6d4b9"
         }
       ]
@@ -98,6 +108,7 @@
       "component": "dbg",
       "target": "generic",
       "fingerprint": "bf6b09c5904867c7272df8c0c5d54f5de9d3767a9af33e2a51f425227eae14d7",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_dbg_generic.fprint",
       "provenance": {
         "repository": "ROCm/TheRock",
         "run_id": "48867731274"
@@ -106,6 +117,7 @@
         {
           "key": "amd-llvm_dbg_generic.tar.zst",
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_dbg_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_dbg_generic.tar.zst.sha256sum",
           "digest": "7cb5177900af2aa7fa94fb5c5133da21358255956e4c04323ce7de8bfff2ef5b"
         }
       ]
@@ -116,6 +128,7 @@
       "component": "dev",
       "target": "generic",
       "fingerprint": "bf6b09c5904867c7272df8c0c5d54f5de9d3767a9af33e2a51f425227eae14d7",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_dev_generic.fprint",
       "provenance": {
         "repository": "ROCm/TheRock",
         "run_id": "48867731274"
@@ -124,6 +137,7 @@
         {
           "key": "amd-llvm_dev_generic.tar.zst",
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_dev_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_dev_generic.tar.zst.sha256sum",
           "digest": "062d495dfaa4511bc67e2165cdcdac056884bba6c9390e60cf0e4ea2d6e89cc9"
         }
       ]
@@ -134,6 +148,7 @@
       "component": "doc",
       "target": "generic",
       "fingerprint": "bf6b09c5904867c7272df8c0c5d54f5de9d3767a9af33e2a51f425227eae14d7",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_doc_generic.fprint",
       "provenance": {
         "repository": "ROCm/TheRock",
         "run_id": "48867731274"
@@ -142,6 +157,7 @@
         {
           "key": "amd-llvm_doc_generic.tar.zst",
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_doc_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_doc_generic.tar.zst.sha256sum",
           "digest": "32fa5e04dde553645d42d2bd0dfcaa4a2c6b312b29ca732446a46ae541e5cb60"
         }
       ]
@@ -152,6 +168,7 @@
       "component": "lib",
       "target": "generic",
       "fingerprint": "bf6b09c5904867c7272df8c0c5d54f5de9d3767a9af33e2a51f425227eae14d7",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_lib_generic.fprint",
       "provenance": {
         "repository": "ROCm/TheRock",
         "run_id": "48867731274"
@@ -160,6 +177,7 @@
         {
           "key": "amd-llvm_lib_generic.tar.zst",
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_lib_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_lib_generic.tar.zst.sha256sum",
           "digest": "5e6a8860b8cfb52f9de9a8a030836316049eb9b1f810b27b1fae0fe7dd188739"
         }
       ]
@@ -170,6 +188,7 @@
       "component": "run",
       "target": "generic",
       "fingerprint": "bf6b09c5904867c7272df8c0c5d54f5de9d3767a9af33e2a51f425227eae14d7",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_run_generic.fprint",
       "provenance": {
         "repository": "ROCm/TheRock",
         "run_id": "48867731274"
@@ -178,6 +197,7 @@
         {
           "key": "amd-llvm_run_generic.tar.zst",
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_run_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/48867731274-windows/amd-llvm_run_generic.tar.zst.sha256sum",
           "digest": "607a9e784909d1ac1d2cdd9398b62debbdb23e64f66e563d1482c7ee3386207a"
         }
       ]

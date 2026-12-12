@@ -57,16 +57,25 @@ Each entry describes one artifact component on one platform:
   "component": "lib",
   "target": "generic",
   "fingerprint": "2d156bc1…",
+  "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/43936062480-linux/amd-llvm_lib_generic.fprint",
   "provenance": { "repository": "ROCm/TheRock", "run_id": "43936062480" },
   "outputs": [
     {
       "key": "amd-llvm_lib_generic.tar.zst",
       "uri": "https://therock-ci-artifacts.s3.amazonaws.com/43936062480-linux/amd-llvm_lib_generic.tar.zst",
+      "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/43936062480-linux/amd-llvm_lib_generic.tar.zst.sha256sum",
       "digest": "ad988f39…"
     }
   ]
 }
 ```
+
+`uri`, `checksum_uri`, and `fingerprint_uri` are the full locations of the
+archive, its `.sha256sum` file, and the `.fprint` file. `record` writes them when
+it reads a run; nothing else derives a location from the run ID, so entries keep
+working if the layout of CI artifacts changes. The index has
+`"schema_version": 2`; version 1 entries had no checksum or fingerprint
+locations.
 
 `digest` is the SHA-256 of the archive. An optional `epoch` records the
 `THEROCK_FPRINT_EPOCH` the producer used. The epoch is already part of the
@@ -162,7 +171,7 @@ printf 'Temporary artifact cache index: %s\n' "$artifact_cache_index"
 
 (
   set -e
-  printf '%s\n' '{"schema_version": 1, "entries": []}' > "$artifact_cache_index"
+  printf '%s\n' '{"schema_version": 2, "entries": []}' > "$artifact_cache_index"
 
   for cache_platform in linux windows; do
     python build_tools/artifact_cache/artifact_cache.py record \
@@ -427,7 +436,7 @@ mkdir "$cache_test_dir/empty-fingerprints" \
       "$cache_test_dir/incomplete-fingerprints" \
       "$cache_test_dir/base-fingerprints"
 
-printf '%s\n' '{"schema_version": 1, "entries": []}' \
+printf '%s\n' '{"schema_version": 2, "entries": []}' \
   > "$cache_test_dir/artifact_cache_index.json"
 printf 'Test directory: %s\n' "$cache_test_dir"
 ```
