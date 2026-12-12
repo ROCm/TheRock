@@ -178,7 +178,9 @@ jobs:
       test_runs_on: ${{ matrix.family_info.test-runs-on }}
       test_runs_on_cpu: ${{ matrix.family_info.test-runs-on-cpu }}
       tests_enabled: ${{ matrix.family_info.tests_enabled }}
-      test_type: ${{ matrix.family_info.test_type || inputs.test_type }}
+      # The requested tier. fetch_test_configurations.py applies the family's
+      # test_type_for_family to GPU-runner jobs only.
+      test_type: ${{ inputs.test_type }}
       # Per-family test_labels override global test_labels when specified
       # Convert array to JSON string for workflow input compatibility
       test_labels: ${{ matrix.family_info.test_labels_for_family && toJSON(matrix.family_info.test_labels_for_family) || inputs.test_labels }}
@@ -211,7 +213,7 @@ jobs:
       amdgpu_targets: ${{ matrix.family_info.amdgpu_targets }}
       test_runs_on: ${{ matrix.family_info.test-runs-on }}
       tests_enabled: ${{ matrix.family_info.tests_enabled }}
-      test_type: ${{ matrix.family_info.test_type || inputs.test_type }}
+      test_type: ${{ inputs.test_type }}
       test_labels: ${{ matrix.family_info.test_labels_for_family && toJSON(matrix.family_info.test_labels_for_family) || inputs.test_labels }}
       sanity_check_only_for_family: ${{ matrix.family_info.sanity_check_only_for_family }}
       skip_stages: ${{ fromJSON(inputs.build_config).skip_stages }}
