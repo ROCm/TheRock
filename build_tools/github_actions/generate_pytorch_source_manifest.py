@@ -19,6 +19,7 @@ Usage::
 import argparse
 import json
 import platform as platform_module
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +47,6 @@ DEFAULT_PYTORCH_GIT_REFS = [
 ]
 SCHEMA_VERSION = 1
 
-THEROCK_DIR = Path(__file__).resolve().parents[2]
 TRITON_WINDOWS_REPO = "triton-lang/triton-windows"
 
 Manifest = dict[str, GitSourceInfo]
@@ -94,8 +94,8 @@ REPOS: dict[str, RepoConfig] = {
         nightly_repo="ROCm/triton",
         # Triton does not use a floating nightly branch. PyTorch's pin files
         # resolve the exact commit and the base package version.
-        # Windows release Triton is not enabled by default until PyTorch repos
-        # publish a shared pin format for release branches.
+        # Windows Triton is enabled by default only for PyTorch nightly and
+        # release/2.17 or later, see `is_windows_triton_enabled`.
         exclude_platforms=("windows",),
     ),
     "apex": RepoConfig(
@@ -176,21 +176,17 @@ def _parse_related_commits(content: str) -> dict[str, dict[str, str]]:
     return pins
 
 
-def read_triton_windows_pin() -> str:
-    """Read TheRock's current Windows Triton commit pin."""
-    pin_file = (
-        THEROCK_DIR
-        / "external-builds"
-        / "pytorch"
-        / "ci_commit_pins"
-        / "triton-windows.txt"
-    )
-    if not pin_file.is_file():
-        raise FileNotFoundError(f"Windows Triton pin file does not exist: {pin_file}")
-    pin = pin_file.read_text(encoding="utf-8").strip()
-    if not pin:
-        raise ValueError(f"Windows Triton pin file is empty: {pin_file}")
-    return pin
+def is_windows_triton_enabled(pytorch_ref: str) -> bool:
+    """Return whether Windows builds Triton for a PyTorch ref.
+
+    Enabled for nightly and `release/X.Y` refs from 2.17 on. Other refs are not.
+    """
+    if pytorch_ref == "nightly":
+        return True
+    match = re.fullmatch(r"release/(\d+)\.(\d+)", pytorch_ref)
+    if not match:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= (2, 17)
 
 
 def _resolve_triton(
@@ -203,43 +199,43 @@ def _resolve_triton(
 ) -> GitSourceInfo:
     """Resolve triton commit and version from pytorch's pin files.
 
-    The triton base version lives in pytorch's ``.ci/docker/triton_version.txt``.
-    On Linux the commit comes from ``ci_commit_pins/triton.txt``.
+    On Linux the triton base version lives in pytorch's
+    `.ci/docker/triton_version.txt` and the commit in
+    `.ci/docker/ci_commit_pins/triton.txt`. On Windows (triton-windows) they
+    live in `.github/ci_commit_pins/triton_windows_version.txt` and
+    `.github/ci_commit_pins/triton-windows.txt`.
     See:
     https://github.com/pytorch/pytorch/blob/main/.ci/docker/triton_version.txt
     https://github.com/pytorch/pytorch/blob/main/.ci/docker/ci_commit_pins/triton.txt
+    https://github.com/pytorch/pytorch/blob/main/.github/ci_commit_pins/triton-windows.txt
     """
     is_windows = platform == "windows"
 
-    if is_windows and pytorch_ref != "nightly":
+    if is_windows and not is_windows_triton_enabled(pytorch_ref):
         raise ValueError(
             "Windows Triton manifest generation currently supports only "
-            "PyTorch nightly"
+            "PyTorch nightly and release/2.17 or later"
         )
 
-    # Base version is always in pytorch's triton_version.txt.
+    if is_windows:
+        triton_repo = TRITON_WINDOWS_REPO
+        version_file = ".github/ci_commit_pins/triton_windows_version.txt"
+        pin_file = ".github/ci_commit_pins/triton-windows.txt"
+    else:
+        config = REPOS["triton"]
+        triton_repo = (
+            config.nightly_repo if pytorch_ref == "nightly" else config.stable_repo
+        )
+        version_file = ".ci/docker/triton_version.txt"
+        pin_file = ".ci/docker/ci_commit_pins/triton.txt"
+
     base_version = gha_fetch_text_file_contents(
-        pytorch_repo, ".ci/docker/triton_version.txt", pytorch_sha
+        pytorch_repo, version_file, pytorch_sha
     ).strip()
     version = f"{base_version}{version_suffix}"
     log(f"  triton: {base_version} -> {version}")
 
-    if is_windows:
-        pin = read_triton_windows_pin()
-        log(f"  triton-windows pin: {pin[:12]}")
-        return GitSourceInfo(
-            commit=pin,
-            repo=f"https://github.com/{TRITON_WINDOWS_REPO}",
-            version=version,
-        )
-
-    config = REPOS["triton"]
-    triton_repo = (
-        config.nightly_repo if pytorch_ref == "nightly" else config.stable_repo
-    )
-    pin_file = ".ci/docker/ci_commit_pins/triton.txt"
-
-    # Use PyTorch's explicit Triton pin. triton_version.txt only provides the
+    # Use PyTorch's explicit Triton pin. The version file only provides the
     # package version; the matching release branch can move independently.
     pin = gha_fetch_text_file_contents(pytorch_repo, pin_file, pytorch_sha).strip()
     log(f"  triton pin: {pin[:12]}")
@@ -263,16 +259,12 @@ def default_projects_for_pytorch_ref(platform: str, pytorch_ref: str) -> list[st
     """Return default projects for a platform and PyTorch ref."""
     projects = default_projects_for_platform(platform)
 
-    if False:
-        # TODO: Flip this once Windows Triton nightly builds are ready by
-        # default. Release branches still need a shared PyTorch-hosted pin
-        # format.
-        if (
-            platform == "windows"
-            and pytorch_ref == "nightly"
-            and "triton" not in projects
-        ):
-            projects.append("triton")
+    if (
+        platform == "windows"
+        and is_windows_triton_enabled(pytorch_ref)
+        and "triton" not in projects
+    ):
+        projects.append("triton")
     return projects
 
 

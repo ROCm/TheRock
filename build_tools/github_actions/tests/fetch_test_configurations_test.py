@@ -4,6 +4,7 @@
 
 from pathlib import Path
 import os
+import shlex
 import sys
 import json
 import unittest
@@ -11,8 +12,51 @@ from unittest.mock import patch
 
 # Add repo root to PYTHONPATH
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
+# install_rocm_from_artifacts.py lives in build_tools/.
+sys.path.insert(0, os.fspath(Path(__file__).parent.parent.parent))
+# determine_rocm_test_dependencies.py lives in test_tools/.
+sys.path.insert(0, os.fspath(Path(__file__).parents[3] / "test_tools"))
 
+import configure_multi_arch_ci
+import determine_rocm_test_dependencies
 import fetch_test_configurations
+import install_rocm_from_artifacts
+
+
+def _monorepo_projects_to_test(*superrepos):
+    """The PROJECTS_TO_TEST a monorepo-bump run hands this script.
+
+    Computed from the real consumer graph rather than hardcoded, so the scope
+    this exercises is the one CI would actually produce.
+    """
+    selected = determine_rocm_test_dependencies.get_superrepo_subprojects_to_test(
+        list(superrepos)
+    )
+    return ",".join(
+        sorted(determine_rocm_test_dependencies._to_ci_test_selectors(selected))
+    )
+
+
+def _projects_to_test(*changed):
+    """The PROJECTS_TO_TEST a run scoped to these changed projects hands down."""
+    selected = determine_rocm_test_dependencies.get_subprojects_to_test(list(changed))
+    return ",".join(
+        sorted(determine_rocm_test_dependencies._to_ci_test_selectors(selected))
+    )
+
+
+def _skip_stages_for(*build_stages):
+    """The SKIP_STAGES a build limited to build_stages hands down."""
+    return ",".join(
+        s
+        for s in fetch_test_configurations.get_topology().build_stages
+        if s not in build_stages
+    )
+
+
+def _stage_allowlist(*build_stages):
+    """The components those build stages can test."""
+    return fetch_test_configurations.components_for_stages(list(build_stages))
 
 
 def _families(family="gfx94x", prefix="linux-mi300", **pools):
@@ -46,6 +90,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         os.environ["TEST_TYPE"] = "full"
         os.environ["TEST_LABELS"] = "[]"
         os.environ["PROJECTS_TO_TEST"] = "*"
+        os.environ["SKIP_STAGES"] = ""
         os.environ.pop("AMDGPU_TARGETS", None)
         # Not a manual run unless a test says so (see _manual_test_runs_on).
         os.environ.pop("GITHUB_EVENT_NAME", None)
@@ -103,6 +148,27 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         for job in components:
             self.assertIn("windows", job["platform"])
 
+    def test_internal_only_keys_are_not_emitted(self):
+        # These only drive filtering inside compute_test_configurations(), but
+        # are repeated on every component in a payload the workflows pass
+        # around, so they are stripped before being handed back.
+        fetch_test_configurations.run()
+        components = self._get_components()
+        components.append(json.loads(self.gha_output["sanity_component"]))
+        self.assertGreater(len(components), 1)
+
+        for job in components:
+            leaked = fetch_test_configurations._INTERNAL_ONLY_KEYS & job.keys()
+            self.assertEqual(leaked, set(), f"{job['job_name']} leaked {leaked}")
+            # Keys the workflows read must survive the stripping. Multi-GPU
+            # components carry multi_gpu_runner in place of test_runner, which
+            # is the fallback test_artifacts.yml already encodes.
+            self.assertTrue(
+                job.keys() & {"test_runner", "multi_gpu_runner"},
+                f"{job['job_name']} has no runner key",
+            )
+            self.assertIn("platform", job)
+
     def test_rocprofiler_sdk_submits_to_cdash(self):
         config = fetch_test_configurations.test_matrix["rocprofiler-sdk"]
         self.assertIn("--enable-cdash", config["test_script"])
@@ -116,15 +182,209 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(len(components), 1)
         self.assertEqual(components[0]["job_name"], "hipblas")
 
+    def test_explicit_test_label_adds_to_the_scope(self):
+        # A TheRock PR that only bumps rocm-libraries scopes the matrix away from
+        # rocm-systems, where RCCL lives, so the graph-derived selection leaves
+        # rccl out. An explicit test:rccl label is a maintainer asking for that
+        # job anyway, and it must still be scheduled -- *alongside* the scope,
+        # not instead of it. Asking for one more component says nothing about
+        # the components the diff actually touched.
+        # https://github.com/ROCm/TheRock/pull/10434#discussion_r4832525004
+        projects = _monorepo_projects_to_test("rocm-libraries")
+        self.assertNotIn("rccl", projects.split(","))
+
+        os.environ["PROJECTS_TO_TEST"] = projects
+        os.environ["TEST_LABELS"] = json.dumps(["test:rccl"])
+
+        fetch_test_configurations.run()
+
+        jobs = {c["job_name"] for c in self._get_components()}
+        self.assertIn("rccl", jobs)
+        self.assertIn("rocblas", jobs)
+
+    def test_out_of_scope_label_does_not_subtract_the_scope(self):
+        # The regression this pins: a test:* label used to replace the scope
+        # rather than add to it, so test:rccl on a rocBLAS change dropped
+        # rocBLAS's own suites and left the run reporting green on nothing.
+        scope = _projects_to_test("rocblas")
+        self.assertNotIn("rccl", scope.split(","))
+
+        os.environ["PROJECTS_TO_TEST"] = scope
+        os.environ["TEST_LABELS"] = json.dumps(["test:rccl"])
+
+        fetch_test_configurations.run()
+        jobs = {c["job_name"] for c in self._get_components()}
+
+        os.environ["TEST_LABELS"] = "[]"
+        self.gha_output.clear()
+        fetch_test_configurations.run()
+        unlabelled = {c["job_name"] for c in self._get_components()}
+
+        self.assertEqual(jobs, unlabelled | {"rccl"})
+
+    def test_label_inside_the_scope_does_not_shrink_it(self):
+        # test:rocblas on a rocblas change says nothing the diff did not already
+        # say, so it must not collapse the suites that change selects down to
+        # one. Contrast test_label_without_a_scope_is_the_whole_selection, where
+        # there is no scope and so the label decides on its own.
+        scope = _projects_to_test("rocblas")
+        self.assertIn("rocblas", scope.split(","))
+
+        os.environ["PROJECTS_TO_TEST"] = scope
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocblas"])
+
+        fetch_test_configurations.run()
+
+        # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+        self.assertEqual(
+            {c["job_name"] for c in self._get_components()},
+            set(scope.split(",")) | {"rocblas-multi-gpu"},
+        )
+
+    def test_label_without_a_scope_is_the_whole_selection(self):
+        # With no changed_projects there is no diff-derived scope to defer to,
+        # so the label alone decides.
+        os.environ["PROJECTS_TO_TEST"] = "*"
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocblas"])
+
+        fetch_test_configurations.run()
+
+        # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+        self.assertEqual(
+            {c["job_name"] for c in self._get_components()},
+            {"rocblas", "rocblas-multi-gpu"},
+        )
+
+    def test_ci_control_labels_are_not_component_selectors(self):
+        # "test:" used to be stripped before ci:* labels were dropped, so the
+        # architecture control ci:test:gfx94x read as the component "gfx94x" --
+        # and with no scope the labels are the whole selection, so it emptied
+        # the matrix and left sanity to carry the run green.
+        # https://github.com/ROCm/TheRock/pull/10434#discussion_r4881432694
+        os.environ["PROJECTS_TO_TEST"] = "*"
+        fetch_test_configurations.run()
+        unlabelled = {c["job_name"] for c in self._get_components()}
+        self.assertGreater(len(unlabelled), 1)
+
+        for labels, expected in [
+            (["ci:test:gfx94x"], unlabelled),
+            (["ci:build:gfx94x", "ci:test:gfx94x"], unlabelled),
+            (["ci:run-multi-gpu"], unlabelled),
+            # Dropping the control label leaves the real one the selection.
+            # rocblas-multi-gpu comes with rocblas (its base_project) here.
+            (["ci:test:gfx94x", "test:rocblas"], {"rocblas", "rocblas-multi-gpu"}),
+        ]:
+            with self.subTest(labels=labels):
+                self.gha_output.clear()
+                os.environ["TEST_LABELS"] = json.dumps(labels)
+                fetch_test_configurations.run()
+                self.assertEqual(
+                    {c["job_name"] for c in self._get_components()}, expected
+                )
+
+    def test_unrelated_skipped_stage_keeps_available_components(self):
+        # wsl-rocdxg builds none of these, so skipping it must select what
+        # skipping nothing selects. These six had no stage attributed, so any
+        # non-empty SKIP_STAGES dropped them from the availability gate.
+        # https://github.com/ROCm/TheRock/pull/10434#discussion_r4881441658
+        for projects in [
+            "libhipcxx_amdclang,libhipcxx_hiprtc",
+            "tensilelite,tensilelite-common",
+            "hipdnn_install,hipdnn-cudnn-samples",
+        ]:
+            for skipped in ["", "wsl-rocdxg"]:
+                with self.subTest(projects=projects, skipped=skipped):
+                    self.gha_output.clear()
+                    os.environ["PROJECTS_TO_TEST"] = projects
+                    os.environ["SKIP_STAGES"] = skipped
+                    fetch_test_configurations.run()
+                    self.assertEqual(
+                        {c["job_name"] for c in self._get_components()},
+                        set(projects.split(",")),
+                    )
+
+    def test_stage_allowlist_does_not_widen_project_scope(self):
+        # A partial build's allowlist covers every component of the stages it
+        # ran: math-libs produces 20, but a rocblas diff only reaches 7 of them
+        # through the graph. The allowlist is a ceiling, so the other 13 stay
+        # out -- they share a build stage with rocblas, not a dependency on it.
+        # https://github.com/ROCm/TheRock/pull/10434#discussion_r4847531564
+        os.environ["PROJECTS_TO_TEST"] = _projects_to_test("rocblas")
+        os.environ["SKIP_STAGES"] = _skip_stages_for("math-libs")
+
+        fetch_test_configurations.run()
+        jobs = {c["job_name"] for c in self._get_components()}
+
+        self.assertIn("rocblas", jobs)
+        for unrelated in ["rocfft", "rocrand", "rocprim", "hipcub", "rocthrust"]:
+            self.assertIn(unrelated, _stage_allowlist("math-libs"))
+            self.assertNotIn(unrelated, jobs)
+
+    def test_stage_allowlist_drops_unbuilt_consumers(self):
+        # The graph runs downstream to consumers while build_stages is the
+        # upstream closure, so the scope can name components the build never
+        # produced: a rocdecode change pulls in rocprofiler-sdk, which
+        # compiler-runtime builds and a media-libs-only build does not.
+        scope = _projects_to_test("rocdecode")
+        self.assertIn("rocprofiler-sdk", scope.split(","))
+        self.assertNotIn("rocprofiler-sdk", _stage_allowlist("media-libs"))
+
+        os.environ["PROJECTS_TO_TEST"] = scope
+        os.environ["SKIP_STAGES"] = _skip_stages_for("media-libs")
+
+        fetch_test_configurations.run()
+        jobs = {c["job_name"] for c in self._get_components()}
+
+        self.assertEqual(jobs, {"rocdecode"})
+
+    def test_stage_allowlist_bounds_an_explicit_label(self):
+        # A test:* label adds to the project scope but cannot reach past the
+        # allowlist: no label conjures artifacts the build never produced. rccl
+        # is built by comm-libs, so a math-libs build has nothing to run it
+        # against. The label drops out and the scope it was added to survives --
+        # an unsatisfiable request must not cost the run its real coverage.
+        os.environ["PROJECTS_TO_TEST"] = "rocblas"
+        os.environ["TEST_LABELS"] = json.dumps(["test:rccl"])
+        os.environ["SKIP_STAGES"] = _skip_stages_for("math-libs")
+
+        fetch_test_configurations.run()
+
+        # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+        self.assertEqual(
+            {c["job_name"] for c in self._get_components()},
+            {"rocblas", "rocblas-multi-gpu"},
+        )
+
+    def test_group_label_runs_every_member_its_stage_built(self):
+        # test:rocgdb selects no job by that name: it expands to rocgdb-cpu and
+        # rocgdb-gpu, both built by debug-tools. Setup validates the label the
+        # same way, so the two sides agree on what the label means.
+        # https://github.com/ROCm/TheRock/pull/10434#pullrequestreview-6264937419
+        allowlist = _stage_allowlist("debug-tools")
+        self.assertNotIn("rocgdb", allowlist)
+
+        os.environ["PROJECTS_TO_TEST"] = "rocblas"
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocgdb"])
+        os.environ["SKIP_STAGES"] = _skip_stages_for("debug-tools")
+
+        fetch_test_configurations.run()
+
+        self.assertEqual(
+            {c["job_name"] for c in self._get_components()},
+            {"rocgdb-cpu", "rocgdb-gpu"},
+        )
+
     def test_sanity_follows_skipped_stages(self):
         # The same stage allowlist must apply to sanity even when project and
         # label filters select unrelated component tests.
         for platform, family in [("linux", "gfx94X-dcgpu"), ("windows", "gfx110X-all")]:
-            for skipped, expected in [
-                ("", True),
-                ("emulation", True),
-                ("compiler-runtime", False),
-                ("compiler-runtime,math-libs", False),
+            # Skipping math-libs also takes hipblas's own artifacts with it, so
+            # that row expects no component rather than hipblas.
+            for skipped, sanity_runs, components in [
+                ("", True, ["hipblas"]),
+                ("emulation", True, ["hipblas"]),
+                ("compiler-runtime", False, ["hipblas"]),
+                ("compiler-runtime,math-libs", False, []),
             ]:
                 with self.subTest(platform=platform, skipped=skipped):
                     sys.argv = [
@@ -139,12 +399,12 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                     )
                     fetch_test_configurations.run()
                     sanity = json.loads(self.gha_output["sanity_component"])
-                    self.assertEqual(sanity is not None, expected)
-                    if expected:
+                    self.assertEqual(sanity is not None, sanity_runs)
+                    if sanity_runs:
                         self.assertEqual(sanity["job_name"], "sanity")
                         self.assertTrue(sanity["test_runner"])
                     self.assertEqual(
-                        [c["job_name"] for c in self._get_components()], ["hipblas"]
+                        [c["job_name"] for c in self._get_components()], components
                     )
 
     def test_component_follows_configured_skipped_stages(self):
@@ -153,12 +413,17 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             fetch_test_configurations.test_matrix["hipblas"],
             {"skip_stages": ["math-libs", "primitives"]},
         ):
+            # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+            rocblas = {"rocblas", "rocblas-multi-gpu"}
+            # math-libs builds rocblas too, so skipping it leaves nothing to
+            # run; the rows isolating this mechanism skip a stage that builds
+            # neither component.
             for skipped, expected in [
-                ("", {"hipblas", "rocblas"}),
-                ("emulation", {"hipblas", "rocblas"}),
-                ("math-libs", {"rocblas"}),
-                ("primitives", {"rocblas"}),
-                ("emulation,primitives", {"rocblas"}),
+                ("", {"hipblas"} | rocblas),
+                ("emulation", {"hipblas"} | rocblas),
+                ("math-libs", set()),
+                ("primitives", rocblas),
+                ("emulation,primitives", rocblas),
             ]:
                 with self.subTest(skipped=skipped):
                     os.environ["SKIP_STAGES"] = skipped
@@ -174,7 +439,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         components = self._get_components()
 
         names = {job["job_name"] for job in components}
-        self.assertEqual(names, {"rocblas", "hipblas"})
+        # rocblas-multi-gpu comes with rocblas (its base_project) on the full tier.
+        self.assertEqual(names, {"rocblas", "rocblas-multi-gpu", "hipblas"})
 
     # -----------------------
     # TEST_LABELS handling
@@ -432,6 +698,19 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     def test_no_include_or_exclude_runs(self):
         self._inject_job("plain")
         self.assertIn("plain", self._selected_names())
+
+    def test_fetch_artifact_args_are_accepted_by_installer(self):
+        # test_component.yml passes fetch_artifact_args to install_rocm_from_artifacts.py. A flag
+        # it does not know (a typo, or an artifact flag that was removed) is an argparse error
+        # that fails the job at runtime, after the build was already paid for.
+        for name, component in fetch_test_configurations.test_matrix.items():
+            with self.subTest(component=name):
+                args = shlex.split(component.get("fetch_artifact_args", ""))
+                with patch.object(install_rocm_from_artifacts, "run") as run:
+                    install_rocm_from_artifacts.main(
+                        ["--run-id", "1", "--amdgpu-family", "gfx94X-dcgpu", *args]
+                    )
+                run.assert_called_once()
 
     def test_include_and_exclude_both_match_excludes_wins(self):
         self._inject_job(
@@ -746,6 +1025,65 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         rocshmem = next(j for j in components if j["job_name"] == "rocshmem")
         self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
 
+    def test_multi_gpu_sandbox_runner_selection(self):
+        """ASan routes a 2-GPU job to the family's multi-GPU sandbox runner.
+
+        Driven end to end because the family's sandbox key has to survive
+        MULTI_GPU_RUNNER_KEYS forwarding to be selectable at all, which a unit
+        test on the resolver cannot catch. rccl asks for the "2gpu" pool;
+        rocshmem uses the default pool and must never be diverted, since the
+        sandbox machines are too small for it.
+
+        A None value in the family patch drops that key; a None expectation
+        means rccl is excluded entirely.
+        """
+        sandbox = "linux-mi300-2gpu-sandbox"
+        regular = "linux-mi300-2gpu"
+        weighted = [{"label": "lbl-weighted", "count": 2}]
+        key = "multi-gpu-sandbox"
+        cases = [
+            # (why, build_variant, family patch, expected rccl runner)
+            ("asan takes the sandbox", "asan", {key: sandbox}, sandbox),
+            ("asan-debug too", "asan-debug", {key: sandbox}, sandbox),
+            ("release stays off it", "release", {key: sandbox}, regular),
+            ("none configured", "asan", {}, regular),
+            # Withheld pools are blanked, not removed, by the family matrix.
+            ("blank label means none", "asan", {key: ""}, regular),
+            # "-labels" otherwise outranks the plain key.
+            (
+                "sandbox beats weighted labels",
+                "asan",
+                {key: sandbox, "2gpu-labels": weighted},
+                sandbox,
+            ),
+            # Falling back to the 8-GPU pool would eat a whole node.
+            ("no tier to fall back to", "asan", {"2gpu": None}, None),
+        ]
+        for why, build_variant, patch_keys, expected in cases:
+            with self.subTest(why=why, build_variant=build_variant):
+                os.environ["BUILD_VARIANT"] = build_variant
+                families = _families(
+                    **{f"test-runs-on-{k}": v for k, v in patch_keys.items()}
+                )
+                linux = families["gfx94x"]["linux"]
+                for key in [k for k, v in linux.items() if v is None]:
+                    del linux[key]
+                fetch_test_configurations.get_all_families_for_trigger_types = (
+                    lambda _, f=families: f
+                )
+
+                fetch_test_configurations.run()
+                components = self._get_components()
+
+                rccl = next(
+                    (j for j in components if j["job_name"] == "rccl"),
+                    None,
+                )
+                self.assertEqual(rccl and rccl["multi_gpu_runner"], expected)
+                # The default pool is not opt-in, so rocshmem never moves.
+                rocshmem = next(j for j in components if j["job_name"] == "rocshmem")
+                self.assertEqual(rocshmem["multi_gpu_runner"], "linux-mi300-mgpu")
+
     def test_multi_gpu_job_uses_count_labels_when_available(self):
         """When test-runs-on-multi-gpu-labels is present, select_weighted_label is used."""
 
@@ -942,6 +1280,43 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("hipfft", names)
         self.assertIn("rocfft", names)
 
+    def test_rocblas_multi_gpu_selected_on_gfx94x(self):
+        """`test:rocblas` selects the rocblas multi-GPU split job through its
+        base_project, and the job runs on the family's 2-GPU runner."""
+        os.environ["TEST_LABELS"] = json.dumps(["test:rocblas"])
+
+        def fake_get_all_families(_):
+            return _families(**{"test-runs-on": "linux-mi300-1gpu"})
+
+        fetch_test_configurations.get_all_families_for_trigger_types = (
+            fake_get_all_families
+        )
+
+        fetch_test_configurations.run()
+        components = self._get_components()
+
+        names = {job["job_name"] for job in components}
+        self.assertIn("rocblas", names)
+        job = next(j for j in components if j["job_name"] == "rocblas-multi-gpu")
+        self.assertEqual(job["multi_gpu_runner"], "linux-mi300-2gpu")
+
+    def test_rocblas_multi_gpu_skipped_outside_gfx94x(self):
+        """The rocblas multi-GPU job runs on gfx94X only, so gfx950 skips it even
+        though it has a multi-GPU pool and runs the FFT multi-GPU jobs."""
+        os.environ["AMDGPU_FAMILIES"] = "gfx950-dcgpu"
+
+        def fake_get_all_families(_):
+            return _families(family="gfx950", prefix="linux-gfx950")
+
+        fetch_test_configurations.get_all_families_for_trigger_types = (
+            fake_get_all_families
+        )
+
+        fetch_test_configurations.run()
+        names = {job["job_name"] for job in self._get_components()}
+        self.assertNotIn("rocblas-multi-gpu", names)
+        self.assertIn("rocfft-multi-gpu", names)
+
     def test_multi_gpu_job_excluded_for_quick_tests(self):
         """Multi-GPU tests are skipped on quick runs (temporary capacity constraint)."""
         os.environ["TEST_TYPE"] = "quick"
@@ -960,6 +1335,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         # Multi-GPU jobs like rccl/rocshmem should be excluded for quick runs
         self.assertNotIn("rccl", names)
         self.assertNotIn("rocshmem", names)
+        self.assertNotIn("rocblas-multi-gpu", names)
 
     def test_multi_gpu_job_included_for_standard_tests(self):
         """Multi-GPU tests run on standard (and higher) tiers."""
@@ -976,9 +1352,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         components = self._get_components()
 
         names = {job["job_name"] for job in components}
-        # Both multi-GPU jobs should be included for standard tier
+        # rccl, rocshmem and rocblas-multi-gpu run on the standard tier
         self.assertIn("rccl", names)
         self.assertIn("rocshmem", names)
+        self.assertIn("rocblas-multi-gpu", names)
 
     # -----------------------
     # ci:run-multi-gpu label forcing
@@ -2039,6 +2416,67 @@ class JobTestTypeTest(unittest.TestCase):
         self.assertEqual(self._tier(config, "full", "quick"), "quick")
 
 
+class StageTestComponentsTest(unittest.TestCase):
+    """Guards the stage -> test component mapping against drifting from reality.
+
+    Most of the mapping is derived from the build topology, but
+    TEST_ONLY_TARGET_STAGES is hand-maintained. These assertions fail on a stale
+    entry rather than silently dropping test coverage for it.
+    """
+
+    def test_every_mapped_stage_is_a_real_build_stage(self):
+        real = fetch_test_configurations.get_topology().build_stages
+        for stage in fetch_test_configurations._stage_test_components():
+            self.assertIn(stage, real, f"{stage!r} is not a build stage")
+
+    def test_declared_stages_are_real_build_stages(self):
+        real = fetch_test_configurations.get_topology().build_stages
+        for target, stage in fetch_test_configurations.TEST_ONLY_TARGET_STAGES.items():
+            self.assertIn(stage, real, f"{target!r} declares unknown stage {stage!r}")
+
+    def test_declared_targets_are_real_test_jobs(self):
+        # A declaration for a job that does not exist is dead weight that reads
+        # as coverage.
+        selectors = {
+            selector
+            for key, entry in fetch_test_configurations.test_matrix.items()
+            for selector in (key, entry.get("base_project", key))
+        }
+        for target in fetch_test_configurations.TEST_ONLY_TARGET_STAGES:
+            self.assertIn(target, selectors, f"{target!r} is not a test job")
+
+    def test_every_selector_is_attributed_to_a_stage(self):
+        # Totality, not just validity: the assertions above only check entries
+        # that exist. A missing one drops its job from every partial build,
+        # however unrelated the skipped stage. Keyed as the availability gate
+        # keys it -- a split job is reached through base_project, not its name.
+        # https://github.com/ROCm/TheRock/pull/10434#discussion_r4881441658
+        mapped = {
+            target
+            for targets in fetch_test_configurations._stage_test_components().values()
+            for target in targets
+        }
+        unmapped = {
+            entry.get("base_project", key)
+            for key, entry in fetch_test_configurations.test_matrix.items()
+        } - mapped
+        self.assertEqual(
+            unmapped, fetch_test_configurations.UNATTRIBUTED_TEST_SELECTORS
+        )
+
+    def test_declarations_do_not_shadow_the_topology(self):
+        # Hand-declaring a target the topology can already place lets the two
+        # disagree. Declare only targets that have no artifact of their own.
+        topology = fetch_test_configurations.get_topology()
+        aliases = topology.get_alias_to_artifact_map()
+        for target in fetch_test_configurations.TEST_ONLY_TARGET_STAGES:
+            artifact = aliases.get(target.lower())
+            placed = topology.get_stage_for_artifact(artifact) if artifact else None
+            self.assertIsNone(
+                placed, f"{target!r} is placed by the topology ({placed}); drop it"
+            )
+
+
 class ParseTestLabelsTest(unittest.TestCase):
     """Tests for _parse_test_labels()."""
 
@@ -2166,6 +2604,20 @@ class SelectMultiGpuRunnerTest(unittest.TestCase):
         empty = {"test-runs-on-2gpu-labels": []}
         self.assertEqual(self._select("2gpu", {**empty, "test-runs-on-2gpu": "p"}), "p")
         self.assertEqual(self._select("2gpu", empty), "")
+
+    def test_sandbox_key_is_forwarded_and_names_a_known_pool(self):
+        """MULTI_GPU_RUNNER_KEYS is hand-maintained, so the key can be forgotten.
+
+        A key that is missing here, or named differently from the one the CI
+        config publishes, fails silently: the family's label never reaches the
+        test matrix and ASan jobs quietly keep using the shared pool.
+        """
+        self.assertIn(
+            "test-runs-on-multi-gpu-sandbox",
+            fetch_test_configurations.MULTI_GPU_RUNNER_KEYS,
+        )
+        # The tier the sandbox machines are sized for must stay requestable.
+        self.assertIn("2gpu", fetch_test_configurations.MULTI_GPU_POOL_NAMES)
 
     def test_unknown_pool_raises(self):
         """Typos fail loudly instead of silently dropping the component.

@@ -399,6 +399,7 @@ jobs:
           inputs: |
             {
               "test_amdgpu_family": "${{ contains(fromJSON(needs.setup-linux.outputs.linux_build_config).dist_amdgpu_families, 'gfx94X-dcgpu') && 'gfx94X-dcgpu' || '' }}",
+              "xla_test_amdgpu_family": "${{ contains(fromJSON(needs.setup-linux.outputs.linux_build_config).dist_amdgpu_families, 'gfx950-dcgpu') && 'gfx950-dcgpu' || '' }}",
               "release_type": "dev",
               "rocm_version": "${{ needs.setup-linux.outputs.rocm_package_version }}",
               "rocm_package_find_links_url": "${{ needs.build-linux-python-packages.outputs.package_find_links_url }}",

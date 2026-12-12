@@ -17,13 +17,18 @@ artifact-level impact analysis. When enabled, it can identify specific
 artifacts (e.g., "blas", "fft") that are impacted by changes, allowing
 unaffected artifacts within the same stage to be reused from a baseline run.
 
+stages_affected_by_subprojects() reports what a change *invalidates*, for a
+caller with a baseline deciding which stages it may still copy. For what a
+change obliges you to *build*, see
+BuildTopology.get_stages_required_for_subprojects().
+
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from _therock_utils.build_topology import BuildTopology, SourceSet, get_topology
 

@@ -19,6 +19,10 @@ on:
         description: "GPU family to use for JAX tests; empty means skip tests."
         type: string
         default: ""
+      xla_test_amdgpu_family:
+        description: "GPU family to use for XLA tests; empty means skip them. Only 'gfx950-dcgpu' is supported today."
+        type: string
+        default: ""
       release_type:
         description: 'Release type: "dev", "dev-bkc", "nightly", "nightly-bkc", or "prerelease".'
         type: string
@@ -43,6 +47,10 @@ on:
         description: "Single Python version to build (empty for full matrix)"
         type: string
         default: ""
+      build_variant:
+        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds one untested host-ASAN row."
+        type: string
+        default: "release"
       quartz_tracking_id:
         description: >-
           Leave empty. Internal Quartz tracking id, set automatically by the
@@ -56,6 +64,10 @@ on:
         description: "Representative GPU family to use for JAX tests."
         type: string
         default: "gfx94X-dcgpu"
+      xla_test_amdgpu_family:
+        description: "GPU family to use for XLA tests; empty means skip them. Only 'gfx950-dcgpu' is supported today."
+        type: string
+        default: ""
       release_type:
         description: 'Release type; ordinary developer-triggered jobs should use "dev".'
         type: choice
@@ -82,6 +94,10 @@ on:
         description: "Single Python version to build (empty for full matrix)"
         type: string
         default: ""
+      build_variant:
+        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds one untested host-ASAN row."
+        type: string
+        default: "release"
       quartz_tracking_id:
         description: >-
           Leave empty. Internal Quartz tracking id, set automatically by the
@@ -102,6 +118,7 @@ jobs:
     env:
       PYTHON_VERSION: ${{ inputs.python_version }}
       RELEASE_TYPE: ${{ inputs.release_type }}
+      BUILD_VARIANT: ${{ inputs.build_variant }}
 
     steps:
       - name: "Quartz - started - release JAX wheels"
@@ -128,12 +145,13 @@ jobs:
         run: |
           python ./build_tools/github_actions/configure_jax_release_matrix.py \
             --release-type="${RELEASE_TYPE}" \
-            --python-versions="${PYTHON_VERSION}"
+            --python-versions="${PYTHON_VERSION}" \
+            --build-variant="${BUILD_VARIANT}"
 
   build_jax_wheels:
     needs: setup_matrix
     # The build and the tests for this cell are both shown under this name.
-    name: Release | py ${{ matrix.python_version }} | JAX ${{ matrix.jax_label }}${{ matrix.trigger_xla_tests && ' | XLA tests' || '' }}
+    name: Release | py ${{ matrix.python_version }} | JAX ${{ matrix.jax_label }}
     if: ${{ needs.setup_matrix.outputs.jax_matrix != '[]' }}
     strategy:
       fail-fast: false
@@ -145,7 +163,8 @@ jobs:
     uses: ./.github/workflows/multi_arch_build_linux_jax_wheels.yml
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
-      test_amdgpu_family: ${{ inputs.test_amdgpu_family }}
+      test_amdgpu_family: ${{ !contains(inputs.build_variant, 'asan') && inputs.test_amdgpu_family || '' }}
+      build_variant: ${{ inputs.build_variant }}
       python_version: ${{ matrix.python_version }}
       jax_ref: ${{ matrix.jax_ref }}
       jax_repository: ${{ matrix.jax_repository }}
@@ -155,7 +174,6 @@ jobs:
       publish: ${{ matrix.publish }}
       run_tests: ${{ matrix.run_tests }}
       gfx_arch: ${{ matrix.gfx_arch }}
-      trigger_xla_tests: ${{ matrix.trigger_xla_tests }}
       rocm_version: ${{ inputs.rocm_version }}
       rocm_package_find_links_url: ${{ inputs.rocm_package_find_links_url }}
       release_type: ${{ inputs.release_type }}
@@ -166,9 +184,31 @@ jobs:
       ref: ${{ inputs.ref }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
 
+  test_xla:
+    needs: setup_matrix
+    name: Test XLA | ${{ inputs.xla_test_amdgpu_family }}
+    # Same gate build_jax_wheels uses for "this release type builds JAX at
+    # all" (dev-bkc/nightly-bkc produce an empty matrix). XLA tests don't
+    # depend on the python_version/jax_ref matrix, so this runs once, in
+    # parallel with the whole build_jax_wheels matrix, rather than riding
+    # along inside one of its cells. ASAN releases stay build-only.
+    if: ${{ needs.setup_matrix.outputs.jax_matrix != '[]' && inputs.xla_test_amdgpu_family == 'gfx950-dcgpu' && !contains(inputs.build_variant, 'asan') }}
+    uses: ./.github/workflows/test_multi_arch_linux_xla.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit]
+    with:
+      test_amdgpu_family: ${{ inputs.xla_test_amdgpu_family }}
+      rocm_package_find_links_url: ${{ inputs.rocm_package_find_links_url }}
+      rocm_version: ${{ inputs.rocm_version }}
+      therock_repo: ${{ inputs.repository || github.repository }}
+      therock_ref: ${{ inputs.ref }}
+      test_runs_on: "linux-gfx950-1gpu-ccs-ossci-rocm"
+      quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
+    permissions:
+      contents: read
+
   notify_quartz_completed:
     if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-    needs: [setup_matrix, build_jax_wheels]
+    needs: [setup_matrix, build_jax_wheels, test_xla]
     name: "Quartz - completed - release JAX wheels"
     runs-on: ubuntu-26.04
     timeout-minutes: 10
