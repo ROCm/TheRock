@@ -345,7 +345,8 @@ endif()
 if(NOT DEFINED THEROCK_MIOPEN_PACK_RELATIVE_RELOCS)
   set(THEROCK_MIOPEN_PACK_RELATIVE_RELOCS OFF)
 endif()
-set(THEROCK_SLIM_EXCLUDES "lib/llvm/lib/*.a;lib/libdevice_*_operations.a;lib/librocshmem.a;lib/rdc/grpc/lib/*.a" CACHE STRING "Patterns relative to each stage dir that THEROCK_SLIM_ARTIFACTS leaves out of artifacts")
+# LLVM C++ API headers only; lib/llvm/include/c++ (libc++) is shipped on purpose by artifact-amd-llvm.toml.
+set(THEROCK_SLIM_EXCLUDES "lib/llvm/lib/*.a;lib/libdevice_*_operations.a;lib/librocshmem.a;lib/rdc/grpc/lib/*.a;lib/llvm/include/llvm/**;lib/llvm/include/clang/**;lib/llvm/include/mlir/**;lib/llvm/include/flang/**" CACHE STRING "Patterns relative to each stage dir that THEROCK_SLIM_ARTIFACTS leaves out of artifacts")
 
 if((THEROCK_ENABLE_ICF OR THEROCK_HIP_HIDE_INLINE_SYMBOLS OR THEROCK_MIOPEN_PACK_RELATIVE_RELOCS) AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "THEROCK_ENABLE_ICF, THEROCK_HIP_HIDE_INLINE_SYMBOLS, and THEROCK_MIOPEN_PACK_RELATIVE_RELOCS are supported only on Linux")
