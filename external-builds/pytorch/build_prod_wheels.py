@@ -945,6 +945,10 @@ def build_triton(
     else:
         print("Building Triton for Linux (using ROCm/triton repository)")
 
+    sanitizer = setup_pytorch_sanitizer.selected_sanitizer(args)
+    if sanitizer is not None:
+        setup_pytorch_sanitizer.configure_triton_asan(env)
+
     version_suffix = env.get("TRITON_WHEEL_VERSION_SUFFIX", "")
 
     # Triton's setup.py constructs the final version string by using
@@ -1020,6 +1024,14 @@ def build_triton(
     run_command(
         [sys.executable, "-m", "pip", "install", built_wheel], cwd=tempfile.gettempdir()
     )
+
+    if sanitizer is not None:
+        check_sanitizer_import(
+            sanitizer,
+            env,
+            "triton",
+            "import triton; print(triton.__version__)",
+        )
 
     installed_triton_version = get_installed_package_version(triton_wheel_name)
     return f"{triton_wheel_name}=={installed_triton_version}"
@@ -1338,23 +1350,17 @@ def do_build_pytorch(
     print(f"Sanity check output:\n{sanity_check_output}")
 
 
-def install_and_check_sanitizer_wheel(
+def check_sanitizer_import(
     sanitizer: setup_pytorch_sanitizer.SanitizerSpec,
     env: dict[str, str],
-    built_wheel: Path,
     project: str,
     import_statement: str,
 ):
-    """Install a companion wheel and import it under the sanitizer runtime.
+    """Import an installed wheel under the sanitizer runtime.
 
     The import preloads the shared sanitizer runtime, then ROCr. Without that
     the import aborts, so a wheel that builds but cannot load fails here.
     """
-    print(f"+++ Installing built {project}:")
-    run_command(
-        [sys.executable, "-m", "pip", "install", built_wheel],
-        cwd=tempfile.gettempdir(),
-    )
     print(f"+++ Sanity checking installed {project}:")
     sanity_check_output = capture(
         [sys.executable, "-c", import_statement],
@@ -1364,6 +1370,22 @@ def install_and_check_sanitizer_wheel(
     if not sanity_check_output:
         raise RuntimeError(f"{project} package sanity check failed (see output above)")
     print(f"Sanity check output:\n{sanity_check_output}")
+
+
+def install_and_check_sanitizer_wheel(
+    sanitizer: setup_pytorch_sanitizer.SanitizerSpec,
+    env: dict[str, str],
+    built_wheel: Path,
+    project: str,
+    import_statement: str,
+):
+    """Install a companion wheel, then import it under the sanitizer runtime."""
+    print(f"+++ Installing built {project}:")
+    run_command(
+        [sys.executable, "-m", "pip", "install", built_wheel],
+        cwd=tempfile.gettempdir(),
+    )
+    check_sanitizer_import(sanitizer, env, project, import_statement)
 
 
 def do_build_pytorch_audio(
@@ -1668,9 +1690,8 @@ def main(argv: list[str]):
         help="Build variant passed by the release workflow. release is a normal "
         "build. A variant containing asan, such as asan, asan-debug, "
         "host-asan, or host-asan-debug, builds torch with AddressSanitizer. "
-        "Any other name is an error. Triton is not built. Torchaudio, "
-        "torchvision, and apex are built only when their --build-* flags "
-        "are set.",
+        "Any other name is an error. Companion wheels are built only when "
+        "their --build-* flags are set.",
     )
     build_p.add_argument(
         "--pytorch-rocm-arch",

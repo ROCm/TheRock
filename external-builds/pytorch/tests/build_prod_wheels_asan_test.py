@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent))
 from build_prod_wheels import validate_build_args
 from setup_pytorch_sanitizer import (
     SANITIZERS,
+    configure_triton_asan,
     enable_apex_asan,
     enable_torchaudio_asan,
     enable_torchvision_asan,
@@ -165,12 +167,27 @@ class AsanBuildSelectionTest(unittest.TestCase):
 
         self.assertFalse(args.build_pytorch_audio)
 
-    def test_asan_rejects_a_companion_it_does_not_build(self):
+    def test_asan_allows_an_explicit_triton_build(self):
         parser = argparse.ArgumentParser()
         args = self._args(build_variant="asan", build_triton=True)
 
-        with self.assertRaises(SystemExit):
-            validate_build_args(parser, args)
+        validate_build_args(parser, args)
+
+        self.assertTrue(args.build_triton)
+        self.assertFalse(args.build_pytorch_audio)
+        self.assertFalse(args.build_pytorch_vision)
+        self.assertFalse(args.build_apex)
+
+    def test_asan_supports_every_companion_build(self):
+        self.assertEqual(
+            SANITIZERS["asan"].companions,
+            {
+                "build_triton",
+                "build_pytorch_audio",
+                "build_pytorch_vision",
+                "build_apex",
+            },
+        )
 
     def test_every_asan_variant_allows_the_supported_companions(self):
         for variant in ("asan", "asan-debug", "host-asan", "host-asan-debug"):
@@ -178,6 +195,7 @@ class AsanBuildSelectionTest(unittest.TestCase):
                 parser = argparse.ArgumentParser()
                 args = self._args(
                     build_variant=variant,
+                    build_triton=True,
                     build_pytorch_audio=True,
                     build_pytorch_vision=True,
                     build_apex=True,
@@ -185,9 +203,45 @@ class AsanBuildSelectionTest(unittest.TestCase):
 
                 validate_build_args(parser, args)
 
+                self.assertTrue(args.build_triton)
                 self.assertTrue(args.build_pytorch_audio)
                 self.assertTrue(args.build_pytorch_vision)
                 self.assertTrue(args.build_apex)
+
+
+class TritonConfigTest(unittest.TestCase):
+    def test_configures_the_shared_runtime_once(self):
+        env = {
+            "TRITON_APPEND_CMAKE_ARGS": "-DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=FALSE"
+        }
+
+        configure_triton_asan(env)
+        configured = dict(env)
+        configure_triton_asan(env)
+
+        self.assertEqual(configured, env)
+        self.assertEqual(env["TRITON_BUILD_WITH_ASAN"], "1")
+        cmake_args = shlex.split(env["TRITON_APPEND_CMAKE_ARGS"])
+        self.assertIn("-DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=FALSE", cmake_args)
+        self.assertIn("-DTRITON_BUILD_UT=OFF", cmake_args)
+        self.assertIn(
+            "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer", cmake_args
+        )
+        self.assertIn(
+            "-DCMAKE_CXX_FLAGS=-fsanitize=address -fno-omit-frame-pointer", cmake_args
+        )
+        for linker in ("EXE", "MODULE", "SHARED"):
+            self.assertIn(f"-DCMAKE_{linker}_LINKER_FLAGS=-shared-libasan", cmake_args)
+
+    def test_starts_from_an_empty_environment(self):
+        env: dict[str, str] = {}
+
+        configure_triton_asan(env)
+
+        self.assertEqual(env["TRITON_BUILD_WITH_ASAN"], "1")
+        self.assertIn(
+            "-DTRITON_BUILD_UT=OFF", shlex.split(env["TRITON_APPEND_CMAKE_ARGS"])
+        )
 
 
 class SanitizerRuntimePreloadTest(unittest.TestCase):
