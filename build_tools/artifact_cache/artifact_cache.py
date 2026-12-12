@@ -833,6 +833,9 @@ def parse_location(location: str) -> FileLocation | None:
     `https://<bucket>.s3[.<region>].amazonaws.com/<key>`, and `file://` paths.
     The key is used as recorded: nothing about the CI layout is assumed.
     """
+    # TODO(#8651): Support sources that are not in S3 (any other `https://` URL)
+    # by downloading and uploading them, if the cache database records such
+    # locations. Until then they fail with `unsupported_location`.
     uri = urlsplit(location)
     if uri.scheme == "file":
         return FileLocation(path=Path(url2pathname(uri.path)))
