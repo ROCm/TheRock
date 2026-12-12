@@ -59,7 +59,7 @@ therock_declare_flag(
 
 therock_declare_flag(
   NAME HIPBLASLTPROVIDER_ENABLE_MX_GEMM
-  DEFAULT_VALUE OFF
+  DEFAULT_VALUE ON
   DESCRIPTION "Enable MX (microscaling) data-type support for GEMM in the hipDNN hipBLASLt provider"
   CMAKE_VARS
     HIPBLASLTPROVIDER_ENABLE_MX_GEMM=ON
