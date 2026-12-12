@@ -838,11 +838,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             # configure_multi_arch_ci blanked the GPU runner (e.g. tests_on_trigger).
             os.environ["TEST_RUNS_ON"] = ""
         target = families.split("-")[0].lower()
+        # gfx_target is the family's fetch-gfx-targets, one target or a list.
+        targets = [gfx_target] if isinstance(gfx_target, str) else list(gfx_target)
         fetch_test_configurations.get_all_families_for_trigger_types = lambda _: {
             target: {
                 "linux": {
                     "test-runs-on": "" if gated_gpu else "some-gpu-runner",
-                    "fetch-gfx-targets": [gfx_target],
+                    "fetch-gfx-targets": targets,
                 }
             }
         }
@@ -852,8 +854,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
     def test_miopen_dbsync_include_family_covers_gfx942_gfx950_and_gfx90a(self):
         config = fetch_test_configurations.test_matrix["miopen-dbsync"]
-        self.assertEqual(
-            config["include_family"]["linux"], ["gfx942", "gfx950", "gfx90a"]
+        self.assertLessEqual(
+            {"gfx942", "gfx950", "gfx90a"}, set(config["include_family"]["linux"])
         )
 
     def test_miopen_dbsync_declares_no_advisory_families(self):
@@ -888,7 +890,76 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertFalse(job.get("expect_failure"))
 
     def test_miopen_dbsync_excluded_on_other_families(self):
-        self.assertIsNone(self._dbsync_job("gfx120X-all", False, "gfx1200"))
+        self.assertIsNone(self._dbsync_job("gfx999X-all", False, "gfx9994"))
+
+    # -----------------------
+    # miopen-dbsync include_family selection, with made-up targets
+    # -----------------------
+
+    # patch.dict swaps include_family on the real entry for made-up targets. The
+    # runner, platform and tier settings stay the real ones, and the tests do not
+    # depend on which real targets the production list holds.
+    _FAKE_DBSYNC_FAMILY = "gfx999X-all"
+    _FAKE_DBSYNC_TARGETS = ["gfx9991", "gfx9992", "gfx9993"]
+    _FAKE_DBSYNC_INCLUDE = {"linux": ["gfx9991", "gfx9992"]}
+
+    def test_miopen_dbsync_selected_when_a_family_target_is_listed(self):
+        with patch.dict(
+            fetch_test_configurations.test_matrix["miopen-dbsync"],
+            {"include_family": self._FAKE_DBSYNC_INCLUDE},
+        ):
+            job = self._dbsync_job(
+                self._FAKE_DBSYNC_FAMILY, False, self._FAKE_DBSYNC_TARGETS
+            )
+        self.assertIsNotNone(job)
+        self.assertTrue(job["linux_cpu_runner"])
+
+    def test_miopen_dbsync_selected_when_the_family_is_a_listed_target(self):
+        # CI can pass one target as AMDGPU_FAMILIES, with no family entry to expand.
+        os.environ["PROJECTS_TO_TEST"] = "miopen-dbsync"
+        for target in self._FAKE_DBSYNC_INCLUDE["linux"]:
+            with self.subTest(target=target):
+                os.environ["AMDGPU_FAMILIES"] = target
+                with patch.dict(
+                    fetch_test_configurations.test_matrix["miopen-dbsync"],
+                    {"include_family": self._FAKE_DBSYNC_INCLUDE},
+                ):
+                    self.assertIn("miopen-dbsync", self._selected_names())
+
+    def test_miopen_dbsync_not_selected_when_no_target_is_listed(self):
+        with patch.dict(
+            fetch_test_configurations.test_matrix["miopen-dbsync"],
+            {"include_family": self._FAKE_DBSYNC_INCLUDE},
+        ):
+            self.assertIsNone(
+                self._dbsync_job(self._FAKE_DBSYNC_FAMILY, False, ["gfx9993"])
+            )
+            self.assertIsNone(self._dbsync_job("gfx9993", False, "gfx9993"))
+
+    def test_miopen_dbsync_scheduled_on_cpu_runner_when_gpu_gated(self):
+        # A family whose GPU runner is blanked must still get the CPU-only component.
+        with patch.dict(
+            fetch_test_configurations.test_matrix["miopen-dbsync"],
+            {"include_family": self._FAKE_DBSYNC_INCLUDE},
+        ):
+            job = self._dbsync_job(
+                self._FAKE_DBSYNC_FAMILY, True, self._FAKE_DBSYNC_TARGETS
+            )
+        self.assertIsNotNone(job)
+        self.assertTrue(job["linux_cpu_runner"])
+        self.assertTrue(job["test_runner"])
+
+    def test_miopen_dbsync_not_selected_on_windows(self):
+        # The component is linux-only, so a listed target does not schedule it on Windows.
+        sys.argv = ["fetch_test_configurations.py", "--platform=windows"]
+        os.environ["PROJECTS_TO_TEST"] = "miopen-dbsync"
+        os.environ["AMDGPU_FAMILIES"] = self._FAKE_DBSYNC_FAMILY
+        os.environ["AMDGPU_TARGETS"] = ",".join(self._FAKE_DBSYNC_TARGETS)
+        with patch.dict(
+            fetch_test_configurations.test_matrix["miopen-dbsync"],
+            {"include_family": self._FAKE_DBSYNC_INCLUDE},
+        ):
+            self.assertNotIn("miopen-dbsync", self._selected_names())
 
     def test_miopen_dbsync_not_scheduled_on_asan_builds(self):
         # StaticFDBSync is compiled out under ASAN, so the job must not be scheduled.
