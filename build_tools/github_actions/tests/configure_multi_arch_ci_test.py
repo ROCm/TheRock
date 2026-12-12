@@ -4886,8 +4886,13 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
         self.assertNotEqual(family_enabled["test-runs-on"], "")
         self.assertIn("test-runs-on-multi-gpu", family_enabled)
 
-    def test_test_type_for_family_override(self):
-        """test_type_for_family forces quick test type despite global full."""
+    def test_test_type_for_family_left_to_fetch(self):
+        """configure passes no family test_type, even when GPU tests run.
+
+        fetch_test_configurations.py applies test_type_for_family to GPU-runner jobs
+        only. A family test_type here would reach it as TEST_TYPE and cap the CPU
+        jobs too.
+        """
         # gfx125x only tests on nightly, so use schedule event
         ci_inputs = cm.CIInputs(
             run_id="12345",
@@ -4904,7 +4909,13 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
 
         self.assertIsNotNone(family_info)
         self.assertNotEqual(family_info["test-runs-on"], "")
-        self.assertEqual(family_info.get("test_type"), "quick")
+        self.assertNotIn("test_type", family_info)
+
+    def test_workflows_pass_requested_test_type(self):
+        """No workflow reads a per-family test_type from the configure matrix."""
+        for workflow_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            with self.subTest(workflow=workflow_path.name):
+                self.assertNotIn("family_info.test_type", workflow_path.read_text())
 
 
 # ---------------------------------------------------------------------------
@@ -5218,7 +5229,7 @@ class TestMultiLabelRunnerSelection(unittest.TestCase):
 class TestCpuTestOnlyLabel(unittest.TestCase):
     """ci:cpu-test-only label: disable GPU tests, keep CPU-only tests."""
 
-    def _expand(self, pr_labels=None, platform="linux", family="gfx94x"):
+    def _expand(self, pr_labels=None, platform="linux", family="gfx94x", test=False):
         ci_inputs = cm.CIInputs(
             run_id="1",
             event_name="pull_request",
@@ -5231,7 +5242,11 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         result = cm.expand_build_configs(
             ci_inputs=ci_inputs,
             git_context=cm.GitContext(),
-            targets=cm.TargetSelection(**{f"{platform}_families": [family]}),
+            targets=cm.TargetSelection(
+                **{f"{platform}_families": [family]},
+                # test=True force-enables GPU tests, as a ci:test:<family> label does.
+                **({f"{platform}_test_only_families": [family]} if test else {}),
+            ),
             jobs=_jobs(),
         )
         return getattr(result, platform).per_family_info[0]
@@ -5276,6 +5291,18 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         # The pools must be distinct, otherwise the split buys nothing.
         self.assertNotEqual(entry["test-runs-on-2gpu"], entry["test-runs-on-multi-gpu"])
         self.assertNotEqual(entry["test-runs-on-4gpu"], entry["test-runs-on-multi-gpu"])
+
+    def test_quick_family_passes_no_test_type(self):
+        """The family tier cap is left to fetch_test_configurations.py.
+
+        With or without the label, the entry carries no test_type, so the CPU-only
+        jobs on a quick family run at the requested tier.
+        """
+        for labels in ([], ["ci:cpu-test-only"]):
+            with self.subTest(labels=labels):
+                entry = self._expand(labels, family="gfx125x", test=True)
+                self.assertEqual(entry["test-runs-on"] == "", bool(labels))
+                self.assertNotIn("test_type", entry)
 
 
 if __name__ == "__main__":

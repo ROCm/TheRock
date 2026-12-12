@@ -2236,19 +2236,6 @@ def _expand_build_config_for_platform(
                 test_runs_on = ""
                 print(f"  {family_name}: tests disabled ({reason})")
 
-        # If test_type_for_family is set, force the test type for this family.
-        # This overrides the global test_type, allowing families with limited
-        # hardware to always run quick tests regardless of trigger type.
-        test_type_for_family = platform_info.get("test_type_for_family", "")
-        family_test_type = None
-        if test_type_for_family and test_runs_on:
-            family_test_type = test_type_for_family
-            if family_test_type != jobs.test_rocm.test_type:
-                print(
-                    f"  {family_name}: forcing test_type={family_test_type} "
-                    f"(global={jobs.test_rocm.test_type})"
-                )
-
         # ci:cpu-test-only label: disable GPU tests, only run CPU-only tests.
         # This is useful for changes that don't require GPU testing (e.g., docs,
         # build scripts, CPU-only components).
@@ -2279,8 +2266,6 @@ def _expand_build_config_for_platform(
                 "sanity_check_only_for_family", False
             ),
         }
-        if family_test_type:
-            family_info["test_type"] = family_test_type
         if test_runs_on and "test-runs-on-labels" in platform_info:
             family_info["test-runs-on-labels"] = platform_info["test-runs-on-labels"]
         # Include multi-GPU runner info only when GPU tests are enabled.
