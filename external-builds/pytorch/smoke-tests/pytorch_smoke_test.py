@@ -18,6 +18,16 @@ from torch.backends.cuda import (
 )
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
+# The fused SDPA backends only exist when torch was built with Triton:
+# build_prod_wheels.py turns USE_FLASH_ATTENTION and USE_MEM_EFF_ATTENTION off
+# on Linux without it, which is what the CI PyTorch build does today (see
+# https://github.com/ROCm/TheRock/issues/3291). Such a wheel ships no AOTriton
+# kernels at all, so neither fused backend is ever selectable and there is no
+# kernel packaging to validate. Probe the built feature rather than importing
+# triton: it is what the fused backends actually depend on, and the two agree
+# because torch only requires the triton wheel when built against it.
+BUILT_WITH_FUSED_ATTENTION = torch.backends.cuda.is_flash_attention_available()
+
 
 class TestROCmAvailability:
     def test_rocm_available(self):
@@ -159,6 +169,10 @@ class TestSDPA:
     skipped; gfx942/gfx1151 must keep both fused backends enabled and usable.
     """
 
+    @pytest.mark.skipif(
+        not BUILT_WITH_FUSED_ATTENTION,
+        reason="torch was built without Triton, so it ships no AOTriton kernels",
+    )
     @pytest.mark.parametrize(
         "backend,shape,use_bias",
         [

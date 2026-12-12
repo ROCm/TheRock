@@ -194,6 +194,9 @@ CI_LABELS: list[Label] = [
     # ci:packaging labels (opt-in to specific packaging/build jobs)
     Label("ci:build-python-packages", COLOR_CI_PACKAGING, "Opt-in to building Python packages"),
     Label("ci:build-pytorch", COLOR_CI_PACKAGING, "Opt-in to building PyTorch packages"),
+    Label("ci:test-pytorch", COLOR_CI_PACKAGING, "Opt-in to testing the PyTorch wheels built by this run (implies ci:build-pytorch)"),
+    Label("ci:test-pytorch-all", COLOR_CI_PACKAGING, "Test the PyTorch wheels on every built AMDGPU family, not just the default (requires ci:test-pytorch)"),
+    Label("ci:test-pytorch-standard", COLOR_CI_PACKAGING, "Run the standard PyTorch test level instead of the reduced pull request level (requires ci:test-pytorch)"),
     Label("ci:build-jax", COLOR_CI_PACKAGING, "Opt-in to building JAX packages"),
     Label("ci:build-native-linux", COLOR_CI_PACKAGING, "Opt-in to building native Linux packages"),
     Label("ci:build-native-windows", COLOR_CI_PACKAGING, "Opt-in to building native Windows packages"),

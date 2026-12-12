@@ -340,6 +340,54 @@ DRAFT_SKIP_SUMMARY_FAILURE = (
     "Re-run failed jobs does not, because it keeps the setup result that skipped."
 )
 
+# Testing PyTorch wheels costs a GPU runner on top of the build, so it stays
+# opt-in. Use it when a change is expected to reach PyTorch, so breakage
+# surfaces here instead of in a later bump PR. Implies ci:build-pytorch.
+TEST_PYTORCH_LABEL = "ci:test-pytorch"
+
+# A PyTorch wheel targets every built family, but each tested family costs its
+# own GPU runner for the ~3h suite. Default to the reference family instead, so
+# "build everything, test gfx942" does not require narrowing the build. This
+# label widens testing to every built family.
+TEST_PYTORCH_ALL_LABEL = "ci:test-pytorch-all"
+
+# Families to run PyTorch tests on when the run builds them. Coverage policy
+# lives here rather than in the workflow YAML so that the intermediate callers
+# only forward the resolved list.
+DEFAULT_PYTORCH_TEST_FAMILIES = ("gfx94X-dcgpu",)
+
+# Pull requests run the 'reduced' test level; this label asks for the same
+# level the nightly and release flows run. Module membership per level lives in
+# WHEEL_TEST_LEVELS in external-builds/pytorch/run_pytorch_tests_full.py.
+TEST_PYTORCH_STANDARD_LABEL = "ci:test-pytorch-standard"
+DEFAULT_PYTORCH_TEST_LEVEL = "reduced"
+STANDARD_PYTORCH_TEST_LEVEL = "standard"
+
+
+def resolve_pytorch_test_level(pr_labels: list[str]) -> str:
+    """Test level for the PyTorch GPU tests; see PYTORCH_TEST_LEVELS."""
+    if TEST_PYTORCH_STANDARD_LABEL in pr_labels:
+        return STANDARD_PYTORCH_TEST_LEVEL
+    return DEFAULT_PYTORCH_TEST_LEVEL
+
+
+def resolve_pytorch_test_families(
+    *, built_families: list[str], pr_labels: list[str]
+) -> list[str]:
+    """AMDGPU families to run PyTorch GPU tests on, out of the families built."""
+    if TEST_PYTORCH_ALL_LABEL in pr_labels:
+        return list(built_families)
+
+    built_by_lower = {family.lower(): family for family in built_families}
+    preferred = [
+        built_by_lower[family.lower()]
+        for family in DEFAULT_PYTORCH_TEST_FAMILIES
+        if family.lower() in built_by_lower
+    ]
+    # The label is an explicit opt-in, so it must not resolve to nothing: a run
+    # that does not build a default family tests whatever it did build.
+    return preferred or list(built_families)
+
 
 def _expand_test_label(label: str) -> list[str]:
     """Expand a test label into the matrix jobs it selects, as the matrix does.
@@ -481,6 +529,17 @@ class CIInputs:
             skip_label = f"ci:skip-{job}"
             if build_label in self.pr_labels and skip_label in self.pr_labels:
                 raise ValueError(f"{build_label} conflicts with {skip_label}")
+
+        # ci:test-pytorch implies the build, so it conflicts with the skip.
+        if TEST_PYTORCH_LABEL in self.pr_labels and "ci:skip-pytorch" in self.pr_labels:
+            raise ValueError(f"{TEST_PYTORCH_LABEL} conflicts with ci:skip-pytorch")
+
+        # These only widen an existing opt-in; alone they would silently do nothing.
+        for widening_label in (TEST_PYTORCH_ALL_LABEL, TEST_PYTORCH_STANDARD_LABEL):
+            if widening_label in self.pr_labels and (
+                TEST_PYTORCH_LABEL not in self.pr_labels
+            ):
+                raise ValueError(f"{widening_label} requires {TEST_PYTORCH_LABEL}")
 
         if "ci:skip-rocm" in self.pr_labels:
             conflicts = {
@@ -1823,7 +1882,8 @@ def decide_jobs(
             build_jax_action = JobAction.SKIP
 
     # Explicit labels override the inputs and implicit path selection.
-    if "ci:build-pytorch" in pr_labels:
+    # ci:test-pytorch implies the build: the tests install this run's wheels.
+    if "ci:build-pytorch" in pr_labels or TEST_PYTORCH_LABEL in pr_labels:
         build_pytorch_action = JobAction.RUN
     elif "ci:skip-pytorch" in pr_labels:
         build_pytorch_action = JobAction.SKIP
@@ -1831,6 +1891,13 @@ def decide_jobs(
         build_jax_action = JobAction.RUN
     elif "ci:skip-jax" in pr_labels:
         build_jax_action = JobAction.SKIP
+
+    # Unlike the build, PyTorch tests never run implicitly: only the label.
+    test_pytorch_action = (
+        JobAction.RUN
+        if TEST_PYTORCH_LABEL in pr_labels and build_pytorch_action == JobAction.RUN
+        else JobAction.SKIP
+    )
 
     if use_published_rocm_for_changes or "ci:skip-rocm" in pr_labels:
         if ci_inputs.build_variant != "release":
@@ -1845,7 +1912,7 @@ def decide_jobs(
             test_rocm=TestRocmDecision(action=JobAction.SKIP),
             build_rocm_python=JobGroupDecision(action=JobAction.PREBUILT),
             build_pytorch=JobGroupDecision(action=build_pytorch_action),
-            test_pytorch=JobGroupDecision(action=build_pytorch_action),
+            test_pytorch=JobGroupDecision(action=test_pytorch_action),
             build_jax=JobGroupDecision(action=build_jax_action),
         )
 
@@ -2005,7 +2072,7 @@ def decide_jobs(
         test_rocm=test_rocm,
         build_rocm_python=JobGroupDecision(action=JobAction.RUN),
         build_pytorch=JobGroupDecision(action=build_pytorch_action),
-        test_pytorch=JobGroupDecision(action=build_pytorch_action),
+        test_pytorch=JobGroupDecision(action=test_pytorch_action),
         build_jax=JobGroupDecision(action=build_jax_action),
         auto_stage_reuse=auto_stage_reuse,
     )
@@ -2348,6 +2415,25 @@ def _expand_build_config_for_platform(
         )
         # Flip back to False if the generated matrix is empty.
         build_pytorch = bool(pytorch_build_matrix)
+
+        # The test policy rides on the build matrix rows that schedule the
+        # builds it tests, so every path below that empties the matrix also
+        # drops the tests. Rows already carry a ref-filtered family list; each
+        # resolves its test families out of that list.
+        if jobs.test_pytorch.action == JobAction.RUN:
+            test_level = resolve_pytorch_test_level(ci_inputs.pr_labels)
+            for row in pytorch_build_matrix:
+                row["test_level"] = test_level
+                row["test_amdgpu_families"] = ";".join(
+                    resolve_pytorch_test_families(
+                        built_families=row["amdgpu_families"].split(";"),
+                        pr_labels=ci_inputs.pr_labels,
+                    )
+                )
+            print(
+                f"  {platform} PyTorch tests: level={test_level} families="
+                + "; ".join(row["test_amdgpu_families"] for row in pytorch_build_matrix)
+            )
 
     jax_build_matrix: list[dict[str, str]] = []
     build_jax = jobs.build_jax.action == JobAction.RUN and platform == "linux"

@@ -94,8 +94,13 @@ EXCLUDED_IMPLICIT_TARGETS = {
 #
 # * none schedules no self-hosted GPU tests. The wheel build job still runs
 #   its build-time wheel validation.
-# * standard also runs test_pytorch_wheels.yml on each selected AMDGPU family.
-PYTORCH_TEST_LEVELS = ["none", "standard"]
+# * reduced runs test_pytorch_wheels.yml on each selected AMDGPU family with
+#   the smaller pull request module set.
+# * standard runs the same jobs with the full nightly/release module set.
+#
+# Module membership per level lives in WHEEL_TEST_LEVELS in
+# external-builds/pytorch/run_pytorch_tests_full.py.
+PYTORCH_TEST_LEVELS = ["none", "reduced", "standard"]
 
 # Release workflows limit standard GPU testing to one primary Python version
 # per PyTorch ref. Use Python 3.11 to align with upstream's ROCm trunk testing.
@@ -198,10 +203,10 @@ def _primary_test_python_version(pytorch_git_ref: str) -> str:
 def _select_test_level(
     *, release_type: str, python_version: str, pytorch_git_ref: str
 ) -> str:
-    # multi_arch_ci does not schedule PyTorch GPU tests yet. Preserve its
-    # standard level until that workflow's test policy is selected explicitly.
+    # CI rows start at 'none': PyTorch GPU tests are opt-in there, and
+    # configure_multi_arch_ci.py raises the level from the PR's labels.
     if release_type == "ci":
-        return "standard"
+        return "none"
     if python_version == _primary_test_python_version(pytorch_git_ref):
         return "standard"
     return "none"
@@ -346,8 +351,8 @@ def format_matrix_summary(
         lines.extend(
             [
                 "",
-                "CI rows remain `standard` until multi-arch CI schedules "
-                "PyTorch GPU tests and selects its test policy explicitly.",
+                "CI rows start at `none`; `ci:test-pytorch` raises the level "
+                "for pull requests that opt in.",
             ]
         )
     else:
@@ -360,7 +365,7 @@ def format_matrix_summary(
             ]
         )
 
-    if matrix and level_counts["none"] == len(matrix):
+    if release_type != "ci" and matrix and level_counts["none"] == len(matrix):
         lines.extend(
             [
                 "",
