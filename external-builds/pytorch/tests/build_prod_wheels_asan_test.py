@@ -14,6 +14,7 @@ from build_prod_wheels import validate_build_args
 from setup_pytorch_sanitizer import (
     SANITIZERS,
     enable_torchaudio_asan,
+    enable_torchvision_asan,
     import_sanity_env,
     sanitizer_runtime_preload,
     selected_sanitizer,
@@ -123,16 +124,26 @@ class AsanBuildSelectionTest(unittest.TestCase):
         self.assertFalse(args.build_pytorch_vision)
         self.assertFalse(args.build_apex)
 
-    def test_asan_allows_an_explicit_audio_build(self):
+    def test_asan_allows_explicit_audio_and_vision_builds(self):
+        parser = argparse.ArgumentParser()
+        args = self._args(
+            build_variant="asan", build_pytorch_audio=True, build_pytorch_vision=True
+        )
+
+        validate_build_args(parser, args)
+
+        self.assertTrue(args.build_pytorch_audio)
+        self.assertTrue(args.build_pytorch_vision)
+        self.assertFalse(args.build_triton)
+        self.assertFalse(args.build_apex)
+
+    def test_asan_leaves_vision_off_unless_requested(self):
         parser = argparse.ArgumentParser()
         args = self._args(build_variant="asan", build_pytorch_audio=True)
 
         validate_build_args(parser, args)
 
-        self.assertTrue(args.build_pytorch_audio)
-        self.assertFalse(args.build_triton)
         self.assertFalse(args.build_pytorch_vision)
-        self.assertFalse(args.build_apex)
 
     def test_asan_keeps_an_explicit_audio_opt_out(self):
         parser = argparse.ArgumentParser()
@@ -143,7 +154,7 @@ class AsanBuildSelectionTest(unittest.TestCase):
         self.assertFalse(args.build_pytorch_audio)
 
     def test_asan_rejects_a_companion_it_does_not_build(self):
-        for option in ("build_triton", "build_pytorch_vision", "build_apex"):
+        for option in ("build_triton", "build_apex"):
             with self.subTest(option=option):
                 parser = argparse.ArgumentParser()
                 args = self._args(build_variant="asan", **{option: True})
@@ -151,15 +162,20 @@ class AsanBuildSelectionTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     validate_build_args(parser, args)
 
-    def test_every_asan_variant_allows_audio(self):
+    def test_every_asan_variant_allows_audio_and_vision(self):
         for variant in ("asan", "asan-debug", "host-asan", "host-asan-debug"):
             with self.subTest(variant=variant):
                 parser = argparse.ArgumentParser()
-                args = self._args(build_variant=variant, build_pytorch_audio=True)
+                args = self._args(
+                    build_variant=variant,
+                    build_pytorch_audio=True,
+                    build_pytorch_vision=True,
+                )
 
                 validate_build_args(parser, args)
 
                 self.assertTrue(args.build_pytorch_audio)
+                self.assertTrue(args.build_pytorch_vision)
 
 
 class SanitizerRuntimePreloadTest(unittest.TestCase):
@@ -174,6 +190,72 @@ class SanitizerRuntimePreloadTest(unittest.TestCase):
     def test_missing_runtime_names_the_project(self):
         with self.assertRaisesRegex(RuntimeError, "torchaudio.*ASAN_RUNTIME_PATH"):
             sanitizer_runtime_preload({}, SANITIZERS["asan"], "torchaudio")
+
+
+_VISION_SETUP = """\
+import os
+import torch
+from torch.utils.cpp_extension import CUDA_HOME, ROCM_HOME
+
+FORCE_CUDA = os.getenv("FORCE_CUDA", "0") == "1"
+IS_ROCM = (torch.version.hip is not None) and (ROCM_HOME is not None)
+BUILD_CUDA_SOURCES = (torch.cuda.is_available() and ((CUDA_HOME is not None) or IS_ROCM)) or FORCE_CUDA
+
+
+def get_macros_and_flags():
+    define_macros = []
+    extra_compile_args = {"cxx": []}
+    return define_macros, extra_compile_args
+
+
+def make_C_extension():
+    return extension(
+        extra_compile_args=extra_compile_args,
+    )
+"""
+
+
+class TorchvisionPatchTest(unittest.TestCase):
+    def test_asan_patches_torchvision_setup_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            setup_path = root / "setup.py"
+            setup_path.write_text(_VISION_SETUP)
+
+            enable_torchvision_asan(root)
+            patched = setup_path.read_text()
+            enable_torchvision_asan(root)
+            self.assertEqual(patched, setup_path.read_text())
+
+        compile(patched, "setup.py", "exec")
+        self.assertIn("-shared-libasan", patched)
+        self.assertEqual(patched.count("extra_link_args=_asan_link_args()"), 1)
+        self.assertIn('os.environ.pop("LD_PRELOAD", None)', patched)
+
+    def test_the_hip_probe_no_longer_runs_when_force_cuda_is_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "setup.py").write_text(_VISION_SETUP)
+
+            enable_torchvision_asan(root)
+            patched = (root / "setup.py").read_text()
+
+        self.assertIn(
+            "BUILD_CUDA_SOURCES = FORCE_CUDA or (torch.cuda.is_available()", patched
+        )
+
+    def test_an_unrecognized_setup_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "setup.py").write_text("import torch\n")
+
+            with self.assertRaisesRegex(RuntimeError, "does not recognize"):
+                enable_torchvision_asan(root)
+
+    def test_a_missing_source_tree_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "did not find"):
+                enable_torchvision_asan(Path(tmp))
 
 
 class TorchaudioPatchTest(unittest.TestCase):
