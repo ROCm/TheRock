@@ -56,6 +56,8 @@ class AutomationRun:
     pushes: list[list[str]]
     pull_requests: list[dict[str, object]]
     reads: list[tuple[str, str]]
+    commands: list[list[str]]
+    files: dict[str, str]
 
 
 def run_automation(
@@ -64,11 +66,14 @@ def run_automation(
     submodule: str = "rocm-libraries",
     therock_ref: str = "",
     dry_run: bool = False,
+    downstream_branch: str = "develop",
+    pin_mode: str = "commit",
 ) -> AutomationRun:
-    result = AutomationRun(pushes=[], pull_requests=[], reads=[])
+    result = AutomationRun(pushes=[], pull_requests=[], reads=[], commands=[], files={})
     old_sha = "1" * 40
 
     def git_command(command: list[str]) -> str:
+        result.commands.append(command)
         if command[1] == "clone":
             checkout = Path(command[-1])
             checkout.mkdir(parents=True, exist_ok=True)
@@ -81,12 +86,17 @@ def run_automation(
             ci_env = checkout / ".github/actions/ci-env/action.yml"
             ci_env.parent.mkdir(parents=True)
             ci_env.write_text(
-                f'outputs:\n  therock-ref:\n    value: "{old_sha}"\n',
+                f'outputs:\n  therock-ref:\n    value: "{old_sha}"\n'
+                '  baseline-run-id:\n    value: "123456789"\n',
                 encoding="utf-8",
             )
         if command[1] == "ls-tree":
             return f"160000 commit {old_sha}\t{submodule}\0"
         if command[1] == "diff":
+            result.files = {
+                path.as_posix(): path.read_text(encoding="utf-8")
+                for path in Path(".github").rglob("*.yml")
+            }
             return "diff --git a/pin b/pin"
         if "push" in command:
             result.pushes.append(command)
@@ -124,6 +134,10 @@ def run_automation(
                 submodule,
                 "--therock_ref",
                 therock_ref,
+                "--downstream_branch",
+                downstream_branch,
+                "--pin_mode",
+                pin_mode,
                 "--dry_run",
                 str(dry_run).lower(),
                 "--systems_token",
@@ -578,12 +592,12 @@ class SubmoduleChangedTest(unittest.TestCase):
 
 
 class UpdateCiEnvFileTest(unittest.TestCase):
-    def _run(self, content: str) -> str:
+    def _run(self, content: str, new_ref: str = "newsha1234567") -> str:
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
             f.write(content)
             path = f.name
         try:
-            update_ci_env_file(path, "newsha1234567")
+            update_ci_env_file(path, new_ref)
             return Path(path).read_text()
         finally:
             os.unlink(path)
@@ -597,9 +611,20 @@ class UpdateCiEnvFileTest(unittest.TestCase):
                 value: "oldsha1234567" # 2024-01-01 commit
         """
         )
-        result = self._run(content)
-        self.assertIn('"newsha1234567"', result)
-        self.assertNotIn("oldsha1234567", result)
+        for new_ref in ("a" * 40, "users/test/reverse-bump"):
+            with self.subTest(new_ref=new_ref):
+                result = self._run(content, new_ref)
+                self.assertIn(f'"{new_ref}"', result)
+                self.assertNotIn("oldsha1234567", result)
+                if new_ref == "a" * 40:
+                    self.assertRegex(result, r"# \d{4}-\d{2}-\d{2}")
+                else:
+                    self.assertNotIn("#", result)
+                    dated_branch = result.replace(
+                        f'"{new_ref}"', f'"{new_ref}" # 2024-01-01'
+                    )
+                    self.assertEqual(self._run(dated_branch, new_ref), result)
+                self.assertEqual(self._run(result, new_ref), result)
 
     def test_preserves_description_line(self):
         content = textwrap.dedent(
@@ -704,12 +729,12 @@ class UpdateTheRockWorkflowFileTest(unittest.TestCase):
     NEW_SHA = "3" * 40
     STALE_COMMENT_SHA = "4" * 40
 
-    def _run(self, content: str) -> str:
+    def _run(self, content: str, new_ref: str | None = None) -> str:
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
             f.write(content)
             path = f.name
         try:
-            update_therock_workflow_file(path, self.NEW_SHA)
+            update_therock_workflow_file(path, new_ref or self.NEW_SHA)
             return Path(path).read_text()
         finally:
             os.unlink(path)
@@ -731,6 +756,8 @@ class UpdateTheRockWorkflowFileTest(unittest.TestCase):
         self.assertNotIn(self.OLD_SHA, result)
         self.assertNotIn(self.STALE_COMMENT_SHA, result)
         self.assertNotIn("2026-01-02", result)
+        self.assertIn(f"ROCm/TheRock ref {self.NEW_SHA}.", result)
+        self.assertRegex(result, r"# \d{4}-\d{2}-\d{2}")
 
     def test_updates_therock_checkout_without_reusable_workflow(self):
         content = textwrap.dedent(
@@ -787,6 +814,49 @@ class UpdateTheRockWorkflowFileTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "No pinned TheRock refs"):
             self._run("name: unrelated workflow\n")
 
+    def test_updates_branch_pins_without_changing_other_repositories(self):
+        content = textwrap.dedent(
+            """\
+            # TheRock ref: pinned to ROCm/TheRock commit main.
+            jobs:
+              setup:
+                uses: ROCm/TheRock/.github/workflows/setup.yml@main # 2026-01-02 compatible caller
+              bot:
+                uses: ROCm/TheRock-PR-Bot@main # 2026-01-02
+              checkout:
+                steps:
+                  - uses: actions/checkout@main
+                    with:
+                      repository: ROCm/TheRock
+                      ref: main # 2026-01-02
+                  - uses: actions/checkout@main
+                    with:
+                      repository: ROCm/other
+                      ref: main # 2026-01-02
+                  - run: echo main
+                    env:
+                      REF: ${{ inputs.therock_ref_override || 'main' }} # 2026-01-02
+            """
+        )
+        for new_ref in (
+            "main",
+            "users/test/reverse-bump",
+            "release/bkc/therock-10.3",
+            self.NEW_SHA,
+        ):
+            with self.subTest(new_ref=new_ref):
+                content = self._run(content, new_ref)
+                self.assertIn(f"ROCm/TheRock ref {new_ref}.", content)
+                self.assertIn(f"setup.yml@{new_ref} # compatible caller\n", content)
+                self.assertIn(f"ref: {new_ref}\n", content)
+                self.assertIn(f"therock_ref_override || '{new_ref}' }}}}\n", content)
+                self.assertIn("TheRock-PR-Bot@main # 2026-01-02", content)
+                self.assertIn(
+                    "repository: ROCm/other\n          ref: main # 2026-01-02", content
+                )
+                self.assertIn("run: echo main", content)
+                self.assertEqual(self._run(content, new_ref), content)
+
 
 class FindTheRockWorkflowFilesTest(unittest.TestCase):
     def test_discovers_all_yaml_extensions_with_pinned_refs(self):
@@ -805,7 +875,7 @@ class FindTheRockWorkflowFilesTest(unittest.TestCase):
                 textwrap.dedent(
                     f"""\
                     repository: ROCm/TheRock
-                    ref: {old_sha}
+                    ref: main
                     """
                 ),
                 encoding="utf-8",
@@ -1232,9 +1302,24 @@ class CloseStaleTheRockRefPrsTest(unittest.TestCase):
                     "human-author",
                     age=timedelta(days=3),
                 ),
+                self._make_pr(
+                    40,
+                    "Update TheRock reference to (4444444)",
+                    "assistant-librarian[bot]",
+                    age=timedelta(days=3),
+                ),
             ]
         }
-        with patch("bump_automation.gh_api", return_value=search_result) as mock_api:
+        with patch(
+            "bump_automation.gh_api",
+            side_effect=[
+                search_result,
+                {"base": {"ref": "develop"}},
+                {},
+                {},
+                {"base": {"ref": "release/therock-10.3"}},
+            ],
+        ) as mock_api:
             close_stale_therock_ref_prs(
                 "ROCm/rocm-libraries",
                 current_pr_number=20,
@@ -1267,7 +1352,10 @@ class CloseStaleTheRockRefPrsTest(unittest.TestCase):
                 ),
             ]
         }
-        with patch("bump_automation.gh_api", return_value=search_result) as mock_api:
+        with patch(
+            "bump_automation.gh_api",
+            side_effect=[search_result, {"base": {"ref": "develop"}}, {}, {}],
+        ) as mock_api:
             close_stale_therock_ref_prs(
                 "ROCm/rocm-libraries",
                 current_pr_number=20,
@@ -1283,18 +1371,20 @@ class CloseStaleTheRockRefPrsTest(unittest.TestCase):
         ]
         self.assertEqual(closed_endpoints, ["repos/ROCm/rocm-libraries/pulls/11"])
 
-    def test_searches_all_open_reference_prs(self):
+    def test_searches_reference_prs_on_selected_branch(self):
         with patch("bump_automation.gh_api", return_value={"items": []}) as mock_api:
             close_stale_therock_ref_prs(
                 "ROCm/rocm-libraries",
                 current_pr_number=20,
                 token="token",  # nosec B106
                 bot_author="assistant-librarian[bot]",
+                target_branch="users/test/reverse-bump",
             )
 
         endpoint = mock_api.call_args.args[1]
         self.assertTrue(endpoint.startswith("search/issues?q="))
         self.assertIn("per_page=100", endpoint)
+        self.assertIn("base%3Ausers/test/reverse-bump", endpoint)
 
     def test_closes_stale_prs_found_beyond_the_first_search_page(self):
         # A full first page of unrelated PRs must not hide stale bot PRs that
@@ -1316,7 +1406,7 @@ class CloseStaleTheRockRefPrsTest(unittest.TestCase):
             "items": [
                 self._make_pr(
                     2000,
-                    "Update TheRock reference to (2222222)",
+                    "[release/therock-10.3] Update TheRock reference to (2222222)",
                     "assistant-librarian[bot]",
                     age=timedelta(days=3),
                 )
@@ -1324,13 +1414,20 @@ class CloseStaleTheRockRefPrsTest(unittest.TestCase):
         }
         with patch(
             "bump_automation.gh_api",
-            side_effect=[first_page, second_page, {}, {}],
+            side_effect=[
+                first_page,
+                second_page,
+                {"base": {"ref": "release/therock-10.3"}},
+                {},
+                {},
+            ],
         ) as mock_api:
             close_stale_therock_ref_prs(
                 "ROCm/rocm-libraries",
                 current_pr_number=20,
                 token="token",  # nosec B106
                 bot_author="assistant-librarian[bot]",
+                target_branch="release/therock-10.3",
                 now=self.NOW,
             )
 
@@ -1962,6 +2059,10 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
         pr = api.call_args_list[2].kwargs["data"]
         self.assertEqual(pr["head"], branch)
         self.assertEqual(pr["base"], target)
+        self.assertEqual(
+            pr["title"],
+            f"[{target}] Bump rocm-libraries from {self.OLD_SHA[:7]} to {self.NEW_SHA[:7]}",
+        )
         self.assertCountEqual(
             api.call_args_list[3].kwargs["data"]["labels"],
             [
@@ -1983,6 +2084,10 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
         for submodule in ("rocm-libraries", "rocm-systems"):
             with self.subTest(submodule=submodule):
                 api = self.bump(submodule, self.NEW_SHA, target)
+                self.assertEqual(
+                    api.call_args_list[2].kwargs["data"]["title"],
+                    f"[{target}] Bump {submodule} from {self.OLD_SHA[:7]} to {self.NEW_SHA[:7]}",
+                )
                 self.assertCountEqual(
                     api.call_args_list[3].kwargs["data"]["labels"],
                     [
@@ -2048,14 +2153,18 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
 
 class SparseRefUpdateIntegrationTest(LocalGitTestCase):
     def test_systems_ref_update(self) -> None:
-        self.assert_sparse_update("rocm-systems")
+        for literal_ref in (None, "users/test/reverse-bump"):
+            with self.subTest(literal_ref=literal_ref):
+                self.assert_sparse_update("rocm-systems", literal_ref=literal_ref)
 
     def test_ref_update_after_develop_advances(self) -> None:
         self.advance_before_push = "develop"
         self.assert_sparse_update("rocm-systems")
 
     def test_libraries_ref_update(self) -> None:
-        self.assert_sparse_update("rocm-libraries")
+        for literal_ref in (None, "release/therock-test"):
+            with self.subTest(literal_ref=literal_ref):
+                self.assert_sparse_update("rocm-libraries", literal_ref=literal_ref)
 
     def test_systems_ref_update_with_configured_files(self) -> None:
         self.assert_sparse_update("rocm-systems", include_extra_files=True)
@@ -2064,9 +2173,17 @@ class SparseRefUpdateIntegrationTest(LocalGitTestCase):
         self.assert_sparse_update("rocm-libraries", include_extra_files=True)
 
     def assert_sparse_update(
-        self, submodule: str, *, include_extra_files: bool = False
+        self,
+        submodule: str,
+        *,
+        include_extra_files: bool = False,
+        literal_ref: str | None = None,
     ) -> None:
         config = dict(SUBMODULE_CONFIG[submodule])
+        target_branch = literal_ref or "develop"
+        pinned_ref = literal_ref or self.NEW_SHA
+        if literal_ref:
+            self.git(self.remote, "branch", target_branch, self.develop)
         if include_extra_files:
             config["files"] = [
                 *config["files"],
@@ -2093,14 +2210,27 @@ class SparseRefUpdateIntegrationTest(LocalGitTestCase):
             patch("bump_automation.run", side_effect=self.record_run),
             patch("bump_automation.gh_api", return_value={"number": 7}) as api,
         ):
-            handle_push(
-                self.OLD_SHA,
-                self.NEW_SHA,
-                {config["token_key"]: "token"},
-            )
+            if literal_ref:
+                create_reverse_bump(
+                    submodule,
+                    None,
+                    "token",
+                    target_branch=target_branch,
+                    therock_ref=literal_ref,
+                )
+            else:
+                handle_push(
+                    self.OLD_SHA,
+                    self.NEW_SHA,
+                    {config["token_key"]: "token"},
+                )
         self.assertEqual(Path.cwd(), cwd)
-        next_bump.assert_called_once_with(submodule, "token")
-        branch = f"update-therock-{submodule}-{self.NEW_SHA[:7]}"
+        if literal_ref:
+            next_bump.assert_not_called()
+            branch = f"update-therock-{submodule}/{target_branch}/{literal_ref}"
+        else:
+            next_bump.assert_called_once_with(submodule, "token")
+            branch = f"update-therock-{submodule}-{self.NEW_SHA[:7]}"
         expected = self.tree(self.develop)
         changed = [
             ".github/workflows/build.yml",
@@ -2109,11 +2239,12 @@ class SparseRefUpdateIntegrationTest(LocalGitTestCase):
         if config["updater"] == "ci-env":
             changed.append(".github/actions/ci-env/action.yml")
             action = (self.clone / ".github/actions/ci-env/action.yml").read_text()
-            self.assertIn(self.NEW_SHA, action)
-            self.assertIn('value: "67890"', action)
+            self.assertIn(pinned_ref, action)
+            baseline = "12345" if literal_ref else "67890"
+            self.assertIn(f'value: "{baseline}"', action)
         for path in changed:
             content = (self.clone / path).read_text()
-            self.assertIn(self.NEW_SHA, content)
+            self.assertIn(pinned_ref, content)
             self.assertNotIn(self.OLD_SHA, content)
             expected[path] = f"100644 blob {self.git(self.clone, 'hash-object', path)}"
         self.assert_commit(branch, self.develop, expected)
@@ -2129,7 +2260,7 @@ class SparseRefUpdateIntegrationTest(LocalGitTestCase):
             self.assertFalse((self.clone / "ci").exists())
         self.assertFalse((self.clone / "src").exists())
         self.assert_no_fetch_after_preparation()
-        self.assertEqual(api.call_args.kwargs["data"]["base"], "develop")
+        self.assertEqual(api.call_args.kwargs["data"]["base"], target_branch)
 
 
 class ReleaseBumpTest(unittest.TestCase):
@@ -2194,6 +2325,8 @@ class ReverseBumpDispatchTest(unittest.TestCase):
         args = parse_arguments(["--event_type", "workflow_dispatch", *self.TOKENS])
         self.assertEqual(args.operation, "forward-bump")
         self.assertFalse(args.dry_run)
+        self.assertEqual(args.downstream_branch, "develop")
+        self.assertEqual(args.pin_mode, "commit")
 
     def test_manual_forward_preview_dispatch(self):
         with (
@@ -2223,6 +2356,18 @@ class ReverseBumpDispatchTest(unittest.TestCase):
             ["--submodule", "mesa-fork"],
             ["--target_branch", "release/therock-10.2"],
             ["--operation", "forward-bump", "--therock_ref", "main"],
+            [
+                "--operation",
+                "forward-bump",
+                "--downstream_branch",
+                "users/test/reverse-bump",
+            ],
+            ["--operation", "forward-bump", "--pin_mode", "ref"],
+            ["--downstream_branch", "--bad"],
+            ["--downstream_branch", "users/../test"],
+            ["--pin_mode", "unknown"],
+            ["--pin_mode", "ref", "--therock_ref", "${{ inputs.ref }}"],
+            ["--pin_mode", "ref", "--therock_ref", 'bad"ref'],
         ):
             with self.subTest(overrides=overrides), self.assertRaises(SystemExit):
                 parse_arguments([*self.REVERSE_ARGS, *self.TOKENS, *overrides])
@@ -2243,12 +2388,16 @@ class ReverseBumpDispatchTest(unittest.TestCase):
             submodule="rocm-systems",
             therock_ref="release/example",
             dry_run=True,
+            downstream_branch="users/test/reverse-bump",
         )
 
         self.assertEqual(
             result.reads[0],
             ("systems-token", "repos/ROCm/TheRock/commits?sha=release%2Fexample"),
         )
+        self.assertIn("ci.yml@" + "2" * 40, result.files[".github/workflows/ci.yml"])
+        clone = next(command for command in result.commands if command[1] == "clone")
+        self.assertEqual(clone[clone.index("--branch") + 1], "users/test/reverse-bump")
 
     def test_unknown_ref_stops_before_reverse_bump(self):
         with (
@@ -2273,12 +2422,62 @@ class CreateReverseBumpTest(unittest.TestCase):
 
         self.assertEqual(len(result.pushes), 1)
         self.assertEqual(len(result.pull_requests), 1)
+        self.assertEqual(result.pull_requests[0]["base"], "develop")
+        self.assertEqual(
+            result.pull_requests[0]["title"], "Update TheRock reference to (2222222)"
+        )
+        clone = next(command for command in result.commands if command[1] == "clone")
+        self.assertEqual(clone[clone.index("--branch") + 1], "develop")
 
     def test_dry_run_does_not_publish(self):
         result = run_automation(operation="reverse-bump", dry_run=True)
 
         self.assertEqual(result.pushes, [])
         self.assertEqual(result.pull_requests, [])
+
+    def test_literal_pins_target_personal_and_release_branches(self):
+        for submodule, branch in (
+            ("rocm-systems", "users/test/reverse-bump"),
+            ("rocm-libraries", "release/bkc/therock-10.3"),
+        ):
+            with self.subTest(submodule=submodule, branch=branch):
+                result = run_automation(
+                    operation="reverse-bump",
+                    submodule=submodule,
+                    therock_ref=branch,
+                    downstream_branch=branch,
+                    pin_mode="ref",
+                )
+
+                clone = next(
+                    command for command in result.commands if command[1] == "clone"
+                )
+                self.assertEqual(clone[clone.index("--branch") + 1], branch)
+                self.assertEqual(result.pull_requests[0]["base"], branch)
+                expected_title = f"Update TheRock reference to ({branch})"
+                if branch.startswith("release/"):
+                    expected_title = f"[{branch}] {expected_title}"
+                self.assertEqual(result.pull_requests[0]["title"], expected_title)
+                self.assertEqual(result.pushes[0][-1], result.pull_requests[0]["head"])
+                self.assertIn(f"/{branch}/", result.pull_requests[0]["head"])
+                self.assertIn(
+                    f"ci.yml@{branch}", result.files[".github/workflows/ci.yml"]
+                )
+                if submodule == "rocm-libraries":
+                    self.assertIn(
+                        f'value: "{branch}"',
+                        result.files[".github/actions/ci-env/action.yml"],
+                    )
+                    self.assertIn(
+                        'value: "123456789"',
+                        result.files[".github/actions/ci-env/action.yml"],
+                    )
+                self.assertFalse(
+                    any(endpoint.endswith("/pulls") for _, endpoint in result.reads)
+                )
+                self.assertFalse(
+                    any("/commits" in endpoint for _, endpoint in result.reads)
+                )
 
 
 class TargetBranchTest(unittest.TestCase):

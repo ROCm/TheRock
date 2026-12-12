@@ -7,7 +7,7 @@
 Bump PRs use a filtered, no-checkout clone of the target TheRock branch. See
 _commit_gitlink_bump for how the gitlink commit is built and verified.
 
-Upstream reference updates use a filtered sparse checkout of develop,
+Upstream reference updates use a filtered sparse checkout of the target branch,
 including .github and configured-file parent directories. This preserves
 recursive workflow discovery while limiting the files checked out.
 
@@ -41,7 +41,6 @@ BKC_CI_LABELS = ["ci:platform:linux", "ci:exactly", "ci:gfx125X", "ci:skip-jax"]
 
 ROCM_LIBRARIES_CI_ENV_FILE = ".github/actions/ci-env/action.yml"
 
-FULL_COMMIT_SHA_PATTERN = re.compile(r"\b[0-9a-f]{40}\b")
 # Title convention we generate below; not tied to any one downstream repo, so
 # it stays a shared constant even though the PR author does not (see
 # SUBMODULE_CONFIG["bot_author"]).
@@ -379,8 +378,39 @@ See full comparison here: {compare_url}
 """
 
 
+def _format_bump_pr_title(title: str, target_branch: str) -> str:
+    """Identify release PRs by their exact destination branch."""
+    if target_branch.startswith("release/"):
+        return f"[{target_branch}] {title}"
+    return title
+
+
+def _update_ref_date_comment(line: str, new_ref: str) -> str:
+    """Refresh SHA dates or remove floating-ref dates, preserving other notes."""
+    # Match an inline comment beginning with a YYYY-MM-DD date. Capture the
+    # whitespace and '#' prefix separately from any trailing explanatory note
+    # so the date can be refreshed or removed without discarding that note.
+    # Examples (matched text -> prefix, note):
+    #   ' # 2026-12-10' -> ' # ', ''
+    #   ' # 2026-12-10 compatible caller' -> ' # ', ' compatible caller'
+    #   ' # compatible caller' -> no match (no leading date)
+    date_comment = re.search(
+        r"(?P<prefix>[ \t]+#[ \t]*)\d{4}-\d{2}-\d{2}\b(?P<note>[^\r\n]*)", line
+    )
+    if not date_comment:
+        return line
+    prefix = date_comment.group("prefix")
+    note = date_comment.group("note")
+    if re.fullmatch(r"[0-9a-fA-F]{40}", new_ref):
+        date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        comment = f"{prefix}{date}{note}"
+    else:
+        comment = f"{prefix}{note.lstrip()}" if note.strip() else ""
+    return line[: date_comment.start()] + comment + line[date_comment.end() :]
+
+
 def update_ci_env_file(
-    file_path: str, new_sha: str, baseline_run_id: str | None = None
+    file_path: str, new_ref: str, baseline_run_id: str | None = None
 ) -> None:
     """Update therock-ref and baseline-run-id in a ci-env composite action file."""
     with open(file_path, "r") as f:
@@ -402,7 +432,14 @@ def update_ci_env_file(
         if in_therock_ref and stripped.startswith("value:"):
             indent = line[: line.find("value:")]
             date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            updated_lines.append(f'{indent}value: "{new_sha}" # {date}\n')
+            current_ref = (
+                stripped.removeprefix("value:").split("#", 1)[0].strip().strip("\"'")
+            )
+            if current_ref != new_ref:
+                line = f'{indent}value: "{new_ref}" # {date}\n'
+            if not re.fullmatch(r"[0-9a-fA-F]{40}", new_ref):
+                line = _update_ref_date_comment(line, new_ref)
+            updated_lines.append(line)
             in_therock_ref = False
             continue
 
@@ -443,12 +480,31 @@ def update_ci_env_file(
         log(f"[INFO] Set baseline-run-id to {baseline_run_id}")
 
 
-def _find_therock_workflow_refs(content: str) -> set[str]:
-    """Find pinned TheRock SHAs in a rocm-libraries workflow."""
-    refs = set()
-    therock_checkout_indent = None
+def _therock_workflow_ref_matches(content: str) -> list[re.Match[str]]:
+    """Locate literal TheRock refs without changing expressions or other repos.
 
-    for line in content.splitlines():
+    Match literal ref tokens, not dynamic GitHub expressions. New literal refs
+    are validated separately as YAML-safe Git names.
+    Match repository boundaries so TheRock-PR-Bot is not treated as TheRock.
+    Keep match positions so a shared SHA in another repository is left alone.
+    """
+    ref_value = r"""[A-Za-z0-9_./-][^\s'"{}]*"""
+    workflow_ref = re.compile(
+        rf"""(?<![\w.-])ROCm/TheRock(?:/[^@\s'\"]+)?@(?P<ref>{ref_value})"""
+    )
+    checkout_ref = re.compile(rf"""\bref:\s*["']?(?P<ref>{ref_value})""")
+    override_ref = re.compile(
+        rf"""therock_ref_override\s*(?::\s*["']?|\|\|\s*["'])(?P<ref>{ref_value})"""
+    )
+    comment_ref = re.compile(
+        r"ROCm/TheRock[ \t]+(?P<kind>commit|ref)[ \t]+"
+        r"(?P<ref>[A-Za-z0-9_./-]+?)(?=\.?(?:\s|$))"
+    )
+    matches = []
+    therock_checkout_indent = None
+    offset = 0
+
+    for line in content.splitlines(keepends=True):
         stripped = line.strip()
         indent = len(line) - len(line.lstrip())
 
@@ -456,47 +512,71 @@ def _find_therock_workflow_refs(content: str) -> set[str]:
             if stripped and indent < therock_checkout_indent:
                 therock_checkout_indent = None
             elif stripped.startswith("ref:"):
-                refs.update(FULL_COMMIT_SHA_PATTERN.findall(line))
+                matches.extend(
+                    checkout_ref.finditer(content, offset, offset + len(line))
+                )
                 therock_checkout_indent = None
 
         if re.fullmatch(r"""repository:\s*["']?ROCm/TheRock["']?""", stripped):
             therock_checkout_indent = indent
 
-        # Match ROCm/TheRock only when neither neighbor is a name character:
-        # \w (letters, digits, underscore), dot, or hyphen. This allows workflow
-        # paths after '/' while excluding repositories such as TheRock-PR-Bot.
-        therock_repo_match = re.search(r"(?<![\w.-])ROCm/TheRock(?![\w.-])", line)
-        if therock_repo_match or "therock_ref_override" in line:
-            refs.update(FULL_COMMIT_SHA_PATTERN.findall(line))
+        if stripped.startswith("#"):
+            therock_repo_match = re.search(r"(?<![\w.-])ROCm/TheRock(?![\w.-])", line)
+            if therock_repo_match:
+                matches.extend(
+                    comment_ref.finditer(content, offset, offset + len(line))
+                )
+        else:
+            matches.extend(workflow_ref.finditer(content, offset, offset + len(line)))
+            matches.extend(override_ref.finditer(content, offset, offset + len(line)))
+        offset += len(line)
 
-    return refs
+    return matches
 
 
-def update_therock_workflow_file(file_path: str, new_sha: str) -> None:
-    """Update every pinned TheRock workflow/source SHA in one workflow file."""
+def _find_therock_workflow_refs(content: str) -> set[str]:
+    """Find pinned TheRock commit, branch, or tag refs."""
+    return {match.group("ref") for match in _therock_workflow_ref_matches(content)}
+
+
+def update_therock_workflow_file(file_path: str, new_ref: str) -> None:
+    """Update pinned TheRock workflow/source refs, preserving unrelated refs."""
     path = Path(file_path)
     content = path.read_text(encoding="utf-8")
-    old_refs = _find_therock_workflow_refs(content)
-    if not old_refs:
+    matches = _therock_workflow_ref_matches(content)
+    if not matches:
         raise RuntimeError(f"No pinned TheRock refs found in {file_path}")
+    refs_changed = any(match.group("ref") != new_ref for match in matches)
+    ref_lines = {content.count("\n", 0, match.start("ref")) for match in matches}
 
     updated_content = content
-    for old_ref in old_refs:
-        updated_content = updated_content.replace(old_ref, new_sha)
+    for match in sorted(matches, key=lambda match: match.start("ref"), reverse=True):
+        updated_content = (
+            updated_content[: match.start("ref")]
+            + new_ref
+            + updated_content[match.end("ref") :]
+        )
+        if "kind" in match.groupdict():
+            updated_content = (
+                updated_content[: match.start("kind")]
+                + "ref"
+                + updated_content[match.end("kind") :]
+            )
 
-    date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    updated_content = re.sub(
-        rf"({re.escape(new_sha)}\s+#\s+)\d{{4}}-\d{{2}}-\d{{2}}",
-        rf"\g<1>{date}",
-        updated_content,
-    )
+    if refs_changed or not re.fullmatch(r"[0-9a-fA-F]{40}", new_ref):
+        updated_content = "".join(
+            _update_ref_date_comment(line, new_ref) if index in ref_lines else line
+            for index, line in enumerate(updated_content.splitlines(keepends=True))
+        )
 
-    remaining_refs = _find_therock_workflow_refs(updated_content) - {new_sha}
+    remaining_refs = _find_therock_workflow_refs(updated_content) - {new_ref}
     if remaining_refs:
         raise RuntimeError(
             f"Stale TheRock refs remain in {file_path}: {sorted(remaining_refs)}"
         )
 
+    if updated_content == content:
+        return
     path.write_text(updated_content, encoding="utf-8")
     log(f"[INFO] Updated {file_path}")
 
@@ -693,6 +773,7 @@ def close_stale_therock_ref_prs(
     token: str,
     bot_author: str,
     *,
+    target_branch: str = "develop",
     now: datetime | None = None,
 ) -> None:
     """Close older automated TheRock reference PRs in an upstream repository.
@@ -704,11 +785,13 @@ def close_stale_therock_ref_prs(
     reused carelessly, PRs that were never ours to close).
 
     PRs younger than STALE_THEROCK_REF_PR_AGE are left open so their CI can
-    finish before they are superseded.
+    finish before they are superseded. Cleanup is restricted to target_branch
+    so release and personal branch updates do not supersede develop PRs.
     """
     items = search_issues(
         token,
-        f'repo:{repo} is:pr is:open in:title "{THEROCK_REF_PR_TITLE_PREFIX}"',
+        f"repo:{repo} is:pr is:open base:{target_branch} "
+        f'in:title "{THEROCK_REF_PR_TITLE_PREFIX}"',
     )
     now = now or datetime.now(timezone.utc)
 
@@ -718,7 +801,12 @@ def close_stale_therock_ref_prs(
             continue
         if item["user"]["login"] != bot_author:
             continue
-        if not item["title"].startswith(THEROCK_REF_PR_TITLE_PREFIX):
+        if not item["title"].startswith(
+            (
+                THEROCK_REF_PR_TITLE_PREFIX,
+                _format_bump_pr_title(THEROCK_REF_PR_TITLE_PREFIX, target_branch),
+            )
+        ):
             continue
 
         created_at = item.get("created_at")
@@ -732,6 +820,10 @@ def close_stale_therock_ref_prs(
                 f"[INFO] Leaving TheRock reference PR #{number} open "
                 f"({age_hours}h old; close after {STALE_THEROCK_REF_PR_AGE.days}d)"
             )
+            continue
+
+        pr = gh_api(token, f"repos/{repo}/pulls/{number}")
+        if pr["base"]["ref"] != target_branch:
             continue
 
         log(f"[INFO] Closing stale TheRock reference PR #{number}")
@@ -935,7 +1027,7 @@ def create_therock_bump(
                 f"repos/{THEROCK_REPO}/pulls",
                 method="POST",
                 data={
-                    "title": title,
+                    "title": _format_bump_pr_title(title, target_branch),
                     "head": branch_name,
                     "base": target_branch,
                     "body": body,
@@ -997,21 +1089,26 @@ def handle_schedule(
 
 def create_reverse_bump(
     submodule: str,
-    therock_sha: str,
+    therock_sha: str | None,
     token: str,
     *,
     dry_run: bool = False,
+    target_branch: str = "develop",
+    therock_ref: str | None = None,
 ) -> None:
     """Update a downstream repository's TheRock pins, or preview its diff."""
     config = SUBMODULE_CONFIG[submodule]
+    pinned_ref = therock_ref or therock_sha
+    if not pinned_ref:
+        raise ValueError("A TheRock commit SHA or literal ref is required")
     if config.get("updater") == "submodule-only":
         raise ValueError(f"{submodule} does not support reverse bumps")
 
     # For ci-env updater, get baseline run ID from the merged PR
     baseline_run_id = None
-    if config.get("updater") == "ci-env":
+    if config.get("updater") == "ci-env" and therock_ref is None:
         baseline_run_id = get_baseline_run_id_from_merged_pr(
-            THEROCK_REPO, token, therock_sha, workflow_name="Multi-Arch CI"
+            THEROCK_REPO, token, pinned_ref, workflow_name="Multi-Arch CI"
         )
         if baseline_run_id:
             log(f"[INFO] Using baseline run ID {baseline_run_id} from merged PR")
@@ -1023,7 +1120,9 @@ def create_reverse_bump(
 
     # Update workflow YAML
     repo_name = config["repo"]
-    branch = f"update-therock-{submodule}-{therock_sha[:7]}"
+    branch = f"update-therock-{submodule}-{pinned_ref[:7]}"
+    if target_branch != "develop" or therock_ref is not None:
+        branch = f"update-therock-{submodule}/{target_branch}/{pinned_ref}"
 
     with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
         run(
@@ -1031,7 +1130,7 @@ def create_reverse_bump(
                 "git",
                 "clone",
                 "--branch",
-                "develop",
+                target_branch,
                 "--depth",
                 "1",
                 "--filter=blob:none",
@@ -1058,10 +1157,10 @@ def create_reverse_bump(
         updater = config.get("updater")
         files_to_update = list(config["files"])
         if updater == "ci-env":
-            update_ci_env_file(ROCM_LIBRARIES_CI_ENV_FILE, therock_sha, baseline_run_id)
+            update_ci_env_file(ROCM_LIBRARIES_CI_ENV_FILE, pinned_ref, baseline_run_id)
         workflow_files = find_therock_workflow_files()
         for f in workflow_files:
-            update_therock_workflow_file(f, therock_sha)
+            update_therock_workflow_file(f, pinned_ref)
         files_to_update.extend(workflow_files)
 
         diff = run(["git", "diff", "--", *files_to_update])
@@ -1071,7 +1170,7 @@ def create_reverse_bump(
         if dry_run:
             log(
                 f"[DRY RUN] Reverse bump prepared for {repo_name} "
-                f"(target_branch=develop, therock_sha={therock_sha}): "
+                f"(target_branch={target_branch}, therock_ref={pinned_ref}): "
                 f"updated pins in {len(files_to_update)} files. "
                 "No commit, push, or PR created; no stale PRs closed."
             )
@@ -1079,7 +1178,7 @@ def create_reverse_bump(
 
         run(["git", "add"] + files_to_update)
 
-        commit_msg = f"Update TheRock ref to {therock_sha[:7]}"
+        commit_msg = f"Update TheRock ref to {pinned_ref}"
         if baseline_run_id:
             commit_msg += f" (baseline: {baseline_run_id})"
         _git_commit(commit_msg)
@@ -1088,9 +1187,16 @@ def create_reverse_bump(
 
         pr_body = (
             f"Updated all pinned TheRock workflow and source refs to "
-            f"`{therock_sha[:7]}`"
+            f"`{pinned_ref}`."
         )
-        if baseline_run_id:
+        if therock_ref is not None:
+            pr_body += "\n\nThis literal ref was not checked for existence in TheRock."
+        if therock_ref is not None and updater == "ci-env":
+            pr_body += (
+                "\n\nThe existing `baseline-run-id` is preserved when pinning a "
+                "literal ref. Review its compatibility before relying on stage reuse."
+            )
+        elif baseline_run_id:
             pr_body += f"\n\nBaseline run ID: [{baseline_run_id}](https://github.com/{THEROCK_REPO}/actions/runs/{baseline_run_id})"
         else:
             pr_body += (
@@ -1104,14 +1210,21 @@ def create_reverse_bump(
             f"repos/{repo_name}/pulls",
             method="POST",
             data={
-                "title": f"Update TheRock reference to ({therock_sha[:7]})",
+                "title": _format_bump_pr_title(
+                    f"Update TheRock reference to ({therock_ref or pinned_ref[:7]})",
+                    target_branch,
+                ),
                 "head": branch,
-                "base": "develop",
+                "base": target_branch,
                 "body": pr_body,
             },
         )
         close_stale_therock_ref_prs(
-            repo_name, pr["number"], token, config["bot_author"]
+            repo_name,
+            pr["number"],
+            token,
+            config["bot_author"],
+            target_branch=target_branch,
         )
 
 
@@ -1154,6 +1267,20 @@ def handle_push(
         log(f"[WARN] create_therock_bump failed: {e}")
 
     _fail_if_cancel_errors(cancel_errors)
+
+
+def parse_branch(value: str) -> str:
+    """Validate a branch or literal pin ref that can safely appear in YAML."""
+    if (
+        not re.fullmatch(r"[A-Za-z0-9_./-]+", value)
+        or subprocess.run(
+            ["git", "check-ref-format", "--branch", value],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode
+    ):
+        raise argparse.ArgumentTypeError(f"Invalid branch or literal ref: {value!r}")
+    return value
 
 
 def parse_target_branch(value: str) -> str:
@@ -1204,6 +1331,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--operation", choices=["forward-bump", "reverse-bump"], default="forward-bump"
     )
     parser.add_argument("--therock_ref", default="")
+    parser.add_argument("--downstream_branch", type=parse_branch, default="develop")
+    parser.add_argument("--pin_mode", choices=["commit", "ref"], default="commit")
     parser.add_argument("--dry_run", choices=["true", "false"], default="false")
     parser.add_argument("--systems_token", required=True)
     parser.add_argument("--libraries_token", required=True)
@@ -1222,10 +1351,17 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         if args.submodule not in ("rocm-systems", "rocm-libraries"):
             parser.error("reverse-bump requires rocm-systems or rocm-libraries")
         args.therock_ref = args.therock_ref.strip() or THEROCK_MAIN_BRANCH
+        if args.pin_mode == "ref":
+            try:
+                parse_branch(args.therock_ref)
+            except argparse.ArgumentTypeError as error:
+                parser.error(str(error))
         if args.target_branch != THEROCK_MAIN_BRANCH:
             parser.error("--target_branch only applies to forward bumps")
     elif args.therock_ref:
         parser.error("--therock_ref requires reverse-bump")
+    elif args.downstream_branch != "develop" or args.pin_mode != "commit":
+        parser.error("--downstream_branch and --pin_mode require reverse-bump")
     if args.dry_run:
         if args.event_type != "workflow_dispatch":
             parser.error("--dry_run requires workflow_dispatch")
@@ -1242,7 +1378,8 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.event_type == "workflow_dispatch":
         selected_ref = (
-            f"therock_ref={args.therock_ref}"
+            f"therock_ref={args.therock_ref}, downstream_branch={args.downstream_branch}, "
+            f"pin_mode={args.pin_mode}"
             if args.operation == "reverse-bump"
             else f"target_branch={args.target_branch}"
         )
@@ -1265,13 +1402,22 @@ def main(argv: list[str] | None = None) -> None:
     if args.operation == "reverse-bump":
         config = SUBMODULE_CONFIG[args.submodule]
         token = tokens[config["token_key"]]
-        therock_sha = latest_commit(THEROCK_REPO, token, args.therock_ref)
-        log(f"[INFO] Resolved {THEROCK_REPO}@{args.therock_ref} to {therock_sha}")
+        therock_sha = None
+        if args.pin_mode == "commit":
+            therock_sha = latest_commit(THEROCK_REPO, token, args.therock_ref)
+            log(f"[INFO] Resolved {THEROCK_REPO}@{args.therock_ref} to {therock_sha}")
+        else:
+            log(
+                f"[INFO] Pinning literal ref {args.therock_ref!r} "
+                "without checking its existence in TheRock"
+            )
         create_reverse_bump(
             args.submodule,
             therock_sha,
             token,
             dry_run=args.dry_run,
+            target_branch=args.downstream_branch,
+            therock_ref=args.therock_ref if args.pin_mode == "ref" else None,
         )
     elif args.event_type == "schedule":
         handle_schedule(tokens, args.submodule)
