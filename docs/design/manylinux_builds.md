@@ -59,9 +59,10 @@ Patches are maintained and applied automatically to meet these requirements on a
 By not depending on anything beyond the support libraries (glibc) that are properly versioned in the base manylinux image, the resulting ROCm distribution should work without any further alteration on any glibc-based Linux distribution with at least the built glibc version (currently 2.28). While there can be subtle bugs from time to time, this same scheme is used by large swaths of software and benefits from many parties caring about ensuring the compatibility.
 
 Optional size optimizations are disabled by default, except that
-`THEROCK_ENABLE_ICF` and `THEROCK_SLIM_ARTIFACTS` default to ON on Linux when
-every GPU target is gfx1150-gfx1153 (set in the top-level `CMakeLists.txt`; an
-explicit `-D` overrides it). `THEROCK_ENABLE_ICF` enables
+`THEROCK_ENABLE_ICF` defaults to ON on Linux when every GPU target is
+gfx1150-gfx1153 (set in the top-level `CMakeLists.txt`; an explicit `-D`
+overrides it). `THEROCK_SLIM_ARTIFACTS` is OFF for every GPU target unless set
+explicitly. `THEROCK_ENABLE_ICF` enables
 LLD identical code folding, and `THEROCK_HIP_HIDE_INLINE_SYMBOLS` changes HIP
 inline symbol visibility. `THEROCK_MIOPEN_PACK_RELATIVE_RELOCS` enables packed
 relative relocations for MIOpen; only enable it when the target runtime loader

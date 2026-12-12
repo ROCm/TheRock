@@ -321,8 +321,9 @@ therock_validate_amdgpu_targets()
 # Size reduction options
 # Like THEROCK_BUILD_TESTING, defaults are set here in code and an explicit
 # -D<OPTION>=ON|OFF on the command line wins. Edit the defaults below to change
-# them. ICF and slim artifacts default to ON only on Linux when every target is
-# gfx1150-gfx1153, so other architectures (e.g. MI series) are unaffected.
+# them. ICF defaults to ON only on Linux when every target is gfx1150-gfx1153,
+# so other architectures (e.g. MI series) are unaffected. Slim artifacts default
+# to OFF for every target; -DTHEROCK_SLIM_ARTIFACTS=ON enables it on any target.
 ################################################################################
 
 set(_therock_size_default OFF)
@@ -340,11 +341,7 @@ if(NOT DEFINED THEROCK_ENABLE_ICF)
 endif()
 # Link without .symtab (only .dynsym) and leave THEROCK_SLIM_EXCLUDES out of artifacts.
 if(NOT DEFINED THEROCK_SLIM_ARTIFACTS)
-  if(_therock_size_default AND NOT THEROCK_SPLIT_DEBUG_INFO)
-    set(THEROCK_SLIM_ARTIFACTS ON)
-  else()
-    set(THEROCK_SLIM_ARTIFACTS OFF)
-  endif()
+  set(THEROCK_SLIM_ARTIFACTS OFF)
 endif()
 # Hide inline symbols in HIP compilation.
 if(NOT DEFINED THEROCK_HIP_HIDE_INLINE_SYMBOLS)
