@@ -52,10 +52,13 @@ def build_matrix(
     test_configs: list[str],
     default_runner: str,
     multi_gpu_runner: str,
+    num_shards_override: int = 0,
 ) -> dict:
     includes = []
     for config in test_configs:
-        num_shards = SHARDS_PER_CONFIG.get(config, DEFAULT_SHARDS)
+        num_shards = num_shards_override or SHARDS_PER_CONFIG.get(
+            config, DEFAULT_SHARDS
+        )
         runner = multi_gpu_runner if config in MULTI_GPU_CONFIGS else default_runner
         for shard in range(1, num_shards + 1):
             includes.append(
@@ -94,13 +97,23 @@ def main() -> None:
             "(e.g. 'linux-gfx942-8gpu-ossci-rocm')"
         ),
     )
+    parser.add_argument(
+        "--num-shards",
+        type=int,
+        default=0,
+        help="Shards per config, overriding SHARDS_PER_CONFIG (0 keeps the defaults)",
+    )
     args = parser.parse_args()
 
     configs = args.test_configs.split()
     if not configs:
         parser.error("--test-configs must not be empty")
+    if args.num_shards < 0:
+        parser.error("--num-shards must not be negative")
 
-    matrix = build_matrix(configs, args.default_runner, args.multi_gpu_runner)
+    matrix = build_matrix(
+        configs, args.default_runner, args.multi_gpu_runner, args.num_shards
+    )
     matrix_json = json.dumps(matrix, separators=(",", ":"))
 
     print(f"Generated matrix with {len(matrix['include'])} jobs:")
