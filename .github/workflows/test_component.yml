@@ -41,6 +41,14 @@ on:
       quartz_tracking_id:
         type: string
         default: ""
+      gtest_filter:
+        description: >-
+          Optional gtest filter. When set, only the gtest entries of the component
+          run, with this filter (see test_executable_scripts/ctest_gtest_filter.py).
+          Only components whose test script is test_runner.py support it; others
+          fail rather than run every test.
+        type: string
+        default: ""
 
 
 permissions:
@@ -213,6 +221,19 @@ jobs:
             echo "KUBE_CPU_REQUEST not set, thread limits not configured"
           fi
 
+      # gtest_filter is applied by test_runner.py only. Any other test script would
+      # ignore it and run every test, so fail here instead.
+      - name: Check gtest_filter support
+        if: ${{ inputs.gtest_filter != '' }}
+        env:
+          TEST_SCRIPT: ${{ fromJSON(inputs.component).test_script }}
+          JOB_NAME: ${{ fromJSON(inputs.component).job_name }}
+        run: |
+          if [[ "${TEST_SCRIPT}" != *test_runner.py* ]]; then
+            echo "::error::gtest_filter is not supported for ${JOB_NAME}: its test script does not run test_runner.py (${TEST_SCRIPT})"
+            exit 1
+          fi
+
       - name: Test
         id: test
         timeout-minutes: ${{ fromJSON(inputs.component).timeout_minutes }}
@@ -220,6 +241,7 @@ jobs:
           SHARD_INDEX: ${{ matrix.shard }}
           TOTAL_SHARDS: ${{ fromJSON(inputs.component).total_shards }}
           TEST_TYPE: ${{ fromJSON(inputs.component).test_type }}
+          TEST_GTEST_FILTER: ${{ inputs.gtest_filter }}
           TEST_COMPONENT: ${{ fromJSON(inputs.component).job_name }}
           # General CI debug mode. runner.debug == '1' when a job is re-run with
           # GitHub's "Enable debug logging" checkbox. Used to force turning debug

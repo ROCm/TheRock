@@ -162,6 +162,10 @@ on:
       quartz_tracking_id:
         type: string
         default: ""
+      gtest_filter:
+        description: "Optional gtest filter passed to the component tests, not the sanity check. See test_component.yml."
+        type: string
+        default: ""
   push:
     branches:
       - ADHOCBUILD
@@ -331,6 +335,7 @@ jobs:
       ref: ${{ inputs.ref }}
       build_variant: ${{ inputs.build_variant }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
+      gtest_filter: ${{ inputs.gtest_filter }}
 
   notify_quartz_completed:
     if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
