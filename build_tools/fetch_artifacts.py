@@ -187,12 +187,9 @@ def extract_artifact(
           * 'flatten' merges artifacts into a single "dist/" directory
           * 'extract' puts each artifact in a dir (e.g. `amd-llvm_lib_generic/`)
     """
-    # Get (for example) 'amd-llvm_lib_generic' from '/path/to/amd-llvm_lib_generic.tar.xz'
-    # We can't just use .stem since that only removes the last extension.
-    #   1. .name gets us 'amd-llvm_lib_generic.tar.xz'
-    #   2. .partition('.') gets (before, sep, after), discard all but 'before'
+    # Strip the compression and tar suffixes, preserving dots in the artifact name.
     archive_file = archive_path
-    artifact_name, *_ = archive_file.name.partition(".")
+    artifact_name = archive_file.with_suffix("").stem
 
     if postprocess_mode == "extract":
         output_dir = archive_file.parent / artifact_name

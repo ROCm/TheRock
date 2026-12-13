@@ -4,13 +4,17 @@
 from pathlib import Path
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
 from _therock_utils.artifact_backend import ArtifactBackend
+from _therock_utils.artifacts import ArtifactName
+from fileset_tool import main as fileset_main
 from fetch_artifacts import (
+    extract_artifact,
     list_artifacts_for_group,
     filter_artifacts,
     _get_base_arch,
@@ -19,6 +23,87 @@ from fetch_artifacts import (
 
 THIS_DIR = Path(__file__).resolve().parent
 REPO_DIR = THIS_DIR.parent.parent
+
+
+class ExtractArtifactTest(unittest.TestCase):
+    """Extract real artifacts produced by the fileset CLI."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name).resolve()
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def build_archive(self, artifact_name: str) -> tuple[Path, str]:
+        source = self.root / "source"
+        stage = source / "stage"
+        stage.mkdir(parents=True)
+        (stage / "payload.txt").write_text("artifact payload\n")
+        descriptor = self.root / "artifact.toml"
+        descriptor.write_text(
+            '[components.run.stage]\ndefault_patterns = false\ninclude = ["payload.txt"]\n'
+        )
+        basename = f"{artifact_name}_run_generic"
+        built = self.root / "built" / basename
+        fileset_main(
+            [
+                "artifact",
+                "--root-dir",
+                str(source),
+                "--descriptor",
+                str(descriptor),
+                "--artifact-name",
+                artifact_name,
+                "run",
+                str(built),
+            ]
+        )
+        archive = self.root / "downloads" / f"{basename}.tar.xz"
+        fileset_main(
+            [
+                "artifact-archive",
+                str(built),
+                "-o",
+                str(archive),
+                "--compression-type",
+                "xz",
+            ]
+        )
+        self.assertEqual(ArtifactName.from_filename(archive.name).name, artifact_name)
+        return archive, basename
+
+    def check_extraction(self, artifact_name: str, *, delete_archive: bool) -> None:
+        archive, basename = self.build_archive(artifact_name)
+        unrelated = archive.parent / "compiler"
+        unrelated.mkdir()
+        marker = unrelated / "keep.txt"
+        marker.write_text("unrelated artifact\n")
+        destination = archive.parent / basename
+        self.assertTrue(destination.resolve().is_relative_to(self.root))
+        self.assertTrue(unrelated.resolve().is_relative_to(self.root))
+
+        extract_artifact(
+            archive, delete_archive=delete_archive, postprocess_mode="extract"
+        )
+
+        self.assertTrue((destination / "stage" / "payload.txt").is_file())
+        self.assertEqual(
+            (destination / "stage" / "payload.txt").read_text(), "artifact payload\n"
+        )
+        self.assertEqual((destination / "artifact_manifest.txt").read_text(), "stage\n")
+        self.assertTrue(marker.is_file())
+        self.assertEqual(marker.read_text(), "unrelated artifact\n")
+        self.assertEqual(archive.exists(), not delete_archive)
+
+    def testExtractArtifact_PreservesDottedArtifactName(self) -> None:
+        self.check_extraction("compiler.v2", delete_archive=True)
+
+    def testExtractArtifact_PreservesMultipleDotsWithoutDeletingArchive(self) -> None:
+        self.check_extraction("compiler.v2.1", delete_archive=False)
+
+    def testExtractArtifact_PreservesUndottedArtifactName(self) -> None:
+        self.check_extraction("compiler", delete_archive=False)
 
 
 class ArtifactsIndexPageTest(unittest.TestCase):
