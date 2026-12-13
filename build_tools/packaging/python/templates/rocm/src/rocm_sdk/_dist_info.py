@@ -12,13 +12,33 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Literal, NamedTuple
 
 # Some downstream users of these APIs do not expect or handle
 # stdout/stderr output from this code, so logging is disabled by default.
 # See https://github.com/ROCm/TheRock/issues/3109.
 _VERBOSE = os.getenv("ROCM_SDK_VERBOSE", "0") == "1"
 
+TargetFamilySource = Literal["explicit", "detected", "default"]
+
+
+class TargetFamilyResolution(NamedTuple):
+    """Resolved target family and how it was selected.
+
+    Attributes:
+        target_family: Validated target family name.
+        source: Selection provenance: `"explicit"` (from
+            `ROCM_SDK_TARGET_FAMILY`), `"detected"` (discovered via
+            `offload-arch`), or `"default"` (fell back to
+            `DEFAULT_TARGET_FAMILY`).
+    """
+
+    target_family: str
+    source: TargetFamilySource
+
+
 CACHED_TARGET_FAMILY: str | None = None
+_CACHED_TARGET_FAMILY_RESOLUTION: TargetFamilyResolution | None = None
 DEVEL_INITIALIZED = Path(".devel_links/devel.initialized")
 
 # BEGIN SHARED TARGET METADATA
@@ -189,20 +209,19 @@ def discover_current_target_family() -> str | None:
     return None
 
 
-# Resolve the build target family. This consults a list of things in increasing
-# order of specificity:
-#   1. "ROCM_SDK_TARGET_FAMILY" environment variable
-#   2. Dynamically discovered/most salient target family on the actual system
-#   3. dist_info.DEFAULT_TARGET_FAMILY
-def determine_target_family() -> str:
-    global CACHED_TARGET_FAMILY
-    if CACHED_TARGET_FAMILY is not None:
-        return CACHED_TARGET_FAMILY
+def _resolve_target_family_uncached() -> TargetFamilyResolution:
+    """Resolves the target family and provenance without reading or writing cache."""
+    source: TargetFamilySource
     target_family = os.getenv("ROCM_SDK_TARGET_FAMILY")
-    if target_family is None:
+    if target_family is not None:
+        source = "explicit"
+    else:
         target_family = discover_current_target_family()
-        if target_family is None:
+        if target_family is not None:
+            source = "detected"
+        else:
             target_family = DEFAULT_TARGET_FAMILY
+            source = "default"
     if target_family is None:
         raise AssertionError("Target family could not be determined")
     if package_owner(target_family) not in group_package_targets(
@@ -213,8 +232,64 @@ def determine_target_family() -> str:
             f"not available in the distribution (available: "
             f"{', '.join(AVAILABLE_TARGET_FAMILIES)})"
         )
-    CACHED_TARGET_FAMILY = target_family
-    return target_family
+    return TargetFamilyResolution(target_family=target_family, source=source)
+
+
+def _get_cached_target_family_resolution() -> TargetFamilyResolution | None:
+    """Returns the cached resolution if still synchronized with `CACHED_TARGET_FAMILY`."""
+    if (
+        CACHED_TARGET_FAMILY is not None
+        and _CACHED_TARGET_FAMILY_RESOLUTION is not None
+        and _CACHED_TARGET_FAMILY_RESOLUTION.target_family == CACHED_TARGET_FAMILY
+    ):
+        return _CACHED_TARGET_FAMILY_RESOLUTION
+    return None
+
+
+def resolve_target_family() -> TargetFamilyResolution:
+    """Resolves the build target family along with its selection provenance.
+
+    Consults sources in order of precedence:
+      1. `ROCM_SDK_TARGET_FAMILY` environment variable (`source="explicit"`)
+      2. Dynamically discovered target via `offload-arch` (`source="detected"`)
+      3. `DEFAULT_TARGET_FAMILY` fallback (`source="default"`)
+    """
+    global CACHED_TARGET_FAMILY, _CACHED_TARGET_FAMILY_RESOLUTION
+    cached = _get_cached_target_family_resolution()
+    if cached is not None:
+        return cached
+    resolution = _resolve_target_family_uncached()
+    CACHED_TARGET_FAMILY = resolution.target_family
+    _CACHED_TARGET_FAMILY_RESOLUTION = resolution
+    return resolution
+
+
+def determine_target_family(*, allow_default: bool = True) -> str:
+    """Resolves the build target family name.
+
+    Preserves fallback to `DEFAULT_TARGET_FAMILY` by default for existing
+    callers. Pass `allow_default=False` to reject fallback resolution (even
+    when a prior call already cached the fallback result).
+    """
+    global CACHED_TARGET_FAMILY, _CACHED_TARGET_FAMILY_RESOLUTION
+    resolution = _get_cached_target_family_resolution()
+    from_cache = resolution is not None
+    if resolution is None:
+        if allow_default and CACHED_TARGET_FAMILY is not None:
+            return CACHED_TARGET_FAMILY
+        resolution = _resolve_target_family_uncached()
+
+    if not allow_default and resolution.source == "default":
+        raise LookupError(
+            "Target GPU family could not be determined from "
+            "ROCM_SDK_TARGET_FAMILY or offload-arch; refusing to fall "
+            f"back to DEFAULT_TARGET_FAMILY={resolution.target_family!r}"
+        )
+
+    if not from_cache:
+        CACHED_TARGET_FAMILY = resolution.target_family
+        _CACHED_TARGET_FAMILY_RESOLUTION = resolution
+    return resolution.target_family
 
 
 # All packages that are part of the distribution.
@@ -399,6 +474,41 @@ def build_per_target_extras() -> "dict[str, list[str]]":
             all_requires.append(req)
         result[f"{pkg.logical_name}-all"] = all_requires
     return result
+
+
+def build_extras_require(
+    target_resolution: TargetFamilyResolution | None = None,
+) -> dict[str, list[str]]:
+    """Builds `extras_require` for the `rocm` meta package.
+
+    For multi-owner distributions (where `build_per_target_extras()` emits
+    per-target `device-<target>` and `device-all` extras), omits the generic
+    `device` extra when target resolution fell back to `DEFAULT_TARGET_FAMILY`
+    so installs without `ROCM_SDK_TARGET_FAMILY` or a detected GPU do not
+    silently pull an arbitrary default device wheel. Single-owner distributions
+    have no per-target alternatives and keep the generic `device` extra.
+    """
+    if target_resolution is None:
+        target_resolution = resolve_target_family()
+    target_family = target_resolution.target_family
+    extras_require: dict[str, list[str]] = {
+        pkg.logical_name: [pkg.get_dist_package_require(target_family=target_family)]
+        for pkg in ALL_PACKAGES.values()
+        if not pkg.required
+    }
+    per_target_extras = build_per_target_extras()
+    extras_require.update(per_target_extras)
+
+    device_entry = ALL_PACKAGES.get("device")
+    if (
+        device_entry
+        and device_entry.is_target_specific
+        and f"{device_entry.logical_name}-all" in per_target_extras
+        and target_resolution.source == "default"
+    ):
+        extras_require.pop("device", None)
+
+    return extras_require
 
 
 def build_install_requires(target_family: str) -> list[str]:
