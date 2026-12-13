@@ -49,6 +49,10 @@ on:
         description: "Branch, tag, or SHA to checkout. Defaults to the triggering ref."
         type: string
         default: ""
+      gtest_filter:
+        description: "Optional gtest filter applied to the component tests of every family. Empty runs all tests. See test_component.yml."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -210,6 +214,7 @@ jobs:
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
       build_variant: ${{ fromJSON(inputs.build_config).build_variant_label }}
+      gtest_filter: ${{ inputs.gtest_filter }}
 
   # The same Linux build tested on WSL-hosted runners, for the families that
   # configure_multi_arch_ci.py gave a WSL runner (ci:run-wsl).
@@ -241,6 +246,7 @@ jobs:
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
       build_variant: ${{ fromJSON(inputs.build_config).build_variant_label }}
+      gtest_filter: ${{ inputs.gtest_filter }}
 
   build_native_deb_packages:
     needs: [build_multi_arch_stages]

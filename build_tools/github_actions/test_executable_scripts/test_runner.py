@@ -25,6 +25,9 @@ import logging
 import shlex
 from pathlib import Path
 
+# Imported from the same directory as this script.
+from ctest_gtest_filter import FilterError, apply_gtest_filter
+
 THEROCK_BIN_DIR = os.getenv("THEROCK_BIN_DIR")
 SCRIPT_DIR = Path(__file__).resolve().parent
 THEROCK_DIR = SCRIPT_DIR.parent.parent.parent
@@ -59,6 +62,10 @@ if TEST_TYPE not in VALID_TEST_CATEGORIES:
     )
     TEST_TYPE = "quick"
 AMDGPU_FAMILIES = os.getenv("AMDGPU_FAMILIES")
+# Optional gtest filter (e.g. "BatchnormInference_*"). When set, only gtest entries run,
+# with this filter; non-gtest entries are dropped. See ctest_gtest_filter.py.
+# Not named GTEST_FILTER: gtest itself reads that variable.
+TEST_GTEST_FILTER = os.getenv("TEST_GTEST_FILTER", "").strip()
 
 # Map job names to actual test directory names
 # The job names come from TEST_COMPONENT env var (set by GitHub Actions workflow)
@@ -713,6 +720,17 @@ def main():
     print(f"# TEST_TYPE: {TEST_TYPE} -> Category: {category}")
     print(f"# AMDGPU_FAMILIES: {AMDGPU_FAMILIES} -> GPU Architecture: {gpu_arch}")
     print()
+
+    # Narrow the gtest entries before ctest reads them. Done here, not by the
+    # workflow, because the test directory is only known to this script.
+    if TEST_GTEST_FILTER:
+        try:
+            kept = apply_gtest_filter(Path(TEST_DIR), TEST_GTEST_FILTER)
+        except FilterError as error:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 1
+        print(f"# TEST_GTEST_FILTER: {TEST_GTEST_FILTER} -> {kept} gtest entries kept")
+        print()
 
     # Discover available labels from ctest
     print("# Discovering available test labels...")

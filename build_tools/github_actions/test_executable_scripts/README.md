@@ -69,6 +69,7 @@ ______________________________________________________________________
 - **Workflow:** `.github/workflows/test_component.yml` runs the test step with env vars such as `TEST_COMPONENT`, `TEST_TYPE`, `AMDGPU_FAMILIES`, `SHARD_INDEX`, `TOTAL_SHARDS`.
 - **Test script:** For components that use this mechanism, the test script is set to `python .../test_runner.py` in `build_tools/github_actions/fetch_test_configurations.py` (e.g. MIOpen).
 - **Sharding:** The workflow matrix uses `shard_arr` from the same config; the script passes sharding to ctest via `--tests-information` and to GTest via `GTEST_SHARD_INDEX` / `GTEST_TOTAL_SHARDS`.
+- **gtest filter:** Setting `TEST_GTEST_FILTER` (the `gtest_filter` input of `test_component.yml`, `test_artifacts.yml`, `multi_arch_ci_linux.yml` and `multi_arch_ci_windows.yml`) makes `test_runner.py` run only the gtest entries, each with that filter, before ctest starts. Non-gtest entries are removed, so the run cannot silently fall back to the full suite. Components whose test script is not `test_runner.py` fail when a filter is set. See `ctest_gtest_filter.py`.
 
 ______________________________________________________________________
 
