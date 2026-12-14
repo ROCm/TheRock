@@ -332,9 +332,97 @@ jobs:
       build_variant: ${{ inputs.build_variant }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
 
+  # Collects opt-in structured test outputs uploaded by test_component.yml
+  # shards and publishes them to S3 under logs/tests/ (#10152), keeping OIDC
+  # credentials off GPU/WSL/Windows test runners.
+  upload_test_outputs:
+    name: "Upload test outputs (${{ inputs.amdgpu_families }}${{ contains(inputs.test_runs_on, 'wsl') && ', WSL' || '' }})"
+    needs: [configure_test_matrix, test_sanity_check, test_components]
+    if: >-
+      ${{
+        always() &&
+        inputs.tests_enabled &&
+        needs.configure_test_matrix.result == 'success' &&
+        (needs.test_sanity_check.result != 'skipped' || needs.test_components.result != 'skipped')
+      }}
+    runs-on: ${{ github.repository_owner == 'ROCm' && fromJSON(needs.configure_test_matrix.outputs.test_config || '{}').collector_runner || 'ubuntu-26.04' }}
+    timeout-minutes: 15
+    continue-on-error: true
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
+    permissions:
+      contents: read
+      id-token: write
+    container:
+      # https://hub.docker.com/_/python/tags?name=3.12-slim
+      image: python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+    env:
+      ARTIFACT_RUN_ID: "${{ inputs.artifact_run_id != '' && inputs.artifact_run_id || github.run_id }}"
+      ARTIFACT_GROUP: ${{ inputs.artifact_group }}
+      AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+      INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+      TEST_PLATFORM: ${{ fromJSON(needs.configure_test_matrix.outputs.test_config || '{}').platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
+
+      - name: Compute artifact download pattern
+        id: pattern
+        run: |
+          python ./build_tools/github_actions/upload_test_outputs.py pattern \
+            --artifact-group "${ARTIFACT_GROUP}" \
+            --amdgpu-family "${AMDGPU_FAMILIES}" \
+            --test-platform "${TEST_PLATFORM}"
+
+      - name: Download staged test output artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/downloaded-test-outputs
+          pattern: ${{ steps.pattern.outputs.artifact_pattern }}
+          merge-multiple: false
+
+      - name: Check downloaded test outputs
+        id: check_downloads
+        run: |
+          python ./build_tools/github_actions/upload_test_outputs.py check-collected \
+            --artifacts-dir "${RUNNER_TEMP}/downloaded-test-outputs"
+
+      - name: Install upload dependencies
+        if: ${{ github.repository_owner == 'ROCm' && steps.check_downloads.outputs.has_shards == 'true' }}
+        run: pip install boto3==1.39.15
+
+      - name: Configure AWS credentials for test output upload
+        if: ${{ github.repository_owner == 'ROCm' && steps.check_downloads.outputs.has_shards == 'true' }}
+        uses: ./.github/actions/configure_aws_artifacts_credentials
+        with:
+          release_type: ${{ inputs.release_type }}
+
+      - name: Upload collected test outputs to S3
+        if: ${{ github.repository_owner == 'ROCm' && steps.check_downloads.outputs.has_shards == 'true' }}
+        run: |
+          python ./build_tools/github_actions/upload_test_outputs.py collect \
+            --artifacts-dir "${RUNNER_TEMP}/downloaded-test-outputs" \
+            --run-id "${ARTIFACT_RUN_ID}" \
+            --test-run-id "${GITHUB_RUN_ID}" \
+            --release-type "${INPUT_RELEASE_TYPE}" \
+            --artifact-group "${ARTIFACT_GROUP}" \
+            --amdgpu-family "${AMDGPU_FAMILIES}" \
+            --test-platform "${TEST_PLATFORM}" \
+            --attempt "${GITHUB_RUN_ATTEMPT}"
+
+      - name: Capture job summary
+        id: summary
+        if: always()
+        run: python build_tools/github_actions/capture_job_summary.py
+
   notify_quartz_completed:
     if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-    needs: [configure_test_matrix, test_sanity_check, test_components]
+    needs: [configure_test_matrix, test_sanity_check, test_components, upload_test_outputs]
     name: "Quartz - completed - test ROCm artifacts"
     runs-on: ubuntu-26.04
     timeout-minutes: 10

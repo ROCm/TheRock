@@ -210,6 +210,9 @@ jobs:
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
       build_variant: ${{ fromJSON(inputs.build_config).build_variant_label }}
+    permissions:
+      contents: read
+      id-token: write
 
   # The same Linux build tested on WSL-hosted runners, for the families that
   # configure_multi_arch_ci.py gave a WSL runner (ci:run-wsl).
@@ -241,6 +244,9 @@ jobs:
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
       build_variant: ${{ fromJSON(inputs.build_config).build_variant_label }}
+    permissions:
+      contents: read
+      id-token: write
 
   build_native_deb_packages:
     needs: [build_multi_arch_stages]
