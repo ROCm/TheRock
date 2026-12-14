@@ -68,6 +68,7 @@ CI_LABELS: list[Label] = [
     Label("ci:run-wsl", COLOR_CI_GENERAL, "Opt-in to also running WSL-capable Linux tests on WSL GPU runners (non-blocking)"),
     Label("ci:cpu-test-only", COLOR_CI_GENERAL, "Run only CPU tests (skip GPU tests)"),
     Label("ci:no-downstream-test", COLOR_CI_GENERAL, "Test only changed components, skip downstream consumer tests"),
+    Label("ci:artifact-cache", COLOR_CI_GENERAL, "Experimental: restore amd-llvm from the artifact cache instead of building it"),
     # ci:platform: labels (platform selection)
     Label("ci:platform:linux", COLOR_CI_PLATFORM, "Run CI only on Linux (skip Windows builds/tests)"),
     Label("ci:platform:windows", COLOR_CI_PLATFORM, "Run CI only on Windows (skip Linux builds/tests)"),

@@ -3268,6 +3268,43 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
         self.assertFalse(result.linux.build_native_linux)
 
+    def test_artifact_cache_label_enables_the_cache_job(self):
+        """ci:artifact-cache turns the cache on for both platforms, CI runs only."""
+        targets = cm.TargetSelection(
+            linux_families=["gfx94x"], windows_families=["gfx110x"]
+        )
+        cases = {
+            "labeled CI run": (["ci:artifact-cache"], "ci", True),
+            "no label": ([], "ci", False),
+            "release run": (["ci:artifact-cache"], "nightly", False),
+        }
+        for name, (labels, release_type, expected) in cases.items():
+            with self.subTest(name):
+                with patch(
+                    "configure_multi_arch_ci._get_published_rocm_version",
+                    return_value="10.2.0",
+                ):
+                    result = cm.expand_build_configs(
+                        ci_inputs=self._inputs(
+                            pr_labels=labels, release_type=release_type
+                        ),
+                        git_context=cm.GitContext(),
+                        targets=targets,
+                        jobs=_jobs(),
+                    )
+                self.assertEqual(result.linux.artifact_cache, expected)
+                self.assertEqual(result.windows.artifact_cache, expected)
+
+    def test_artifact_cache_needs_compiler_runtime_to_build(self):
+        """The cache restores into compiler-runtime, so a prebuilt stage disables it."""
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(pr_labels=["ci:artifact-cache"]),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(linux_families=["gfx94x"]),
+            jobs=_jobs(prebuilt_stages=["compiler-runtime"], baseline_run_id="1"),
+        )
+        self.assertFalse(result.linux.artifact_cache)
+
     def test_build_native_windows_input_disables_native_packages(self):
         """build_native_windows=False disables the native Windows build."""
         targets = cm.TargetSelection(windows_families=["gfx110x"])
