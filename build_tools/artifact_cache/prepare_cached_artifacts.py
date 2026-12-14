@@ -116,6 +116,10 @@ def summary_markdown(
             else "Nothing reused; the stage builds everything."
         ),
         "",
+        # Collapsed by default: the line above is the result, the table the detail.
+        "<details>",
+        f"<summary>Lookup and copy of {len(plan.artifacts)} artifacts</summary>",
+        "",
         "| Artifact | Lookup | Copy | Source run |",
         "| --- | --- | --- | --- |",
     ]
@@ -130,8 +134,9 @@ def summary_markdown(
             else ""
         )
         lines.append(
-            f"| `{stem}` | {match.status} ({match.reason}) " f"| {copy} | {run_link} |"
+            f"| `{stem}` | {match.status} ({match.reason}) | {copy} | {run_link} |"
         )
+    lines += ["", "</details>"]
     return "\n".join(lines) + "\n"
 
 

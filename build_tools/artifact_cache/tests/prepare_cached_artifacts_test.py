@@ -69,6 +69,9 @@ class PrepareCachedArtifactsTest(CacheTestCase):
         self.assertTrue((copied / "amd-llvm_lib_generic.tar.zst").exists())
         summary = self.summary.read_text()
         self.assertIn("Reused: `amd-llvm`", summary)
+        # The per-artifact table is collapsed under the result line.
+        self.assertLess(summary.index("Reused:"), summary.index("<details>"))
+        self.assertIn("</details>", summary)
         self.assertIn(f"actions/runs/{RUN_ID}", summary)
 
     def test_only_the_included_artifacts_are_looked_up(self):
