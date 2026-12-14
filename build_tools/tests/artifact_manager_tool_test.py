@@ -902,9 +902,13 @@ class TestFetchStageAll(ArtifactManagerTestBase):
         self.assertNotIn("second-artifact_lib_generic.tar.zst", fetched_keys)
 
     def test_fetch_named_artifacts_only(self) -> None:
-        """Test that --artifacts fetches exactly the named artifacts."""
+        """Test that --artifacts-file fetches exactly the named artifacts."""
         self._create_staged_artifact("test-artifact", "lib", "generic")
         self._create_staged_artifact("second-artifact", "lib", "generic")
+        self._create_staged_artifact("downstream-artifact", "lib", "generic")
+        names = Path(self.temp_dir) / "artifacts.txt"
+        # Windows line endings and blank lines are ignored.
+        names.write_text("second-artifact\r\n\ndownstream-artifact\n")
 
         extract_calls: list[artifact_manager.ExtractRequest] = []
 
@@ -925,23 +929,29 @@ class TestFetchStageAll(ArtifactManagerTestBase):
                 TEST_PLATFORM,
                 "--run-id",
                 "local",
-                "--artifacts",
-                "second-artifact",
+                "--artifacts-file",
+                str(names),
             ]
 
             artifact_manager.main(argv)
 
-        fetched_keys = [c.archive_path.name for c in extract_calls]
-        self.assertEqual(fetched_keys, ["second-artifact_lib_generic.tar.zst"])
+        fetched_keys = sorted(c.archive_path.name for c in extract_calls)
+        self.assertEqual(
+            fetched_keys,
+            [
+                "downstream-artifact_lib_generic.tar.zst",
+                "second-artifact_lib_generic.tar.zst",
+            ],
+        )
 
-    def test_fetch_named_artifacts_rejects_a_stage(self) -> None:
-        """Test that --artifacts cannot be combined with --stage."""
+    def test_fetch_an_empty_artifacts_file_is_an_error(self) -> None:
+        """Test that an empty --artifacts-file is reported as such."""
+        names = Path(self.temp_dir) / "artifacts.txt"
+        names.write_text("\n")
         argv = [
             "fetch",
-            "--stage",
-            "math-libs",
-            "--artifacts",
-            "test-artifact",
+            "--artifacts-file",
+            str(names),
             "--output-dir",
             str(self.output_dir),
             "--topology",
@@ -954,7 +964,32 @@ class TestFetchStageAll(ArtifactManagerTestBase):
             "local",
         ]
 
-        with self.assertRaisesRegex(ValueError, "cannot be combined with --stage"):
+        with self.assertRaisesRegex(ValueError, "No artifact names in"):
+            artifact_manager.main(argv)
+
+    def test_fetch_named_artifacts_rejects_a_stage(self) -> None:
+        """Test that --artifacts-file cannot be combined with --stage."""
+        names = Path(self.temp_dir) / "artifacts.txt"
+        names.write_text("test-artifact\n")
+        argv = [
+            "fetch",
+            "--stage",
+            "math-libs",
+            "--artifacts-file",
+            str(names),
+            "--output-dir",
+            str(self.output_dir),
+            "--topology",
+            str(self.topology_path),
+            "--local-staging-dir",
+            str(self.staging_dir),
+            "--platform",
+            TEST_PLATFORM,
+            "--run-id",
+            "local",
+        ]
+
+        with self.assertRaisesRegex(ValueError, "both choose which artifacts to fetch"):
             artifact_manager.main(argv)
 
     def test_fetch_exclude_artifacts_rejects_unknown_artifact(self) -> None:
