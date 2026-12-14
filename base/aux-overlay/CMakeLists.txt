@@ -15,6 +15,8 @@ cmake_minimum_required(VERSION 3.25)
 
 project(therock-aux-overlay LANGUAGES C CXX)
 
+option(THEROCK_ENABLE_FLANG "Ship the amdflang symlink and flang.cfg" ON)
+
 # This is the canonical example of consuming ROCm build flags from either a
 # super-repository provider or project-specific standalone cache variables.
 # ROCm projects include their super-repository's verbatim helper copy through
@@ -67,12 +69,18 @@ target_include_directories(aux-overlay-build-flags-conformance PRIVATE
 )
 
 if(NOT WIN32)
+  set(_amdflang_symlink_command)
+  set(_amdflang_install_file)
+  if(THEROCK_ENABLE_FLANG)
+    set(_amdflang_symlink_command COMMAND "${CMAKE_COMMAND}" -E create_symlink "../lib/llvm/bin/amdflang" "${CMAKE_CURRENT_BINARY_DIR}/bin/amdflang")
+    set(_amdflang_install_file "${CMAKE_CURRENT_BINARY_DIR}/bin/amdflang")
+  endif()
   add_custom_target(symlinks ALL
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/bin"
     COMMAND "${CMAKE_COMMAND}" -E create_symlink "lib/llvm" "${CMAKE_CURRENT_BINARY_DIR}/llvm"
     COMMAND "${CMAKE_COMMAND}" -E create_symlink "lib/llvm/amdgcn" "${CMAKE_CURRENT_BINARY_DIR}/amdgcn"
     COMMAND "${CMAKE_COMMAND}" -E create_symlink "../lib/llvm/bin/amdclang" "${CMAKE_CURRENT_BINARY_DIR}/bin/amdclang"
-    COMMAND "${CMAKE_COMMAND}" -E create_symlink "../lib/llvm/bin/amdflang" "${CMAKE_CURRENT_BINARY_DIR}/bin/amdflang"
+    ${_amdflang_symlink_command}
     COMMAND "${CMAKE_COMMAND}" -E create_symlink "../lib/llvm/bin/amdclang++" "${CMAKE_CURRENT_BINARY_DIR}/bin/amdclang++"
     COMMAND "${CMAKE_COMMAND}" -E create_symlink "../lib/llvm/bin/amdclang-cl" "${CMAKE_CURRENT_BINARY_DIR}/bin/amdclang-cl"
     COMMAND "${CMAKE_COMMAND}" -E create_symlink "../lib/llvm/bin/amdclang-cpp" "${CMAKE_CURRENT_BINARY_DIR}/bin/amdclang-cpp"
@@ -93,7 +101,7 @@ if(NOT WIN32)
   ")
   install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/bin/amdclang"
-    "${CMAKE_CURRENT_BINARY_DIR}/bin/amdflang"
+    ${_amdflang_install_file}
     "${CMAKE_CURRENT_BINARY_DIR}/bin/amdclang++"
     "${CMAKE_CURRENT_BINARY_DIR}/bin/amdclang-cl"
     "${CMAKE_CURRENT_BINARY_DIR}/bin/amdclang-cpp"
@@ -117,7 +125,10 @@ if(NOT WIN32)
     DESTINATION "lib/llvm/bin")
 
   # Generate additional config aliases
-  set(config_names "clang-${LLVM_VERSION_MAJOR}.cfg;clang++.cfg;clang.cfg;clang-cl.cfg;clang-cpp.cfg;flang.cfg")
+  set(config_names "clang-${LLVM_VERSION_MAJOR}.cfg;clang++.cfg;clang.cfg;clang-cl.cfg;clang-cpp.cfg")
+  if(THEROCK_ENABLE_FLANG)
+    list(APPEND config_names "flang.cfg")
+  endif()
   foreach(name ${config_names})
     message(STATUS "Generating ${rocm_config_dir}/${name}")
     file(WRITE "${rocm_config_dir}/${name}" "@rocm.cfg")

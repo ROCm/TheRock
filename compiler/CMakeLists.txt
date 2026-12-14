@@ -59,11 +59,19 @@ if(THEROCK_ENABLE_COMPILER)
   # Building Flang is very memory-intensive on systems with many cores. Allow
   # users to specify the level of concurrency for these tasks so they can
   # reduce the risk of running out of memory.
-  if(FLANG_PARALLEL_COMPILE_JOBS)
-    message(STATUS "Flang build concurrency level set to ${FLANG_PARALLEL_COMPILE_JOBS}")
-    list(APPEND _extra_llvm_cmake_args "-DFLANG_PARALLEL_COMPILE_JOBS=${FLANG_PARALLEL_COMPILE_JOBS}")
-  else()
-     message(WARNING "Flang concurrency is unlimited. Memory usage may be much higher. Set -DFLANG_PARALLEL_COMPILE_JOBS to reduce memory use.")
+  if(THEROCK_ENABLE_FLANG)
+    if(FLANG_PARALLEL_COMPILE_JOBS)
+      message(STATUS "Flang build concurrency level set to ${FLANG_PARALLEL_COMPILE_JOBS}")
+      list(APPEND _extra_llvm_cmake_args "-DFLANG_PARALLEL_COMPILE_JOBS=${FLANG_PARALLEL_COMPILE_JOBS}")
+    else()
+       message(WARNING "Flang concurrency is unlimited. Memory usage may be much higher. Set -DFLANG_PARALLEL_COMPILE_JOBS to reduce memory use.")
+    endif()
+  endif()
+
+  set(_amd_llvm_device_fortrt OFF)
+  if(THEROCK_ENABLE_FLANG AND THEROCK_CONDITION_IS_NON_WINDOWS)
+    set(_amd_llvm_device_fortrt ON)
+    list(APPEND _extra_llvm_cmake_args "-DFLANG_RUNTIME_F128_MATH_LIB=libquadmath")
   endif()
 
   # LLVM linking is also very memory intensive. Allow users to adjust the number
@@ -145,8 +153,8 @@ if(THEROCK_ENABLE_COMPILER)
 
       -DCLANG_TOOL_CLANG_LINKER_WRAPPER_BUILD=${THEROCK_CONDITION_IS_NON_WINDOWS}
       -DOPENMP_ENABLE_LIBOMPTARGET=${THEROCK_CONDITION_IS_NON_WINDOWS}
-      -DLIBOMPTARGET_BUILD_DEVICE_FORTRT=${THEROCK_CONDITION_IS_NON_WINDOWS}
-      -DFLANG_RUNTIME_F128_MATH_LIB=libquadmath
+      -DLIBOMPTARGET_BUILD_DEVICE_FORTRT=${_amd_llvm_device_fortrt}
+      -DTHEROCK_ENABLE_FLANG=${THEROCK_ENABLE_FLANG}
       -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=OFF
       # ASAN features.
       # Note that building AMDGPU ASAN extensions depends on various runtime headers
