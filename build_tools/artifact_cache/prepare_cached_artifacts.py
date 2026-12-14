@@ -33,62 +33,81 @@ from pathlib import Path
 import sys
 
 import artifact_cache
-from artifact_cache import DEFAULT_INDEX
+from artifact_cache import (
+    DEFAULT_INDEX,
+    ArtifactId,
+    ArtifactMatch,
+    LookupPlan,
+    PopulateGroup,
+    PopulateResult,
+)
 
 
-def plan_stem(match: dict) -> str:
+def load_result(path: Path) -> PopulateResult:
+    """Read the result file written by `artifact_cache.py populate`."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return PopulateResult(
+        result_version=data["result_version"],
+        platform=data["platform"],
+        destination=data["destination"],
+        status=data["status"],
+        groups=[PopulateGroup(**group) for group in data["groups"]],
+    )
+
+
+def plan_stem(match: ArtifactMatch) -> str:
     """Return the archive stem of a plan entry, e.g. `amd-llvm_lib_generic`."""
-    return f"{match['name']}_{match['component']}_{match['target']}"
+    return ArtifactId(
+        name=match.name, component=match.component, target=match.target
+    ).stem
 
 
-def reused_fingerprints(plan: dict, result: dict) -> dict[str, str]:
+def reused_fingerprints(plan: LookupPlan, result: PopulateResult) -> dict[str, str]:
     """Return {archive stem: fingerprint} for every artifact that was copied."""
     reused_stems = {
         stem
-        for group in result["groups"]
-        if group["status"] == "reused"
-        for stem in group["artifacts"]
+        for group in result.groups
+        if group.status == "reused"
+        for stem in group.artifacts
     }
     return {
-        plan_stem(match): match["fingerprint"]
-        for match in plan["artifacts"]
+        plan_stem(match): match.fingerprint
+        for match in plan.artifacts
         if plan_stem(match) in reused_stems
     }
 
 
-def reused_artifact_names(result: dict) -> list[str]:
+def reused_artifact_names(result: PopulateResult) -> list[str]:
     """Return the artifact names (e.g. `amd-llvm`) of the copied groups."""
-    return sorted(
-        {group["name"] for group in result["groups"] if group["status"] == "reused"}
-    )
+    return sorted({group.name for group in result.groups if group.status == "reused"})
 
 
-def source_runs(index_path: Path, plan: dict) -> dict[str, str]:
+def source_runs(index_path: Path, plan: LookupPlan) -> dict[str, str]:
     """Return {archive stem: run ID} of the index entries that the plan hit."""
     index = artifact_cache.load_index(index_path)
     runs = {
         (entry.artifact.stem, entry.fingerprint): entry.provenance.run_id
         for entry in index.entries
-        if entry.platform == plan["platform"]
+        if entry.platform == plan.platform
     }
     return {
-        plan_stem(match): runs.get((plan_stem(match), match.get("fingerprint")), "")
-        for match in plan["artifacts"]
+        plan_stem(match): runs.get((plan_stem(match), match.fingerprint), "")
+        for match in plan.artifacts
     }
 
 
 def summary_markdown(
-    plan: dict, result: dict, runs: dict[str, str], repository: str
+    plan: LookupPlan, result: PopulateResult, runs: dict[str, str], repository: str
 ) -> str:
     """Describe the lookup and the copy of every artifact as Markdown."""
     group_outcome = {
-        stem: (group["status"], group["reason"])
-        for group in result["groups"]
-        for stem in group["artifacts"]
+        stem: (group.status, group.reason)
+        for group in result.groups
+        for stem in group.artifacts
     }
     names = reused_artifact_names(result)
     lines = [
-        f"### Artifact cache ({plan['platform']})",
+        f"### Artifact cache ({plan.platform})",
         "",
         (
             f"Reused: {', '.join(f'`{name}`' for name in names)}; "
@@ -100,7 +119,7 @@ def summary_markdown(
         "| Artifact | Lookup | Copy | Source run |",
         "| --- | --- | --- | --- |",
     ]
-    for match in plan["artifacts"]:
+    for match in plan.artifacts:
         stem = plan_stem(match)
         status, reason = group_outcome.get(stem, ("–", ""))
         copy = f"{status} ({reason})" if reason else status
@@ -111,8 +130,7 @@ def summary_markdown(
             else ""
         )
         lines.append(
-            f"| `{stem}` | {match['status']} ({match['reason']}) "
-            f"| {copy} | {run_link} |"
+            f"| `{stem}` | {match.status} ({match.reason}) " f"| {copy} | {run_link} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -195,8 +213,8 @@ def main(argv: list[str] | None = None) -> int:
     if code != 0:
         return code
 
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    result = json.loads(result_path.read_text(encoding="utf-8"))
+    plan = artifact_cache.load_plan(plan_path)
+    result = load_result(result_path)
     outputs = {
         "reused_artifacts": ",".join(reused_artifact_names(result)),
         "reused_fingerprints": json.dumps(
@@ -210,7 +228,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.summary_file:
         repository = os.getenv("GITHUB_REPOSITORY", "ROCm/TheRock")
         report = summary_markdown(
-            plan, result, source_runs(args.index, plan), repository
+            plan=plan,
+            result=result,
+            runs=source_runs(args.index, plan),
+            repository=repository,
         )
         with open(args.summary_file, "a", encoding="utf-8") as summary:
             summary.write(report)
