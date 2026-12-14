@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: MIT
 
 import argparse
+import ast
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -178,6 +180,8 @@ class SanitizerRuntimePreloadTest(unittest.TestCase):
 
 class TorchaudioPatchTest(unittest.TestCase):
     def test_asan_patches_torchaudio_extensions_once(self):
+        # Same shape as upstream torchaudio: two extensions in the modules list,
+        # and one more inside a deeper-indented block.
         helper = """\
 import os
 
@@ -185,9 +189,26 @@ def get_ext_modules():
     extra_compile_args = {"cxx": []}
     modules = [
         extension(
+            name="a",
             extra_compile_args=extra_compile_args,
+            include_dirs=[],
+        ),
+        extension(
+            name="b",
+            extra_compile_args=extra_compile_args,
+            include_dirs=[],
         ),
     ]
+    if _BUILD_CUDA:
+        modules.extend(
+            [
+                extension(
+                    name="c",
+                    extra_compile_args=extra_compile_args,
+                    include_dirs=[],
+                ),
+            ]
+        )
     return modules
 """
         setup = "import os\nimport torch\n"
@@ -207,8 +228,22 @@ def get_ext_modules():
             self.assertEqual(setup_patched, setup_path.read_text())
 
         self.assertIn("-shared-libasan", patched)
-        self.assertIn("extra_link_args=extra_link_args", patched)
-        self.assertEqual(patched.count("extra_link_args=extra_link_args"), 1)
+        # The patched helper must still parse.
+        ast.parse(patched)
+        # Every extension call gets link args, and each one keeps the indentation
+        # of its compile-args line: 12 for the two in the modules list, 20 for
+        # the one in the deeper block.
+        pairs = re.findall(
+            r"^( *)extra_compile_args=extra_compile_args,\n"
+            r"( *)extra_link_args=extra_link_args,\n",
+            patched,
+            re.MULTILINE,
+        )
+        self.assertEqual(len(pairs), 3)
+        self.assertEqual(patched.count("extra_link_args=extra_link_args,"), 3)
+        for compile_indent, link_indent in pairs:
+            self.assertEqual(compile_indent, link_indent)
+        self.assertEqual([len(indent) for indent, _ in pairs], [12, 12, 20])
         self.assertIn('os.environ.pop("LD_PRELOAD", None)', setup_patched)
 
     def test_an_unrecognized_extension_helper_fails_loudly(self):

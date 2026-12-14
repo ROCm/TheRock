@@ -11,6 +11,7 @@ list and the installed ROCm version stay as the caller supplied them.
 
 import os
 import platform
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -171,7 +172,11 @@ def sanitizer_runtime_preload(
 
 
 _AUDIO_EXTENSION_MODULES = "    modules = [\n"
-_AUDIO_EXTENSION_COMPILE_ARGS = "            extra_compile_args=extra_compile_args,\n"
+# Matches each extension call's compile-args line with its indentation, so the
+# link-args line that follows gets the same indentation.
+_AUDIO_EXTENSION_COMPILE_ARGS = re.compile(
+    r"^( *)extra_compile_args=extra_compile_args,\n", re.MULTILINE
+)
 _AUDIO_ASAN_FLAGS = """\
     if os.environ.get("USE_ASAN") == "1":
         _asan_flags = [
@@ -217,7 +222,7 @@ def enable_torchaudio_asan(pytorch_audio_dir: Path) -> None:
     if "-shared-libasan" not in extension_text:
         if (
             _AUDIO_EXTENSION_MODULES not in extension_text
-            or _AUDIO_EXTENSION_COMPILE_ARGS not in extension_text
+            or not _AUDIO_EXTENSION_COMPILE_ARGS.search(extension_text)
         ):
             raise RuntimeError(
                 f"ASAN torchaudio build does not recognize {extension_path}; "
@@ -228,10 +233,10 @@ def enable_torchaudio_asan(pytorch_audio_dir: Path) -> None:
             _AUDIO_ASAN_FLAGS + _AUDIO_EXTENSION_MODULES,
             1,
         )
-        extension_text = extension_text.replace(
-            _AUDIO_EXTENSION_COMPILE_ARGS,
-            _AUDIO_EXTENSION_COMPILE_ARGS
-            + "            extra_link_args=extra_link_args,\n",
+        # Every extension call gets the link args, each at its own indentation.
+        extension_text = _AUDIO_EXTENSION_COMPILE_ARGS.sub(
+            lambda m: f"{m.group(0)}{m.group(1)}extra_link_args=extra_link_args,\n",
+            extension_text,
         )
         extension_path.write_text(extension_text)
         print(f"  Patched {extension_path} to build torchaudio with ASAN")
