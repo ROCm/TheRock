@@ -7,15 +7,15 @@
 #   - Installs ROCm packages from either a flat find-links page (CI artifacts,
 #     via rocm_package_find_links_url) or a PEP 503 index (via
 #     rocm_package_index_url); provide whichever one applies.
-#   - Builds torch only (no torchvision, torchaudio, or triton). Without
-#     triton, build_prod_wheels.py turns USE_FLASH_ATTENTION and
-#     USE_MEM_EFF_ATTENTION off, so these wheels carry no AOTriton kernels and
-#     the fused-SDPA smoketests skip themselves.
+#   - Builds torch and triton only (no torchvision or torchaudio). Triton is
+#     not optional: without it build_prod_wheels.py turns USE_FLASH_ATTENTION
+#     and USE_MEM_EFF_ATTENTION off, and the wheels ship no AOTriton kernels
+#     for the fused-SDPA smoketests to exercise.
 #   - Uploads split wheels to the CI artifacts bucket; does not publish to
 #     release buckets or promote packages
 #   - Uses sccache with S3-backed storage (configurable via cache_type input)
 #
-# TODO(#3291): Build more packages (torchvision, torchaudio, triton, etc.)
+# TODO(#3291): Build more packages (torchvision, torchaudio, etc.)
 #
 # Both workflows share build_prod_wheels.py for the actual build logic.
 # See https://github.com/ROCm/TheRock/issues/3291 for convergence plans.
@@ -82,7 +82,8 @@ on:
         description: >-
           PyTorch test coverage for the wheels built here; see
           PYTORCH_TEST_LEVELS. 'none' stops after the build-time wheel
-          validation. PR CI raises it from the ci:test-pytorch labels.
+          validation. PR CI raises it for PyTorch changes and for the
+          ci:test-pytorch labels.
         type: string
         default: "none"
       test_amdgpu_families:
@@ -226,21 +227,28 @@ jobs:
         run: |
           pip install -r external-builds/pytorch/requirements-ci.txt
 
-      - name: Checkout PyTorch source (nightly)
+      # Triton is checked out after torch because it builds from torch's pin.
+      # build_prod_wheels.py auto-enables the triton build when the checkout
+      # exists, and torch needs it for the fused SDPA backends.
+      - name: Checkout PyTorch source repos (nightly)
         if: ${{ inputs.pytorch_git_ref == 'nightly' }}
         timeout-minutes: 30
         run: |
           ./external-builds/pytorch/pytorch_torch_repo.py checkout \
             --repo-hashtag nightly \
             --no-commit-hipify
+          ./external-builds/pytorch/pytorch_triton_repo.py checkout \
+            --no-commit-hipify
 
-      - name: Checkout PyTorch source (stable)
+      - name: Checkout PyTorch source repos (stable)
         if: ${{ inputs.pytorch_git_ref != 'nightly' }}
         timeout-minutes: 30
         run: |
           ./external-builds/pytorch/pytorch_torch_repo.py checkout \
             --gitrepo-origin https://github.com/ROCm/pytorch.git \
             --repo-hashtag "${PYTORCH_GIT_REF}" \
+            --no-commit-hipify
+          ./external-builds/pytorch/pytorch_triton_repo.py checkout \
             --no-commit-hipify
 
       # Note: determine_version.py sets optional_build_prod_arguments in

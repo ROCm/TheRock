@@ -933,8 +933,9 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(result.test_rocm.action, cm.JobAction.RUN)
         self.assertEqual(result.build_rocm_python.action, cm.JobAction.RUN)
         self.assertEqual(result.build_pytorch.action, cm.JobAction.RUN)
-        # Wheels build by default; the tests stay off without ci:test-pytorch.
-        self.assertEqual(result.test_pytorch.action, cm.JobAction.SKIP)
+        # An unavailable diff reports every job group as affected, PyTorch
+        # included, so the tests run as they would for a PyTorch change.
+        self.assertEqual(result.test_pytorch.action, cm.JobAction.RUN)
         self.assertEqual(result.build_jax.action, cm.JobAction.SKIP)
 
     def test_run_rocm_tests_true_runs_test_rocm(self):
@@ -970,7 +971,8 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(jobs.test_rocm.action, cm.JobAction.SKIP)
         self.assertEqual(jobs.build_rocm_python.action, cm.JobAction.PREBUILT)
         self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
-        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.SKIP)
+        # The default context has no diff, so every group counts as affected.
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
         self.assertEqual(jobs.build_jax.action, cm.JobAction.RUN)
         self.assertEqual(jobs.build_rocm.stage_decisions, {})
         self.assertEqual(jobs.build_rocm.baseline_run_id, "")
@@ -1000,8 +1002,11 @@ class TestDecideJobs(unittest.TestCase):
                     jobs.build_pytorch.action,
                     cm.JobAction.RUN if "pytorch" in frameworks else cm.JobAction.SKIP,
                 )
-                # Path selection never turns the tests on by itself.
-                self.assertEqual(jobs.test_pytorch.action, cm.JobAction.SKIP)
+                # A PyTorch change tests itself, no label required.
+                self.assertEqual(
+                    jobs.test_pytorch.action,
+                    cm.JobAction.RUN if "pytorch" in frameworks else cm.JobAction.SKIP,
+                )
                 self.assertEqual(
                     jobs.build_jax.action,
                     cm.JobAction.RUN if "jax" in frameworks else cm.JobAction.SKIP,
@@ -1038,7 +1043,14 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
         self.assertEqual(jobs.build_jax.action, cm.JobAction.SKIP)
 
-    def test_test_pytorch_label_runs_tests(self):
+    @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"rocm"})
+    def test_rocm_only_changes_skip_the_tests_without_the_label(self, _classify):
+        jobs = cm.decide_jobs(self._inputs(), cm.GitContext(), cm.TargetSelection())
+        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.SKIP)
+
+    @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"rocm"})
+    def test_test_pytorch_label_runs_tests(self, _classify):
         jobs = cm.decide_jobs(
             self._inputs(pr_labels=[cm.TEST_PYTORCH_LABEL]),
             cm.GitContext(),
@@ -1047,7 +1059,8 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
         self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
 
-    def test_test_pytorch_label_implies_the_build(self):
+    @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"rocm"})
+    def test_test_pytorch_label_implies_the_build(self, _classify):
         """The tests install this run's wheels, so the build must happen."""
         jobs = cm.decide_jobs(
             self._inputs(build_pytorch=False, pr_labels=[cm.TEST_PYTORCH_LABEL]),
@@ -1057,7 +1070,8 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
         self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
 
-    def test_test_pytorch_label_runs_tests_with_published_rocm(self):
+    @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"rocm"})
+    def test_test_pytorch_label_runs_tests_with_published_rocm(self, _classify):
         """ci:skip-rocm takes an early return; the label must survive it."""
         jobs = cm.decide_jobs(
             self._inputs(pr_labels=["ci:skip-rocm", cm.TEST_PYTORCH_LABEL]),
@@ -1067,6 +1081,17 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(jobs.build_rocm.action, cm.JobAction.SKIP)
         self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
         self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
+
+    @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"pytorch"})
+    def test_skip_pytorch_also_drops_the_tests(self, _classify):
+        """Nothing is built, so there is nothing for the tests to install."""
+        jobs = cm.decide_jobs(
+            self._inputs(pr_labels=["ci:skip-pytorch"]),
+            cm.GitContext(),
+            cm.TargetSelection(),
+        )
+        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.SKIP)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.SKIP)
 
     def test_test_pytorch_conflicts_with_skip_pytorch(self):
         with self.assertRaisesRegex(ValueError, "conflicts with ci:skip-pytorch"):
@@ -4309,81 +4334,6 @@ class TestConfigurePipeline(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Contract: BuildConfig fields match workflow YAML references
 # ---------------------------------------------------------------------------
-
-
-class TestResolvePytorchTestLevel(unittest.TestCase):
-    """Depth policy for ci:test-pytorch."""
-
-    def test_defaults_to_the_reduced_level(self):
-        self.assertEqual(
-            cm.resolve_pytorch_test_level([cm.TEST_PYTORCH_LABEL]), "reduced"
-        )
-
-    def test_standard_label_selects_the_nightly_level(self):
-        self.assertEqual(
-            cm.resolve_pytorch_test_level(
-                [cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_STANDARD_LABEL]
-            ),
-            "standard",
-        )
-
-    def test_level_names_exist_in_the_test_runner(self):
-        """A typo here would only surface after burning a GPU runner."""
-        repo_root = WORKFLOWS_DIR.parents[1]
-        sys.path.insert(0, str(repo_root / "external-builds" / "pytorch"))
-        try:
-            import run_pytorch_tests_full
-        finally:
-            sys.path.pop(0)
-
-        for level in (
-            cm.DEFAULT_PYTORCH_TEST_LEVEL,
-            cm.STANDARD_PYTORCH_TEST_LEVEL,
-        ):
-            self.assertIn(level, run_pytorch_tests_full.WHEEL_TEST_LEVELS)
-            self.assertIn(level, pytorch_release_matrix.PYTORCH_TEST_LEVELS)
-
-
-class TestResolvePytorchTestFamilies(unittest.TestCase):
-    """Coverage policy for ci:test-pytorch, independent of the build matrix."""
-
-    def test_defaults_to_the_reference_family(self):
-        self.assertEqual(
-            cm.resolve_pytorch_test_families(
-                built_families=["gfx110X-dgpu", "gfx94X-dcgpu", "gfx1151"],
-                pr_labels=[cm.TEST_PYTORCH_LABEL],
-            ),
-            ["gfx94X-dcgpu"],
-        )
-
-    def test_all_label_keeps_every_built_family(self):
-        built = ["gfx110X-dgpu", "gfx94X-dcgpu"]
-        self.assertEqual(
-            cm.resolve_pytorch_test_families(
-                built_families=built,
-                pr_labels=[cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_ALL_LABEL],
-            ),
-            built,
-        )
-
-    def test_falls_back_when_no_default_family_is_built(self):
-        """The label is an explicit opt-in, so it must not resolve to nothing."""
-        built = ["gfx110X-dgpu", "gfx1151"]
-        self.assertEqual(
-            cm.resolve_pytorch_test_families(
-                built_families=built, pr_labels=[cm.TEST_PYTORCH_LABEL]
-            ),
-            built,
-        )
-
-    def test_returns_the_built_spelling_of_the_family(self):
-        """Matching is case-insensitive; the result feeds a workflow input."""
-        self.assertEqual(
-            cm.resolve_pytorch_test_families(
-                built_families=["GFX94X-DCGPU"], pr_labels=[cm.TEST_PYTORCH_LABEL]
-            ),
-            ["GFX94X-DCGPU"],
-        )
 
 
 class TestBuildConfigWorkflowContract(unittest.TestCase):

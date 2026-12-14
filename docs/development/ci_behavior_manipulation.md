@@ -262,20 +262,27 @@ for more details.
 
 #### Testing PyTorch on a pull request
 
-PRs build PyTorch wheels but do not test them: the tests need a GPU runner on
-top of the build, which is not worth paying for on every PR that touches a ROCm
-component. `ci:test-pytorch` opts in.
+PRs that change [`external-builds/pytorch`](../../external-builds/pytorch) build
+_and_ test PyTorch automatically — no label needed.
 
-Reach for it when a change is expected to reach PyTorch — a fix for a downstream
-bug report, or a feature PyTorch consumes. Without it, the breakage surfaces
-later in a submodule bump PR, where it blocks the bump and the regression range
-covers everything in the bump rather than one change.
+For PRs to ROCm components that PyTorch consumes, both jobs are opt-in, because
+the tests need a GPU runner on top of the build:
+
+| Label              | Effect                                                   |
+| ------------------ | -------------------------------------------------------- |
+| `ci:build-pytorch` | Build the PyTorch wheels                                 |
+| `ci:test-pytorch`  | Build _and test_ the wheels (implies `ci:build-pytorch`) |
+
+Reach for `ci:test-pytorch` when a change is expected to reach PyTorch — a fix
+for a downstream bug report, or a feature PyTorch consumes. Without it, the
+breakage surfaces later in a submodule bump PR, where it blocks the bump and the
+regression range covers everything in the bump rather than one change.
 
 ```
 ci:test-pytorch
 ```
 
-Two knobs widen the default, independently of each other:
+Two further knobs widen whatever runs, independently of each other:
 
 | Label                      | Default                  | With the label               |
 | -------------------------- | ------------------------ | ---------------------------- |
@@ -306,8 +313,11 @@ Notes:
 
 - `ci:test-pytorch` implies `ci:build-pytorch`, since the tests install this
   run's wheels. Pairing it with `ci:skip-pytorch` is rejected as a conflict.
+  `ci:skip-pytorch` also turns the automatic tests off: the run then produces
+  no wheels to test.
 - `ci:test-pytorch-all` and `ci:test-pytorch-standard` only widen an existing
-  opt-in, so both are rejected without `ci:test-pytorch`.
+  opt-in, so both are rejected without `ci:test-pytorch`. Add it alongside them
+  even on a PyTorch change, where it is otherwise redundant.
 - Coverage is resolved against the families the run actually builds. A run that
   does not build a default family falls back to testing what it did build, so
   the label is never a no-op. Families without a configured test runner, or with

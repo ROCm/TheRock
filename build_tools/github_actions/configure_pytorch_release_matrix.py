@@ -114,6 +114,19 @@ PYTORCH_PRIMARY_TEST_PYTHON_VERSIONS = {
     "nightly": "3.11",
 }
 
+# Pull requests run the 'reduced' level; this label asks for the same level the
+# nightly and release flows run.
+TEST_PYTORCH_STANDARD_LABEL = "ci:test-pytorch-standard"
+DEFAULT_PYTORCH_TEST_LEVEL = "reduced"
+STANDARD_PYTORCH_TEST_LEVEL = "standard"
+
+# A PyTorch wheel targets every built family, but each tested family costs its
+# own GPU runner for the ~3h suite. Default to the reference family instead, so
+# "build everything, test gfx942" does not require narrowing the build. This
+# label widens testing to every built family.
+TEST_PYTORCH_ALL_LABEL = "ci:test-pytorch-all"
+DEFAULT_PYTORCH_TEST_FAMILIES = ("gfx94X-dcgpu",)
+
 
 def _split_values(raw: str) -> list[str]:
     """Split comma, semicolon, or whitespace-separated workflow input values."""
@@ -201,15 +214,55 @@ def _primary_test_python_version(pytorch_git_ref: str) -> str:
 
 
 def _select_test_level(
-    *, release_type: str, python_version: str, pytorch_git_ref: str
+    *,
+    release_type: str,
+    python_version: str,
+    pytorch_git_ref: str,
+    test_pytorch: bool,
+    pr_labels: list[str],
 ) -> str:
-    # CI rows start at 'none': PyTorch GPU tests are opt-in there, and
-    # configure_multi_arch_ci.py raises the level from the PR's labels.
+    # CI rows stay at 'none' unless the run opted in; the labels then pick how
+    # much of the suite to run.
     if release_type == "ci":
-        return "none"
+        if not test_pytorch:
+            return "none"
+        if TEST_PYTORCH_STANDARD_LABEL in pr_labels:
+            return STANDARD_PYTORCH_TEST_LEVEL
+        return DEFAULT_PYTORCH_TEST_LEVEL
     if python_version == _primary_test_python_version(pytorch_git_ref):
         return "standard"
     return "none"
+
+
+def _select_test_families(
+    *,
+    release_type: str,
+    built_families: str,
+    test_pytorch: bool,
+    pr_labels: list[str],
+) -> str:
+    """AMDGPU families to run GPU tests on, out of the families a row builds.
+
+    Release flows test the whole wheel's target set ('auto'); CI narrows to a
+    reference family so an opt-in costs one GPU runner rather than one per
+    built family.
+    """
+    if release_type != "ci" or not test_pytorch:
+        return "auto"
+    if TEST_PYTORCH_ALL_LABEL in pr_labels:
+        return built_families
+
+    built_by_lower = {
+        family.lower(): family for family in _split_families(built_families)
+    }
+    preferred = [
+        built_by_lower[family.lower()]
+        for family in DEFAULT_PYTORCH_TEST_FAMILIES
+        if family.lower() in built_by_lower
+    ]
+    # The opt-in must not resolve to nothing: a run that does not build a
+    # default family tests whatever it did build.
+    return ";".join(preferred) if preferred else built_families
 
 
 def generate_pytorch_matrix_for_release_type(
@@ -219,12 +272,15 @@ def generate_pytorch_matrix_for_release_type(
     platform: str,
     python_versions: list[str] | None = None,
     pytorch_git_refs: list[str] | None = None,
+    test_pytorch: bool = False,
+    pr_labels: list[str] | None = None,
 ) -> list[dict[str, str]]:
     if release_type not in RELEASE_TYPES:
         raise ValueError(f"Unknown release_type: {release_type!r}")
     if platform not in ["linux", "windows"]:
         raise ValueError(f"Unknown platform: {platform!r}")
 
+    labels = pr_labels or []
     versions = python_versions or _default_python_versions(
         release_type=release_type, platform=platform
     )
@@ -279,8 +335,15 @@ def generate_pytorch_matrix_for_release_type(
                     release_type=release_type,
                     python_version=py,
                     pytorch_git_ref=ref,
+                    test_pytorch=test_pytorch,
+                    pr_labels=labels,
                 ),
-                "test_amdgpu_families": "auto",
+                "test_amdgpu_families": _select_test_families(
+                    release_type=release_type,
+                    built_families=families,
+                    test_pytorch=test_pytorch,
+                    pr_labels=labels,
+                ),
             }
             matrix.append(row)
     return matrix
