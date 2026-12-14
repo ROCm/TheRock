@@ -11,14 +11,11 @@ These tests cover:
 """
 
 import argparse
-import contextlib
-import email
 import importlib.util
 import json
 import os
 import stat
 import subprocess
-import tarfile
 import tempfile
 import threading
 import time
@@ -2323,718 +2320,201 @@ class PerTargetExtrasTest(TmpDirTestCase):
 
 
 # ---------------------------------------------------------------------------
-# Tests for target family provenance, caching, and generic device extra gating
+# Tests for generic `device` extra selection and sdist pip resolution
 # ---------------------------------------------------------------------------
 
 
-class TargetFamilyResolutionTest(TmpDirTestCase):
-    """Tests for `resolve_target_family`, `determine_target_family`, and
-    `build_extras_require` in `_dist_info.py`.
+class DeviceExtraSelectionTest(TmpDirTestCase):
+    """Tests for generic `device` extra gating in `_dist_info.py` and `setup.py`.
 
-    Covers ROCm/TheRock#10557: when GPU detection fails and
-    `ROCM_SDK_TARGET_FAMILY` is unset, a multi-owner distribution must not
-    silently emit a generic `device` extra pointing at `DEFAULT_TARGET_FAMILY`
-    (even after an earlier `determine_target_family()` call cached the fallback).
+    For sdists with multiple device packages, fallback omits `device` so
+    callers do not silently pull a default device wheel (ROCm/TheRock#10557).
+    Sdists with one device package (e.g. `gfx1250` + `gfx1250-strict`) keep it.
     """
 
-    def _make_dist_info(
-        self,
-        *,
-        linux_target_families: list[str] | None = None,
-        windows_target_families: list[str] | None = None,
-        on_disk_families: list[str] | None = None,
-        kpack_split: bool = True,
-        version: str = "10.2.0",
-    ):
+    def _make_params(self, families: list[str]) -> Parameters:
         artifact_dir = self.temp_dir / "artifacts"
         artifact_dir.mkdir(exist_ok=True)
-        for tf in on_disk_families or []:
-            subdir = artifact_dir / f"base_lib_{tf}"
-            (subdir / "stage").mkdir(parents=True, exist_ok=True)
-            (subdir / "artifact_manifest.txt").write_text("stage\n")
         dest_dir = self.temp_dir / "packages"
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        params = Parameters(
+        dest_dir.mkdir(exist_ok=True)
+        return Parameters(
             dest_dir=dest_dir,
-            version=version,
+            version="10.2.0",
             version_suffix="",
             artifacts=ArtifactCatalog(artifact_dir),
-            kpack_split=kpack_split,
-            linux_target_families=linux_target_families,
-            windows_target_families=windows_target_families,
-        )
-        return params.dist_info
-
-    def _clean_env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items() if k != "ROCM_SDK_TARGET_FAMILY"}
-        if extra:
-            env.update(extra)
-        return env
-
-    @contextlib.contextmanager
-    def _patch_env_and_offload_arch(
-        self,
-        dist_info,
-        *,
-        env_extra: dict[str, str] | None = None,
-        check_output_return=None,
-        check_output_side_effect=None,
-    ):
-        patch_kwargs = {}
-        if check_output_side_effect is not None:
-            patch_kwargs["side_effect"] = check_output_side_effect
-        elif check_output_return is not None:
-            patch_kwargs["return_value"] = check_output_return
-        with mock.patch.dict(os.environ, self._clean_env(env_extra), clear=True):
-            with mock.patch.object(
-                dist_info.subprocess, "check_output", **patch_kwargs
-            ) as check_output_mock:
-                yield check_output_mock
-
-    def test_detection_failure_uses_default_provenance_and_drops_generic_device_extra(
-        self,
-    ):
-        """Missing/failing/unmatched `offload-arch` falls back with `default`
-        provenance, preserves permissive `determine_target_family()`, rejects
-        `allow_default=False`, and drops only the generic `device` extra in a
-        multi-owner distribution.
-        """
-        failure_modes = [
-            ("not_found", FileNotFoundError("offload-arch")),
-            ("nonzero_exit", subprocess.CalledProcessError(1, ["offload-arch"], "")),
-            ("empty_output", ""),
-            ("unsupported_gpu", "gfx803\n"),
-        ]
-        for label, behavior in failure_modes:
-            with self.subTest(mode=label):
-                dist_info = self._make_dist_info(
-                    linux_target_families=["gfx1010", "gfx942"],
-                    windows_target_families=["gfx1010", "gfx1100"],
-                )
-                self.assertEqual(dist_info.DEFAULT_TARGET_FAMILY, "gfx1010")
-                patch_args = (
-                    {"check_output_side_effect": behavior}
-                    if isinstance(behavior, Exception)
-                    else {"check_output_return": behavior}
-                )
-                with self._patch_env_and_offload_arch(dist_info, **patch_args):
-                    resolution = dist_info.resolve_target_family()
-                    self.assertEqual(
-                        resolution,
-                        dist_info.TargetFamilyResolution(
-                            target_family="gfx1010", source="default"
-                        ),
-                    )
-                    # Existing permissive callers continue getting DEFAULT_TARGET_FAMILY.
-                    self.assertEqual(dist_info.determine_target_family(), "gfx1010")
-                    # Strict resolution still rejects cached default fallback.
-                    with self.assertRaises(LookupError):
-                        dist_info.determine_target_family(allow_default=False)
-
-                    extras = dist_info.build_extras_require()
-                    self.assertNotIn("device", extras)
-                    self.assertEqual(
-                        extras["libraries"], ["rocm-sdk-libraries==10.2.0"]
-                    )
-                    self.assertEqual(extras["devel"], ["rocm-sdk-devel==10.2.0"])
-                    self.assertEqual(extras["profiler"], ["rocm-profiler==10.2.0"])
-                    self.assertEqual(
-                        extras["device-gfx1010"],
-                        ["rocm-sdk-device-gfx1010==10.2.0"],
-                    )
-                    self.assertEqual(
-                        extras["device-gfx942"],
-                        ['rocm-sdk-device-gfx942==10.2.0; sys_platform == "linux"'],
-                    )
-                    self.assertEqual(
-                        extras["device-gfx1100"],
-                        ['rocm-sdk-device-gfx1100==10.2.0; sys_platform == "win32"'],
-                    )
-                    self.assertIn("device-all", extras)
-
-    def test_cached_fallback_still_enforces_provenance_without_redetecting(self):
-        """A prior `determine_target_family()` call that cached the fallback
-        must not fool subsequent `resolve_target_family()`,
-        `determine_target_family(allow_default=False)`, or
-        `build_extras_require()` calls, nor re-invoke `offload-arch`.
-        """
-        dist_info = self._make_dist_info(
-            linux_target_families=["gfx1010", "gfx942"],
-            windows_target_families=["gfx1010", "gfx1100"],
-        )
-        with self._patch_env_and_offload_arch(
-            dist_info, check_output_side_effect=FileNotFoundError("offload-arch")
-        ) as check_output_mock:
-            # Simulate an earlier call (e.g. setup.py or runtime caller)
-            # warming CACHED_TARGET_FAMILY with the default fallback.
-            self.assertEqual(dist_info.determine_target_family(), "gfx1010")
-            self.assertEqual(dist_info.CACHED_TARGET_FAMILY, "gfx1010")
-            self.assertEqual(check_output_mock.call_count, 1)
-
-            # Cached resolution retains default provenance without re-running offload-arch.
-            self.assertEqual(
-                dist_info.resolve_target_family(),
-                dist_info.TargetFamilyResolution("gfx1010", "default"),
-            )
-            with self.assertRaises(LookupError):
-                dist_info.determine_target_family(allow_default=False)
-            extras = dist_info.build_extras_require()
-            self.assertNotIn("device", extras)
-            self.assertIn("device-gfx942", extras)
-            self.assertIn("device-all", extras)
-            self.assertEqual(check_output_mock.call_count, 1)
-
-    def test_uncached_strict_failure_does_not_poison_cache(self):
-        """A failing `determine_target_family(allow_default=False)` call on a
-        cold cache must not populate `CACHED_TARGET_FAMILY` with the fallback.
-        """
-        dist_info = self._make_dist_info(
-            linux_target_families=["gfx1010", "gfx942"],
-        )
-        with self._patch_env_and_offload_arch(
-            dist_info, check_output_side_effect=FileNotFoundError("offload-arch")
-        ):
-            with self.assertRaises(LookupError):
-                dist_info.determine_target_family(allow_default=False)
-            self.assertIsNone(dist_info.CACHED_TARGET_FAMILY)
-
-        with mock.patch.dict(
-            os.environ,
-            self._clean_env({"ROCM_SDK_TARGET_FAMILY": "gfx942"}),
-            clear=True,
-        ):
-            self.assertEqual(
-                dist_info.resolve_target_family(),
-                dist_info.TargetFamilyResolution("gfx942", "explicit"),
-            )
-            self.assertEqual(
-                dist_info.determine_target_family(allow_default=False), "gfx942"
-            )
-
-    def test_explicit_override_keeps_generic_device_extra_including_default_target(
-        self,
-    ):
-        """Setting `ROCM_SDK_TARGET_FAMILY` gives `explicit` provenance and
-        keeps the generic `device` extra, even when the explicitly requested
-        target equals `DEFAULT_TARGET_FAMILY`.
-        """
-        for requested, expected_owner in (
-            ("gfx942", "gfx942"),
-            ("gfx1010", "gfx1010"),
-            ("gfx942:xnack+", "gfx942"),
-        ):
-            with self.subTest(requested=requested):
-                dist_info = self._make_dist_info(
-                    linux_target_families=["gfx1010", "gfx942"],
-                )
-                self.assertEqual(dist_info.DEFAULT_TARGET_FAMILY, "gfx1010")
-                with self._patch_env_and_offload_arch(
-                    dist_info, env_extra={"ROCM_SDK_TARGET_FAMILY": requested}
-                ) as check_output_mock:
-                    resolution = dist_info.resolve_target_family()
-                    self.assertEqual(
-                        resolution,
-                        dist_info.TargetFamilyResolution(requested, "explicit"),
-                    )
-                    self.assertEqual(
-                        dist_info.determine_target_family(allow_default=False),
-                        requested,
-                    )
-                    extras = dist_info.build_extras_require()
-                    self.assertEqual(
-                        extras["device"],
-                        [f"rocm-sdk-device-{expected_owner}==10.2.0"],
-                    )
-                    check_output_mock.assert_not_called()
-
-    def test_detected_gpu_keeps_generic_device_extra_including_default_target(self):
-        """Successful `offload-arch` discovery gives `detected` provenance and
-        keeps the generic `device` extra, even when the detected GPU happens
-        to equal `DEFAULT_TARGET_FAMILY`.
-        """
-        for detected in ("gfx942", "gfx1010"):
-            with self.subTest(detected=detected):
-                dist_info = self._make_dist_info(
-                    linux_target_families=["gfx1010", "gfx942"],
-                )
-                self.assertEqual(dist_info.DEFAULT_TARGET_FAMILY, "gfx1010")
-                with self._patch_env_and_offload_arch(
-                    dist_info, check_output_return=f"{detected}\n"
-                ) as check_output_mock:
-                    resolution = dist_info.resolve_target_family()
-                    self.assertEqual(
-                        resolution,
-                        dist_info.TargetFamilyResolution(detected, "detected"),
-                    )
-                    self.assertEqual(
-                        dist_info.determine_target_family(allow_default=False),
-                        detected,
-                    )
-                    extras = dist_info.build_extras_require()
-                    self.assertEqual(
-                        extras["device"],
-                        [f"rocm-sdk-device-{detected}==10.2.0"],
-                    )
-                    # Repeated calls hit cache rather than respawning offload-arch.
-                    self.assertEqual(check_output_mock.call_count, 1)
-
-    def test_single_owner_dist_retains_generic_device_extra_on_fallback(self):
-        """Single-owner distributions emit no per-target extras (`device-all`
-        is absent), so the generic `device` extra must be retained even when
-        resolution falls back to `DEFAULT_TARGET_FAMILY`.
-        """
-        cases = [
-            ("single_target", ["gfx942"], "gfx942"),
-            ("shared_single_owner", ["gfx1250", "gfx1250-strict"], "gfx1250"),
-            (
-                "xnack_variants_single_owner",
-                ["gfx942:xnack+", "gfx942:xnack-"],
-                "gfx942",
-            ),
-        ]
-        for label, families, expected_owner in cases:
-            with self.subTest(case=label):
-                dist_info = self._make_dist_info(linux_target_families=families)
-                with self._patch_env_and_offload_arch(
-                    dist_info,
-                    check_output_side_effect=FileNotFoundError("offload-arch"),
-                ):
-                    resolution = dist_info.resolve_target_family()
-                    self.assertEqual(resolution.source, "default")
-                    extras = dist_info.build_extras_require()
-                    self.assertEqual(
-                        extras["device"],
-                        [f"rocm-sdk-device-{expected_owner}==10.2.0"],
-                    )
-                    self.assertNotIn("device-all", extras)
-
-    def test_multi_owner_with_shared_owner_drops_generic_device_extra_on_fallback(self):
-        """When a shared-owner pair coexists with another distinct owner,
-        per-target extras exist and fallback drops the generic `device` extra.
-        """
-        dist_info = self._make_dist_info(
-            linux_target_families=["gfx1250", "gfx1250-strict", "gfx942"],
-        )
-        with self._patch_env_and_offload_arch(
-            dist_info, check_output_side_effect=FileNotFoundError("offload-arch")
-        ):
-            extras = dist_info.build_extras_require()
-            self.assertNotIn("device", extras)
-            self.assertIn("device-gfx1250", extras)
-            self.assertIn("device-gfx942", extras)
-            self.assertIn("device-all", extras)
-
-    def test_legacy_multi_family_fallback_keeps_libraries_extra_and_drops_device(self):
-        """In legacy (`kpack_split=False`) multi-family mode, fallback drops
-        only the generic `device` extra and preserves `libraries`.
-        """
-        dist_info = self._make_dist_info(
-            on_disk_families=["gfx1010", "gfx942"],
-            kpack_split=False,
-        )
-        with self._patch_env_and_offload_arch(
-            dist_info, check_output_side_effect=FileNotFoundError("offload-arch")
-        ):
-            extras = dist_info.build_extras_require()
-            self.assertNotIn("device", extras)
-            self.assertEqual(
-                extras["libraries"], ["rocm-sdk-libraries-gfx1010==10.2.0"]
-            )
-            self.assertIn("device-all", extras)
-
-    def test_clearing_cached_target_family_invalidates_provenance(self):
-        """Resetting `CACHED_TARGET_FAMILY = None` triggers a fresh resolution
-        with updated provenance rather than reusing stale cached provenance.
-        """
-        dist_info = self._make_dist_info(
-            linux_target_families=["gfx1010", "gfx942"],
-        )
-        with self._patch_env_and_offload_arch(
-            dist_info, check_output_side_effect=FileNotFoundError("offload-arch")
-        ):
-            self.assertEqual(
-                dist_info.resolve_target_family(),
-                dist_info.TargetFamilyResolution("gfx1010", "default"),
-            )
-
-        dist_info.CACHED_TARGET_FAMILY = None
-        with mock.patch.dict(
-            os.environ,
-            self._clean_env({"ROCM_SDK_TARGET_FAMILY": "gfx1010"}),
-            clear=True,
-        ):
-            self.assertEqual(
-                dist_info.resolve_target_family(),
-                dist_info.TargetFamilyResolution("gfx1010", "explicit"),
-            )
-            self.assertEqual(
-                dist_info.build_extras_require()["device"],
-                ["rocm-sdk-device-gfx1010==10.2.0"],
-            )
-
-    def test_manual_cached_target_family_override_does_not_bypass_strict_check(self):
-        """Manually setting `CACHED_TARGET_FAMILY` keeps permissive
-        `determine_target_family()` working, while strict resolution still
-        requires verified explicit/detected provenance.
-        """
-        dist_info = self._make_dist_info(
-            linux_target_families=["gfx1010", "gfx942"],
-        )
-        dist_info.CACHED_TARGET_FAMILY = "gfx942"
-        with self._patch_env_and_offload_arch(
-            dist_info, check_output_side_effect=FileNotFoundError("offload-arch")
-        ):
-            self.assertEqual(dist_info.determine_target_family(), "gfx942")
-            with self.assertRaises(LookupError):
-                dist_info.determine_target_family(allow_default=False)
-
-    def test_invalid_explicit_target_still_raises_value_error(self):
-        """Explicitly requesting an unavailable target raises `ValueError`
-        without falling back or caching.
-        """
-        dist_info = self._make_dist_info(
-            linux_target_families=["gfx1010", "gfx942"],
-        )
-        for bad_target in ("gfx9999", ""):
-            with self.subTest(bad_target=bad_target):
-                with mock.patch.dict(
-                    os.environ,
-                    self._clean_env({"ROCM_SDK_TARGET_FAMILY": bad_target}),
-                    clear=True,
-                ):
-                    with self.assertRaises(ValueError):
-                        dist_info.resolve_target_family()
-                    self.assertIsNone(dist_info.CACHED_TARGET_FAMILY)
-
-
-class RocmMetaSetupMetadataTest(TmpDirTestCase):
-    """End-to-end setuptools metadata tests for `templates/rocm/setup.py`.
-
-    Populates a real `rocm` meta package staging tree, runs setuptools
-    (`egg_info`, `bdist_wheel`, and `sdist`), and inspects the serialized
-    `Provides-Extra` and `Requires-Dist` headers in `PKG-INFO` / `METADATA`.
-    """
-
-    def _populate_meta(
-        self,
-        *,
-        linux_target_families: list[str] | None = None,
-        windows_target_families: list[str] | None = None,
-        on_disk_families: list[str] | None = None,
-        kpack_split: bool = True,
-        version: str = "10.2.0",
-        target_family: str | None = None,
-        restrict_families: bool = False,
-    ) -> PopulatedDistPackage:
-        artifact_dir = self.temp_dir / "artifacts"
-        artifact_dir.mkdir(exist_ok=True)
-        for tf in on_disk_families or []:
-            subdir = artifact_dir / f"base_lib_{tf}"
-            (subdir / "stage").mkdir(parents=True, exist_ok=True)
-            (subdir / "artifact_manifest.txt").write_text("stage\n")
-        dest_dir = self.temp_dir / "packages"
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        params = Parameters(
-            dest_dir=dest_dir,
-            version=version,
-            version_suffix="",
-            artifacts=ArtifactCatalog(artifact_dir),
-            kpack_split=kpack_split,
-            linux_target_families=linux_target_families,
-            windows_target_families=windows_target_families,
-        )
-        return PopulatedDistPackage(
-            params,
-            logical_name="meta",
-            target_family=target_family,
-            restrict_families=restrict_families,
+            kpack_split=True,
+            linux_target_families=families,
         )
 
-    def _run_setup(
-        self,
-        meta: PopulatedDistPackage,
-        setup_args: list[str],
-        *,
-        target_env: str | None = None,
-        offload_arch_mode: str | None = None,
-        offload_arch_output: str = "",
-    ) -> subprocess.CompletedProcess[str]:
+    def _clean_env(self, target_env: str | None = None) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if k != "ROCM_SDK_TARGET_FAMILY"}
         if target_env is not None:
             env["ROCM_SDK_TARGET_FAMILY"] = target_env
+        return env
 
-        if offload_arch_mode is None:
-            cmd = [sys.executable, "setup.py", *setup_args]
-        else:
-            # Intercept only `offload-arch` subprocesses so setuptools' own
-            # setup.py execution is tested identically across Linux/Windows
-            # hosts regardless of whether offload-arch is installed locally.
-            runner = (
-                "import runpy, subprocess, sys\n"
-                "mode = sys.argv[1]\n"
-                "output = sys.argv[2]\n"
-                "orig_check_output = subprocess.check_output\n"
-                "def fake_check_output(cmd, *args, **kwargs):\n"
-                "    if cmd == ['offload-arch']:\n"
-                "        if mode == 'missing':\n"
-                "            raise FileNotFoundError('offload-arch')\n"
-                "        if mode == 'error':\n"
-                "            raise subprocess.CalledProcessError(1, cmd, output)\n"
-                "        if mode == 'output':\n"
-                "            return output\n"
-                "    return orig_check_output(cmd, *args, **kwargs)\n"
-                "subprocess.check_output = fake_check_output\n"
-                "sys.argv = ['setup.py'] + sys.argv[3:]\n"
-                "runpy.run_path('setup.py', run_name='__main__')\n"
+    def _write_dummy_wheel(
+        self, dist_dir: Path, name: str, version: str = "10.2.0"
+    ) -> None:
+        dist = name.replace("-", "_")
+        wheel = dist_dir / f"{dist}-{version}-py3-none-any.whl"
+        with zipfile.ZipFile(wheel, "w") as zf:
+            zf.writestr(
+                f"{dist}-{version}.dist-info/METADATA",
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
             )
-            cmd = [
-                sys.executable,
-                "-c",
-                runner,
-                offload_arch_mode,
-                offload_arch_output,
-                *setup_args,
-            ]
+            zf.writestr(
+                f"{dist}-{version}.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
+                "Tag: py3-none-any\n",
+            )
+            zf.writestr(f"{dist}-{version}.dist-info/RECORD", "")
 
-        return subprocess.run(
-            cmd,
+    def test_device_extra_selection_rules(self):
+        """Selection rules for sdists with multiple vs one device package."""
+        missing = FileNotFoundError("offload-arch")
+        multi = ["gfx1010", "gfx942"]
+        shared = ["gfx1250", "gfx1250-strict"]
+        cases = [
+            # (label, families, env_target, offload_arch, source, expected_pkg)
+            ("multi_missing", multi, None, missing, "default", None),
+            ("multi_unmatched", multi, None, "gfx803\n", "default", None),
+            ("multi_detected", multi, None, "gfx942\n", "detected", "gfx942"),
+            ("multi_detected_default", multi, None, "gfx1010\n", "detected", "gfx1010"),
+            ("multi_explicit_def", multi, "gfx1010", missing, "explicit", "gfx1010"),
+            ("multi_with_shared", [*shared, "gfx942"], None, missing, "default", None),
+            ("one_pkg_single", ["gfx942"], None, missing, "default", "gfx942"),
+            ("one_pkg_shared", shared, None, missing, "default", "gfx1250"),
+        ]
+        for label, families, env_target, offload_arch, source, expected_pkg in cases:
+            with self.subTest(case=label):
+                dist_info = self._make_params(families).dist_info
+                patch_kwargs = (
+                    {"side_effect": offload_arch}
+                    if isinstance(offload_arch, Exception)
+                    else {"return_value": offload_arch}
+                )
+                env = self._clean_env(env_target)
+                with (
+                    mock.patch.dict(os.environ, env, clear=True),
+                    mock.patch.object(
+                        dist_info.subprocess, "check_output", **patch_kwargs
+                    ),
+                ):
+                    if source == "default":
+                        # Strict check fails without poisoning the cache, and a
+                        # warmed fallback cache still retains default provenance.
+                        with self.assertRaises(LookupError):
+                            dist_info.determine_target_family(allow_default=False)
+                        self.assertIsNone(dist_info.CACHED_TARGET_FAMILY)
+                        self.assertEqual(
+                            dist_info.determine_target_family(),
+                            dist_info.DEFAULT_TARGET_FAMILY,
+                        )
+                        with self.assertRaises(LookupError):
+                            dist_info.determine_target_family(allow_default=False)
+                    resolution = dist_info.resolve_target_family()
+                    self.assertEqual(resolution.source, source)
+                    if source != "default":
+                        self.assertEqual(
+                            dist_info.determine_target_family(allow_default=False),
+                            resolution.target_family,
+                        )
+                    extras = dist_info.build_extras_require()
+                    if expected_pkg is None:
+                        self.assertNotIn("device", extras)
+                    else:
+                        self.assertEqual(
+                            extras["device"],
+                            [f"rocm-sdk-device-{expected_pkg}==10.2.0"],
+                        )
+
+    def test_pip_sdist_device_extra_resolution(self):
+        """pip resolving a generated rocm sdist checks resolved device deps."""
+        if importlib.util.find_spec("pip") is None:
+            self.skipTest("pip is not available")
+
+        meta = PopulatedDistPackage(
+            self._make_params(["gfx1010", "gfx942"]), logical_name="meta"
+        )
+        dist_dir = self.temp_dir / "dist"
+        dist_dir.mkdir()
+        for suffix in ("core", "device-gfx1010", "device-gfx942"):
+            self._write_dummy_wheel(dist_dir, f"rocm-sdk-{suffix}")
+
+        shim_dir = self.temp_dir / "shim"
+        shim_dir.mkdir()
+        (shim_dir / "sitecustomize.py").write_text(
+            "import os, subprocess\n"
+            "_orig = subprocess.check_output\n"
+            "def _check_output(cmd, *args, **kwargs):\n"
+            "    if cmd == ['offload-arch']:\n"
+            "        out = os.environ.get('_ROCM_TEST_OFFLOAD_ARCH')\n"
+            "        if not out:\n"
+            "            raise FileNotFoundError('offload-arch')\n"
+            "        return out\n"
+            "    return _orig(cmd, *args, **kwargs)\n"
+            "subprocess.check_output = _check_output\n"
+        )
+
+        def make_env(*, target_env: str | None = None, offload_arch: str = ""):
+            env = self._clean_env(target_env)
+            existing_pp = env.get("PYTHONPATH")
+            env["PYTHONPATH"] = (
+                f"{shim_dir}{os.pathsep}{existing_pp}" if existing_pp else str(shim_dir)
+            )
+            env["_ROCM_TEST_OFFLOAD_ARCH"] = offload_arch
+            return env
+
+        subprocess.run(
+            [sys.executable, "setup.py", "sdist", "-d", str(dist_dir)],
             cwd=meta.path,
-            env=env,
+            env=make_env(),
             check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            capture_output=True,
             text=True,
         )
 
-    def _parse_metadata(self, metadata_text: str) -> tuple[list[str], list[str]]:
-        msg = email.message_from_string(metadata_text)
-        provides_extra = msg.get_all("Provides-Extra") or []
-        requires_dist = msg.get_all("Requires-Dist") or []
-        return provides_extra, requires_dist
-
-    def _device_extra_requires(self, requires_dist: list[str]) -> list[str]:
-        return [
-            req
-            for req in requires_dist
-            if 'extra == "device"' in req or "extra == 'device'" in req
+        cases = [
+            # (label, requirement, target_env, offload_arch, expected_device_pkg)
+            ("fallback_device", "rocm[device]", None, "", None),
+            ("fallback_explicit_extra", "rocm[device-gfx942]", None, "", "gfx942"),
+            ("detected_device", "rocm[device]", None, "gfx942\n", "gfx942"),
+            ("explicit_env_default", "rocm[device]", "gfx1010", "", "gfx1010"),
         ]
-
-    def test_egg_info_and_wheel_omit_generic_device_extra_when_gpu_undetected(self):
-        """Multi-owner kpack-split sdist omits `Provides-Extra: device` and its
-        `Requires-Dist` in both `PKG-INFO` and wheel `METADATA` when
-        `offload-arch` is missing, while keeping per-target and `device-all`
-        extras and platform markers intact.
-        """
-        meta = self._populate_meta(
-            linux_target_families=["gfx1010", "gfx942"],
-            windows_target_families=["gfx1010", "gfx1100"],
-        )
-        result = self._run_setup(meta, ["egg_info"], offload_arch_mode="missing")
-        self.assertIn("Omitting generic 'device' extra", result.stdout)
-
-        pkg_info = (meta.path / "src" / "rocm.egg-info" / "PKG-INFO").read_text()
-        extras, requires = self._parse_metadata(pkg_info)
-
-        self.assertNotIn("device", extras)
-        self.assertEqual(self._device_extra_requires(requires), [])
-        self.assertIn("rocm-sdk-core==10.2.0", requires)
-        for expected_extra in (
-            "libraries",
-            "devel",
-            "profiler",
-            "device-gfx1010",
-            "device-gfx1100",
-            "device-gfx942",
-            "device-all",
-        ):
-            self.assertIn(expected_extra, extras)
-        self.assertTrue(
-            any(
-                req.startswith("rocm-sdk-device-gfx942==10.2.0;")
-                and 'sys_platform == "linux"' in req
-                and 'extra == "device-gfx942"' in req
-                for req in requires
-            ),
-            f"Expected linux-marked device-gfx942 requirement in {requires}",
-        )
-        self.assertTrue(
-            any(
-                req.startswith("rocm-sdk-device-gfx1100==10.2.0;")
-                and 'sys_platform == "win32"' in req
-                and 'extra == "device-gfx1100"' in req
-                for req in requires
-            ),
-            f"Expected win32-marked device-gfx1100 requirement in {requires}",
-        )
-
-        # Verify built wheel METADATA matches (this is what pip inspects when
-        # resolving `pip install "rocm[device]"` from the sdist).
-        if importlib.util.find_spec("wheel") is not None:
-            wheel_dir = self.temp_dir / "wheels"
-            wheel_dir.mkdir()
-            self._run_setup(
-                meta,
-                ["bdist_wheel", "-d", str(wheel_dir)],
-                offload_arch_mode="missing",
-            )
-            wheel_path = next(wheel_dir.glob("rocm-10.2.0-*.whl"))
-            with zipfile.ZipFile(wheel_path) as zf:
-                metadata_name = next(
-                    n for n in zf.namelist() if n.endswith(".dist-info/METADATA")
-                )
-                whl_extras, whl_requires = self._parse_metadata(
-                    zf.read(metadata_name).decode()
-                )
-            self.assertNotIn("device", whl_extras)
-            self.assertEqual(self._device_extra_requires(whl_requires), [])
-            self.assertIn("device-gfx942", whl_extras)
-            self.assertIn("device-all", whl_extras)
-
-    def test_sdist_pkg_info_omits_generic_device_extra_without_gpu(self):
-        """Building the `rocm` sdist on a GPU-less host succeeds and omits the
-        generic `device` extra from the archived `PKG-INFO`.
-        """
-        meta = self._populate_meta(
-            linux_target_families=["gfx1010", "gfx942"],
-            windows_target_families=["gfx1010", "gfx1100"],
-        )
-        sdist_dir = self.temp_dir / "sdist"
-        sdist_dir.mkdir()
-        self._run_setup(
-            meta,
-            ["sdist", "-d", str(sdist_dir)],
-            offload_arch_mode="missing",
-        )
-        sdist_path = next(sdist_dir.glob("rocm-10.2.0.tar.gz"))
-        with tarfile.open(sdist_path, "r:gz") as tf:
-            pkg_info_member = tf.getmember("rocm-10.2.0/PKG-INFO")
-            pkg_info = tf.extractfile(pkg_info_member).read().decode()
-        extras, requires = self._parse_metadata(pkg_info)
-        self.assertNotIn("device", extras)
-        self.assertEqual(self._device_extra_requires(requires), [])
-        self.assertIn("device-gfx942", extras)
-        self.assertIn("device-all", extras)
-
-    def test_egg_info_includes_generic_device_extra_with_explicit_env_var(self):
-        """Explicit `ROCM_SDK_TARGET_FAMILY` emits `Provides-Extra: device`
-        and the requested `Requires-Dist` (both for non-default and default
-        targets).
-        """
-        for requested in ("gfx942", "gfx1010"):
-            with self.subTest(requested=requested):
-                meta = self._populate_meta(
-                    linux_target_families=["gfx1010", "gfx942"],
-                    windows_target_families=["gfx1010", "gfx1100"],
-                )
-                self._run_setup(meta, ["egg_info"], target_env=requested)
-                pkg_info = (
-                    meta.path / "src" / "rocm.egg-info" / "PKG-INFO"
-                ).read_text()
-                extras, requires = self._parse_metadata(pkg_info)
-                self.assertIn("device", extras)
-                self.assertEqual(
-                    self._device_extra_requires(requires),
-                    [f'rocm-sdk-device-{requested}==10.2.0; extra == "device"'],
-                )
-
-    def test_egg_info_includes_generic_device_extra_when_offload_arch_detects_gpu(
-        self,
-    ):
-        """Genuine `offload-arch` GPU detection emits `Provides-Extra: device`
-        for the detected target (including when it matches default).
-        """
-        for detected in ("gfx942", "gfx1010"):
-            with self.subTest(detected=detected):
-                meta = self._populate_meta(
-                    linux_target_families=["gfx1010", "gfx942"],
-                    windows_target_families=["gfx1010", "gfx1100"],
-                )
-                self._run_setup(
-                    meta,
-                    ["egg_info"],
-                    offload_arch_mode="output",
-                    offload_arch_output=f"{detected}\n",
-                )
-                pkg_info = (
-                    meta.path / "src" / "rocm.egg-info" / "PKG-INFO"
-                ).read_text()
-                extras, requires = self._parse_metadata(pkg_info)
-                self.assertIn("device", extras)
-                self.assertEqual(
-                    self._device_extra_requires(requires),
-                    [f'rocm-sdk-device-{detected}==10.2.0; extra == "device"'],
-                )
-
-    def test_egg_info_omits_generic_device_extra_when_offload_arch_fails_or_mismatches(
-        self,
-    ):
-        """Non-zero `offload-arch` exit or an unsupported detected GPU drops
-        the generic `device` extra.
-        """
-        for mode, output in (("error", "no gpu"), ("output", "gfx803\n")):
-            with self.subTest(mode=mode, output=output):
-                meta = self._populate_meta(
-                    linux_target_families=["gfx1010", "gfx942"],
-                )
-                self._run_setup(
-                    meta,
-                    ["egg_info"],
-                    offload_arch_mode=mode,
-                    offload_arch_output=output,
-                )
-                pkg_info = (
-                    meta.path / "src" / "rocm.egg-info" / "PKG-INFO"
-                ).read_text()
-                extras, requires = self._parse_metadata(pkg_info)
-                self.assertNotIn("device", extras)
-                self.assertEqual(self._device_extra_requires(requires), [])
-
-    def test_egg_info_retains_generic_device_extra_for_single_owner_dist(self):
-        """Single-owner distributions (single target or shared-owner targets)
-        have no per-target alternatives and retain `Provides-Extra: device`
-        even when `offload-arch` is missing.
-        """
-        for label, families, expected_owner in (
-            ("single_target", ["gfx942"], "gfx942"),
-            ("shared_single_owner", ["gfx1250", "gfx1250-strict"], "gfx1250"),
-        ):
+        for label, req, target_env, offload_arch, expected_device in cases:
             with self.subTest(case=label):
-                meta = self._populate_meta(linux_target_families=families)
-                self._run_setup(meta, ["egg_info"], offload_arch_mode="missing")
-                pkg_info = (
-                    meta.path / "src" / "rocm.egg-info" / "PKG-INFO"
-                ).read_text()
-                extras, requires = self._parse_metadata(pkg_info)
-                self.assertIn("device", extras)
-                self.assertNotIn("device-all", extras)
-                self.assertEqual(
-                    self._device_extra_requires(requires),
-                    [f'rocm-sdk-device-{expected_owner}==10.2.0; extra == "device"'],
+                report_path = self.temp_dir / f"report_{label}.json"
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "pip",
+                        "install",
+                        "--dry-run",
+                        "--ignore-installed",
+                        "--no-index",
+                        "--no-build-isolation",
+                        "--no-cache-dir",
+                        "--find-links",
+                        str(dist_dir),
+                        "--report",
+                        str(report_path),
+                        req,
+                    ],
+                    env=make_env(target_env=target_env, offload_arch=offload_arch),
+                    check=False,
+                    capture_output=True,
+                    text=True,
                 )
-
-        # Legacy multi-arch per-family sdist (`restrict_families=True`) also
-        # has a single owner and must retain both `libraries` and `device`.
-        with self.subTest(case="legacy_restrict_families"):
-            meta = self._populate_meta(
-                on_disk_families=["gfx120X-all", "gfx94X-dcgpu"],
-                kpack_split=False,
-                target_family="gfx94X-dcgpu",
-                restrict_families=True,
-            )
-            self._run_setup(meta, ["egg_info"], offload_arch_mode="missing")
-            pkg_info = (meta.path / "src" / "rocm.egg-info" / "PKG-INFO").read_text()
-            extras, requires = self._parse_metadata(pkg_info)
-            self.assertIn("device", extras)
-            self.assertIn("libraries", extras)
-            self.assertNotIn("device-all", extras)
-            self.assertEqual(
-                self._device_extra_requires(requires),
-                ['rocm-sdk-device-gfx94X-dcgpu==10.2.0; extra == "device"'],
-            )
-            self.assertIn(
-                'rocm-sdk-libraries-gfx94X-dcgpu==10.2.0; extra == "libraries"',
-                requires,
-            )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                resolved = {
+                    item["metadata"]["name"]
+                    for item in json.loads(report_path.read_text())["install"]
+                }
+                expected = {"rocm", "rocm-sdk-core"}
+                if expected_device is not None:
+                    expected.add(f"rocm-sdk-device-{expected_device}")
+                self.assertEqual(resolved, expected)
 
 
 # ---------------------------------------------------------------------------

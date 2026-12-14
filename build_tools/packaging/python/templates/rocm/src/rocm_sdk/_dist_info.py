@@ -481,12 +481,14 @@ def build_extras_require(
 ) -> dict[str, list[str]]:
     """Builds `extras_require` for the `rocm` meta package.
 
-    For multi-owner distributions (where `build_per_target_extras()` emits
-    per-target `device-<target>` and `device-all` extras), omits the generic
-    `device` extra when target resolution fell back to `DEFAULT_TARGET_FAMILY`
-    so installs without `ROCM_SDK_TARGET_FAMILY` or a detected GPU do not
-    silently pull an arbitrary default device wheel. Single-owner distributions
-    have no per-target alternatives and keep the generic `device` extra.
+    For sdists with multiple device packages (where `build_per_target_extras()`
+    emits per-target `device-<target>` and `device-all` extras), omits the
+    generic `device` extra when target resolution fell back to
+    `DEFAULT_TARGET_FAMILY` so installs without `ROCM_SDK_TARGET_FAMILY` or a
+    detected GPU do not silently pull an arbitrary default device wheel. Sdists
+    with one device package (including targets that share a single device
+    package, such as `gfx1250` and `gfx1250-strict`) have no per-target
+    alternatives and keep the generic `device` extra.
     """
     if target_resolution is None:
         target_resolution = resolve_target_family()

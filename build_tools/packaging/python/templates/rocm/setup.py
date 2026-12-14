@@ -53,12 +53,14 @@ TARGET_FAMILY = TARGET_RESOLUTION.target_family
 INSTALL_REQUIRES = dist_info.build_install_requires(target_family=TARGET_FAMILY)
 print(f"install_requires={INSTALL_REQUIRES}")
 # Build optional extras, including per-target `device-<target>` and `device-all`
-# extras (with cross-platform `sys_platform` markers where needed). In
-# multi-owner distributions, the generic `device` extra is omitted when target
-# resolution falls back to `DEFAULT_TARGET_FAMILY` (e.g. fresh venvs or
+# extras (with cross-platform `sys_platform` markers where needed). For sdists
+# with multiple device packages, the generic `device` extra is omitted when
+# target resolution falls back to `DEFAULT_TARGET_FAMILY` (e.g. fresh venvs or
 # GPU-less runners where `offload-arch` is not yet available) so callers do not
-# silently get an unrelated default device wheel. Single-owner distributions
-# keep the generic `device` extra because no per-target alternatives exist.
+# silently get an unrelated default device wheel. Sdists with one device package
+# (including targets like `gfx1250` and `gfx1250-strict` that share one device
+# package) keep the generic `device` extra because no per-target alternatives
+# exist.
 EXTRAS_REQUIRE = dist_info.build_extras_require(target_resolution=TARGET_RESOLUTION)
 if (
     TARGET_RESOLUTION.source == "default"
