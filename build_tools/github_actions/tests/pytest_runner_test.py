@@ -577,6 +577,49 @@ class MinExecutedTestsTest(unittest.TestCase):
             # Rejected on every runner, not only on the family it names.
             with self.subTest(value=value), self.assertRaises(SystemExit):
                 self._floor(value, "gfx110X-all")
+        # `min_executed_tests:` with nothing after it, as when its table is
+        # indented one level too little.
+        with self.assertRaises(SystemExit):
+            pytest_runner.read_min_executed_tests(
+                {"min_executed_tests": None}, "standard", "gfx110X-all"
+            )
+
+    def test_every_category_is_validated(self):
+        categories = {
+            "quick": None,
+            "standard": {"min_executed_tests": {"gfx950-dcgpu": 250}},
+            "full": {"min_executed_tests": {"gfx950-dgpu": 250}},
+        }
+        # The misspelled family is in `full`, which a PR run does not run.
+        with self.assertRaises(SystemExit):
+            pytest_runner.validate_min_executed_tests(categories)
+        del categories["full"]
+        self.assertIsNone(pytest_runner.validate_min_executed_tests(categories))
+
+    def test_unlisted_family_is_logged(self):
+        # A bare target in AMDGPU_FAMILIES never equals a family key either.
+        with self.assertLogs(level="INFO") as logs:
+            self.assertIsNone(self._floor({"gfx950-dcgpu": 250}, "gfx1250"))
+        self.assertIn(
+            "no min_executed_tests floor for AMDGPU_FAMILIES=gfx1250", logs.output[-1]
+        )
+
+    def test_env_override_replaces_the_floor(self):
+        table = {"gfx950-dcgpu": 250}
+        override = "PYTEST_MIN_EXECUTED_TESTS"
+        with mock.patch.dict(os.environ, {override: "3"}, clear=True):
+            self.assertEqual(self._floor(table, "gfx950-dcgpu"), 3)
+            self.assertEqual(self._floor(None, "gfx950-dcgpu"), 3)
+        # 0 turns the floor off, as for a local run narrowed with PYTEST_ADDOPTS=-k.
+        with mock.patch.dict(os.environ, {override: "0"}, clear=True):
+            self.assertIsNone(self._floor(table, "gfx950-dcgpu"))
+        with mock.patch.dict(os.environ, {override: ""}, clear=True):
+            self.assertEqual(self._floor(table, "gfx950-dcgpu"), 250)
+        for bad in ["-1", "1.5", "off"]:
+            with self.subTest(bad=bad), mock.patch.dict(
+                os.environ, {override: bad}, clear=True
+            ), self.assertRaises(SystemExit):
+                self._floor(table, "gfx950-dcgpu")
 
 
 if __name__ == "__main__":

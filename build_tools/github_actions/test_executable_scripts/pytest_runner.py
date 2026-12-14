@@ -36,9 +36,12 @@ there)::
       gfx950-dcgpu: 250
 
 Each key must be ``default`` or a family from ``amdgpu_family_matrix.py``. Any
-other key fails the job on every runner, since a misspelled family never equals
-``AMDGPU_FAMILIES`` and would silently drop its floor. The count comes from
-pytest's JUnit XML report, which merges every pytest-xdist worker.
+other key, in any category and not only the one being run, fails the job on
+every runner, since a misspelled family never equals ``AMDGPU_FAMILIES`` and
+would silently drop its floor. The count comes from pytest's JUnit XML report,
+which merges every pytest-xdist worker. ``PYTEST_MIN_EXECUTED_TESTS`` replaces
+the floor for one run, and 0 turns it off, as for a local run narrowed with
+``PYTEST_ADDOPTS=-k``.
 
 Environment variables used:
 TEST_COMPONENT: Job name of the component to test (e.g. "tensilelite").
@@ -309,19 +312,15 @@ def count_executed_tests(junit_xml: Path) -> int:
     return sum(1 for case in root.iter("testcase") if case.find("skipped") is None)
 
 
-def read_min_executed_tests(
-    category_config: dict, category: str, amdgpu_families: str | None
-) -> int | None:
-    """The category's `min_executed_tests` floor on this family, or None.
+def min_executed_tests_table(category_config: dict, category: str) -> dict | None:
+    """The category's `min_executed_tests` as a table keyed by family, or None.
 
-    The value is a single count for all families, or a table keyed by family (the
-    `AMDGPU_FAMILIES` string, e.g. `gfx94X-dcgpu`) in which `default` covers the
-    families not listed. Exits the job on a bad key or value. Returns None when
-    neither this family nor `default` has an entry.
+    A single count becomes `{"default": count}`. Exits the job on a bad key or
+    value, including an empty `min_executed_tests:`.
     """
-    floors = category_config.get("min_executed_tests")
-    if floors is None:
+    if "min_executed_tests" not in category_config:
         return None
+    floors = category_config["min_executed_tests"]
     is_table = isinstance(floors, dict)
     if not is_table:
         floors = {"default": floors}
@@ -350,7 +349,54 @@ def read_min_executed_tests(
                 f"Category '{category}': {entry} must be a non-negative integer, "
                 f"got {minimum!r}"
             )
-    return floors.get(amdgpu_families, floors.get("default"))
+    return floors
+
+
+def validate_min_executed_tests(all_categories: dict) -> None:
+    """Exit the job on a bad `min_executed_tests` in any category.
+
+    A misspelled family in a category that only a nightly runs then fails the
+    first PR run instead of that nightly.
+    """
+    for category, category_config in all_categories.items():
+        min_executed_tests_table(category_config or {}, category)
+
+
+def read_min_executed_tests(
+    category_config: dict, category: str, amdgpu_families: str | None
+) -> int | None:
+    """The category's `min_executed_tests` floor on this family, or None.
+
+    The value is a single count for all families, or a table keyed by family (the
+    `AMDGPU_FAMILIES` string, e.g. `gfx94X-dcgpu`) in which `default` covers the
+    families not listed. A set PYTEST_MIN_EXECUTED_TESTS replaces it; 0 means no
+    floor. Exits the job on a bad key or value.
+    """
+    floors = min_executed_tests_table(category_config, category)
+    override = os.getenv("PYTEST_MIN_EXECUTED_TESTS")
+    if override:
+        try:
+            minimum = int(override)
+        except ValueError:
+            minimum = -1
+        if minimum < 0:
+            _fail(
+                "PYTEST_MIN_EXECUTED_TESTS must be a non-negative integer, "
+                f"got {override!r}"
+            )
+        logging.info(
+            f"min_executed_tests from PYTEST_MIN_EXECUTED_TESTS: {minimum or 'none'}"
+        )
+        return minimum or None
+    if floors is None:
+        return None
+    minimum = floors.get(amdgpu_families, floors.get("default"))
+    if minimum is None:
+        logging.info(
+            f"Category '{category}' has no min_executed_tests floor for "
+            f"AMDGPU_FAMILIES={amdgpu_families}"
+        )
+    return minimum
 
 
 def check_min_executed_tests(
@@ -371,7 +417,8 @@ def check_min_executed_tests(
             f"AMDGPU_FAMILIES={amdgpu_families}, below its min_executed_tests of "
             f"{minimum}; the rest of the selected tests were skipped. Check the "
             "tests' GPU architecture marks against this family, or lower its "
-            "floor in test_categories.yaml."
+            "floor in test_categories.yaml. A run narrowed with -k can set "
+            "PYTEST_MIN_EXECUTED_TESTS=0 to turn the floor off."
         )
 
 
@@ -504,6 +551,7 @@ if __name__ == "__main__":
         "parallel_workers", exec_settings.get("parallel_workers", 1)
     )
 
+    validate_min_executed_tests(all_categories)
     min_executed_tests = read_min_executed_tests(
         category_config, TEST_TYPE, AMDGPU_FAMILIES
     )
