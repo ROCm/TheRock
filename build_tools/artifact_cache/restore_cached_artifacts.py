@@ -32,6 +32,9 @@ import subprocess
 import sys
 import tempfile
 
+from boto3.exceptions import Boto3Error
+from botocore.exceptions import BotoCoreError, ClientError
+
 # Add build_tools to the path for sibling imports.
 sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent))
 
@@ -108,7 +111,18 @@ def restore(
                 ]
             )  # fmt: skip
         output = configure(build_dir)
-    except (Exception, SystemExit) as error:  # Any failure: build from source.
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        subprocess.CalledProcessError,
+        BotoCoreError,
+        ClientError,
+        Boto3Error,
+        # artifact_manager.main exits when a download or an extraction fails.
+        SystemExit,
+    ) as error:
+        # A failed restore is not a build failure: the stage builds from source.
         problem = f"restoring failed ({error})"
     else:
         changed = differing(before, read_fingerprints(build_dir))
