@@ -912,7 +912,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
     def test_hipblaslt_rocjitsu_race_is_advisory_on_quick_cpu_only(self):
         os.environ.update(
-            PROJECTS_TO_TEST="hipblaslt",
+            PROJECTS_TO_TEST="*",
             TEST_LABELS='["test:hipblaslt"]',
             TEST_TYPE="quick",
             TEST_RUNS_ON="",
@@ -941,15 +941,21 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             with self.subTest(stage=stage), patch.dict(os.environ, SKIP_STAGES=stage):
                 self.assertNotIn("hipblaslt-rocjitsu-race", self._selected_names())
 
-    def test_hipblaslt_rocjitsu_race_label_selects_only_race_check(self):
+    def test_hipblaslt_rocjitsu_race_label_selects_race_check(self):
         os.environ.update(
             AMDGPU_TARGETS="gfx942",
-            PROJECTS_TO_TEST="*",
             TEST_LABELS='["test:hipblaslt-rocjitsu-race"]',
             TEST_RUNS_ON="linux-gpu-test-runner",
             TEST_RUNS_ON_CPU="linux-cpu-test-runner",
         )
-        self.assertEqual(self._selected_names(), {"hipblaslt-rocjitsu-race"})
+        for scope, expected in (
+            ("*", {"hipblaslt-rocjitsu-race"}),
+            ("hipblas", {"hipblas", "hipblaslt-rocjitsu-race"}),
+        ):
+            with self.subTest(scope=scope), patch.dict(
+                os.environ, PROJECTS_TO_TEST=scope
+            ):
+                self.assertEqual(self._selected_names(), expected)
 
     def test_skip_build_variant_only_drops_listed_variants(self):
         self._inject_job("asan-incompatible", skip_build_variant=["asan"])
@@ -2144,7 +2150,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         hipblas = next(j for j in components if j["job_name"] == "hipblas")
         self.assertEqual(hipblas["test_runner"], "linux-gfx942-default")
 
-    def test_gfx950_presubmit_selects_hipblaslt_and_race_check(self):
+    def test_gfx950_presubmit_selects_race_check_alongside_project_tests(self):
         # Libraries supplies both a changed-project filter and a family label.
         os.environ.update(
             AMDGPU_FAMILIES="gfx950-dcgpu",
@@ -2155,7 +2161,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             TEST_RUNS_ON="linux-gpu-test-runner",
         )
         self.assertEqual(
-            self._selected_names(), {"hipblaslt", "hipblaslt-rocjitsu-race"}
+            self._selected_names(),
+            {
+                "hipblaslt",
+                "hipblaslt-rocjitsu-race",
+                "tensilelite",
+                "tensilelite-common",
+            },
         )
 
     # -----------------------

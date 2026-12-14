@@ -1937,16 +1937,14 @@ def compute_test_configurations(
         # Split jobs inherit project selection and test labels from their base
         # component. They can also be selected by a label matching their key.
         selection_key = test_matrix[key].get("base_project", key)
+        label_matches = (
+            key in expanded_test_labels or selection_key in expanded_test_labels
+        )
 
         # When there is no projects_to_test scope, the labels are the whole
         # selection, so drop anything they do not name. Benchmarks never use
         # test_labels (always empty list).
-        if (
-            key != "sanity"
-            and labels_are_the_scope
-            and key not in expanded_test_labels
-            and selection_key not in expanded_test_labels
-        ):
+        if key != "sanity" and labels_are_the_scope and not label_matches:
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
             continue
 
@@ -1983,8 +1981,7 @@ def compute_test_configurations(
             key == "sanity"
             or selection_key in project_array
             or "*" in project_array
-            or key in expanded_test_labels
-            or selection_key in expanded_test_labels
+            or label_matches
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
 
