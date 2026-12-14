@@ -301,9 +301,11 @@ COMPONENT_OVERRIDES = {
         "env": {
             "HIP_TEST_LEVEL": "{test_type}",
         },
-        # Same per-test limit as test_hiptests.py. The 7200s module default
-        # lets one hung test consume the 120-minute job.
-        "ctest_timeout_seconds": {"default": 600, "asan": 1500},
+        # Per-test limit. The 7200s module default lets one hung test consume
+        # the 120-minute job. 1200s covers the slowest passing hip-tests on
+        # gfx94 (Unit_atomicExch_Positive_Multi_Kernel, ~815s); ASAN keeps the
+        # legacy 1500s.
+        "ctest_timeout_seconds": {"default": 1200, "asan": 1500},
         # Without these copies, GraphsTest2.exe can fail discovery with
         # STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139) on Windows (TheRock#10526).
         "windows_copy_dlls_from_bin": [

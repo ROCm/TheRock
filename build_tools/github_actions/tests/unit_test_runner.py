@@ -354,21 +354,21 @@ class ApplyComponentOverridesTest(unittest.TestCase):
 
 
 class CtestTimeoutTest(unittest.TestCase):
-    """Per-component ctest --timeout, including the hip-tests legacy limit."""
+    """Per-component ctest --timeout for hip-tests and the module default."""
 
     def _timeout(self, job_name, build_variant=""):
         with patch.dict(os.environ, {"BUILD_VARIANT": build_variant}):
             return test_runner.ctest_timeout_for_component(job_name)
 
-    def test_hip_tests_matches_legacy_script(self):
-        # test_hiptests.py uses 600s, and 1500s when BUILD_VARIANT contains asan.
-        self.assertEqual(self._timeout("hip-tests"), 600)
+    def test_hip_tests_limit_is_1200_and_asan_1500(self):
+        # 1200s covers the slowest passing gfx94 hip-tests (~815s).
+        self.assertEqual(self._timeout("hip-tests"), 1200)
         self.assertEqual(self._timeout("hip-tests", "asan"), 1500)
         self.assertEqual(self._timeout("hip-tests (PAL)", "host-asan"), 1500)
 
     def test_windows_backend_suffix_shares_the_hip_tests_limit(self):
-        self.assertEqual(self._timeout("hip-tests (PAL)"), 600)
-        self.assertEqual(self._timeout("hip-tests (ROCR)"), 600)
+        self.assertEqual(self._timeout("hip-tests (PAL)"), 1200)
+        self.assertEqual(self._timeout("hip-tests (ROCR)"), 1200)
 
     def test_component_without_override_keeps_module_default(self):
         self.assertEqual(self._timeout("miopen"), test_runner.ctest_timeout_seconds)
@@ -381,7 +381,7 @@ class CtestTimeoutTest(unittest.TestCase):
             with patch.dict(os.environ, {"BUILD_VARIANT": ""}):
                 cmd = test_runner.build_ctest_command("standard", "", set(), set())
             timeout_idx = cmd.index("--timeout")
-            self.assertEqual(cmd[timeout_idx + 1], "600")
+            self.assertEqual(cmd[timeout_idx + 1], "1200")
         finally:
             test_runner.test_component_job_name = original
 
