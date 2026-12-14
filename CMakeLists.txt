@@ -124,8 +124,6 @@ option(THEROCK_COMPOSABLE_KERNEL_FOR_MIOPEN_ONLY
 
 option(THEROCK_BUILD_LLVM_TOOLS "Enables building all LLVM tools (not just minimum required)" OFF)
 option(THEROCK_BUILD_LLVM_TESTS "Enables building LLVM LIT tests" OFF)
-option(THEROCK_ENABLE_CLANG_TOOLS_EXTRA "Builds clang-tidy and the other clang-tools-extra programs with the compiler" ON)
-option(THEROCK_ENABLE_FLANG "Builds flang, MLIR and the Fortran runtimes (flang-rt, OpenMP Fortran modules) with the compiler on non-Windows" ON)
 option(THEROCK_ENABLE_HOTSWAP "Enables the comgr hotswap transpiler/tool and loads it in the runtime via HSA_TOOLS_LIB" ON)
 option(THEROCK_USE_NEW_HOSTCALL_IMPL "Use the new phase/occupancy-based hostcall implementation in device-libs and clr" OFF)
 set(THEROCK_COMGR_DLL_NAME "" CACHE STRING "Override the Comgr DLL name for the comgr build and CLR load (e.g. amd_comgr_opencl.dll); empty = component default")
@@ -323,8 +321,9 @@ therock_validate_amdgpu_targets()
 # Size reduction options
 # Like THEROCK_BUILD_TESTING, defaults are set here in code and an explicit
 # -D<OPTION>=ON|OFF on the command line wins. Edit the defaults below to change
-# them. All options are OFF for every GPU target, except that ICF follows
-# THEROCK_SLIM_ARTIFACTS on Linux.
+# them. All options are OFF for every GPU target, except that these follow
+# THEROCK_SLIM_ARTIFACTS: ICF is ON on Linux, THEROCK_ENABLE_FLANG and
+# THEROCK_ENABLE_CLANG_TOOLS_EXTRA are OFF (ON otherwise).
 ################################################################################
 
 # Link without .symtab (only .dynsym) and leave THEROCK_SLIM_EXCLUDES out of artifacts.
@@ -346,6 +345,22 @@ endif()
 # Pack MIOpen relative relocations; needs glibc 2.36 or newer at runtime.
 if(NOT DEFINED THEROCK_MIOPEN_PACK_RELATIVE_RELOCS)
   set(THEROCK_MIOPEN_PACK_RELATIVE_RELOCS OFF)
+endif()
+# Build flang, MLIR and the Fortran runtimes (amdflang, OpenMP Fortran modules) with the compiler.
+if(NOT DEFINED THEROCK_ENABLE_FLANG)
+  if(THEROCK_SLIM_ARTIFACTS)
+    set(THEROCK_ENABLE_FLANG OFF)
+  else()
+    set(THEROCK_ENABLE_FLANG ON)
+  endif()
+endif()
+# Build clang-tidy and the other clang-tools-extra programs with the compiler.
+if(NOT DEFINED THEROCK_ENABLE_CLANG_TOOLS_EXTRA)
+  if(THEROCK_SLIM_ARTIFACTS)
+    set(THEROCK_ENABLE_CLANG_TOOLS_EXTRA OFF)
+  else()
+    set(THEROCK_ENABLE_CLANG_TOOLS_EXTRA ON)
+  endif()
 endif()
 # LLVM C++ API headers only; lib/llvm/include/c++ (libc++) is shipped on purpose by artifact-amd-llvm.toml.
 set(THEROCK_SLIM_EXCLUDES "lib/llvm/lib/*.a;lib/libdevice_*_operations.a;lib/librocshmem.a;lib/rdc/grpc/lib/*.a;lib/llvm/include/llvm/**;lib/llvm/include/clang/**;lib/llvm/include/mlir/**;lib/llvm/include/flang/**" CACHE STRING "Patterns relative to each stage dir that THEROCK_SLIM_ARTIFACTS leaves out of artifacts")
