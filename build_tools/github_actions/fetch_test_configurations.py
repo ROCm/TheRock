@@ -5,12 +5,13 @@
 This script determines what test configurations to run.
 
 Outputs (written to $GITHUB_OUTPUT):
-  - sanity_component: JSON object for sanity, or null when excluded. When
-    selected, sanity must pass before other components run. Its ``test_runner``
-    field is non-empty only on GPU runners.
-  - components: JSON array of component configs for the regular test matrix
-    (excludes sanity, which is output separately above).
-  - platform: lowercase OS name derived from RUNNER_OS.
+  - test_config: JSON object bundling the whole test matrix, with keys:
+      - sanity_component: JSON object for sanity, or null when excluded. When
+        selected, sanity must pass before other components run. Its
+        ``test_runner`` field is non-empty only on GPU runners.
+      - components: JSON array of component configs for the regular test matrix
+        (excludes sanity, which is nested separately above).
+      - platform: lowercase OS name derived from RUNNER_OS.
 
 Required environment variables:
   - RUNNER_OS (https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-what-your-workflow-does/store-information-in-variables#detecting-the-operating-system)
@@ -2226,8 +2227,6 @@ def run():
         event_name=os.getenv("GITHUB_EVENT_NAME"),
         actor=os.getenv("GITHUB_ACTOR"),
     )
-    # One bundled output instead of three parallel ones, so consumers read the
-    # whole matrix through a single expression.
     gha_set_output({"test_config": json.dumps(result)})
 
 
