@@ -1067,6 +1067,17 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             with self.subTest(stage=stage), patch.dict(os.environ, SKIP_STAGES=stage):
                 self.assertNotIn("hipblaslt-solution-indices", self._selected_names())
 
+    def test_hipblaslt_solution_indices_can_be_selected_in_a_partial_build(self):
+        os.environ.update(
+            TEST_TYPE="comprehensive",
+            AMDGPU_TARGETS="gfx942",
+            SKIP_STAGES="debug-tools",
+        )
+        with patch.dict(os.environ, PROJECTS_TO_TEST="hipblaslt"):
+            self.assertIn("hipblaslt-solution-indices", self._selected_names())
+        with patch.dict(os.environ, TEST_LABELS='["test:hipblaslt-solution-indices"]'):
+            self.assertEqual(self._selected_names(), {"hipblaslt-solution-indices"})
+
     def test_skip_build_variant_only_drops_listed_variants(self):
         self._inject_job("asan-incompatible", skip_build_variant=["asan"])
         os.environ["BUILD_VARIANT"] = "asan"

@@ -82,6 +82,7 @@ TEST_ONLY_TARGET_STAGES: dict[str, str] = {
     "rocgdb-gpu": "debug-tools",  # split job
     "hipthreads_examples": "math-libs",  # ctest target
     "hipblaslt-rocjitsu-race": "math-libs",  # ships inside hipBLASLt
+    "hipblaslt-solution-indices": "math-libs",  # ships inside hipBLASLt
     "miopen-dbsync": "math-libs",  # ctest target
     "tensilelite": "math-libs",  # ships inside hipBLASLt
     "tensilelite-common": "math-libs",  # ships inside hipBLASLt
@@ -807,6 +808,7 @@ test_matrix = {
     # are fixed. The driver ships with hipBLASLt beside the race check above.
     "hipblaslt-solution-indices": {
         "job_name": "hipblaslt-solution-indices",
+        "base_project": "hipblaslt",
         "skip_stages": ["emulation", "math-libs"],
         "fetch_artifact_args": "--blas --rocjitsu --tests",
         "timeout_minutes": 120,
