@@ -370,6 +370,8 @@ foreach(_rt memprof scudo_standalone fuzzer xray cfi safestack stats dd dyndd ct
 endforeach()
 # No in-tree consumer of libclang; tblgen only matters with the LLVM headers and static libs left out above.
 list(APPEND THEROCK_SLIM_EXCLUDES "lib/llvm/lib/libclang.so*" "lib/llvm/bin/llvm-tblgen" "lib/llvm/bin/clang-tblgen")
+# roctracer installs its test programs even when THEROCK_BUILD_TESTING is OFF.
+list(APPEND THEROCK_SLIM_EXCLUDES "share/roctracer/test/**")
 
 if((THEROCK_ENABLE_ICF OR THEROCK_HIP_HIDE_INLINE_SYMBOLS OR THEROCK_MIOPEN_PACK_RELATIVE_RELOCS) AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "THEROCK_ENABLE_ICF, THEROCK_HIP_HIDE_INLINE_SYMBOLS, and THEROCK_MIOPEN_PACK_RELATIVE_RELOCS are supported only on Linux")
