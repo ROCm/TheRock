@@ -38,7 +38,7 @@ Table of contents:
   - [Installing multi-arch native packages](#installing-multi-arch-native-packages)
     - [Installing multi-arch native Linux packages](#installing-multi-arch-native-linux-packages)
       <!-- - [Using ROCm from WSL](#using-rocm-from-wsl) -->
-    <!-- TODO: native Windows packages -->
+    - [Installing multi-arch native Windows packages](#installing-multi-arch-native-windows-packages)
   - [Installing multi-arch tarballs](#installing-multi-arch-tarballs)
   - [Installing ASan-instrumented libraries](#installing-asan-instrumented-libraries)
 - [Verifying your installation](#verifying-your-installation)
@@ -84,6 +84,7 @@ Key differences from
 | ASan instrumented build                | [![Multi-Arch Release ASan](https://github.com/ROCm/rockrel/actions/workflows/multi_arch_release_asan.yml/badge.svg)](https://github.com/ROCm/rockrel/actions/workflows/multi_arch_release_asan.yml)                                                       |
 | Test ROCm artifacts                    | [![Test Artifacts](https://github.com/ROCm/rockrel/actions/workflows/test_artifacts.yml/badge.svg)](https://github.com/ROCm/rockrel/actions/workflows/test_artifacts.yml)                                                                                  |
 | Test ROCm native Linux packages        | [![Test Native Linux Packages Install](https://github.com/ROCm/rockrel/actions/workflows/test_native_linux_packages_install.yml/badge.svg)](https://github.com/ROCm/rockrel/actions/workflows/test_native_linux_packages_install.yml)                      |
+| Test ROCm native Windows packages      | [![Test Native Windows Packages Install](https://github.com/ROCm/rockrel/actions/workflows/test_native_windows_packages_install.yml/badge.svg)](https://github.com/ROCm/rockrel/actions/workflows/test_native_windows_packages_install.yml)                |
 | PyTorch packages - Linux build/test    | [![Multi-Arch Release Linux PyTorch Wheels](https://github.com/ROCm/rockrel/actions/workflows/multi_arch_release_linux_pytorch_wheels.yml/badge.svg)](https://github.com/ROCm/rockrel/actions/workflows/multi_arch_release_linux_pytorch_wheels.yml)       |
 | PyTorch packages - Windows build/test  | [![Multi-Arch Release Windows PyTorch Wheels](https://github.com/ROCm/rockrel/actions/workflows/multi_arch_release_windows_pytorch_wheels.yml/badge.svg)](https://github.com/ROCm/rockrel/actions/workflows/multi_arch_release_windows_pytorch_wheels.yml) |
 | PyTorch packages - full tests          | [![Test PyTorch Wheels (Full Suite)](https://github.com/ROCm/rockrel/actions/workflows/test_pytorch_wheels_full.yml/badge.svg)](https://github.com/ROCm/rockrel/actions/workflows/test_pytorch_wheels_full.yml)                                            |
@@ -91,13 +92,13 @@ Key differences from
 
 **Package availability:**
 
-| Package type            | Linux        | Windows                                                           |
-| ----------------------- | ------------ | ----------------------------------------------------------------- |
-| ROCm Python packages    | ✅ Available | ✅ Available                                                      |
-| PyTorch Python packages | ✅ Available | ✅ Available                                                      |
-| JAX Python packages     | ✅ Available | -                                                                 |
-| ROCm tarballs           | ✅ Available | ✅ Available                                                      |
-| Native packages         | ✅ Available | 🟠 Planned ([#1987](https://github.com/ROCm/TheRock/issues/1987)) |
+| Package type            | Linux        | Windows                       |
+| ----------------------- | ------------ | ----------------------------- |
+| ROCm Python packages    | ✅ Available | ✅ Available                  |
+| PyTorch Python packages | ✅ Available | ✅ Available                  |
+| JAX Python packages     | ✅ Available | -                             |
+| ROCm tarballs           | ✅ Available | ✅ Available                  |
+| Native packages         | ✅ Available | ✅ Available (MSI installers) |
 
 ## Installing multi-arch releases
 
@@ -631,6 +632,57 @@ To explicitly disable DXG detection, set:
 ```bash
 export HSA_ENABLE_DXG_DETECTION=0
 ``` -->
+
+#### Installing multi-arch native Windows packages
+
+ROCm native Windows packages are published as MSI installers.
+
+> [!WARNING]
+> Nightly builds are primarily intended for development and testing. The MSI
+> installers and the DLLs they contain are currently **unsigned**.
+
+| Package name      | Description                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------ |
+| `amdrocm-runtime` | Installs the HIP runtime redistributable (HIP, HIPRTC, `amd_comgr`, and `rocm_kpack` DLLs) |
+
+Each package is a single file named `<package>-<version>.msi`, for example
+`amdrocm-runtime-10.4.0a20261214.msi` for a nightly build.
+
+> [!TIP]
+> To find the latest available release, browse the index page:
+>
+> - **MSI installers**: https://nightly.repo.amd.com/rocm/core/windows-installers/win11/
+>
+> Look for directories in the format `YYYYMMDD-<action-run-id>`
+> (e.g., `20261214-49182226492`) and use the latest in the commands below.
+
+From an elevated PowerShell prompt:
+
+```powershell
+# Step 1: Find the latest release from
+#         https://nightly.repo.amd.com/rocm/core/windows-installers/win11/
+#         Look for directories like "20261214-49182226492" and the .msi inside
+# Step 2: Set the variables below
+$RELEASE_ID = "20261214-49182226492"            # Replace with the latest date-runid
+$MSI = "amdrocm-runtime-10.4.0a20261214.msi"     # Replace with the file in that directory
+
+# Step 3: Download and install silently
+curl.exe -fLO "https://nightly.repo.amd.com/rocm/core/windows-installers/win11/$RELEASE_ID/$MSI"
+Start-Process msiexec.exe -Wait -ArgumentList "/i `"$PWD\$MSI`" /qn /l*v `"$env:TEMP\rocm-install.log`""
+```
+
+The runtime installs to `C:\Program Files\AMD\ROCm\core-<X.Y>\` and adds its
+`bin\` directory to the system `PATH` (open a new terminal to pick it up). To
+uninstall:
+
+```powershell
+Start-Process msiexec.exe -Wait -ArgumentList "/x `"$PWD\$MSI`" /qn"
+```
+
+> [!NOTE]
+> For install options (custom install directory, long-path support, legacy
+> `System32` DLLs), upgrades, and troubleshooting, see the
+> [Windows installer guide](/build_tools/packaging/windows/README.md).
 
 ### Installing multi-arch tarballs
 
