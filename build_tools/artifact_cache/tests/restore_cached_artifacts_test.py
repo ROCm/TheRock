@@ -92,7 +92,11 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
         self.assertTrue(self.llvm_marker().exists())
         self.assertEqual(self.configures, 1)
         self.assertEqual(self.fetched, [["amd-llvm"]])
-        self.assertIn("Restored amd-llvm (1 subprojects marked as prebuilt)", out)
+        self.assertIn("[artifact-cache] Fetching amd-llvm from run 50000000000", out)
+        self.assertIn(
+            "[artifact-cache] Restored amd-llvm (1 subprojects marked as prebuilt)",
+            out,
+        )
         self.assertIn("Restored amd-llvm", self.summary.read_text())
 
     def test_other_configured_fingerprints_restore_nothing(self):

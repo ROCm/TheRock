@@ -39,6 +39,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent))
 
 import artifact_manager
+from artifact_cache import log
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -100,6 +101,9 @@ def restore(
                 "".join(f"{name.strip()}\n" for name in artifacts.split(",")),
                 encoding="utf-8",
             )
+            # artifact_manager.py lines are not tagged; these two lines show
+            # where its output starts and ends.
+            log(f"Fetching {artifacts} from run {run_id}")
             artifact_manager.main(
                 [
                     "fetch",
@@ -110,6 +114,7 @@ def restore(
                     "--bootstrap",
                 ]
             )  # fmt: skip
+            log(f"Fetched {artifacts}; configuring {build_dir} again")
         output = configure(build_dir)
     except (
         OSError,
@@ -173,10 +178,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         expected = json.loads(args.fingerprints)
     except json.JSONDecodeError as error:
-        print(f"ERROR: invalid --fingerprints: {error}", file=sys.stderr)
+        log(f"ERROR: invalid --fingerprints: {error}", file=sys.stderr)
         return 2
     if not isinstance(expected, dict) or not expected:
-        print("ERROR: --fingerprints must be a non-empty JSON object", file=sys.stderr)
+        log("ERROR: --fingerprints must be a non-empty JSON object", file=sys.stderr)
         return 2
     report = restore(
         build_dir=args.build_dir,
@@ -185,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         artifacts=args.artifacts,
         expected=expected,
     )
-    print(report)
+    log(report)
     if args.summary_file:
         with open(args.summary_file, "a", encoding="utf-8") as summary:
             summary.write(f"\n### Artifact cache restore\n\n{report}\n")

@@ -227,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     }
     for key, value in outputs.items():
-        print(f"{key}: {value}")
+        artifact_cache.log(f"{key}: {value}")
     if args.github_output:
         write_github_output(args.github_output, outputs)
     if args.summary_file:

@@ -465,6 +465,19 @@ class LookupTest(CacheTestCase):
         )  # fmt: skip
         self.assertIn(f"No selected fingerprints in {directory}", out)
 
+    def test_every_output_line_is_tagged(self):
+        """CI logs are searched for `[artifact-cache]`."""
+        _, out, _ = self.run_cli(
+            "lookup", "--index", self.index_path,
+            "--fingerprints-dir", self.local_fingerprints({}),
+            "--platform", "linux", "--output", self.root / "plan.json",
+        )  # fmt: skip
+        _, _, err = self.record(run_id="abc")
+        lines = (out + err).splitlines()
+        self.assertGreater(len(lines), 1)
+        for line in lines:
+            self.assertTrue(line.startswith("[artifact-cache] "), line)
+
     def test_indexed_components_missing_locally_are_misses(self):
         fingerprints = dict.fromkeys(LLVM[:3], sha("a"))
         _, plan = self.lookup(self.local_fingerprints(fingerprints))

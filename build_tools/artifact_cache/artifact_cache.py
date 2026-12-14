@@ -69,7 +69,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import NamedTuple, TypeVar
+from typing import NamedTuple, TextIO, TypeVar
 from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
 
@@ -117,6 +117,11 @@ S3_HOST = re.compile(
     r"(?P<bucket>[a-z0-9][a-z0-9.-]*)\.s3(\.[a-z0-9-]+)?\.amazonaws\.com\Z"
 )
 T = TypeVar("T")
+
+
+def log(message: str, *, file: TextIO | None = None) -> None:
+    """Print one line tagged with `[artifact-cache]`, to find it in CI logs."""
+    print(f"[artifact-cache] {message}", file=file, flush=True)
 
 
 class CacheError(ValueError):
@@ -1117,7 +1122,7 @@ def populate_artifacts_from_plan(
         try:
             with_retries(lambda: copy_file(file_copy, s3_client))
         except TRANSFER_ERRORS as error:
-            print(f"  !! Failed to copy {file_copy.source}: {error}", file=sys.stderr)
+            log(f"  !! Failed to copy {file_copy.source}: {error}", file=sys.stderr)
             return False
         return True
 
@@ -1332,16 +1337,16 @@ def run_record(args: argparse.Namespace) -> None:
     )
     if args.verbose:
         for skipped in collected.skipped:
-            print(f"Skipped {skipped.artifact}: {skipped.reason}")
+            log(f"Skipped {skipped.artifact}: {skipped.reason}")
     elif collected.skipped:
         reasons = sorted({skipped.reason for skipped in collected.skipped})
-        print(
+        log(
             f"Skipped {len(collected.skipped)} artifacts ({', '.join(reasons)}); "
             "use --verbose to list them"
         )
     if summary.changed:
         write_json(args.index, updated_index)
-    print(
+    log(
         f"Run {args.run_id} ({args.platform}): {summary.added} added, "
         f"{summary.replaced} replaced, {summary.unchanged} already indexed"
         + ("" if summary.changed else "; index unchanged")
@@ -1368,15 +1373,15 @@ def run_lookup(args: argparse.Namespace) -> None:
     )
     write_json(args.output, plan)
     hit_count = sum(match.status == "hit" for match in plan.artifacts)
-    print(f"{plan.status.upper()} ({hit_count}/{len(plan.artifacts)} artifacts)")
+    log(f"{plan.status.upper()} ({hit_count}/{len(plan.artifacts)} artifacts)")
     if not plan.artifacts:
-        print(f"  No selected fingerprints in {args.fingerprints_dir}: {plan.reason}")
+        log(f"  No selected fingerprints in {args.fingerprints_dir}: {plan.reason}")
     for match in plan.artifacts:
         artifact = ArtifactId(
             name=match.name, component=match.component, target=match.target
         )
-        print(f"  {artifact.stem}: {match.status.upper()} ({match.reason})")
-    print(f"Action: {plan.action}. Plan: {args.output}")
+        log(f"  {artifact.stem}: {match.status.upper()} ({match.reason})")
+    log(f"Action: {plan.action}. Plan: {args.output}")
 
 
 def run_populate(args: argparse.Namespace) -> None:
@@ -1399,13 +1404,13 @@ def run_populate(args: argparse.Namespace) -> None:
     )
     write_json(args.output, result)
     reused = sum(group.status == "reused" for group in result.groups)
-    print(
+    log(
         f"{result.status.upper()} ({reused}/{len(result.groups)} artifact groups) "
         f"in {result.destination}"
     )
     for group in result.groups:
-        print(f"  {group.name}_{group.target}: {group.status.upper()} ({group.reason})")
-    print(f"Result: {args.output}")
+        log(f"  {group.name}_{group.target}: {group.status.upper()} ({group.reason})")
+    log(f"Result: {args.output}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1415,7 +1420,7 @@ def main(argv: list[str] | None = None) -> int:
         args.func(args)
         return 0  # Both cache hits and ordinary misses are successful queries.
     except (CacheError, json.JSONDecodeError, OSError, UnicodeError) as error:
-        print(f"ERROR: {error}", file=sys.stderr)
+        log(f"ERROR: {error}", file=sys.stderr)
         return 2
 
 
