@@ -153,14 +153,17 @@ jobs:
         if: ${{ inputs.platform == 'windows' }}
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
-      - name: Adjust git config
+      - name: Adjust git config (Linux)
+        if: ${{ inputs.platform != 'windows' }}
         run: |
-          if [ "${CACHE_PLATFORM}" = windows ]; then
-            git config --global core.symlinks true
-            git config --global core.longpaths true
-          else
-            git config --global --add safe.directory "$PWD"
-          fi
+          git config --global --add safe.directory "$PWD"
+          git config fetch.parallel 10
+
+      - name: Adjust git config (Windows)
+        if: ${{ inputs.platform == 'windows' }}
+        run: |
+          git config --global core.symlinks true
+          git config --global core.longpaths true
           git config fetch.parallel 10
 
       # TODO(#8651): Fetching sources dominates this job; fingerprints only need
@@ -181,16 +184,15 @@ jobs:
       # restoring anything. configure_stage.py prints shell-quoted arguments,
       # hence the eval.
       - name: Configure compiler-runtime
+        env:
+          # The Linux stage build configures for manylinux.
+          CONFIGURE_STAGE_ARGS: ${{ inputs.platform == 'linux' && '--manylinux' || '' }}
         run: |
-          configure_stage_args=""
-          if [ "${CACHE_PLATFORM}" = linux ]; then
-            configure_stage_args="--manylinux"
-          fi
           cmake_args="$(python build_tools/configure_stage.py \
             --stage=compiler-runtime \
             --platform="${CACHE_PLATFORM}" \
             --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
-            ${configure_stage_args} --oneline)"
+            ${CONFIGURE_STAGE_ARGS} --oneline)"
           eval cmake -B "\"\${BUILD_DIR}\"" -S . -GNinja \
             ${CMAKE_PRESET:+"--preset=\"\${CMAKE_PRESET}\""} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
