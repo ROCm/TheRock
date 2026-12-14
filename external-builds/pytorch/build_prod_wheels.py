@@ -163,19 +163,14 @@ import shutil
 import shlex
 import subprocess
 import sys
-import tarfile
 import tempfile
 import textwrap
-import urllib.request
 
 import setup_pytorch_sanitizer
 
 script_dir = Path(__file__).resolve().parent
 
 is_windows = platform.system() == "Windows"
-
-# LLVM download URL for triton-windows
-LLVM_BASE_URL = "https://oaitriton.blob.core.windows.net/public/llvm-builds"
 
 # List of library preloads for Linux to generate into _rocm_init.py.
 # These are loaded with RTLD_GLOBAL on `import torch` via _rocm_init.py so
@@ -384,72 +379,6 @@ def compute_build_version(
             local_parts = [p for p in (f"git{commit}", local) if p]
             build_version = f"{base_version}+{'.'.join(local_parts)}"
     return build_version
-
-
-def get_triton_windows_llvm_hash(triton_dir: Path) -> str:
-    """Read the LLVM hash from triton-windows cmake/llvm-hash.txt."""
-    hash_file = triton_dir / "cmake" / "llvm-hash.txt"
-    if not hash_file.exists():
-        raise RuntimeError(f"LLVM hash file not found: {hash_file}")
-    return hash_file.read_text().strip()
-
-
-def download_llvm_for_triton_windows(triton_dir: Path) -> Path:
-    """Download and extract pre-built LLVM binaries for triton-windows.
-
-    triton-windows requires a specific LLVM version that matches the hash
-    in cmake/llvm-hash.txt. Pre-built binaries are hosted at oaitriton.blob.core.windows.net.
-    """
-    full_hash = get_triton_windows_llvm_hash(triton_dir)
-    short_hash = full_hash[:8]
-
-    llvm_dir = triton_dir.parent / f"llvm-{short_hash}-windows-x64"
-    llvm_hash_marker = llvm_dir / ".llvm-hash"
-
-    if llvm_hash_marker.exists():
-        installed_hash = llvm_hash_marker.read_text().strip()
-        if installed_hash == full_hash:
-            print(f"LLVM already downloaded: {llvm_dir}")
-            return llvm_dir
-
-    if llvm_dir.exists():
-        shutil.rmtree(llvm_dir)
-
-    filename = f"llvm-{short_hash}-windows-x64.tar.gz"
-    download_url = f"{LLVM_BASE_URL}/{filename}"
-
-    print(f"Downloading LLVM for triton-windows...")
-    print(f"  Hash: {short_hash}")
-    print(f"  URL: {download_url}")
-
-    with tempfile.TemporaryDirectory() as temp_dir:
-        download_path = Path(temp_dir) / filename
-
-        print("  Downloading (this may take a few minutes, ~500MB)...")
-        try:
-            urllib.request.urlretrieve(
-                download_url,
-                download_path,
-                # Fixed HTTPS LLVM endpoint.
-            )  # nosec B310
-        except Exception as e:
-            raise RuntimeError(
-                f"Failed to download LLVM from {download_url}: {e}\n"
-                "You may need to download manually and extract to "
-                f"{llvm_dir}"
-            )
-
-        print("  Extracting...")
-        with tarfile.open(download_path, "r:gz") as tar:
-            tar.extractall(triton_dir.parent, filter="data")
-
-        if not llvm_dir.exists():
-            raise RuntimeError(f"Extracted LLVM directory not found: {llvm_dir}")
-
-        llvm_hash_marker.write_text(full_hash)
-
-    print(f"  LLVM downloaded to: {llvm_dir}")
-    return llvm_dir
 
 
 def get_rocm_path(path_name: str) -> Path:
@@ -813,7 +742,7 @@ def _do_build_wheels_core(
     # Build triton.
     triton_requirement = None
     if args.build_triton:
-        triton_requirement = do_build_triton(args, triton_dir, dict(env))
+        triton_requirement = build_triton(args, triton_dir, dict(env))
     else:
         print("--- Not building triton (no --triton-dir)")
 
@@ -982,60 +911,39 @@ def do_build(args: argparse.Namespace):
             print(f"ccache --show-stats output:\n{ccache_stats_output}")
 
 
-def build_triton_windows(args: argparse.Namespace, triton_dir: Path) -> str:
-    """Build triton wheel for Windows using triton-windows repository."""
-    print("Building Triton for Windows (using triton-windows repository)")
+def add_triton_windows_build_env(env: dict[str, str]) -> None:
+    """Adjusts the common build env for building triton-windows.
 
-    llvm_build_dir = download_llvm_for_triton_windows(triton_dir)
-
-    # Prepare environment for triton-windows build.
-    # Note: MSVC environment (vcvars64.bat) must already be set up.
-    windows_env = dict(os.environ)
-    windows_env.update(
-        {
-            "PYTHONUTF8": "1",
-            "LLVM_BUILD_DIR": str(llvm_build_dir),
-            "LLVM_INCLUDE_DIRS": str(llvm_build_dir / "include"),
-            "LLVM_LIBRARY_DIR": str(llvm_build_dir / "lib"),
-            "LLVM_SYSPATH": str(llvm_build_dir),
-            "TRITON_BUILD_PROTON": "OFF",
-            "TRITON_APPEND_CMAKE_ARGS": "-DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=FALSE",
-            # Override package name to "triton" for consistency with Linux
-            "TRITON_WHEEL_NAME": "triton",
-        }
-    )
-
-    print("+++ Installing build dependencies:")
-    run_command(
-        [sys.executable, "-m", "pip", "install", "build", "wheel"],
-        cwd=triton_dir,
-    )
-
-    remove_dir_if_exists(triton_dir / "dist")
-    if args.clean:
-        remove_dir_if_exists(triton_dir / "build")
-
-    print("+++ Building triton:")
-    run_command(
-        [sys.executable, "-m", "build", "--wheel"],
-        cwd=triton_dir,
-        env=windows_env,
-    )
-
-    # Build produces wheel named "triton" (overridden via TRITON_WHEEL_NAME)
-    built_wheel = find_built_wheel(triton_dir / "dist", "triton")
-    print(f"Found built wheel: {built_wheel}")
-    copy_to_output(args, built_wheel)
-
-    wheel_version = built_wheel.stem.split("-")[1]
-    return f"triton=={wheel_version}"
+    triton-windows' `setup.py` downloads its pinned LLVM and AMD codegen
+    archives (see `cmake/llvm-info.json` and `cmake/amd-llvm-info.json` in
+    triton-windows) and verifies their checksums, so no LLVM paths are set here.
+    """
+    # triton-windows passes MSVC-only flags (`/experimental:deterministic`,
+    # `/Brepro`) and links against an MSVC-built LLVM. Build it with MSVC from
+    # the vcvars environment, not the ROCm clang-cl used for torch.
+    env["CC"] = "cl"
+    env["CXX"] = "cl"
+    # Publish as `triton` like Linux. triton-windows defaults to `triton-windows`.
+    env["TRITON_WHEEL_NAME"] = "triton"
+    # Match upstream PyTorch's Windows ROCm Triton build: the wheel does not
+    # need Proton, the C++ unit tests, or tools such as `triton-opt`. See
+    # https://github.com/pytorch/pytorch/blob/main/.github/scripts/build_triton_wheel.py
+    for flag in ("TRITON_BUILD_PROTON", "TRITON_BUILD_UT", "TRITON_BUILD_BINARY"):
+        env[flag] = os.environ.get(flag, "0")
 
 
-def build_triton_linux(
+def build_triton(
     args: argparse.Namespace, triton_dir: Path, env: dict[str, str]
 ) -> str:
-    """Build triton wheel for Linux using ROCm/triton repository."""
-    print("Building Triton for Linux (using ROCm/triton repository)")
+    """Builds and installs the triton wheel.
+
+    Returns the requirement that pins torch to the installed triton version.
+    """
+    if is_windows:
+        print("Building Triton for Windows (using triton-windows repository)")
+        add_triton_windows_build_env(env)
+    else:
+        print("Building Triton for Linux (using ROCm/triton repository)")
 
     version_suffix = env.get("TRITON_WHEEL_VERSION_SUFFIX", "")
 
@@ -1074,6 +982,9 @@ def build_triton_linux(
         cwd=tempfile.gettempdir(),
     )
     print("+++ Installing triton requirements:")
+    # On Windows, triton-windows' requirements pin `cmake<4.0`, which replaces
+    # any newer cmake in this shared env. Triton builds with that CMake 3.x;
+    # `do_build_pytorch` then reinstalls `cmake>=4.3,<4.5` for PyTorch.
     pip_install_args = []
     if args.pip_cache_dir:
         pip_install_args.extend(["--cache-dir", args.pip_cache_dir])
@@ -1112,16 +1023,6 @@ def build_triton_linux(
 
     installed_triton_version = get_installed_package_version(triton_wheel_name)
     return f"{triton_wheel_name}=={installed_triton_version}"
-
-
-def do_build_triton(
-    args: argparse.Namespace, triton_dir: Path, env: dict[str, str]
-) -> str:
-    """Build triton wheel. Dispatches to platform-specific build functions."""
-    if is_windows:
-        return build_triton_windows(args, triton_dir)
-    else:
-        return build_triton_linux(args, triton_dir, env)
 
 
 def copy_msvc_libomp_to_torch_lib(pytorch_dir: Path):
@@ -1384,8 +1285,18 @@ def do_build_pytorch(
         # ninja==1.13.0 in requirements-build.txt, so upgrade past it.
         # CMake 4.5 rejects HIP's GNU-style clang alongside clang-cl C/C++
         # ("mixed frontend variants"); PyTorch main leaves cmake unpinned.
+        # PyTorch requires CMake 4.3+ for ROCm on Windows (see
+        # `cmake/Dependencies.cmake`), so also undo the `cmake<4.0` that the
+        # triton-windows build requirements install into this env.
         run_command(
-            [sys.executable, "-m", "pip", "install", "ninja>=1.13.2", "cmake<4.5"]
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "ninja>=1.13.2",
+                "cmake>=4.3,<4.5",
+            ]
             + pip_install_args,
             cwd=pytorch_dir,
         )

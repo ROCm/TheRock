@@ -229,7 +229,13 @@ jobs:
         if: ${{ !cancelled() && inputs.stage_name == 'compiler-runtime' }}
         env:
           TEATIME_FORCE_INTERACTIVE: 1
+        # TODO(#7628): build therock-build-tests, as on Windows, instead of a
+        # subproject-specific target; it leaves out prebuilt subprojects.
         run: |
+          if [ -f "${BUILD_DIR}/compiler/amd-comgr/stage.prebuilt" ]; then
+            echo "Skipping Comgr build tests: amd-comgr is prebuilt"
+            exit 0
+          fi
           cmake --build "${BUILD_DIR}" --target build-test-amd-comgr -- -k 0
 
       # Rocjitsu and mirage build tests report failures without gating CI.

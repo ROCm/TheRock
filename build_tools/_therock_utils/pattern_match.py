@@ -98,7 +98,7 @@ class RecursiveGlobPattern:
         # Intra-segment * match.
         pattern = pattern.replace("\\*", "[^/]*")
         # Intra-segment ? match.
-        pattern = pattern.replace("\\?", "[^/]*")
+        pattern = pattern.replace("\\?", "[^/]")
         self.pattern = re.compile(pattern)
 
     def matches(self, relpath: str, direntry: os.DirEntry[str]) -> bool:

@@ -30,6 +30,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:exactly`               | Build and test only the architectures named by the `ci:gfx...` labels, dropping the defaults. See [Running exactly the architectures you label](#running-exactly-the-architectures-you-label).    |
 | `ci:asan`                  | Enable ASAN CI builds and tests. ASAN CI is skipped by default on PRs unless this label is present.                                                                                               |
 | `ci:host-asan`             | Alias for `ci:asan`. Enable ASAN CI builds and tests.                                                                                                                                             |
+| `ci:windows-driver`        | Enable Windows driver CI, which builds Comgr and the HIP/OpenCL runtimes with the `windows-release-driver` preset. Skipped by default on PRs unless this label is present.                        |
 | `ci:run-multi-gpu`         | Opt-in to running multi-GPU tests.                                                                                                                                                                |
 | `ci:run-wsl`               | Also test the Linux build on the WSL GPU runner (`test-runs-on-wsl`), as non-blocking `Test <family> (WSL)` jobs for WSL-capable components (hip-tests, rocrtst). Adds to native tests.           |
 | `ci:cpu-test-only`         | Run only CPU tests (skip GPU tests). Useful for changes that don't require GPU testing.                                                                                                           |
@@ -131,7 +132,16 @@ without the `ci:asan` label is skipped even if it has `ci:gfx...` or
 TheRock's own workflows set the inputs as follows:
 
 - [`multi_arch_ci.yml`](../../.github/workflows/multi_arch_ci.yml) passes empty
-  values for both, so only the common skip checks apply.
+  values for both by default, so only the common skip checks apply. Callers
+  may set `pull_request_opt_in_label`.
+- [`multi_arch_ci_windows_driver.yml`](../../.github/workflows/multi_arch_ci_windows_driver.yml)
+  calls main CI with `build_variant: windows-driver` and
+  `pull_request_opt_in_label: "ci:windows-driver"`. With that label, it builds
+  the compiler-runtime stage, including Comgr and the HIP/OpenCL runtimes,
+  with the driver preset. This
+  variant disables other stages, artifact reuse, GPU tests, packages, and
+  frameworks, regardless of their enabling labels. Architecture labels select
+  the Windows GPU families as usual.
 - [`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml)
   passes `pull_request_opt_in_label: "ci:asan"` and an empty opt-out label.
   Because the opt-in check runs before the `asan` variant check, a pull request
@@ -224,9 +234,7 @@ with:
 > the family's sandbox runner was blank, which is the case outside rocm-systems
 > pull requests, including nightly and `workflow_dispatch` runs. With
 > `run_rocm_tests` defaulting to `true`, they now run on the regular runner.
-> Callers that want the old behavior set `run_rocm_tests: false`; TheRock's
-> [`multi_arch_release_asan.yml`](../../.github/workflows/multi_arch_release_asan.yml)
-> does so.
+> Callers that want the old behavior set `run_rocm_tests: false`.
 
 #### Building frameworks with published ROCm
 
@@ -267,7 +275,10 @@ CI runs on pushes to `main` if modified files pass the filters in
 The
 [`multi_arch_release.yml`](https://github.com/ROCm/rockrel/blob/main/.github/workflows/multi_arch_release.yml)
 workflow in https://github.com/ROCm/rockrel runs once a day. It selects _all_
-families, builds release artifacts, and runs comprehensive tests.
+families, builds release artifacts, and runs comprehensive tests. Families with
+a WSL runner (`test-runs-on-wsl`) are also tested on WSL, as with the
+`ci:run-wsl` label, in a separate non-blocking `test_artifacts.yml` run whose
+name includes the WSL runner label.
 
 ### Workflow dispatch
 

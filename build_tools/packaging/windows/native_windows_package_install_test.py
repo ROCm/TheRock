@@ -360,9 +360,9 @@ def verify_discovery_key(rocm_version: str, expected_install_dir: Path) -> None:
     """Assert the shared discovery key records the expected InstallDir and Version.
 
     The generator writes one shared ``HKLM\\Software\\AMD\\ROCm\\{X.Y}`` key
-    (RFC0014) in the 64-bit view. Verifies InstallDir points at the actual
-    install directory (not merely that it is non-empty) and that the directory
-    exists, and that Version matches.
+    (Windows packaging RFC, #3973) in the 64-bit view. Verifies InstallDir
+    points at the actual install directory (not merely that it is non-empty)
+    and that the directory exists, and that Version matches.
     """
     import winreg  # Windows-only; imported lazily so the module loads on Linux.
 
