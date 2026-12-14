@@ -196,12 +196,13 @@ pip install "rocm[libraries,devel,device-gfx942]" --pre \
 `bindings/python/rocm-origami` as a standalone Python project against an
 installed shared Origami CMake package. The binding builds a `cp311-cp311` wheel
 on Python 3.11 and a `cp312-abi3` wheel on Python 3.12 or later. The latter covers
-Python 3.12 through 3.15 using the Stable ABI. This requires the Libraries
-follow-up that adds Python 3.11 support; the original binding requires 3.12.
+Python 3.12 through 3.15 using the Stable ABI. Python 3.11 support landed in
+[Libraries PR #17565](https://github.com/ROCm/rocm-libraries/pull/17565), which is
+included in TheRock's current Libraries pin.
 Older Libraries pins without the binding project cannot build this wheel.
 The binding project landed in [Libraries PR #10975](https://github.com/ROCm/rocm-libraries/pull/10975),
 merged as `d4f5ee851aa0a99b8c4fdd8f37de111021a8934b`. The automated workflow uses the exact Libraries revision recorded by its SDK,
-including the Python 3.11 follow-up once that change has landed.
+including the merged Python 3.11 support.
 
 After installing the intended ROCm SDK wheels, including development files:
 
@@ -257,8 +258,9 @@ Enable it for a branch through `BRANCH_CONFIG.json`:
 The native build records the same flag in its distribution manifest. An explicit
 `-DTHEROCK_FLAG_ORIGAMI_PYTHON_BINDINGS=ON` in an external CI source configuration
 also selects the jobs. Enabling the flag requires an SDK built from a Libraries
-revision containing Python 3.11 support. The ranking test reliability fix is
-reviewed separately; CPU validation remains required before publication.
+revision containing Python 3.11 support. The current Libraries pin still has
+ranking baseline failures in the binding suite. The test input repair is reviewed
+separately; CPU validation remains required before publication.
 
 For Linux release builds, CI selects the jobs when Origami or its binding changes.
 Nightly and prerelease builds select them for every enabled SDK build. A selected
