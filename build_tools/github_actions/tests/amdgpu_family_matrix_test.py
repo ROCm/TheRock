@@ -25,6 +25,7 @@ from amdgpu_family_matrix import (
     VALID_TRIGGERS,
     get_all_families_for_trigger_types,
     get_build_runner_labels,
+    get_wsl_test_runner,
     is_framework_test_disabled_for_family,
     load_external_runner_config,
     select_build_runner,
@@ -236,6 +237,48 @@ class TestTriggerFiltering(unittest.TestCase):
         self.assertIn("gfx900", all_families)  # nightly-only family
 
 
+class TestBuildVariantDataFlow(unittest.TestCase):
+    """Tests that build_variants flow through family parsing unchanged."""
+
+    VARIANTS = ["release", "asan-debug", "host-asan"]
+
+    def test_variants_survive_external_runner_overlay(self):
+        """An external runner overlay must not clobber build_variants."""
+        fake_families = {
+            "mock-family": {
+                "linux": {
+                    "test-runs-on": "local-runner",
+                    "family": "mock-family",
+                    "fetch-gfx-targets": ["gfx0000"],
+                    "build_variants": list(self.VARIANTS),
+                    "builds_on_trigger": ["presubmit"],
+                    "tests_on_trigger": ["presubmit"],
+                }
+            }
+        }
+        fake_external = {
+            "runner_labels": {
+                "mock-family": {"linux": {"test-runs-on": "external-runner"}}
+            }
+        }
+        with (
+            mock.patch.object(
+                amdgpu_family_matrix,
+                "_get_local_families_for_trigger_types",
+                return_value=fake_families,
+            ),
+            mock.patch.object(
+                amdgpu_family_matrix,
+                "load_external_runner_config",
+                return_value=fake_external,
+            ),
+        ):
+            result = get_all_families_for_trigger_types(["presubmit"])
+        self.assertEqual(
+            result["mock-family"]["linux"]["build_variants"], self.VARIANTS
+        )
+
+
 class TestExternalConfig(unittest.TestCase):
     """Tests for external config loading functionality."""
 
@@ -300,21 +343,30 @@ class TestExternalConfig(unittest.TestCase):
         self.assertIn("release", result["gfx94x"]["linux"]["build_variants"])
 
     def test_get_all_families_falls_back_to_local_when_no_external_config(self):
-        """Local fallback applies sandbox scope without mutating shared definitions."""
+        """Local fallback keeps ASAN sandbox runners for any caller, unshared."""
         os.environ.pop("CI_CONFIG_PATH", None)
-        os.environ["GITHUB_REPOSITORY"] = "ROCm/rocm-systems"
         local = amdgpu_family_matrix.amdgpu_family_info_matrix
-        # A disabled call followed by a PR catches shared-state mutation.
-        for event in ["schedule", "workflow_dispatch", "pull_request"]:
+        for repository, event in [
+            ("ROCm/rocm-systems", "pull_request"),
+            ("ROCm/rocm-systems", "schedule"),
+            ("ROCm/rockrel", "schedule"),
+            ("ROCm/TheRock", "workflow_dispatch"),
+        ]:
+            os.environ["GITHUB_REPOSITORY"] = repository
             os.environ["GITHUB_EVENT_NAME"] = event
-            result = get_all_families_for_trigger_types([])
-            for family in ("gfx94x", "gfx950"):
-                label = local[family]["linux"]["test-runs-on-sandbox"]
-                self.assertTrue(label)
-                self.assertEqual(
-                    result[family]["linux"]["test-runs-on-sandbox"],
-                    label if event == "pull_request" else "",
-                )
+            with self.subTest(repository=repository, event=event):
+                result = get_all_families_for_trigger_types([])
+                for family in ("gfx94x", "gfx950"):
+                    label = local[family]["linux"]["test-runs-on-sandbox"]
+                    self.assertTrue(label)
+                    self.assertEqual(
+                        result[family]["linux"]["test-runs-on-sandbox"], label
+                    )
+                    # Editing the result must not edit the shared definitions.
+                    result[family]["linux"]["test-runs-on-sandbox"] = ""
+                    self.assertEqual(
+                        local[family]["linux"]["test-runs-on-sandbox"], label
+                    )
 
     def test_get_build_runner_labels_uses_external_config_when_available(self):
         """get_build_runner_labels uses external config when available."""
@@ -368,7 +420,7 @@ class TestExternalConfig(unittest.TestCase):
         self.assertIn("release", result["gfx94x"]["linux"]["build_variants"])
 
     def test_runner_labels_overlays_all_keys(self):
-        """Overlay runner keys while reserving sandbox pools for rocm-systems PRs."""
+        """Overlay runner keys, including ASAN sandbox pools, for any caller."""
         fake_config = {
             "runner_labels": {
                 "gfx94x": {
@@ -384,12 +436,11 @@ class TestExternalConfig(unittest.TestCase):
                 }
             }
         }
-        for repository, event, enabled in [
-            ("ROCm/rocm-systems", "pull_request", True),
-            ("ROCm/rocm-systems", "schedule", False),
-            ("ROCm/rocm-systems", "workflow_dispatch", False),
-            ("ROCm/rocm-systems", "push", False),
-            ("ROCm/TheRock", "pull_request", False),
+        for repository, event in [
+            ("ROCm/rocm-systems", "pull_request"),
+            ("ROCm/rocm-systems", "schedule"),
+            ("ROCm/rockrel", "schedule"),
+            ("ROCm/TheRock", "pull_request"),
         ]:
             os.environ["GITHUB_REPOSITORY"] = repository
             os.environ["GITHUB_EVENT_NAME"] = event
@@ -400,21 +451,94 @@ class TestExternalConfig(unittest.TestCase):
             ):
                 result = get_all_families_for_trigger_types(["presubmit"])
                 runners = result["gfx94x"]["linux"]
+                # All keys from runner_labels should be overlaid
                 self.assertEqual(runners["test-runs-on"], "external-runner")
                 self.assertEqual(
                     runners["test-runs-on-multi-gpu"], "external-multi-gpu"
                 )
                 self.assertEqual(runners["custom-runner-key"], "custom-value")
-                self.assertEqual(
-                    runners["test-runs-on-sandbox"],
-                    "external-sandbox" if enabled else "",
-                )
+                self.assertEqual(runners["test-runs-on-sandbox"], "external-sandbox")
                 self.assertEqual(
                     runners["test-runs-on-sandbox-labels"],
-                    [{"label": "external-sandbox", "count": 4}] if enabled else [],
+                    [{"label": "external-sandbox", "count": 4}],
                 )
+                # Local build config should still be present (not in runner_labels)
                 self.assertEqual(runners["family"], "gfx94X-dcgpu")
                 self.assertIn("release", runners["build_variants"])
+
+    def test_onboarding_runners_are_drawn_only_by_listed_repositories(self):
+        """Other callers read the same config, but no manager may watch their jobs."""
+        ossci = {"label": "ossci-1gpu", "count": 9}
+        crusoe = {"label": "crusoe-1gpu", "count": 3}
+        crusoe_8gpu = {"label": "crusoe-8gpu", "count": 4}
+        cases = [
+            (["ROCm/TheRock"], "ROCm/TheRock", True),
+            (["ROCm/TheRock"], "ROCm/rocm-libraries", False),
+            (["ROCm/TheRock"], "ROCm/rockrel", False),
+            (["ROCm/TheRock", "ROCm/rocm-libraries"], "ROCm/rocm-libraries", True),
+            (None, "ROCm/rockrel", True),
+        ]
+        for repositories, repository, drawn in cases:
+            linux = {
+                "test-runs-on": "ossci-1gpu",
+                # Docker CSPs join the shared pool, Apptainer ones their own.
+                "test-runs-on-labels": [ossci, crusoe],
+                "test-runs-on-multi-gpu-apptainer-labels": [crusoe_8gpu],
+            }
+            if repositories is not None:
+                linux["onboarding-runners"] = {
+                    "labels": ["crusoe-1gpu", "crusoe-8gpu"],
+                    "repositories": repositories,
+                }
+            fake_config = {"runner_labels": {"gfx950": {"linux": linux}}}
+            os.environ["GITHUB_REPOSITORY"] = repository
+            with self.subTest(
+                repositories=repositories, repository=repository
+            ), mock.patch.object(
+                amdgpu_family_matrix,
+                "load_external_runner_config",
+                return_value=fake_config,
+            ):
+                runners = get_all_families_for_trigger_types([])["gfx950"]["linux"]
+                if drawn:
+                    self.assertEqual(runners["test-runs-on-labels"], [ossci, crusoe])
+                    self.assertEqual(
+                        runners["test-runs-on-multi-gpu-apptainer-labels"],
+                        [crusoe_8gpu],
+                    )
+                else:
+                    self.assertEqual(runners["test-runs-on-labels"], [ossci])
+                    self.assertNotIn("test-runs-on-multi-gpu-apptainer-labels", runners)
+
+    def test_pool_with_apptainer(self):
+        ossci = [{"label": "ossci-1gpu", "count": 9}]
+        crusoe = [{"label": "crusoe-1gpu", "count": 3}]
+        cases = [
+            ({"test-runs-on-labels": ossci}, ossci),
+            (
+                {
+                    "test-runs-on-labels": ossci,
+                    "test-runs-on-apptainer-labels": crusoe,
+                },
+                ossci + crusoe,
+            ),
+            # Never a pool of Apptainer runners alone.
+            ({"test-runs-on-apptainer-labels": crusoe}, None),
+        ]
+        for runners, expected in cases:
+            with self.subTest(runners=runners):
+                self.assertEqual(
+                    amdgpu_family_matrix.pool_with_apptainer(
+                        runners, "test-runs-on-labels"
+                    ),
+                    expected,
+                )
+        self.assertEqual(
+            amdgpu_family_matrix.pool_with_apptainer(
+                {"test-runs-on-2gpu-labels": ossci}, "test-runs-on-2gpu-labels"
+            ),
+            ossci,
+        )
 
     def test_v1_external_config_extracts_runner_labels(self):
         """V1 config format (gpu_families) is handled for backward compatibility."""
@@ -520,14 +644,19 @@ class TestBuildRunnerSelection(unittest.TestCase):
             # (platform, variant, size, expected_runner_label)
             ("linux", "release", "large", "aws-linux-scale-rocm-prod"),
             ("windows", "release", "large", "aws-windows-scale-rocm-prod-mix"),
-            # Sanitizer builds always use the large runner regardless of requested size
-            ("linux", "asan", "small", "aws-linux-scale-rocm-large"),
-            ("linux", "tsan", "medium", "aws-linux-scale-rocm-large"),
+            # Sanitizer large stages use the dedicated sanitizer pool;
+            # small/medium stages fall through to their normal pools
+            ("linux", "asan", "small", "aws-linux-scale-rocm-small"),
+            ("linux", "tsan", "medium", "aws-linux-scale-rocm-medium"),
             ("linux", "release", "small", "aws-linux-scale-rocm-small"),
             # Windows has no small/medium pool — falls back to the Windows default
             ("windows", "release", "small", "aws-windows-scale-rocm-prod-mix"),
             ("linux", "release", "medium", "aws-linux-scale-rocm-medium"),
             ("windows", "release", "medium", "aws-windows-scale-rocm-prod-mix"),
+            # native_package: medium for sanitizer, small otherwise
+            ("linux", "release", "native_package", "aws-linux-scale-rocm-small"),
+            ("linux", "asan", "native_package", "aws-linux-scale-rocm-medium"),
+            ("linux", "tsan", "native_package", "aws-linux-scale-rocm-medium"),
         ]
         with patch("random.SystemRandom.random", return_value=0.5):
             for platform, variant, size, expected in cases:
@@ -548,6 +677,41 @@ class TestBuildRunnerSelection(unittest.TestCase):
                 triggers={"presubmit", "submodule_bump"},
             )
             self.assertEqual(result, "aws-linux-scale-rocm-prod")
+
+
+class TestWslTestRunnerSelection(unittest.TestCase):
+    """Tests for get_wsl_test_runner() in amdgpu_family_matrix.py."""
+
+    def test_get_wsl_test_runner(self):
+        """WSL runs for ci:run-wsl and nightly/dev releases, following Linux tests."""
+        wsl_family = {"test-runs-on-wsl": "wsl-runner"}
+        cases = [
+            # (labels, release_type, test_runs_on, variant, platform_info, expected)
+            (["ci:run-wsl"], "ci", "linux-runner", "release", wsl_family, "wsl-runner"),
+            ([], "ci", "linux-runner", "release", wsl_family, ""),
+            ([], "nightly", "linux-runner", "release", wsl_family, "wsl-runner"),
+            ([], "dev", "linux-runner", "release", wsl_family, "wsl-runner"),
+            ([], "nightly-bkc", "linux-runner", "release", wsl_family, ""),
+            ([], "prerelease", "linux-runner", "release", wsl_family, ""),
+            # Follows the family's Linux GPU test decision.
+            ([], "nightly", "", "release", wsl_family, ""),
+            ([], "nightly", "linux-runner", "asan", wsl_family, ""),
+            ([], "nightly", "linux-runner", "release", {}, ""),
+        ]
+        for labels, release_type, test_runs_on, variant, info, expected in cases:
+            with self.subTest(
+                labels=labels, release_type=release_type, variant=variant
+            ):
+                self.assertEqual(
+                    get_wsl_test_runner(
+                        info,
+                        labels=labels,
+                        test_runs_on=test_runs_on,
+                        build_variant=variant,
+                        release_type=release_type,
+                    ),
+                    expected,
+                )
 
 
 class TestDisabledFrameworkTests(unittest.TestCase):

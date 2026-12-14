@@ -59,7 +59,23 @@ The following labels may be added to a pull request to modify CI behavior:
 Multi-Arch CI skips builds and tests on draft pull requests. A draft is usually
 not ready for review, and every push to one would otherwise cost a full CI run
 (builds plus GPU test time). The setup job still runs, logs why CI was skipped,
-and reports the reason in the job summary, so required status checks still pass.
+and reports the reason in the job summary.
+
+The workflow's summary check (for example `Multi-Arch CI Summary`) **fails** on
+a draft skip, with a message saying why. This is on purpose: a run that built
+and tested nothing must never satisfy a required check. A draft cannot be
+merged anyway, and the failure clears as soon as a run builds and tests.
+Skips for other reasons (`ci:skip`, docs-only changes, the per-workflow labels
+below) still pass. That includes a draft that would skip for one of those
+reasons once it is ready; for example, the ASAN workflow's summary stays green
+on a draft without the `ci:asan` label.
+
+The setup job reads the draft state and labels from the GitHub API when it
+starts, not from the event that triggered the run. GitHub does not guarantee the
+order in which runs start, so a run for a push made while the pull request was
+a draft can start after the pull request is marked ready. Reading the live state
+means that run builds instead of skipping. If the API lookup fails, setup falls
+back to the event's values and logs why.
 
 To get CI signal on a draft:
 
@@ -68,6 +84,10 @@ To get CI signal on a draft:
 - **Add the `ci:run-on-draft` label.** CI starts immediately (the workflows
   trigger on `labeled`) and keeps running on every subsequent push while the
   pull request stays a draft.
+- **Re-run all jobs** on the skipped run after doing either of the above.
+  Setup reads the current state, so the re-run builds and tests. **Re-run
+  failed jobs** does not work here: it re-runs only the failed summary, which
+  reuses the setup job's earlier draft-skip result and fails again.
 
 If a pull request has both `ci:skip` and `ci:run-on-draft`, `ci:skip` wins and
 nothing runs.
@@ -79,6 +99,43 @@ rather than skipping, so remove that label first if you only want to stop the
 run.
 
 `push`, `schedule`, and `workflow_dispatch` runs are unaffected.
+
+#### Per-workflow label inputs
+
+Workflows that call
+[`setup_multi_arch.yml`](../../.github/workflows/setup_multi_arch.yml) can set
+these inputs. They apply only to `pull_request` events and are ignored on
+`push`, `schedule` and `workflow_dispatch`.
+
+| Input                        | Description                                                                                                       |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `pull_request_opt_in_label`  | Skip the run unless the pull request has this label (case-sensitive). Empty by default, which disables the check. |
+| `pull_request_opt_out_label` | Skip the run if the pull request has this label (case-sensitive). Empty by default, which disables the check.     |
+
+CI is skipped by the first matching check:
+
+1. The `ci:skip` label is present.
+1. `pull_request_opt_in_label` is set and the pull request lacks it.
+1. `pull_request_opt_out_label` is set and the pull request has it. The opt-out
+   label takes precedence over the opt-in label.
+1. The `asan` variant is built without the `ci:asan` or `ci:host-asan` label.
+1. Only skippable files changed (see [Pull request](#pull-request)).
+1. The pull request is a draft without the `ci:run-on-draft` label. This is
+   the only skip that fails the summary check (see
+   [Draft pull requests](#draft-pull-requests)).
+
+For example, with `pull_request_opt_in_label: "ci:asan"`, a pull request
+without the `ci:asan` label is skipped even if it has `ci:gfx...` or
+`ci:run-all-archs` labels.
+
+TheRock's own workflows set the inputs as follows:
+
+- [`multi_arch_ci.yml`](../../.github/workflows/multi_arch_ci.yml) passes empty
+  values for both, so only the common skip checks apply.
+- [`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml)
+  passes `pull_request_opt_in_label: "ci:asan"` and an empty opt-out label.
+  Because the opt-in check runs before the `asan` variant check, a pull request
+  with only `ci:host-asan` is skipped by this workflow. Add `ci:asan` to run it.
 
 #### Build/Test-specific architecture labels
 
@@ -134,6 +191,41 @@ Only the architecture selection is narrowed. Package builds, `test:...`,
 also works on `workflow_dispatch` through the `pr_labels` input, where it drops
 the caller-supplied `linux_amdgpu_families` / `windows_amdgpu_families`.
 
+#### Disabling ROCm tests (`run_rocm_tests`)
+
+Callers of `setup_multi_arch.yml` can set the boolean input `run_rocm_tests`
+(default `true`). Like `build_pytorch` and `build_jax`, it maps to a job group
+decided in the setup job (`test_rocm`). Setting it to `false` skips the ROCm
+tests for the whole workflow: no GPU or CPU test runners are configured for any
+family, and builds are unaffected.
+
+`multi_arch_ci.yml` exposes this as a `workflow_dispatch` input of the same name
+(default `true`); set it to `false` for a build-only run.
+
+With the default (`true`):
+
+- The sanitizer nightly-only test gates no longer exist. `asan`, `host-asan` and
+  their `-debug` variants run tests on pull request, push, schedule and
+  `workflow_dispatch` events wherever `tests_on_trigger` and runners allow.
+- `tests_on_trigger`, `ci:test:gfx...`, `ci:build:gfx...`, `ci:cpu-test-only`
+  and `run-full-tests-only` behave as described elsewhere in this document.
+
+Callers that want build-only runs on pull requests can pass an expression, as
+[`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml) does:
+
+```yaml
+with:
+  build_variant: "asan"
+  run_rocm_tests: ${{ github.event_name != 'pull_request' }}
+```
+
+> [!IMPORTANT]
+> Behavior change: asan-family workflows previously had tests disabled whenever
+> the family's sandbox runner was blank, which is the case outside rocm-systems
+> pull requests, including nightly and `workflow_dispatch` runs. With
+> `run_rocm_tests` defaulting to `true`, they now run on the regular runner.
+> Callers that want the old behavior set `run_rocm_tests: false`.
+
 #### Building frameworks with published ROCm
 
 When CI-relevant changes are confined to PyTorch or JAX files, CI can skip ROCm
@@ -173,7 +265,10 @@ CI runs on pushes to `main` if modified files pass the filters in
 The
 [`multi_arch_release.yml`](https://github.com/ROCm/rockrel/blob/main/.github/workflows/multi_arch_release.yml)
 workflow in https://github.com/ROCm/rockrel runs once a day. It selects _all_
-families, builds release artifacts, and runs comprehensive tests.
+families, builds release artifacts, and runs comprehensive tests. Families with
+a WSL runner (`test-runs-on-wsl`) are also tested on WSL, as with the
+`ci:run-wsl` label, in a separate non-blocking `test_artifacts.yml` run whose
+name includes the WSL runner label.
 
 ### Workflow dispatch
 

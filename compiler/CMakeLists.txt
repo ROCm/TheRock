@@ -70,6 +70,22 @@ if(THEROCK_ENABLE_COMPILER)
     list(APPEND _extra_llvm_cmake_args "-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON")
   endif()
 
+  # Link zstd statically on Windows.  LLVM picks the shared zstd whenever a
+  # zstd::libzstd_shared target merely exists (llvm/lib/Support/CMakeLists.txt
+  # and lld/ELF/CMakeLists.txt both test for it), and the Windows zstd sysdep
+  # exports one alongside the static library.  Without this, clang.exe and
+  # lld.exe import rocm_sysdeps_zstd.dll, which does not sit beside them in the
+  # build tree -- so they build fine and then fail to start, with no diagnostic,
+  # as soon as the build runs its own compiler.
+  #
+  # Only on Windows, and only for the bundled zstd: Linux builds zstd
+  # shared-only, so there is no static target there, and neither need a system
+  # zstd have one.  Asking for a static target that does not exist makes
+  # config-ix.cmake quietly turn LLVM_ENABLE_ZSTD off instead of failing.
+  if(WIN32 AND THEROCK_BUNDLED_ZSTD)
+    list(APPEND _extra_llvm_cmake_args "-DLLVM_USE_STATIC_ZSTD=ON")
+  endif()
+
   # Building Flang is very memory-intensive on systems with many cores. Allow
   # users to specify the level of concurrency for these tasks so they can
   # reduce the risk of running out of memory.
@@ -77,16 +93,25 @@ if(THEROCK_ENABLE_COMPILER)
     message(STATUS "Flang build concurrency level set to ${FLANG_PARALLEL_COMPILE_JOBS}")
     list(APPEND _extra_llvm_cmake_args "-DFLANG_PARALLEL_COMPILE_JOBS=${FLANG_PARALLEL_COMPILE_JOBS}")
   else()
-     message(WARNING "Flang concurrency is unlimited. Memory usage may be much higher. Set -DFLANG_PARALLEL_COMPILE_JOBS to reduce memory use.")
+    message(STATUS "Flang compile concurrency is unlimited. Set -DFLANG_PARALLEL_COMPILE_JOBS to reduce memory use.")
   endif()
 
+  # Building LLVM is very memory-intensive on systems with many cores. Allow
+  # users to specify the level of concurrency for these tasks so they can
+  # reduce the risk of running out of memory
+  if(LLVM_PARALLEL_COMPILE_JOBS)
+    message(STATUS "LLVM build concurrency level set to ${LLVM_PARALLEL_COMPILE_JOBS}")
+    list(APPEND _extra_llvm_cmake_args "-DLLVM_PARALLEL_COMPILE_JOBS=${LLVM_PARALLEL_COMPILE_JOBS}")
+  else()
+    message(STATUS "LLVM compile concurrency is unlimited. Set -DLLVM_PARALLEL_COMPILE_JOBS to reduce memory use.")
+  endif()
   # LLVM linking is also very memory intensive. Allow users to adjust the number
   # of parallel link jobs.
   if(LLVM_PARALLEL_LINK_JOBS)
     message(STATUS "LLVM parallel link jobs set to ${LLVM_PARALLEL_LINK_JOBS}")
     list(APPEND _extra_llvm_cmake_args "-DLLVM_PARALLEL_LINK_JOBS=${LLVM_PARALLEL_LINK_JOBS}")
   else()
-     message(WARNING "LLVM parallel link jobs is unlimited. Memory usage may be much higher. Set -DLLVM_PARALLEL_LINK_JOBS to reduce memory use.")
+    message(STATUS "LLVM link concurrency is unlimited. Set -DLLVM_PARALLEL_LINK_JOBS to reduce memory use.")
   endif()
 
   # If the compiler is not pristine (i.e. has patches), then there will be a
@@ -102,79 +127,96 @@ if(THEROCK_ENABLE_COMPILER)
     message(STATUS "Using stable amd-llvm revision info: Repo='${LLVM_SMREV_REPO}', Revision='${LLVM_SMREV_REVISION}'")
   endif()
 
+  # Sources read by LLVM that are outside the amd-llvm checkout.
+  set(_llvm_source_inputs "${CMAKE_CURRENT_SOURCE_DIR}/spirv-llvm-translator")
+  if(THEROCK_CONDITION_IS_NON_WINDOWS)
+    # SANITIZER_AMDGPU uses these headers without building ROCR-Runtime first.
+    list(APPEND _llvm_source_inputs
+      "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime/runtime/hsa-runtime/inc")
+  endif()
+
+  # Map TheRock test/tool toggles to what ROCm.cmake reads before/at -C.
+  # LLVM_INCLUDE_TESTS=ON also disables the cache's tool allow-list.
+  set(_llvm_include_tests OFF)
+  if(THEROCK_BUILD_LLVM_TESTS OR THEROCK_BUILD_LLVM_TOOLS)
+    set(_llvm_include_tests ON)
+  endif()
+
+  # Same switch as the utils distribution. ROCm.cmake only declares that
+  # distribution when LLVM_INSTALL_UTILS is ON, so the two must agree.
+  set(_llvm_install_utils OFF)
+  if(THEROCK_ENABLE_COMPILER_UTILS_DISTRIBUTION)
+    set(_llvm_install_utils ON)
+  endif()
+
+  # Comgr's lit tests run FileCheck from the staged amd-llvm install, which only
+  # contains it when the utils are installed.
+  if(THEROCK_BUILD_COMGR_TESTS AND NOT _llvm_install_utils)
+    message(FATAL_ERROR
+      "THEROCK_BUILD_COMGR_TESTS requires the LLVM utils distribution (FileCheck). "
+      "Set -DTHEROCK_ENABLE_COMPILER_UTILS_DISTRIBUTION=ON or disable comgr tests"
+      "-DTHEROCK_BUILD_COMGR_TESTS=OFF.")
+  endif()
+
+  set(_therock_llvm_cache
+    "${CMAKE_CURRENT_SOURCE_DIR}/amd-llvm/clang/cmake/caches/TheRock.cmake")
+  # Only required when configuring amd-llvm from source. Math-libs (and other
+  # stages) may import a prebuilt amd-llvm stage without syncing the tree.
+  set(_amd_llvm_cmake_args)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/amd-llvm/llvm/CMakeLists.txt")
+    if(NOT EXISTS "${_therock_llvm_cache}")
+      message(FATAL_ERROR
+        "Missing ${_therock_llvm_cache}. Sync amd-llvm to a revision that includes "
+        "clang/cmake/caches/TheRock.cmake (ROCm/llvm-project#4769).")
+    endif()
+    list(APPEND _amd_llvm_cmake_args
+      # Values read by TheRock.cmake while -C runs must appear before -C.
+      "-DLLVM_EXTERNAL_SPIRV_LLVM_TRANSLATOR_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/spirv-llvm-translator"
+      "-DSANITIZER_HSA_INCLUDE_PATH=${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime/runtime/hsa-runtime/inc"
+      -DLLVM_INCLUDE_TESTS=${_llvm_include_tests}
+      -DLLVM_INSTALL_UTILS=${_llvm_install_utils}
+      -DTHEROCK_SANITIZER=${THEROCK_SANITIZER}
+      -DTHEROCK_COMPILER_RT_DEBUG=${THEROCK_COMPILER_RT_DEBUG}
+      -C${_therock_llvm_cache}
+    )
+    #TODO: This will eventually be rolled into ROCm.cmake with future updates to llvm submodule.
+    if(WIN32)
+      # MLIR is not an enabled project on Windows. ClangIR would pull it in
+      # as a dependency-only project whose targets are not exported with Clang.
+      # -D replaces a cached ON on every configure.
+      list(APPEND _amd_llvm_cmake_args -DCLANG_ENABLE_CIR=OFF)
+    endif()
+  endif()
+
   therock_cmake_subproject_declare(amd-llvm
     USE_DIST_AMDGPU_TARGETS
-    NO_INSTALL_RPATH  # See manual handling in the pre_hook.
+    # RPATH is set by ROCm.cmake / TheRock.cmake; keep TheRock's post-hook from
+    # rewriting it.
+    NO_INSTALL_RPATH
     EXTERNAL_SOURCE_DIR "amd-llvm"
     # Note that LLVM top level CMakeLists.txt is in the llvm subdir of the
     # monorepo.
     CMAKE_LISTS_RELPATH "llvm"
+    ADDITIONAL_SOURCE_INPUTS ${_llvm_source_inputs}
     INTERFACE_PROGRAM_DIRS
       lib/llvm/bin
     CMAKE_ARGS
-      # Version configuration
+      ${_amd_llvm_cmake_args}
+
+      # TheRock-only / not owned by the cache.
       # Note that if LLVM_SMREV_REPO and LLVM_FORCE_VC_REVISION are empty,
       # LLVM will compute the tip of tree revision, which is appropriate for
       # pristine checkouts.
-      -DLLVM_APPEND_VC_REV=ON
       "-DLLVM_FORCE_VC_REPOSITORY=${LLVM_SMREV_REPO}"
       "-DLLVM_FORCE_VC_REVISION=${LLVM_SMREV_REVISION}"
-
-      # LIBCXX
-      -DLIBCXX_ENABLE_SHARED=OFF
-      -DLIBCXX_ENABLE_STATIC=ON
-      -DLIBCXX_INSTALL_LIBRARY=OFF
-      -DLIBCXX_INSTALL_HEADERS=OFF
-      -DLIBCXXABI_ENABLE_SHARED=OFF
-      -DLIBCXXABI_ENABLE_STATIC=ON
-
-      # Features
-      -DLLVM_INCLUDE_TESTS=${THEROCK_ENABLE_LLVM_TESTS}
-      -DTHEROCK_BUILD_COMGR_TESTS=${THEROCK_BUILD_COMGR_TESTS}
       -DUSE_NEW_HOSTCALL_IMPL=${THEROCK_USE_NEW_HOSTCALL_IMPL}
-      -DLLVM_ENABLE_ZLIB=FORCE_ON
-      -DLLVM_ENABLE_Z3_SOLVER=OFF
-      -DLLVM_ENABLE_LIBXML2=OFF
-      -DCLANG_DEFAULT_LINKER=lld
-      -DCLANG_DEFAULT_RTLIB=compiler-rt
-      -DCLANG_DEFAULT_UNWINDLIB=libgcc
-      -DCLANG_ENABLE_AMDCLANG=ON
-      -DLLVM_INSTALL_TOOLCHAIN_ONLY=OFF
-
-      # Build optimizations
-      -DLLVM_BUILD_EXAMPLES=${THEROCK_ENABLE_LLVM_TESTS}
-      -DLLVM_INCLUDE_EXAMPLES=${THEROCK_ENABLE_LLVM_TESTS}
-      -DLLVM_TOOL_LLVM_JITLINK_BUILD=${THEROCK_ENABLE_LLVM_TESTS}
-
-      # Coverage tools (needed for code coverage builds)
-      -DLLVM_TOOL_LLVM_COV_BUILD=ON
-      -DLLVM_TOOL_LLVM_PROFDATA_BUILD=ON
-
-      # Clang features.
-      -DCLANG_ENABLE_ARCMT=OFF
-      -DCLANG_ENABLE_STATIC_ANALYZER=OFF
-      -DCLANG_ENABLE_CLANGD=OFF
-      -DCLANG_TIDY_ENABLE_STATIC_ANALYZER=OFF
-
-      -DCLANG_TOOL_CLANG_LINKER_WRAPPER_BUILD=${THEROCK_CONDITION_IS_NON_WINDOWS}
-      -DOPENMP_ENABLE_LIBOMPTARGET=${THEROCK_CONDITION_IS_NON_WINDOWS}
-      -DLIBOMPTARGET_BUILD_DEVICE_FORTRT=${THEROCK_CONDITION_IS_NON_WINDOWS}
       # FLANG_RUNTIME_F128_MATH_LIB is host-architecture dependent and is
       # selected in pre_hook_amd-llvm.cmake. Do not pass it as a CMAKE_ARGS -D
       # here: a -D value is written to the cache before the pre-hook runs and
       # would shadow the per-host selection made there.
-      -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=${THEROCK_CONDITION_IS_NON_WINDOWS}
-      # ASAN features.
-      # Note that building AMDGPU ASAN extensions depends on various runtime headers
-      # (since it instruments them). These paths must line up and will be an error
-      # in the compiler-rt build if not found.
-      "-DSANITIZER_AMDGPU=${THEROCK_CONDITION_IS_NON_WINDOWS}"
-      "-DSANITIZER_HSA_INCLUDE_PATH=${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime/runtime/hsa-runtime/inc"
-      "-DSANITIZER_COMGR_INCLUDE_PATH=${CMAKE_CURRENT_SOURCE_DIR}/amd-llvm/amd/comgr/include"
-      # ASAN
-      -DTHEROCK_SANITIZER=${THEROCK_SANITIZER}
-      # compiler-rt debug mode
-      "-DCOMPILER_RT_DEBUG=${THEROCK_COMPILER_RT_DEBUG}"
+      # Keep examples in sync with the test toggle (cache defaults them OFF).
+      -DLLVM_BUILD_EXAMPLES=${THEROCK_BUILD_LLVM_TESTS}
+      -DLLVM_INCLUDE_EXAMPLES=${THEROCK_BUILD_LLVM_TESTS}
 
       ${_extra_llvm_cmake_args}
     BUILD_DEPS
@@ -189,6 +231,9 @@ if(THEROCK_ENABLE_COMPILER)
     # The entire LLVM install tree is placed inside of the overall ROCM lib/llvm
     # directory.
     INSTALL_DESTINATION "lib/llvm"
+    # e.g. distrubutions: compiler;runtimes;dev;tools;utils;multilibs — see ROCm.cmake.
+    # Controlled by THEROCK_ENABLE_*_DISTRIBUTION variables. Empty = full install.
+    INSTALL_DISTRIBUTION ${THEROCK_AMD_LLVM_DISTRIBUTION}
     INTERFACE_LINK_DIRS
       "lib/llvm/lib"
       ${THEROCK_LLVM_RPATH_WITH_TRIPLE}

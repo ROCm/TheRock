@@ -12,6 +12,10 @@ if(THEROCK_ENABLE_RPP)
     NO_MERGE_COMPILE_COMMANDS
     OUTPUT_ON_FAILURE
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/rpp"
+    ADDITIONAL_SOURCE_INPUTS
+      # rpp installs TestCategories.cmake and parse_ctest_categories.py from
+      # shared/ctest into its test component even when tests are not built.
+      "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/shared/ctest"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rpp"
     COMPILER_TOOLCHAIN
       amd-hip
@@ -23,15 +27,9 @@ if(THEROCK_ENABLE_RPP)
     CMAKE_ARGS
       -DROCM_PATH=
       -DBACKEND=HIP
-      # TODO: bundle FFTS as a sysdep to enable audio augmentations.
-      -DRPP_AUDIO_SUPPORT=OFF
+      -DBUILD_TESTING=${THEROCK_BUILD_TESTING}
     CMAKE_INCLUDES
       therock_explicit_finders.cmake
-    # RPP's bundled test suite calls find_package(rpp) on itself.
-    # TODO(ROCm/rocm-libraries#10163): drop once the test suite is no longer
-    # configured by the library build.
-    IGNORE_PACKAGES
-      rpp
     INTERFACE_LINK_DIRS
       "lib"
   )

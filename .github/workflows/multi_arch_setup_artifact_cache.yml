@@ -1,0 +1,57 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Experimental: fingerprint-based artifact cache
+# (https://github.com/ROCm/TheRock/issues/8651).
+#
+# Placeholder so this workflow can be dispatched. GitHub only allows
+# `workflow_dispatch` for workflows that exist on the default branch, and then
+# runs the version from the branch selected with `--ref`. The implementation is
+# developed on the users/ammallya/artifact-reuse-integration feature branch;
+# run it with:
+#
+#   gh workflow run multi_arch_setup_artifact_cache.yml \
+#     --ref users/ammallya/artifact-reuse-integration
+#
+# This file is not called by any other workflow.
+
+name: Setup Artifact Cache (experimental)
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage_name:
+        type: string
+        description: "Build stage to configure and look up"
+        default: compiler-runtime
+      dist_amdgpu_families:
+        type: string
+        description: >-
+          Semicolon-separated GPU families for dist targets. Use what the cached
+          CI runs used, or fingerprints may not match.
+        default: gfx94X-dcgpu
+      include:
+        type: string
+        description: "Space-separated artifact patterns to look up ('.' for all)"
+        default: amd-llvm
+      copy_hits:
+        type: boolean
+        description: "Copy checked hits into this run (otherwise only report)"
+        default: false
+      runs_on:
+        type: string
+        description: "Runner label"
+        default: az-linux-scale-rocm-default-prod
+
+permissions:
+  contents: read
+
+jobs:
+  setup_artifact_cache:
+    name: Setup Artifact Cache (placeholder)
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Explain where the implementation is
+        run: |
+          echo "::notice::This is a placeholder. Dispatch the workflow with" \
+            "--ref users/ammallya/artifact-reuse-integration to run it."

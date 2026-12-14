@@ -4,9 +4,7 @@
 """Unit tests for the review-attestation digest in pr_quality_check.py.
 
 Run locally:
-    python -m unittest skills/rocm-pr-quality/tools/pr_quality_check_test.py -v
-    # or
-    pytest skills/rocm-pr-quality/tools/pr_quality_check_test.py
+    python -m pytest skills/rocm-pr-quality/tools/pr_quality_check_test.py
 """
 
 import hashlib
@@ -528,6 +526,18 @@ class TheRockProfileTest(unittest.TestCase):
             findings,
         )
         self.assertEqual(_sev(findings, "M2"), [])
+
+
+class RepoFromPrUrlTest(unittest.TestCase):
+    def test_repo_comes_from_the_pr_url(self):
+        # A --pr URL for another repository must not fall back to the checkout's repo.
+        self.assertEqual(
+            pq.repo_from_pr_url("https://github.com/ROCm/rocm-libraries/pull/15973"),
+            "ROCm/rocm-libraries",
+        )
+
+    def test_non_url_gives_none(self):
+        self.assertIsNone(pq.repo_from_pr_url("15973"))
 
 
 if __name__ == "__main__":

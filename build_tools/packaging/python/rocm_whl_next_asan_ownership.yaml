@@ -12,10 +12,12 @@ streams:
   known:
     - dev
     - nightly
+    - rc
   groups:
     all:
       - dev
       - nightly
+      - rc
   default: all
 
 python_indexes:
