@@ -1052,13 +1052,18 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 self.assertTrue(job["expect_failure"])
                 self.assertEqual(job["shard_arr"], [1, 2, 3, 4])
 
-    def test_hipblaslt_solution_indices_runs_only_nightly(self):
-        # A full sweep takes several runner-hours, so PR tiers never schedule it.
+    def test_hipblaslt_solution_indices_skips_quick_and_standard(self):
+        # A full sweep takes several runner-hours, so default PR tiers never
+        # schedule it.
         os.environ["AMDGPU_TARGETS"] = "gfx942"
-        for test_type in ("quick", "standard", "full"):
+        for test_type in ("quick", "standard"):
             with self.subTest(test_type=test_type):
                 os.environ["TEST_TYPE"] = test_type
                 self.assertNotIn("hipblaslt-solution-indices", self._selected_names())
+        for test_type in ("comprehensive", "full"):
+            with self.subTest(test_type=test_type):
+                os.environ["TEST_TYPE"] = test_type
+                self.assertIn("hipblaslt-solution-indices", self._selected_names())
 
     def test_hipblaslt_solution_indices_requires_both_build_stages(self):
         os.environ.update(TEST_TYPE="comprehensive", AMDGPU_TARGETS="gfx942")
@@ -2151,8 +2156,11 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     def test_linux_jobs_are_not_expect_failure(self):
         fetch_test_configurations.run()
         for job in self._get_components():
-            # Advisory by design while the emulator check is new.
-            if job["job_name"] == "hipblaslt-rocjitsu-race":
+            # Advisory by design while the emulator checks are new.
+            if job["job_name"] in (
+                "hipblaslt-rocjitsu-race",
+                "hipblaslt-solution-indices",
+            ):
                 continue
             self.assertFalse(job.get("expect_failure"), job["job_name"])
 
