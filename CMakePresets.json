@@ -134,6 +134,16 @@
       }
     },
     {
+      "name": "linux-release-mpi",
+      "displayName": "Linux release build with MPI",
+      "description": "Ninja generator, default compiler, Release with MPI enabled: builds the bundled OpenMPI and every component that supports MPI",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "THEROCK_ENABLE_MPI": "ON"
+      }
+    },
+    {
       "name": "windows-base",
       "displayName": "Windows base preset",
       "description": "Ninja generator, MSVC (cl.exe), x64 architecture",
