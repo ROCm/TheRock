@@ -352,7 +352,7 @@ class TestGetGitCommitHash(unittest.TestCase):
 class TestGetCIWorkflowFilenames(unittest.TestCase):
     def test_ci_workflow_filenames_cover_all_transitive_uses(self):
         """CI workflow filenames in skip-ci-config.toml must exactly match
-        the set of workflows transitively called by the CI entry points.
+        the set of workflows transitively called by the CI entry workflows.
 
         This is a change-detector test that can be removed if
         ci_workflows.filenames is computed dynamically instead of
@@ -364,7 +364,11 @@ class TestGetCIWorkflowFilenames(unittest.TestCase):
         """
         ci_workflow_filenames = get_ci_workflow_filenames()
         all_used = get_transitive_workflow_uses(
-            ["multi_arch_ci.yml", "multi_arch_ci_windows_driver.yml"]
+            [
+                "multi_arch_ci.yml",
+                "multi_arch_ci_host_asan.yml",
+                "multi_arch_ci_windows_driver.yml",
+            ]
         )
         missing = all_used - ci_workflow_filenames
         stale = ci_workflow_filenames - all_used

@@ -22,8 +22,14 @@ import json
 import logging
 import os
 import platform as platform_module
+import sys
 from collections.abc import Collection
+from functools import cache
 from pathlib import Path
+
+# build_tools/, for _therock_utils.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _therock_utils.build_topology import get_topology
 
 from github_actions_api import *
 from amdgpu_family_matrix import (
@@ -63,6 +69,98 @@ TEST_LABEL_GROUPS: dict[str, list[str]] = {
     "rocgdb": ["rocgdb-cpu", "rocgdb-gpu"],
     "tensilelite": ["tensilelite", "tensilelite-common"],
 }
+
+
+# Test targets the build topology cannot place by name: ctest targets, split
+# jobs, and suites named after the thing under test rather than the artifact
+# carrying it. Everything else has its stage derived, so this is the only
+# hand-maintained half. A target missing from both halves drops out of every
+# partial build, so the mapping is required to be total.
+TEST_ONLY_TARGET_STAGES: dict[str, str] = {
+    "rocgdb-cpu": "debug-tools",  # split job
+    "rocgdb-gpu": "debug-tools",  # split job
+    "hipthreads_examples": "math-libs",  # ctest target
+    "miopen-dbsync": "math-libs",  # ctest target
+    "tensilelite": "math-libs",  # ships inside hipBLASLt
+    "tensilelite-common": "math-libs",  # ships inside hipBLASLt
+    "libhipcxx_amdclang": "math-libs",  # libhipcxx test mode
+    "libhipcxx_hiprtc": "math-libs",  # libhipcxx test mode
+    "hipdnn_install": "math-libs",  # consumes the hipdnn artifact
+    "hipdnn-cudnn-samples": "math-libs",  # consumes the hipdnn artifact
+}
+
+# Exempt from that totality: sanity is gated on no one stage, and the
+# availability check skips it.
+UNATTRIBUTED_TEST_SELECTORS: frozenset[str] = frozenset({"sanity"})
+
+
+@cache
+def _stage_test_components() -> dict[str, tuple[str, ...]]:
+    """Map each build stage to the test components it can run.
+
+    Derived from the build topology rather than hand-maintained, so it cannot
+    name a stage that does not exist or miss one that does. Keyed the way the
+    selector matches: a job's base_project when it declares one, else its own
+    name.
+    """
+    topology = get_topology()
+    aliases = topology.get_alias_to_artifact_map()
+    result: dict[str, set[str]] = {}
+    for key, entry in test_matrix.items():
+        for target in {key, entry.get("base_project", key)}:
+            stage = TEST_ONLY_TARGET_STAGES.get(target)
+            if stage is None:
+                artifact = aliases.get(target.lower())
+                stage = topology.get_stage_for_artifact(artifact) if artifact else None
+            if stage:
+                result.setdefault(stage, set()).add(target)
+    return {stage: tuple(sorted(targets)) for stage, targets in result.items()}
+
+
+def components_for_stages(build_stages: Collection[str]) -> list[str]:
+    """The test components the given build stages can run, sorted."""
+    allowed: set[str] = set()
+    for stage in build_stages:
+        allowed.update(_stage_test_components().get(stage, ()))
+    return sorted(allowed)
+
+
+def testable_components(skip_stages: Collection[str]) -> list[str]:
+    """The components this run has artifacts for, or [] when nothing is missing.
+
+    skip_stages names the stages that were neither built nor copied from a
+    baseline, so the complement is what exists. Deriving the ceiling from it
+    keeps the build and the tests reading the same signal instead of a second
+    input that could disagree with it.
+    """
+    skipped = {s for s in skip_stages if s}
+    if not skipped:
+        return []
+    return components_for_stages(
+        [s for s in get_topology().build_stages if s not in skipped]
+    )
+
+
+# Keys on a test_matrix entry that only drive the filtering in
+# compute_test_configurations(). Nothing downstream reads them, and they are
+# repeated for every component, so they are dropped before the configs are
+# handed back to the workflows. "platform" is deliberately kept: it is cheap
+# and makes a serialized config self-describing when debugging a run.
+_INTERNAL_ONLY_KEYS = frozenset(
+    {
+        "exclude_family",
+        "include_family",
+        "multi_gpu",
+        "skip_build_variant",
+        "skip_stages",
+        "test_types",
+        "total_shards_dict",
+    }
+)
+
+
+def _strip_internal_keys(component: dict) -> dict:
+    return {k: v for k, v in component.items() if k not in _INTERNAL_ONLY_KEYS}
 
 
 def _parse_test_labels(raw: str) -> list[str]:
@@ -447,6 +545,22 @@ test_matrix = {
             "wsl": 4,
         },
     },
+    # hip-tests multi-GPU subset, on the family's 2-GPU pool. Shares artifacts
+    # with the single-GPU "hip-tests" job and is selected alongside it.
+    "hip-tests-multi-gpu": {
+        "job_name": "hip-tests-multi-gpu",
+        "base_project": "hip-tests",
+        "fetch_artifact_args": "--hip-tests --tests",
+        "timeout_minutes": 60,
+        "test_script": f"python {_get_script_path('test_hiptests.py')} --multi-gpu",
+        "platform": ["linux"],
+        "total_shards_dict": {
+            "linux": 1,
+        },
+        "test_types": ["standard", "comprehensive", "full"],
+        "multi_gpu": {"linux": ["gfx94X-dcgpu", "gfx950-dcgpu"]},
+        "multi_gpu_pool": "2gpu",
+    },
     # hipFile (storage-libs) unit tests. CPU-only (mocked), so they run quickly
     # and do not require a GPU runner.
     "hipfile": {
@@ -483,6 +597,31 @@ test_matrix = {
                 "gfx125X-dcgpu",
             ],
         },
+    },
+    # rocBLAS multi-GPU subset: only the *multi_gpu* rocblas tests, scheduled on
+    # 8-GPU runners. Shares the rocblas-test binary/artifacts with the single-GPU
+    # "rocblas" job above. test_runner.py rewrites the ctest label to
+    # "multigpu_<category>" for this job (see MULTI_GPU_COMPONENTS), so it selects
+    # only the multigpu_* labelled tests from rocblas's test_categories.yaml.
+    # gfx94X only, the one family math-ci runs these tests on (8x gfx942).
+    "rocblas-multi-gpu": {
+        "job_name": "rocblas-multi-gpu",
+        # Selected whenever the base rocblas component is (test:rocblas /
+        # PROJECTS_TO_TEST=rocblas), since this variant has no label of its own.
+        "base_project": "rocblas",
+        "fetch_artifact_args": "--blas --tests",
+        "rocm_kpack_debug": "0",
+        "timeout_minutes": 30,
+        "test_script": f"python {_get_script_path('test_runner.py')}",
+        "platform": ["linux"],
+        "total_shards_dict": {
+            "linux": 1,
+        },
+        # standard too, so submodule bumps run it (about 4 min of tests).
+        "test_types": ["standard", "comprehensive", "full"],
+        "multi_gpu": {"linux": ["gfx94X-dcgpu"]},
+        # The tests use up to 4 GPUs and run on as many as are visible.
+        "multi_gpu_pool": "2gpu",
     },
     "rocroller": {
         "job_name": "rocroller",
@@ -943,7 +1082,10 @@ test_matrix = {
     # MIOpen tests
     "miopen": {
         "job_name": "miopen",
-        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --rand --tests",
+        # --hipkernelprovider: some ops the MIOpen shim tests forward to hipDNN are served only
+        # by hip-kernel-provider's engines (e.g. resample backward). Without it, hipDNN finds
+        # no engine for those graphs and the tests fail with "No engine configurations".
+        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests",
         # GHA step timeout: sized to allow nightly comprehensive runs (~2 hr).
         # Per-test CTest TIMEOUT in rocm-libraries/projects/miopen/test/gtest/
         # test_categories.yaml bounds individual tests (quick: 10 min,
@@ -1003,6 +1145,10 @@ test_matrix = {
     "rccl": {
         "job_name": "rccl",
         "fetch_artifact_args": "--rccl --tests",
+        # Suppress per-test kpack debug logging (test_component.yml defaults it to
+        # "1" for diagnostics, which floods rccl-UnitTests output and slows the
+        # job down).
+        "rocm_kpack_debug": "0",
         # rccl-UnitTests takes ~14 min on 2-GPU runners and is ~1.7x slower on
         # the 8-GPU nightly runners (ROCM-35753).
         "timeout_minutes": 30,
@@ -1552,6 +1698,8 @@ def compute_test_configurations(
     amdgpu_targets = amdgpu_targets or []
     test_labels = test_labels or []
     skip_stages = skip_stages or []
+    # What this run has artifacts for. Empty means nothing was skipped.
+    available = testable_components(skip_stages)
 
     # Check for ci:run-multi-gpu label to force multi-GPU tests
     enable_multi_gpu_by_label = "ci:run-multi-gpu" in test_labels
@@ -1670,6 +1818,34 @@ def compute_test_configurations(
     # This string -> array conversion ensures no partial strings are detected during test selection (ex: "hipblas" in ["hipblaslt", "rocblas"] = false)
     project_array = [item.strip() for item in projects_to_test.split(",")]
 
+    # Component selectors named by test:* labels. ci:* are control labels, not
+    # selectors, and must be dropped *before* "test:" is stripped: stripping
+    # first turns ci:test:gfx94x into the apparent component "gfx94x", which
+    # matches no job and (with no scope) empties the matrix. Group labels
+    # expand last (test:rocgdb -> the two rocgdb jobs).
+    expanded_test_labels = [
+        member
+        for label in (
+            c.removeprefix("test:") for c in test_labels if not c.startswith("ci:")
+        )
+        for member in TEST_LABEL_GROUPS.get(label, [label])
+    ]
+
+    # test:* labels and projects_to_test combine as a union, not an
+    # intersection: a label requests an extra component, it does not narrow the
+    # components the changed files already selected.
+    #
+    # The exception is projects_to_test == "*", which means no scope was
+    # computed at all. There is nothing to add to, and a union would select
+    # every component, so the labels become the entire selection instead.
+    scope_is_known = "*" not in project_array
+    labels_are_the_scope = bool(expanded_test_labels) and not scope_is_known
+    if expanded_test_labels and not labels_are_the_scope:
+        logging.info(
+            f"Test labels {sorted(set(expanded_test_labels))} are added to the "
+            f"project scope {sorted(project_array)}"
+        )
+
     all_components = []
     for key in test_matrix:
         job_name = test_matrix[key]["job_name"]
@@ -1736,22 +1912,22 @@ def compute_test_configurations(
         # up the variant, which otherwise has no matching label of its own.
         selection_key = test_matrix[key].get("base_project", key)
 
-        # If test labels are populated, and the test job name is not in the test labels, skip the test
-        # Note: Benchmarks never use test_labels (always empty list)
-        # Filter out ci: control labels - they're not test component selectors
-        component_test_labels = [c for c in test_labels if not c.startswith("ci:")]
-        parsed_test_labels = [c.split("test:")[-1] for c in component_test_labels]
-        expanded_test_labels = [
-            member
-            for label in parsed_test_labels
-            for member in TEST_LABEL_GROUPS.get(label, [label])
-        ]
+        # When there is no projects_to_test scope, the labels are the whole
+        # selection, so drop anything they do not name. Benchmarks never use
+        # test_labels (always empty list).
         if (
             key != "sanity"
-            and expanded_test_labels
+            and labels_are_the_scope
             and selection_key not in expanded_test_labels
         ):
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
+            continue
+
+        # Each test needs artifacts from some build stage, but build jobs may be
+        # excluded for a number of reasons. Exclude test jobs whose build
+        # requirements are not available.
+        if key != "sanity" and available and selection_key not in available:
+            logging.info(f"Excluding job {job_name}: not built by this run's stages")
             continue
 
         # Tier gate: a component may declare which test tiers it runs on via
@@ -1771,8 +1947,16 @@ def compute_test_configurations(
         # into its own sanity_component GHA output after the loop (see gha_set_output below).
         # Split jobs match via selection_key (base_project) so PROJECTS_TO_TEST=hipfft
         # also selects hipfft-multi-gpu.
+        # A test:* label also selects a job on its own, in addition to whatever
+        # projects_to_test selected, so requesting an extra component never
+        # costs the run the components the changed files selected. The
+        # availability check above still applies: a label cannot schedule a test
+        # whose artifacts this run did not build.
         if platform in test_matrix[key]["platform"] and (
-            key == "sanity" or selection_key in project_array or "*" in project_array
+            key == "sanity"
+            or selection_key in project_array
+            or "*" in project_array
+            or selection_key in expanded_test_labels
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
 
@@ -1999,6 +2183,8 @@ def compute_test_configurations(
         _build_container_options(c, platform, amdgpu_families, apptainer_labels)
         for c in components_with_runners
     ]
+
+    all_components = [_strip_internal_keys(c) for c in all_components]
 
     # Separate sanity from the regular component matrix.
     sanity_component = next(
