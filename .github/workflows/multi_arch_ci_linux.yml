@@ -467,8 +467,32 @@ jobs:
       contents: read
       id-token: write
 
-  build_jax_wheels:
+  # Runs whenever the build includes gfx950-dcgpu, regardless of whether JAX
+  # itself is being built this run. build_jax_wheels below waits on this: a
+  # red XLA run blocks the JAX wheel build rather than running independently.
+  test_xla:
     needs: [build_python_packages]
+    name: Test XLA
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        !contains(needs.*.result, 'cancelled') &&
+        contains(fromJSON(inputs.build_config).dist_amdgpu_families, 'gfx950-dcgpu')
+      }}
+    uses: ./.github/workflows/test_multi_arch_linux_xla.yml
+    with:
+      test_amdgpu_family: gfx950-dcgpu
+      rocm_version: ${{ fromJSON(inputs.build_config).framework_rocm_version }}
+      rocm_package_find_links_url: ${{ fromJSON(inputs.build_config).rocm_package_find_links_url }}
+      rocm_package_index_url: ${{ fromJSON(inputs.build_config).rocm_package_index_url }}
+      test_runs_on: linux-gfx950-1gpu-ccs-ossci-rocm
+      therock_repo: ${{ inputs.repository }}
+      therock_ref: ${{ inputs.ref }}
+    permissions:
+      contents: read
+
+  build_jax_wheels:
+    needs: [build_python_packages, test_xla]
     name: Build JAX Wheels
     if: >-
       ${{
