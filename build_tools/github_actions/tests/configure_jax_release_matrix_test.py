@@ -101,7 +101,6 @@ class ConfigureJaxReleaseMatrixTest(unittest.TestCase):
                 "wheel_type",
                 "publish",
                 "run_tests",
-                "trigger_xla_tests",
             },
         )
 
@@ -399,6 +398,27 @@ class ConfigureJaxReleaseMatrixTest(unittest.TestCase):
             [("3.12", "rocm-jaxlib-vFAKE-new")],
         )
 
+    def test_asan_releases_build_only_the_ci_ref_and_python(self):
+        for build_variant in m.ASAN_BUILD_VARIANTS:
+            with self.subTest(build_variant=build_variant):
+                matrix = m.generate_jax_matrix_for_release_type(
+                    release_type="nightly",
+                    platform="linux",
+                    build_variant=build_variant,
+                )
+                self.assertEqual(
+                    [(row["python_version"], row["jax_ref"]) for row in matrix],
+                    [("3.12", "rocm-jaxlib-vFAKE-new")],
+                )
+
+    def test_unknown_build_variant_raises(self):
+        with self.assertRaises(ValueError):
+            m.generate_jax_matrix_for_release_type(
+                release_type="nightly",
+                platform="linux",
+                build_variant="tsan",
+            )
+
     def test_unknown_release_type_raises(self):
         with self.assertRaises(ValueError):
             m.generate_jax_matrix_for_release_type(
@@ -441,37 +461,6 @@ class ConfiguredJaxReleaseMatrixTest(unittest.TestCase):
                         (row["python_version"], row["jax_ref"]) for row in matrix
                     }
                     self.assertEqual(len(matrix), len(combinations))
-
-    def test_exactly_one_row_triggers_xla_tests(self):
-        # test_xla rides along on exactly one representative cell
-        # (XLA_TEST_PYTHON_VERSION, XLA_TEST_JAX_REF) per release type, so a
-        # release run pays for the XLA bazel suite once rather than once per
-        # (python_version, jax_ref) combination.
-        for release_type in set(m.RELEASE_TYPES) - {"ci", "dev-bkc", "nightly-bkc"}:
-            with self.subTest(release_type=release_type):
-                matrix = m.generate_jax_matrix_for_release_type(
-                    release_type=release_type,
-                    platform="linux",
-                )
-                flagged = [row for row in matrix if row["trigger_xla_tests"]]
-                self.assertEqual(len(flagged), 1)
-                self.assertEqual(
-                    (flagged[0]["python_version"], flagged[0]["jax_ref"]),
-                    (m.XLA_TEST_PYTHON_VERSION, m.XLA_TEST_JAX_REF),
-                )
-
-    def test_trigger_xla_tests_false_when_representative_cell_is_excluded(self):
-        # A caller that narrows the matrix away from the representative cell
-        # gets no XLA signal at all, rather than a KeyError or a wrong row.
-        other_ref = next(ref for ref in m.JAX_REF_CONFIGS if ref != m.XLA_TEST_JAX_REF)
-        matrix = m.generate_jax_matrix(
-            release_type="dev",
-            jax_refs=[other_ref],
-            python_versions=[m.XLA_TEST_PYTHON_VERSION],
-        )
-
-        self.assertGreater(len(matrix), 0)
-        self.assertFalse(any(row["trigger_xla_tests"] for row in matrix))
 
 
 if __name__ == "__main__":

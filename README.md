@@ -97,6 +97,8 @@ pip install -r requirements.txt
 python3 ./build_tools/fetch_sources.py
 ```
 
+The optional rocddi runtime build requires Rust and Cargo. See the [rocddi runtime prerequisites](docs/environment_setup_guide.md#rocddi-runtime-prerequisites).
+
 ### Setup - Windows 11 (VS 2022)
 
 > [!IMPORTANT]
@@ -195,6 +197,7 @@ minimal build):
 | `-DTHEROCK_ENABLE_CORE_AMDSMI=ON`      | Enables the AMD System Management Interface library |
 | `-DTHEROCK_ENABLE_HIPIFY=ON`           | Enables the hipify tool                             |
 | `-DTHEROCK_ENABLE_CORE_RUNTIME=ON`     | Enables the core runtime components and tools       |
+| `-DTHEROCK_ENABLE_ROCDDI_RUNTIMES=ON`  | Enables rocddi runtime builds (Linux only)          |
 | `-DTHEROCK_ENABLE_HIP_RUNTIME=ON`      | Enables the HIP runtime components                  |
 | `-DTHEROCK_ENABLE_OCL_RUNTIME=ON`      | Enables the OpenCL runtime components               |
 | `-DTHEROCK_ENABLE_WSL_ROCDXG=ON`       | Enables the WSL ROCDXG bridge library               |
