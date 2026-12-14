@@ -48,6 +48,7 @@
       "hipblaslt",
       "hipccl_tests",
       "hipsparselt",
+      "hiptensor",
       "libhipcxx",
       "libhipcxx_tests",
       "rccl",

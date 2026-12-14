@@ -778,7 +778,7 @@ source_paths = ["composablekernel"]
 [artifacts.hiptensor]
 artifact_group = "math-libs"
 type = "target-specific"
-artifact_deps = ["core-runtime", "core-hip", "composable-kernel"]
+artifact_deps = ["core-runtime", "core-hip", "composable-kernel", "core-amdsmi"]
 
 [artifacts.hipthreads]
 # target-neutral: libhipthreads.a is a static archive of device bitcode that is
