@@ -243,6 +243,48 @@ class TestPublishRocmToReleaseBuckets(unittest.TestCase):
             msi_dest.relative_path, r"^v5/rocm/core/windows-installers/win11/\d{8}-99$"
         )
 
+    def test_prerelease_msi_publish_preserves_release_index(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            staging = Path(temp_dir)
+            destination = staging / "v5/rocm/core/windows-installers/win11"
+            destination.mkdir(parents=True)
+            index = destination / "index.html"
+            index.write_text("release bucket index", encoding="utf-8")
+
+            for run_id, filename in (("101", "rocm-rc1.msi"), ("102", "rocm-rc2.msi")):
+                root = WorkflowOutputRoot("unused", "", run_id, "windows")
+                for location, name in (
+                    (root.tarballs(), "rocm.tar.gz"),
+                    (root.python_packages(), "rocm_sdk_core-10.1.0-py3-none-any.whl"),
+                    (root.native_windows_packages("msi"), filename),
+                ):
+                    source = location.local_path(staging)
+                    source.mkdir(parents=True)
+                    (source / name).write_bytes(b"package")
+                artifact_dir = root.native_windows_packages("msi").local_path(staging)
+                (artifact_dir / "index.html").write_text(filename, encoding="utf-8")
+
+                with mock.patch(
+                    "github_actions.publish_rocm_to_release_buckets.create_storage_backend",
+                    return_value=LocalStorageBackend(staging_dir=staging),
+                ):
+                    main(
+                        [
+                            "--run-id",
+                            run_id,
+                            "--platform",
+                            "windows",
+                            "--release-type",
+                            "prerelease",
+                        ]
+                    )
+
+            self.assertEqual(index.read_text(encoding="utf-8"), "release bucket index")
+            self.assertEqual(
+                {path.name for path in destination.iterdir()},
+                {"index.html", "rocm-rc1.msi", "rocm-rc2.msi"},
+            )
+
     @mock.patch("_therock_utils.storage_backend.S3StorageBackend.copy_directory")
     def test_raises_when_no_tarballs_found(self, mock_copy):
         mock_copy.return_value = 0

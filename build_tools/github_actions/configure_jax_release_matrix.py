@@ -12,6 +12,10 @@ from pathlib import Path
 _BUILD_TOOLS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BUILD_TOOLS_DIR))
 
+from _therock_utils.python_package_publishing import (
+    ASAN_BUILD_VARIANTS,
+    is_asan_variant,
+)
 from github_actions.github_actions_api import gha_set_output
 
 RELEASE_TYPES = [
@@ -70,6 +74,13 @@ JAX_REF_CONFIGS = {
         # JAX dropped Python 3.11 support in 0.11.0.
         "exclude_python_versions": ["3.11"],
     },
+    "rocm-jaxlib-v0.12.1": {
+        "jax_ref": "rocm-jaxlib-v0.12.1",
+        "jax_repository": "ROCm/jax",
+        "gfx_arch": "device-all",
+        # JAX dropped Python 3.11 support in 0.11.0.
+        "exclude_python_versions": ["3.11"],
+    },
     # Upstream JAX at its moving tip, built against the ROCm of the same run
     # (tip vs tip), the way PyTorch's "nightly" ref is a row of its release
     # matrix.
@@ -84,9 +95,12 @@ JAX_REF_CONFIGS = {
         # main has no release on PyPI, so jax and jaxlib are built from the same
         # checkout and dated from its HEAD commit (see resolve_jax_version.py).
         "wheel_type": "nightly",
-        # Built nightly for the signal, but not published or tested until
-        # whl-next routes jax and jaxlib, which the tests install from.
-        "publish": False,
+        # Published to rocm/jax/whl-next for these alone: publication to the
+        # bkc stream fails for every JAX row today.
+        "publish_release_types": ["dev", "nightly"],
+        # The tests install jax and jaxlib from the aggregate whl-next, which
+        # does not route them yet (rocm_whl_next_ownership.yaml).
+        "run_tests": False,
         # JAX dropped Python 3.11 support in 0.11.0.
         "exclude_python_versions": ["3.11"],
     },
@@ -101,6 +115,7 @@ RELEASE_STABLE_JAX_REFS = {
         "rocm-jaxlib-v0.11.1",
         "rocm-jaxlib-v0.11.2",
         "rocm-jaxlib-v0.12.0",
+        "rocm-jaxlib-v0.12.1",
     ],
 }
 
@@ -114,9 +129,13 @@ RELEASE_JAX_REFS = {
 # rather than every release version. Additional refs can be opted in as needed.
 CI_JAX_REFS = {
     "linux": [
-        "rocm-jaxlib-v0.12.0",
+        "rocm-jaxlib-v0.12.1",
     ],
 }
+
+# TheRock build variants a JAX release accepts. An ASAN release builds only
+# the CI ref and Python, untested, against its own ASAN ROCm packages.
+BUILD_VARIANTS = ("release", *ASAN_BUILD_VARIANTS)
 
 
 def _split_values(raw: str) -> list[str]:
@@ -144,6 +163,7 @@ def _default_jax_refs(*, release_type: str, platform: str) -> list[str]:
 
 def generate_jax_matrix(
     *,
+    release_type: str,
     jax_refs: list[str],
     python_versions: list[str],
 ) -> list[dict[str, str | bool]]:
@@ -180,9 +200,12 @@ def generate_jax_matrix(
                     # "release" builds the plugin for a ref on PyPI; "nightly"
                     # also builds jax and jaxlib, for refs with no release.
                     "wheel_type": ref_cfg.get("wheel_type", "release"),
-                    # Whether the release build uploads and then tests the
-                    # wheels; CI uploads to run-scoped artifacts either way.
-                    "publish": ref_cfg.get("publish", True),
+                    # Whether the release build uploads the wheels; testing is
+                    # run_tests. CI uploads to run-scoped artifacts either way.
+                    "publish": release_type
+                    in ref_cfg.get("publish_release_types", RELEASE_TYPES),
+                    # Whether the release build tests what it published.
+                    "run_tests": ref_cfg.get("run_tests", True),
                 }
             )
 
@@ -195,23 +218,27 @@ def generate_jax_matrix_for_release_type(
     platform: str,
     python_versions: list[str] | None = None,
     jax_refs: list[str] | None = None,
+    build_variant: str = "release",
 ) -> list[dict[str, str | bool]]:
     if release_type not in RELEASE_TYPES:
         raise ValueError(f"Unknown release_type: {release_type!r}")
     if platform not in ["linux"]:
         raise ValueError(f"Unknown platform: {platform!r}")
+    if build_variant not in BUILD_VARIANTS:
+        raise ValueError(f"Unknown build_variant: {build_variant!r}")
 
     # JAX is not supported for BKC releases today, so return an empty matrix.
     # See https://github.com/ROCm/rockrel/issues/88 for context.
     if release_type in ("dev-bkc", "nightly-bkc"):
         return []
 
+    defaults_type = "ci" if is_asan_variant(build_variant) else release_type
     versions = python_versions or _default_python_versions(
-        release_type=release_type,
+        release_type=defaults_type,
         platform=platform,
     )
     refs = jax_refs or _default_jax_refs(
-        release_type=release_type,
+        release_type=defaults_type,
         platform=platform,
     )
 
@@ -220,6 +247,7 @@ def generate_jax_matrix_for_release_type(
         raise ValueError(f"Unknown JAX refs: {unknown_refs!r}")
 
     return generate_jax_matrix(
+        release_type=release_type,
         jax_refs=refs,
         python_versions=versions,
     )
@@ -259,6 +287,12 @@ def main(argv: list[str] | None = None) -> int:
         choices=RELEASE_TYPES,
         help="Release type selecting default JAX/Python matrix (default: dev)",
     )
+    parser.add_argument(
+        "--build-variant",
+        default="release",
+        choices=BUILD_VARIANTS,
+        help="TheRock build variant of the release (default: release)",
+    )
     args = parser.parse_args(argv)
 
     python_versions = _split_values(args.python_versions) or None
@@ -269,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         platform=args.platform,
         python_versions=python_versions,
         jax_refs=jax_refs,
+        build_variant=args.build_variant,
     )
     gha_set_output({"jax_matrix": json.dumps(matrix)})
     return 0

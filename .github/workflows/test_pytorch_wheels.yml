@@ -337,6 +337,24 @@ jobs:
             --ignore-win-blocklist \
             --continue-on-collection-errors
 
+      # Runs test_torchinductor on Windows wheels that ship Triton (PyTorch
+      # nightly and release/2.17+).
+      - name: Run PyTorch Inductor tests
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 120
+        run: |
+          if ! python -c "import triton" 2>/dev/null; then
+            echo "This torch wheel does not ship Triton, skipping Inductor tests."
+            exit 0
+          fi
+          python ./external-builds/pytorch/run_pytorch_tests_full.py \
+            --test-config default \
+            --device-query "${DEVICE_QUERY}" \
+            --gpu-policy "${GPU_POLICY}" \
+            --include inductor/test_torchinductor \
+            -- \
+            --continue-on-collection-errors
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

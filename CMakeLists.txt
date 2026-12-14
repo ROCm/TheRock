@@ -30,6 +30,8 @@ include(therock_features)
 include(therock_sanitizers)
 include(therock_subproject)
 include(therock_job_pools)
+include(therock_msys2)
+include(therock_autotools)
 include(therock_testing)
 
 ################################################################################
@@ -127,6 +129,8 @@ set(THEROCK_SANITIZER "" CACHE STRING "Enable project wide sanitizer build ('ASA
 
 # Options to control the concurrency for building LLVM.
 set(FLANG_PARALLEL_COMPILE_JOBS "" CACHE STRING "Limit parallel compile jobs for Flang (reduces memory usage on systems with many cores)")
+set(LLVM_PARALLEL_COMPILE_JOBS "" CACHE STRING
+  "Limit parallel compile jobs for LLVM (reduces memory usage on systems with many cores)")
 set(LLVM_PARALLEL_LINK_JOBS "" CACHE STRING "Limit parallel link jobs for LLVM (reduces memory usage on systems with many cores)")
 
 # List of python executables to use for multi-version python builds
@@ -232,6 +236,8 @@ option(THEROCK_ENABLE_PROFILER "Enable building the profiler libraries" "${THERO
 option(THEROCK_ENABLE_DC_TOOLS "Enable building of data center tools" "${THEROCK_ENABLE_ALL}")
 option(THEROCK_ENABLE_MEDIA_LIBS "Enable building of Media libraries" "${THEROCK_ENABLE_ALL}")
 option(THEROCK_ENABLE_EMULATION "Enable building of emulation tools" "${THEROCK_ENABLE_ALL}")
+# Set by a flag in FLAGS.cmake while the Fortran bindings land.
+set(THEROCK_ENABLE_FORTRAN_BINDINGS "${THEROCK_FLAG_FORTRAN_BINDINGS}")
 option(THEROCK_ENABLE_HOST_MATH "Build all bundled host math libraries by default" OFF)
 # LTTng userspace tracing (lttng-ust + userspace-rcu sysdeps). Off by default:
 # the HIP/HSA curated-tracepoint integration that consumes it lands
@@ -247,6 +253,70 @@ option(THEROCK_RESET_FEATURES "One-shot flag which forces all feature flags to t
 
 # Include generated topology (contains feature definitions)
 include("${CMAKE_CURRENT_BINARY_DIR}/cmake/therock_topology.cmake")
+
+# Per-distribution toggles for amd-llvm staging (see clang/cmake/caches/ROCm.cmake).
+# Defined after topology so THEROCK_ENABLE_COMPILER exists. Compose
+# THEROCK_AMD_LLVM_DISTRIBUTION; empty aggregate = full cmake --install.
+if(THEROCK_ENABLE_COMPILER)
+  option(THEROCK_ENABLE_COMPILER_DISTRIBUTION
+    "Stage LLVM 'compiler' distribution for amd-llvm" ON)
+  option(THEROCK_ENABLE_COMPILER_RUNTIMES_DISTRIBUTION
+    "Stage LLVM 'runtimes' distribution for amd-llvm" ON)
+  option(THEROCK_ENABLE_COMPILER_DEV_DISTRIBUTION
+    "Stage LLVM 'dev' distribution for amd-llvm" ON)
+  option(THEROCK_ENABLE_COMPILER_TOOLS_DISTRIBUTION
+    "Stage LLVM 'tools' distribution for amd-llvm" ON)
+  cmake_dependent_option(THEROCK_ENABLE_COMPILER_FORTRAN_DISTRIBUTION
+    "Stage LLVM 'fortran' distribution for amd-llvm" ON
+    "NOT WIN32" OFF)
+  cmake_dependent_option(THEROCK_ENABLE_COMPILER_MULTILIBS_DISTRIBUTION
+    "Stage LLVM 'multilibs' distribution for amd-llvm" OFF
+    "NOT WIN32" OFF)
+  # THEROCK_BUILD_COMGR_TESTS is assigned in compiler/CMakeLists.txt, after
+  # this option is created. Mirror that default so a testing build stages utils.
+  if(DEFINED THEROCK_BUILD_COMGR_TESTS)
+    set(_therock_comgr_tests "${THEROCK_BUILD_COMGR_TESTS}")
+  elseif(WIN32 AND THEROCK_FLAG_WINDOWS_DRIVER_BUILD)
+    set(_therock_comgr_tests OFF)
+  else()
+    set(_therock_comgr_tests "${THEROCK_BUILD_TESTING}")
+  endif()
+  set(_therock_utils_dist_default OFF)
+  if(THEROCK_BUILD_LLVM_TESTS OR THEROCK_BUILD_LLVM_TOOLS OR _therock_comgr_tests)
+    set(_therock_utils_dist_default ON)
+  endif()
+  option(THEROCK_ENABLE_COMPILER_UTILS_DISTRIBUTION
+    "Stage LLVM 'utils' distribution for amd-llvm" ${_therock_utils_dist_default})
+
+  set(_therock_amd_llvm_distribution)
+  if(THEROCK_ENABLE_COMPILER_DISTRIBUTION)
+    list(APPEND _therock_amd_llvm_distribution compiler)
+  endif()
+  if(THEROCK_ENABLE_COMPILER_RUNTIMES_DISTRIBUTION)
+    list(APPEND _therock_amd_llvm_distribution runtimes)
+  endif()
+  if(THEROCK_ENABLE_COMPILER_DEV_DISTRIBUTION)
+    list(APPEND _therock_amd_llvm_distribution dev)
+  endif()
+  if(THEROCK_ENABLE_COMPILER_TOOLS_DISTRIBUTION)
+    list(APPEND _therock_amd_llvm_distribution tools)
+  endif()
+  if(THEROCK_ENABLE_COMPILER_FORTRAN_DISTRIBUTION)
+    list(APPEND _therock_amd_llvm_distribution fortran)
+  endif()
+  if(THEROCK_ENABLE_COMPILER_MULTILIBS_DISTRIBUTION)
+    list(APPEND _therock_amd_llvm_distribution multilibs)
+  endif()
+  if(THEROCK_ENABLE_COMPILER_UTILS_DISTRIBUTION)
+    list(APPEND _therock_amd_llvm_distribution utils)
+  endif()
+  # FORCE so toggling THEROCK_ENABLE_COMPILER_*_DISTRIBUTION updates the effective
+  # list on reconfigure. Override by flipping the per-distribution options.
+  set(THEROCK_AMD_LLVM_DISTRIBUTION "${_therock_amd_llvm_distribution}" CACHE STRING
+    "Semicolon-separated LLVM distributions to build/stage for amd-llvm (composed from THEROCK_ENABLE_COMPILER_*_DISTRIBUTION). Empty = full cmake --build + cmake --install. See clang/cmake/caches/ROCm.cmake"
+    FORCE)
+  unset(_therock_amd_llvm_distribution)
+endif()
 
 ################################################################################
 # Manual features that don't map to artifacts
@@ -271,6 +341,15 @@ cmake_dependent_option(THEROCK_ROCWMMA_ENABLE_BENCHMARKS
   "THEROCK_ENABLE_ROCWMMA;THEROCK_BUILD_TESTING;NOT WIN32" OFF)
 
 # Additional manual features that don't map to artifacts
+
+set(THEROCK_ENABLE_EXPERIMENTAL_RUNTIMES OFF)
+# TODO: Move ROCDDI_RUNTIMES to BUILD_TOPOLOGY.toml once it produces artifacts.
+therock_add_feature(ROCDDI_RUNTIMES
+  GROUP EXPERIMENTAL_RUNTIMES
+  DESCRIPTION "Enables the rocddi runtimes build target"
+  REQUIRES BASE COMPILER
+  DISABLE_PLATFORMS windows
+)
 
 # Finalize all feature flags.
 therock_finalize_features()
@@ -374,6 +453,7 @@ set(THEROCK_BUNDLED_LIBBACKTRACE)
 set(THEROCK_BUNDLED_LIBCAP)
 set(THEROCK_BUNDLED_LIBDRM)
 set(THEROCK_BUNDLED_LIBIBERTY)
+set(THEROCK_BUNDLED_LIBICONV)
 set(THEROCK_BUNDLED_LIBLZMA)
 set(THEROCK_BUNDLED_LIBMNL)
 set(THEROCK_BUNDLED_LIBNL)
@@ -493,6 +573,21 @@ if(THEROCK_BUNDLE_SYSDEPS)
       set(THEROCK_BUNDLED_ZLIB therock-zlib)
       set(THEROCK_BUNDLED_ZSTD therock-zstd)
     endif()
+    if(THEROCK_ENABLE_SYSDEPS_GMP)
+      set(THEROCK_BUNDLED_GMP therock-gmp)
+    endif()
+    if(THEROCK_ENABLE_SYSDEPS_MPFR)
+      set(THEROCK_BUNDLED_MPFR therock-mpfr)
+    endif()
+    if(THEROCK_ENABLE_SYSDEPS_EXPAT)
+      set(THEROCK_BUNDLED_EXPAT therock-expat)
+    endif()
+    if(THEROCK_ENABLE_SYSDEPS_NCURSES)
+      set(THEROCK_BUNDLED_NCURSES therock-ncurses)
+    endif()
+    if(THEROCK_ENABLE_SYSDEPS_LIBICONV)
+      set(THEROCK_BUNDLED_LIBICONV therock-libiconv)
+    endif()
     if(THEROCK_ENABLE_SYSDEPS_AMD_MESA)
       # meson is only needed to build the amd-mesa/libva sysdep; gate the
       # requirement so bundled-sysdeps builds without mesa don't need it.
@@ -553,6 +648,7 @@ add_subdirectory(comm-libs)
 add_subdirectory(cv-libs)
 add_subdirectory(math-libs)
 add_subdirectory(ml-libs)
+add_subdirectory(bindings/fortran)
 
 if(THEROCK_BUILD_TESTING)
   add_subdirectory(examples)

@@ -158,6 +158,13 @@ if(_enable_rocRoller)
   )
 endif()
 
+# TensileLite's client has Windows compilation issues, and its C++ tests are
+# Linux-only for now. Keep both disabled on Windows.
+set(_tensilelite_build_testing "${THEROCK_BUILD_TESTING}")
+if(WIN32)
+  set(_tensilelite_build_testing OFF)
+endif()
+
 therock_cmake_subproject_declare(hipBLASLt
   EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hipblaslt"
   ADDITIONAL_SOURCE_INPUTS
@@ -173,18 +180,18 @@ therock_cmake_subproject_declare(hipBLASLt
   CMAKE_ARGS
     -DHIP_PLATFORM=amd
     -DHIPBLASLT_ENABLE_BLIS=OFF  # TODO: Evaluate
-    # TensileLite's C++ gtest suite (tests/) is Linux-only for now (unvalidated
-    # on Windows); mirrors the TENSILELITE_ENABLE_CLIENT guard below.
-    -DTENSILELITE_BUILD_TESTING=$<IF:$<BOOL:${WIN32}>,OFF,${THEROCK_BUILD_TESTING}>
-    -DTENSILELITE_ENABLE_CLIENT=$<IF:$<BOOL:${WIN32}>,OFF,${THEROCK_BUILD_TESTING}>
+    "-DTENSILELITE_BUILD_TESTING=${_tensilelite_build_testing}"
+    "-DTENSILELITE_ENABLE_CLIENT=${_tensilelite_build_testing}"
     -DHIPBLASLT_BUILD_TESTING=${THEROCK_BUILD_TESTING}
     -DHIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS=${THEROCK_BUILD_TESTING}
     -DROCISA_USE_STABLE_ABI=ON
     -DHIPBLASLT_ENABLE_ROCROLLER=${_enable_rocRoller}
     -DHIPBLASLT_ENABLE_FETCH=OFF
     -DHIPBLASLT_ENABLE_THEROCK=ON
-    # Lets hipBLASLt label TensileLite wheels with the ROCm package version
-    # ("git" in local builds means a dev identity).
+    # hipBLASLt computes its version from ROCM_VERSION (its version-keyframes.txt)
+    # and stamps THEROCK_PACKAGE_VERSION into its build identity and TensileLite
+    # wheels ("git" in local builds means a dev identity).
+    "-DROCM_VERSION=${ROCM_MAJOR_VERSION}.${ROCM_MINOR_VERSION}.${ROCM_PATCH_VERSION}"
     -DTHEROCK_PACKAGE_VERSION=${THEROCK_PACKAGE_VERSION}
   CMAKE_INCLUDES
     therock_explicit_finders.cmake
