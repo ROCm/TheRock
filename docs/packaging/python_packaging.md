@@ -67,6 +67,53 @@ It is expected that all packages are installed in the same site-lib, as they use
 relative symlinks and RPATHs that cross the top-level package boundary. The
 built-in tests (via `rocm-sdk test`) verify these conditions.
 
+## rocjitsu Python bindings
+
+The Linux [RFC0019](../rfcs/RFC0019-Custom-Python-Bindings-Layering.md) pilot
+adds one pure Python wheel, `rocjitsu`. It depends on the matching
+`rocm[libraries]` build and `cloudpickle`. In opted-in builds,
+`rocm-sdk-libraries` contains the native launcher, memory helper, libraries
+and configuration presets. The simulator loads in an isolated worker,
+so the calling process can already be running a notebook.
+
+To try a build, enable `build_rocjitsu` in the
+[Linux wheel workflow](../../.github/workflows/build_portable_linux_python_packages.yml).
+Use release type `ci`, a package version and Linux kpack-split artifacts
+with the simulator. The job builds the Python project at the `rocm-systems`
+revision recorded in the native build manifest. It uploads the tested binding
+to the run's SDK index. The pilot is off by default and does not publish
+nightly or stable releases.
+
+In a fresh environment, set `SDK_INDEX` to the run's package links URL.
+The simulator runs on the CPU and has no GPU-specific dependencies.
+Select a simulated device at runtime with a configuration preset.
+
+```bash
+python -m pip install --find-links "$SDK_INDEX" rocjitsu
+```
+
+```python
+import rocjitsu
+
+with rocjitsu.Session(rocjitsu.config.gfx942_cdna3) as sim:
+    print(sim.run(lambda x: x + 1, 41))
+```
+
+Installing `rocm[devel]` alone does not install the bindings or `cloudpickle`.
+With `rocm[libraries,devel]` installed, `rocm-sdk init` links devel to the
+same native files.
+Installing the bindings does not require devel or link initialization.
+
+To build locally, pass `--rocjitsu-runtime` to the SDK packaging command below.
+Install the resulting `rocm[libraries]` in a build environment and check out
+the matching `rocm-systems` revision. From TheRock, run
+
+```bash
+python -m pip install build packaging "setuptools>=77" tomli-w
+ROCM_SDK_VERSION="$(rocm-sdk version)" python build_tools/build_rocjitsu_wheel.py \
+  --source-dir rocm-systems/emulation/rocjitsu/python --dest-dir dist
+```
+
 ## Building Packages
 
 ROCm Python packages are built using the
