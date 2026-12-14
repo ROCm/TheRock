@@ -51,7 +51,8 @@ common = [
     "build_tools/packaging/python/tests/*",
     "build_tools/packaging/windows/tests/*",
     "build_tools/third_party/s3_management/tests/*",
-    "cmake/tests/*",
+    "cmake/tests/*_test.py",
+    "cmake/tests/*_utils.py",
     "external-builds/pytorch/tests/*",
     "test_tools/tests/*",
 
@@ -129,6 +130,7 @@ filenames = [
     "multi_arch_ci_host_asan.yml",
     "multi_arch_ci_linux.yml",
     "multi_arch_ci_windows.yml",
+    "multi_arch_ci_windows_driver.yml",
     "multi_arch_ci.yml",
     "setup_multi_arch.yml",
     "test_artifacts_structure.yml",
