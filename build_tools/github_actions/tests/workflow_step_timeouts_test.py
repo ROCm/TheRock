@@ -28,7 +28,6 @@ _FETCH_SOURCES_PATTERNS = ("fetch_sources.py",)
 # Tracked for follow-up in: ROCm/TheRock#7388
 _KNOWN_VIOLATIONS = frozenset(
     [
-        "bump_submodules.yml / bump-submodules / 'Checkout ROCm/TheRock'",
         "hip_tagging_automation.yml / tag-rocm-systems / 'Checkout ROCm/TheRock'",
         "manifest-diff.yml / generate-report / 'Checkout repository'",
         "multi_arch_build_portable_linux_pytorch_wheels.yml / build_pytorch_wheels / 'Checkout'",

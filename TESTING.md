@@ -241,7 +241,7 @@ We use [GitHub Actions](https://github.com/features/actions) in the
 
 - Lightweight checks: security_scan_pr.yml, pre-commit.yml, unit_tests.yml, therock-pr-bot.yml, etc.
 - CI/CD workflows: multi_arch_ci.yml, multi_arch_release.yml, etc.
-- Other automation: bump_submodules.yml, copy_release.yml, publish_build_manylinux_x86_64.yml
+- Other automation: bump_automation.yml, copy_release.yml, publish_build_manylinux_x86_64.yml, etc.
 
 Many of these workflows are central to day-to-day project development and
 official releases, so care must be taken to test them thoroughly.
@@ -561,7 +561,7 @@ combination of
   multiple subprojects together, and closely matches the release environment
 
 Attempts are made to "bump" each submodule reference in TheRock regularly (see
-[`.github/workflows/bump_submodules.yml`](/.github/workflows/bump_submodules.yml)),
+[`.github/workflows/bump_automation.yml`](/.github/workflows/bump_automation.yml)),
 and these "bump PRs" run more exhaustive builds and tests than "TheRock CI" runs
 in the subproject source repositories.
 

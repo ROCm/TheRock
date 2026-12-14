@@ -1,0 +1,97 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Forward bump: open a PR in TheRock advancing a submodule pin.
+name: Bump submodule in TheRock
+run-name: >-
+  Bump ${{ inputs.submodule }} in TheRock | ${{ inputs.target_branch }} |
+  ${{ inputs.dry_run && 'dry run' || 'live' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      submodule:
+        description: 'Submodule to bump in TheRock'
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - rocm-systems
+          - rocm-libraries
+          - rocgdb
+          - mesa-fork
+      target_branch:
+        description: 'Target branch in TheRock: main, release/therock-*, or release/bkc/therock-*'
+        default: 'main'
+        type: string
+      dry_run:
+        description: 'Dry run: log the diff only; skip pushing and opening PRs'
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  bump-submodule:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout ROCm/TheRock
+        timeout-minutes: 15
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Bump automation pushes from temporary clones authenticated with GitHub App tokens.
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Generate GitHub App token rocm-systems
+        if: inputs.submodule != 'rocm-libraries'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: systems-token
+        with:
+          app-id: ${{ secrets.ROCM_SYSTEMS_APP_ID }}
+          private-key: ${{ secrets.ROCM_SYSTEMS_APP_PRIVATE_KEY }}
+          owner: "ROCm"
+          # We will reuse the rocm-systems token for rocgdb and mesa-fork for now.
+          repositories: "rocm-systems,rocgdb,mesa-fork,TheRock"
+          permission-contents: write      # Push bump branches and delete stale branches.
+          permission-pull-requests: write # Manage PRs, labels, and breadcrumb comments.
+
+      - name: Generate GitHub App token rocm-libraries
+        if: inputs.submodule == 'all' || inputs.submodule == 'rocm-libraries'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: librarian-token
+        with:
+          app-id: ${{ secrets.ROCM_LIBRARIES_APP_ID }}
+          private-key: ${{ secrets.ROCM_LIBRARIES_APP_PRIVATE_KEY }}
+          owner: "ROCm"
+          repositories: "rocm-libraries,TheRock"
+          permission-contents: write      # Push bump branches and delete stale branches.
+          permission-pull-requests: write # Manage PRs, labels, and breadcrumb comments.
+
+      - name: Install prerequisites
+        run: |
+          pip install -r build_tools/github_actions/requirements-bump.txt
+
+      - name: Bump submodule in TheRock
+        env:
+          SUBMODULE: ${{ inputs.submodule }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SYSTEMS_TOKEN: ${{ steps.systems-token.outputs.token }}
+          LIBRARIES_TOKEN: ${{ steps.librarian-token.outputs.token }}
+        run: |
+          python3 build_tools/github_actions/bump_automation.py \
+            --event_type "workflow_dispatch" \
+            --operation "forward-bump" \
+            --submodule "${SUBMODULE}" \
+            --target_branch "${TARGET_BRANCH}" \
+            --dry_run "${DRY_RUN}" \
+            --systems_token "${SYSTEMS_TOKEN}" \
+            --libraries_token "${LIBRARIES_TOKEN}" \
+            --rocgdb_token "${SYSTEMS_TOKEN}" \
+            --mesa_token "${SYSTEMS_TOKEN}"

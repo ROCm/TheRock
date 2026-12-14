@@ -11,7 +11,9 @@ Upstream reference updates use a filtered sparse checkout of develop,
 including .github and configured-file parent directories. This preserves
 recursive workflow discovery while limiting the files checked out.
 
-See .github/workflows/bump_submodules.yml for the workflow definition.
+See .github/workflows/bump_automation.yml for scheduled and post-merge events,
+bump_submodule_in_therock.yml for manual submodule bumps, and
+bump_therock_into_repository.yml for manual TheRock ref updates.
 """
 
 import argparse
@@ -77,7 +79,7 @@ SUBMODULE_CONFIG = {
         # GitHub App bot identity that opens "Update TheRock reference to
         # (...)" PRs on this repo; only used by the "ci-env" updater's stale
         # pin-PR cleanup. Each downstream repo has its own GitHub App (see
-        # ROCM_LIBRARIES_APP_ID / ROCM_SYSTEMS_APP_ID in bump_submodules.yml),
+        # ROCM_LIBRARIES_APP_ID / ROCM_SYSTEMS_APP_ID in the bump workflows),
         # so this must not be hardcoded as a single module-wide constant.
         "bot_author": "assistant-librarian[bot]",
         # Changes to rocm-libraries should run the full matrix of CI jobs:
