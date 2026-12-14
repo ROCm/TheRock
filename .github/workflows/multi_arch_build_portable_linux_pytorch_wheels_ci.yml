@@ -69,8 +69,8 @@ on:
         default: "az-linux-scale-rocm-default-prod"
       build_variant:
         description: >-
-          Build variant (release, asan, asan-debug, host-asan, host-asan-debug).
-          A variant containing asan builds the torch wheel with AddressSanitizer.
+          Build variant, for example `asan`. A variant containing asan builds
+          the torch wheel with AddressSanitizer.
         type: string
         default: "release"
       repository:
@@ -131,8 +131,8 @@ on:
         default: "az-linux-scale-rocm-default-prod"
       build_variant:
         description: >-
-          Build variant (release, asan, asan-debug, host-asan, host-asan-debug).
-          A variant containing asan builds the torch wheel with AddressSanitizer.
+          Build variant, for example `asan`. A variant containing asan builds
+          the torch wheel with AddressSanitizer.
         type: string
         default: "release"
 
