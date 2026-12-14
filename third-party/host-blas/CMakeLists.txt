@@ -25,11 +25,9 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     therock_subproject_fetch(therock-OpenBLAS-sources
       CMAKE_PROJECT
       SOURCE_DIR "${_source_dir}"
-      # Originally mirrored from: https://github.com/OpenMathLib/OpenBLAS/archive/18638c70eff1f0d08e2833b2724deaa128d6a334.tar.gz
-      URL https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/OpenBLAS-18638c7.tar.gz
-      URL_HASH SHA256=5d81882fdf45a92a190bda2be2922d3372fef19af8f4442f720c0ebc4d10eba8
-      # Originally posted MD5 was recomputed as SHA256 manually:
-      # URL_HASH MD5=853a0c5c0747c5943e7ef4bbb793162d
+      # Originally mirrored from: https://github.com/OpenMathLib/OpenBLAS/archive/93a2969ea669278b463ce8c73e501ca804ed9f56.tar.gz
+      URL https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/OpenBLAS-93a2969.tar.gz
+      URL_HASH SHA256=5e7bb74c0a2c83bc1e66cdaa7eb78da396a4baf6a2c8d1cd981ec03cf70f87c3
       PATCH_COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/build_tools/patch_third_party_source.py ${CMAKE_SOURCE_DIR}/patches/third-party/host-blas
       TOUCH "${_download_stamp}"
     )

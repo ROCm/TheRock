@@ -10,6 +10,7 @@ Importing the module is side-effect-free thanks to its ``__main__`` guard.
 
 import json
 import locale
+import re
 import shutil
 import subprocess
 import sys
@@ -28,9 +29,11 @@ import compute_rocm_package_version as crpv  # noqa: E402
 STABLE_BASE = "https://stable.repo.amd.com/rocm/core/packages"
 RC_BASE = "https://rc.repo.amd.com/rocm/core/packages"
 NIGHTLY_BASE = "https://nightly.repo.amd.com/rocm/core/packages"
-# The signing key, supplied whole. It sits beside core/ rather than under
-# STABLE_BASE, which is why it is a separate input rather than derived from it.
+DEV_BASE = "https://dev.repo.amd.com/rocm/core/packages"
+# The signing key, supplied whole. It is not under the packages base, and where
+# it sits differs by stream, which is why it is a separate input.
 STABLE_KEY_URL = "https://stable.repo.amd.com/rocm/gpg/packages.gpg"
+NIGHTLY_KEY_URL = "https://nightly.repo.amd.com/rocm/core/gpg/nightly.gpg"
 NIGHTLY_SUB = "20260716-12345"
 
 
@@ -106,6 +109,7 @@ _STREAM_BASES = {
     "stable": STABLE_BASE,
     "rc": RC_BASE,
     "nightly": NIGHTLY_BASE,
+    "dev": DEV_BASE,
 }
 
 
@@ -143,12 +147,14 @@ def test_rc_baseurl_is_per_distro(profile, expected):
 
 
 def test_gpg_key_url_is_outside_the_packages_base():
-    # The key sits beside core/ while packages live under core/packages/, so it
+    # Packages live under core/packages/, and the key is not under it: the
+    # stable key sits beside core/, the nightly key under core/gpg/. So it
     # cannot be reached by appending to the base. This is the whole reason the
     # key URL is its own argument, so pin the relationship rather than trusting
     # the comment that says so.
     assert not STABLE_KEY_URL.startswith(STABLE_BASE)
-    # Nor by trimming: the key is not under the base's parent either.
+    assert not NIGHTLY_KEY_URL.startswith(NIGHTLY_BASE)
+    # Nor by trimming the stable base: its key is not under the parent either.
     assert not STABLE_KEY_URL.startswith(STABLE_BASE.rsplit("/", 1)[0])
 
 
@@ -158,7 +164,7 @@ def test_key_url_is_used_verbatim(monkeypatch):
     # builder that still derived the tail would fetch a different URL here.
     seen = []
     monkeypatch.setattr(brp, "_fetch_signing_key", lambda url: seen.append(url) or b"k")
-    monkeypatch.setattr(brp, "_extract_pinned_key", lambda key: key)
+    monkeypatch.setattr(brp, "_extract_pinned_key", lambda key, fingerprint: key)
     args = _args()
     args.gpg_key_url = "https://example.invalid/somewhere/else/custom-key.gpg"
     brp.load_signing_key(args)
@@ -195,13 +201,12 @@ def test_only_the_build_id_shape_carries_a_sub_folder():
         assert NIGHTLY_SUB not in _baseurl(profile, "stable", STABLE_BASE)
 
 
-def test_signedness_follows_the_shape():
-    # Not an independent axis: the flat streams are the ones publishing
-    # InRelease/Release.gpg and repomd.xml.asc.
-    for stream in brp.STREAMS:
-        assert brp.is_signed(stream) is (brp.stream_shape(stream) == brp._FLAT)
-    assert brp.is_signed("stable") is True
-    assert brp.is_signed("nightly") is False
+def test_signed_streams():
+    # Not the shape: nightly is a build_id stream and is signed, dev is not.
+    assert {s for s in brp.STREAMS if brp.is_signed(s)} == {"stable", "rc", "nightly"}
+    assert brp.is_signed("dev") is False
+    with pytest.raises(ValueError):
+        brp.is_signed("bogus")
 
 
 def test_unknown_stream_is_rejected_before_it_reaches_a_url():
@@ -381,6 +386,8 @@ def test_main_skips_verification_for_nightly(monkeypatch, tmp_path):
             NIGHTLY_BASE,
             "--repo-sub-folder",
             NIGHTLY_SUB,
+            "--gpg-key-url",
+            NIGHTLY_KEY_URL,
             "--rocm-version",
             "10.0.0",
             "--dest-dir",
@@ -454,10 +461,15 @@ def test_build_context_threads_profile_and_stream(profile):
 # --- signing ------------------------------------------------------------------
 
 
-def test_signed_lines():
-    assert brp.is_signed("stable") is True
-    assert brp.is_signed("stable") is True
-    assert brp.is_signed("nightly") is False
+def test_each_signed_stream_pins_its_own_key():
+    # Literal on purpose: these are the keys users end up trusting. stable and
+    # rc share the AMD ROCm key; nightly is signed with a separate one.
+    rocm = "D0F004A0025A1145C7807FCD0701EAC4D5E02107"
+    assert brp.SIGNING_KEY_FINGERPRINTS == {
+        "stable": rocm,
+        "rc": rocm,
+        "nightly": "D9F214268303204E0029B8AB7515E2D780D8952B",
+    }
 
 
 # --- signing-key fetch hardening ----------------------------------------------
@@ -540,10 +552,40 @@ def test_load_signing_key_embeds_only_the_extracted_key(monkeypatch):
     # The pinned-key extraction runs gpg; the real-gpg tests below cover it.
     seen = []
     monkeypatch.setattr(
-        brp, "_extract_pinned_key", lambda key: seen.append(key) or b"PINNED KEY"
+        brp,
+        "_extract_pinned_key",
+        lambda key, fingerprint: seen.append((key, fingerprint)) or b"PINNED KEY",
     )
     assert brp.load_signing_key(_args()) == b"PINNED KEY"
-    assert seen == [b"ARMORED KEY"]
+    assert seen == [(b"ARMORED KEY", brp.SIGNING_KEY_FINGERPRINTS["stable"])]
+
+
+def test_load_signing_key_pins_the_streams_own_key(monkeypatch):
+    # A nightly build must check the fetched key against the nightly key, not
+    # the ROCm key the other signed streams use.
+    monkeypatch.setattr(
+        brp.urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeResponse(b"ARMORED KEY", NIGHTLY_KEY_URL),
+    )
+    seen = []
+    monkeypatch.setattr(
+        brp,
+        "_extract_pinned_key",
+        lambda key, fingerprint: seen.append(fingerprint) or b"PINNED KEY",
+    )
+    args = _args(
+        "--stream",
+        "nightly",
+        "--repo-base-url",
+        NIGHTLY_BASE,
+        "--repo-sub-folder",
+        NIGHTLY_SUB,
+        "--gpg-key-url",
+        NIGHTLY_KEY_URL,
+    )
+    brp.load_signing_key(args)
+    assert seen == ["D9F214268303204E0029B8AB7515E2D780D8952B"]
 
 
 def test_load_signing_key_prefers_key_file(monkeypatch, tmp_path):
@@ -624,10 +666,9 @@ def signing_keys(tmp_path_factory):
 
 
 @_needs_gpg
-def test_extract_pinned_key_accepts_the_pinned_key_alone(monkeypatch, signing_keys):
+def test_extract_pinned_key_accepts_the_pinned_key_alone(signing_keys):
     fingerprint, armored = signing_keys["pinned"]
-    monkeypatch.setattr(brp, "EXPECTED_KEY_FINGERPRINT", fingerprint)
-    out = brp._extract_pinned_key(armored)
+    out = brp._extract_pinned_key(armored, fingerprint)
     listing = subprocess.run(
         [_GPG, "--with-colons", "--show-keys"],
         input=out,
@@ -644,11 +685,10 @@ def test_extract_pinned_key_accepts_the_pinned_key_alone(monkeypatch, signing_ke
     [("pinned", "extra"), ("extra", "pinned"), ("extra",)],
     ids=["pinned+extra", "extra+pinned", "extra"],
 )
-def test_extract_pinned_key_rejects_any_other_key(monkeypatch, signing_keys, order):
-    monkeypatch.setattr(brp, "EXPECTED_KEY_FINGERPRINT", signing_keys["pinned"][0])
+def test_extract_pinned_key_rejects_any_other_key(signing_keys, order):
     armored = b"".join(signing_keys[name][1] for name in order)
     with pytest.raises(ValueError):
-        brp._extract_pinned_key(armored)
+        brp._extract_pinned_key(armored, signing_keys["pinned"][0])
 
 
 def test_fetch_signing_key_retries_then_succeeds(monkeypatch):
@@ -734,7 +774,7 @@ def test_extract_pinned_key_reports_gpg_error_for_a_non_key():
     # A key URL that serves something else (an HTML error page with a 200, say)
     # must fail with real gpg's own explanation.
     with pytest.raises(RuntimeError, match="no valid OpenPGP data found"):
-        brp._extract_pinned_key(b"not a key\n")
+        brp._extract_pinned_key(b"not a key\n", "A" * 40)
 
 
 # --- versioning ---------------------------------------------------------------
@@ -749,13 +789,23 @@ CI_DATE = "20261013"
 
 # The release type whose packages each stream's repository serves, and so the
 # one CI computes --rocm-version for. A new stream needs an entry here.
-_RELEASE_TYPES = {"stable": "release", "rc": "prerelease", "nightly": "nightly"}
+_RELEASE_TYPES = {
+    "stable": "release",
+    "rc": "prerelease",
+    "nightly": "nightly",
+    "dev": "dev",
+}
+# dev rpm versions carry the commit; pinned so they don't depend on the checkout.
+CI_SHA = "1f23855f"
 
 
 def _ci_version(stream, pkg_type, base=CI_ROCM_VERSION, date=CI_DATE, candidate="3"):
     """Return the --rocm-version CI passes when it builds ``stream``."""
     release_type = _RELEASE_TYPES[stream]
-    with mock.patch.object(crpv, "get_current_date", return_value=date):
+    with (
+        mock.patch.object(crpv, "get_current_date", return_value=date),
+        mock.patch.object(crpv, "get_git_sha", return_value=CI_SHA),
+    ):
         return crpv.compute_version(
             package_type=pkg_type,
             release_type=release_type,
@@ -792,6 +842,8 @@ def test_ci_passes_the_version_of_the_rocm_packages():
     assert _ci_version("rc", "rpm") == "10.1.0~rc3"
     assert _ci_version("nightly", "deb") == "10.1.0~20261013"
     assert _ci_version("nightly", "rpm") == "10.1.0~20261013"
+    assert _ci_version("dev", "deb") == "10.1.0~dev20261013"
+    assert _ci_version("dev", "rpm") == f"10.1.0~20261013g{CI_SHA}"
 
 
 @pytest.mark.parametrize(
@@ -800,6 +852,11 @@ def test_ci_passes_the_version_of_the_rocm_packages():
         ("stable", "10.1.0-1~ubuntu2404", "10.1.0-1.stable.el8"),
         ("rc", "10.1.0~pre3-1~ubuntu2404", "10.1.0~rc3-1.rc.el8"),
         ("nightly", "10.1.0~20261013-1~ubuntu2404", "10.1.0~20261013-1.nightly.el8"),
+        (
+            "dev",
+            "10.1.0~dev20261013-1~ubuntu2404",
+            f"10.1.0~20261013g{CI_SHA}-1.dev.el8",
+        ),
     ],
 )
 def test_every_stream_carries_the_version_it_is_given(stream, deb, rpm):
@@ -824,11 +881,8 @@ def test_rpm_release_carries_the_stream_whatever_the_version():
 # The profile has to reach the package version, because one package is built per
 # profile and their contents differ -- each embeds its own repository URL.
 #
-# These two tests pass explicit profile names rather than iterating OS_PROFILES.
-# OS_PROFILES currently holds exactly one deb profile, so a loop over it would
-# compare a one-element set against itself and pass no matter what deb_version
-# did with the argument -- including ignoring it. Naming a second debian-family
-# profile keeps the assertion honest before that profile is added for real.
+# These two tests pass explicit profile names rather than iterating OS_PROFILES,
+# so they test deb_version itself and don't depend on which profiles are listed.
 
 
 @pytest.mark.parametrize(
@@ -862,10 +916,7 @@ def test_every_rpm_profile_has_a_dist_tag():
 def test_rpm_profiles_never_share_a_package_version():
     tags = [p["dist_tag"] for p in brp.OS_PROFILES.values() if p["pkg_type"] == "rpm"]
     assert len(tags) == len(set(tags))
-    # Include a second SUSE profile: the collision only becomes reachable once
-    # one exists, and it must be distinguishable before then.
-    all_tags = tags + [".sles15"]
-    assert len({_rpm("stable", dist=t) for t in all_tags}) == len(all_tags)
+    assert len({_rpm("stable", dist=t) for t in tags}) == len(tags)
 
 
 def test_version_suffix_reaches_both_package_types():
@@ -947,6 +998,7 @@ _CI_PAIRS = [
     pytest.param(("rc", {}), ("rc", {"candidate": "4"}), id="next-candidate"),
     pytest.param(("nightly", {}), ("nightly", {"date": "20261014"}), id="next-nightly"),
     pytest.param(("stable", {}), ("nightly", {"base": "10.2.0"}), id="next-release"),
+    pytest.param(("dev", {}), ("dev", {"date": "20261014"}), id="next-dev"),
 ]
 
 
@@ -973,13 +1025,13 @@ def test_rpm_repo_setup_packages_sort_like_their_rocm_packages(a, b):
 
 
 @_needs_dpkg
-@pytest.mark.parametrize("stream", ["rc", "nightly"])
+@pytest.mark.parametrize("stream", ["rc", "nightly", "dev"])
 def test_deb_stable_outranks_the_other_streams_at_its_rocm_version(stream):
     assert _deb_cmp(_ci_deb(stream), _ci_deb("stable")) == -1
 
 
 @_needs_rpm
-@pytest.mark.parametrize("stream", ["rc", "nightly"])
+@pytest.mark.parametrize("stream", ["rc", "nightly", "dev"])
 def test_rpm_stable_outranks_the_other_streams_at_its_rocm_version(stream):
     assert _rpm_cmp(_ci_rpm(stream), _ci_rpm("stable")) == -1
 
@@ -999,6 +1051,15 @@ def test_rpm_stable_outranks_the_other_streams_at_its_rocm_version(stream):
 )
 def test_deb_versions_sort_in_release_order(lower, higher, why):
     assert _deb_cmp(_deb(**lower), _deb(**higher)) == -1, why
+
+
+@_needs_dpkg
+def test_deb_same_day_dev_builds_sort_by_run():
+    # dev publishes several builds a day at one version; CI passes the run ID as
+    # the suffix, so a later run is an upgrade.
+    version = _ci_version("dev", "deb")
+    earlier, later = _deb(version, "43000000001"), _deb(version, "43000000002")
+    assert _deb_cmp(earlier, later) == -1
 
 
 # The rpm %changelog date must stay English on any build machine. strftime and
@@ -1043,7 +1104,7 @@ def test_rpm_changelog_date_is_english_under_a_foreign_locale():
 
 def test_stream_rejects_unknown():
     with pytest.raises(SystemExit):
-        _args("--stream", "dev")
+        _args("--stream", "weekly")
 
 
 def test_repo_base_url_required():
@@ -1240,8 +1301,14 @@ def test_rpm_repo_signed_has_gpgcheck_and_gpgkey():
     assert f"baseurl={STABLE_EXPECTED['rhel10']}" in out
 
 
-def test_rpm_repo_nightly_unsigned_no_gpgkey():
+def test_rpm_repo_nightly_signed_has_gpgcheck_and_gpgkey():
     out = _rpm_repo("nightly", NIGHTLY_BASE, NIGHTLY_SUB)
+    assert "gpgcheck=1" in out
+    assert "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm" in out
+
+
+def test_rpm_repo_dev_unsigned_no_gpgkey():
+    out = _rpm_repo("dev", DEV_BASE, NIGHTLY_SUB)
     assert "gpgcheck=0" in out
     assert "gpgkey" not in out
 
@@ -1289,8 +1356,14 @@ def test_deb_sources_signed_fields():
     assert "Trusted:" not in out
 
 
-def test_deb_sources_nightly_trusted_not_signed():
+def test_deb_sources_nightly_signed():
     out = _deb_sources("nightly", NIGHTLY_BASE, NIGHTLY_SUB)
+    assert "Signed-By: /usr/share/keyrings/amdrocm.gpg" in out
+    assert "Trusted:" not in out
+
+
+def test_deb_sources_dev_trusted_not_signed():
+    out = _deb_sources("dev", DEV_BASE, NIGHTLY_SUB)
     assert "Trusted: yes" in out
     assert "Signed-By:" not in out
 
@@ -1298,10 +1371,10 @@ def test_deb_sources_nightly_trusted_not_signed():
 # --- rpm spec rendering -------------------------------------------------------
 
 
-def _spec(stream: str, base: str, sub: str = "") -> str:
+def _spec(stream: str, base: str, sub: str = "", os_profile: str = "rhel10") -> str:
     extra = [
         "--os-profile",
-        "rhel10",
+        os_profile,
         "--stream",
         stream,
         "--repo-base-url",
@@ -1310,7 +1383,7 @@ def _spec(stream: str, base: str, sub: str = "") -> str:
     if sub:
         extra += ["--repo-sub-folder", sub]
     args = _args(*extra)
-    ctx = brp.build_context(args, brp.OS_PROFILES["rhel10"])
+    ctx = brp.build_context(args, brp.OS_PROFILES[os_profile])
     version, release = brp.rpm_version_release(
         stream, args.rocm_version, args.version_suffix, ctx["dist_tag"]
     )
@@ -1350,10 +1423,13 @@ def test_spec_release_line_is_exact(stream, sub, expected):
     assert expected in lines, [line for line in lines if line.startswith("Release:")]
 
 
-def test_spec_signed_installs_key_nightly_does_not():
-    signed = _spec("stable", STABLE_BASE)
-    assert "/etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm" in signed
-    unsigned = _spec("nightly", NIGHTLY_BASE, NIGHTLY_SUB)
+def test_spec_signed_installs_key_dev_does_not():
+    for signed in (
+        _spec("stable", STABLE_BASE),
+        _spec("nightly", NIGHTLY_BASE, NIGHTLY_SUB),
+    ):
+        assert "/etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm" in signed
+    unsigned = _spec("dev", DEV_BASE, NIGHTLY_SUB)
     assert "RPM-GPG-KEY-amdrocm" not in unsigned
 
 
@@ -1372,11 +1448,12 @@ def test_spec_conflicts_with_the_legacy_installer_on_every_stream(stream, sub):
     assert f"Conflicts: {brp.LEGACY_INSTALLER_PACKAGE}" in _spec(stream, base, sub)
 
 
+@pytest.mark.parametrize("os_profile", ["rhel10", "azl3"])
 @pytest.mark.parametrize(
     "stream,sub",
     ALL_STREAMS,
 )
-def test_spec_install_scriptlet_only_prints(stream, sub):
+def test_spec_install_scriptlet_only_prints(stream, sub, os_profile):
     # The package ships the key as a file and points gpgkey= at it; it must not
     # try to import it into the rpm keyring from a scriptlet.
     #
@@ -1397,7 +1474,7 @@ def test_spec_install_scriptlet_only_prints(stream, sub):
     # check would have been the stronger guard while there was no scriptlet at
     # all; now that one exists, the trap is someone extending it.
     base = _base_for(stream)
-    out = _spec(stream, base, sub)
+    out = _spec(stream, base, sub, os_profile)
 
     def _statements(text: str) -> list[str]:
         """Non-comment, non-blank lines -- what the spec actually executes."""
@@ -1409,14 +1486,37 @@ def test_spec_install_scriptlet_only_prints(stream, sub):
 
     # Across the whole spec, so a scriptlet added later -- %pre, %posttrans --
     # is covered too, not just the %post below. Comments are excluded because
-    # the spec documents this hazard by name.
-    assert not [s for s in _statements(out) if "rpm --import" in s]
+    # the spec documents this hazard by name, and so is a plain message telling
+    # the user to run it (the azl3 hint), which executes nothing.
+    message = re.compile(r'echo "[^"`$;&|]*"\Z')
+    assert not [
+        s for s in _statements(out) if "rpm --import" in s and not message.match(s)
+    ]
 
     body = out.split("\n%post\n", 1)[1].split("\n%files", 1)[0]
     statements = _statements(body)
     assert statements, "expected the %post scriptlet to print something"
     # Messages only: nothing that could reach the rpm database or the network.
     assert all(s.startswith("echo ") for s in statements), statements
+
+
+@pytest.mark.parametrize(
+    "os_profile", ["rhel8", "rhel9", "rhel10", "sles15", "sles16", "azl3"]
+)
+@pytest.mark.parametrize("stream,sub", ALL_STREAMS)
+def test_spec_tells_azl3_users_to_import_the_key_on_signed_streams(
+    stream, sub, os_profile
+):
+    # tdnf checks a package's signature before importing the gpgkey= key, so
+    # the first ROCm package install from a signed stream fails. dnf and zypper
+    # import first.
+    out = _spec(stream, _base_for(stream), sub, os_profile)
+    hint = (
+        'echo "Before installing ROCm packages, run '
+        "'sudo rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-amdrocm'.\""
+    )
+    expected = os_profile == "azl3" and brp.is_signed(stream)
+    assert (hint in out.splitlines()) is expected
 
 
 def test_spec_files_sets_root_ownership_before_listing_anything():
@@ -1451,8 +1551,9 @@ def test_control_conflicts_with_the_legacy_installer_on_every_stream(stream):
     # case. Declared for every stream, since that package configures a
     # ROCm repository regardless of which stream this one points at.
     extra = ["--stream", stream]
-    if stream == "nightly":
-        extra += ["--repo-base-url", NIGHTLY_BASE, "--repo-sub-folder", NIGHTLY_SUB]
+    if brp.stream_shape(stream) == brp._BUILD_ID:
+        base, sub = _base_for(stream), _sub_for(stream)
+        extra += ["--repo-base-url", base, "--repo-sub-folder", sub]
     ctx = brp.build_context(_args(*extra), brp.OS_PROFILES["ubuntu2404"])
     out = _render("template/repo/deb/control.j2", ctx)
     assert f"Conflicts: {brp.LEGACY_INSTALLER_PACKAGE}" in out
@@ -1525,6 +1626,7 @@ def test_install_maps_keyring_only_when_signed():
     keyring = PurePosixPath(brp.DEB_KEYRING_PATH)
     assert f"{keyring.name} {keyring.parent}/" in out_signed
 
+    # nightly is a per-build stream and signed, so it maps the keyring too.
     args_n = _args(
         "--stream",
         "nightly",
@@ -1537,26 +1639,53 @@ def test_install_maps_keyring_only_when_signed():
         "template/repo/deb/install.j2",
         brp.build_context(args_n, brp.OS_PROFILES["ubuntu2404"]),
     )
+    assert f"{keyring.name} {keyring.parent}/" in out_nightly
+
+    args_d = _args(
+        "--stream",
+        "dev",
+        "--repo-base-url",
+        DEV_BASE,
+        "--repo-sub-folder",
+        NIGHTLY_SUB,
+    )
+    out_dev = _render(
+        "template/repo/deb/install.j2",
+        brp.build_context(args_d, brp.OS_PROFILES["ubuntu2404"]),
+    )
     # No keyring file or directory is mapped for an unsigned stream.
-    assert "amdrocm.gpg" not in out_nightly
-    assert "/usr/share/keyrings/" not in out_nightly
+    assert "amdrocm.gpg" not in out_dev
+    assert "/usr/share/keyrings/" not in out_dev
 
 
 # --- list-profiles --------------------------------------------------------
 
 
 def test_list_profiles_rpm():
-    assert brp.list_profiles("rpm") == ["rhel8", "rhel10", "sles16"]
+    assert brp.list_profiles("rpm") == [
+        "rhel8",
+        "rhel10",
+        "sles16",
+        "rhel9",
+        "sles15",
+        "azl3",
+    ]
 
 
 def test_list_profiles_deb():
-    assert brp.list_profiles("deb") == ["ubuntu2404"]
+    assert brp.list_profiles("deb") == [
+        "ubuntu2404",
+        "ubuntu2204",
+        "ubuntu2604",
+        "debian12",
+        "debian13",
+    ]
 
 
 def test_list_profiles_cli_emits_json(capsys):
     brp.run_list_profiles(["--pkg-type", "rpm"])
     out = capsys.readouterr().out
-    assert json.loads(out) == ["rhel8", "rhel10", "sles16"]
+    assert json.loads(out) == ["rhel8", "rhel10", "sles16", "rhel9", "sles15", "azl3"]
 
 
 def test_list_profiles_cli_rejects_invalid_pkg_type(capsys):
@@ -1567,7 +1696,13 @@ def test_list_profiles_cli_rejects_invalid_pkg_type(capsys):
 def test_main_dispatches_list_profiles(capsys):
     brp.main(["list-profiles", "--pkg-type", "deb"])
     out = capsys.readouterr().out
-    assert json.loads(out) == ["ubuntu2404"]
+    assert json.loads(out) == [
+        "ubuntu2404",
+        "ubuntu2204",
+        "ubuntu2604",
+        "debian12",
+        "debian13",
+    ]
 
 
 # --- dest-dir normalization -----------------------------------------------
@@ -1619,6 +1754,7 @@ EXPECTED_REPO_FILE_STEMS = {
     "stable": "amdrocm-stable",
     "rc": "amdrocm-stablerc",
     "nightly": "amdrocm-nightly",
+    "dev": "amdrocm-dev",
 }
 
 
