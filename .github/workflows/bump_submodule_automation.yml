@@ -1,11 +1,36 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-# Scheduled forward bumps and post-merge maintenance. For manual bumps, use
-# bump_submodule_in_therock.yml or bump_therock_into_repository.yml.
-name: Bump automation
+# Forward bumps advance submodule pins in TheRock, on a schedule or by dispatch.
+# Post-merge maintenance updates downstream TheRock refs and queues the next bump.
+# For manual reverse bumps, use bump_therock_into_repository.yml.
+name: Bump submodule automation
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' &&
+      format('Bump {0} in TheRock | {1} | {2}', inputs.submodule,
+        inputs.target_branch, inputs.dry_run && 'dry run' || 'live') || '' }}
 
 on:
+  workflow_dispatch:
+    inputs:
+      submodule:
+        description: 'Submodule to bump in TheRock'
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - rocm-systems
+          - rocm-libraries
+          - rocgdb
+          - mesa-fork
+      target_branch:
+        description: 'Target branch in TheRock: main, release/therock-*, or release/bkc/therock-*'
+        default: 'main'
+        type: string
+      dry_run:
+        description: 'Dry run: log the diff only; skip pushing and opening PRs'
+        default: false
+        type: boolean
   schedule:
     - cron: "0 */12 * * *" # Existing cadence: rocgdb and mesa-fork. UTC: 12AM/12PM; Eastern: 8PM/8AM; Pacific: 5PM/5AM.
     - cron: "0 7 * * *" # rocm-systems and rocm-libraries. UTC: 7AM; Eastern: 3AM; Pacific: 12AM.
@@ -58,6 +83,7 @@ jobs:
           python-version: '3.11'
 
       - name: Generate GitHub App token rocm-systems
+        if: github.event_name != 'workflow_dispatch' || inputs.submodule != 'rocm-libraries'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: systems-token
         with:
@@ -71,6 +97,7 @@ jobs:
           permission-workflows: write     # Update TheRock refs in upstream workflow files.
 
       - name: Generate GitHub App token rocm-libraries
+        if: github.event_name != 'workflow_dispatch' || inputs.submodule == 'all' || inputs.submodule == 'rocm-libraries'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: librarian-token
         with:
@@ -105,6 +132,26 @@ jobs:
               --rocgdb_token "${SYSTEMS_TOKEN}" \
               --mesa_token "${SYSTEMS_TOKEN}"
           done
+
+      - name: Bump submodule in TheRock
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SUBMODULE: ${{ inputs.submodule }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SYSTEMS_TOKEN: ${{ steps.systems-token.outputs.token }}
+          LIBRARIES_TOKEN: ${{ steps.librarian-token.outputs.token }}
+        run: |
+          python3 build_tools/github_actions/bump_automation.py \
+            --event_type "workflow_dispatch" \
+            --operation "forward-bump" \
+            --submodule "${SUBMODULE}" \
+            --target_branch "${TARGET_BRANCH}" \
+            --dry_run "${DRY_RUN}" \
+            --systems_token "${SYSTEMS_TOKEN}" \
+            --libraries_token "${LIBRARIES_TOKEN}" \
+            --rocgdb_token "${SYSTEMS_TOKEN}" \
+            --mesa_token "${SYSTEMS_TOKEN}"
 
       # Temporary clones and pushes use SYSTEMS_TOKEN or LIBRARIES_TOKEN from the App token steps.
       # ACTIONS_TOKEN is the workflow GITHUB_TOKEN (actions: write) and only cancels runs.

@@ -11,8 +11,8 @@ Upstream reference updates use a filtered sparse checkout of develop,
 including .github and configured-file parent directories. This preserves
 recursive workflow discovery while limiting the files checked out.
 
-See .github/workflows/bump_automation.yml for scheduled and post-merge events,
-bump_submodule_in_therock.yml for manual submodule bumps, and
+See .github/workflows/bump_submodule_automation.yml for scheduled/manual submodule
+bumps and post-merge events, and
 bump_therock_into_repository.yml for manual TheRock ref updates.
 """
 
