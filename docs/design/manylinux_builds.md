@@ -62,6 +62,9 @@ Optional size optimizations are disabled by default, except that
 `THEROCK_ENABLE_ICF` defaults to ON on Linux when `THEROCK_SLIM_ARTIFACTS` is
 ON (set in the top-level `CMakeLists.txt`; an explicit `-D` overrides it).
 `THEROCK_SLIM_ARTIFACTS` is OFF for every GPU target unless set explicitly.
+When it is ON, `THEROCK_ENABLE_FLANG` and `THEROCK_ENABLE_CLANG_TOOLS_EXTRA`
+default to OFF, so the compiler is built without flang, MLIR and clang-tidy;
+each can still be set explicitly in either direction.
 `THEROCK_ENABLE_ICF` enables
 LLD identical code folding, and `THEROCK_HIP_HIDE_INLINE_SYMBOLS` changes HIP
 inline symbol visibility. `THEROCK_MIOPEN_PACK_RELATIVE_RELOCS` enables packed
