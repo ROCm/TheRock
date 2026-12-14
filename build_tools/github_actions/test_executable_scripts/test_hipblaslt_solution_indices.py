@@ -23,9 +23,6 @@ PREFIX = THEROCK_BIN_DIR.parent
 SHARD_INDEX = int(os.getenv("SHARD_INDEX", "1")) - 1
 TOTAL_SHARDS = int(os.getenv("TOTAL_SHARDS", "1"))
 
-# The gfx target whose library each family's job sweeps.
-TARGETS = {"gfx94X-dcgpu": "gfx942", "gfx950-dcgpu": "gfx950"}
-
 # Each emulator process keeps about two cores busy.
 WORKERS = max(1, len(os.sched_getaffinity(0)) // 2)
 
@@ -34,7 +31,10 @@ WORKERS = max(1, len(os.sched_getaffinity(0)) // 2)
 # other case needs at most 2^30 multiply-adds.
 MAX_MULTIPLY_ADDS = 2**31
 
-target = TARGETS[os.environ["AMDGPU_FAMILIES"]]
+# The job sweeps the library of the single gfx target its family tests.
+target = os.environ["AMDGPU_TARGETS"]
+if "," in target:
+    raise SystemExit(f"Expected one gfx target in AMDGPU_TARGETS, got {target!r}")
 out = (
     PREFIX
     / "solution-index-results"
