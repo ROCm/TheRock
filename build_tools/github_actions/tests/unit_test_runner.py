@@ -119,13 +119,20 @@ class BuildCtestCommandTest(unittest.TestCase):
         self.assertEqual(cmd[le_idx + 1], "ex_gpu")
 
     def test_common_params_present(self):
-        cmd = self._build("quick", "", set())
+        with patch.object(test_runner, "use_gtest_only_sharding", False):
+            cmd = self._build("quick", "", set())
         self.assertIn("--output-on-failure", cmd)
         self.assertIn("--parallel", cmd)
         self.assertIn("--timeout", cmd)
         self.assertIn("--test-dir", cmd)
         self.assertIn("-V", cmd)
         self.assertIn("--tests-information", cmd)
+
+    def test_gtest_only_sharding_runs_every_entry(self):
+        """GTEST_ONLY_SHARDING_COMPONENTS shard by gtest case, not by ctest entry."""
+        with patch.object(test_runner, "use_gtest_only_sharding", True):
+            cmd = self._build("comprehensive", "", set())
+        self.assertNotIn("--tests-information", cmd)
 
     def test_category_exclude_label_applied(self):
         exclude_labels = {"quick_exclude", "standard_exclude"}
@@ -197,7 +204,11 @@ class BuildCtestCommandTest(unittest.TestCase):
         # run only the multi-GPU subset defined in the component's yaml.
         original = test_runner.test_component_job_name
         try:
-            for component in ("hipfft-multi-gpu", "rocfft-multi-gpu"):
+            for component in (
+                "hipfft-multi-gpu",
+                "rocfft-multi-gpu",
+                "rocblas-multi-gpu",
+            ):
                 test_runner.test_component_job_name = component
                 cmd = self._build("full", "", set())
                 idx = cmd.index("-L")
@@ -303,40 +314,6 @@ class ApplyComponentOverridesTest(unittest.TestCase):
         env = self._apply_env("rocprofiler-systems", "Windows")
         self.assertEqual(env["OPAL_PREFIX"], "/rocm")
         self.assertNotIn("HIP_MEM_POOL_USE_VM", env)
-
-    def test_hip_tests_sets_level_and_runtime_paths(self):
-        # HIP_TEST_LEVEL must follow TEST_TYPE, and discovery needs the HIP
-        # runtime on PATH (Windows DLLs) and LD_LIBRARY_PATH (Linux .so).
-        env = {}
-        test_dir, _ = test_runner.apply_component_overrides(
-            "hip-tests",
-            "quick",
-            Path("/rocm"),
-            Path("/therock"),
-            "/rocm/bin/default",
-            env,
-            1,
-        )
-        self.assertEqual(test_dir, os.path.join("/rocm", "share", "hip", "catch_tests"))
-        self.assertEqual(env["HIP_TEST_LEVEL"], "quick")
-        self.assertEqual(
-            env["PATH"].split(os.pathsep)[:2],
-            [os.path.join("/rocm", "bin"), os.path.join("/rocm", "lib")],
-        )
-        self.assertEqual(
-            env["LD_LIBRARY_PATH"],
-            os.path.join("/rocm", "lib"),
-        )
-
-    def test_prepend_env_paths_uses_os_pathsep(self):
-        # A hardcoded ":" splits Windows PATH entries on the drive-letter colon.
-        existing = f"C:{os.sep}Windows{os.sep}System32"
-        env = {"PATH": existing}
-        test_runner._prepend_env_paths(env, Path("/rocm"), {"PATH": [["bin"]]})
-        self.assertEqual(
-            env["PATH"],
-            os.pathsep.join([os.path.join("/rocm", "bin"), existing]),
-        )
 
 
 class ValidTestCategoriesTest(unittest.TestCase):

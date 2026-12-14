@@ -42,11 +42,17 @@ MULTI_GPU_POOL_NAMES = frozenset(["2gpu", "4gpu"])
 
 # Family keys holding a multi-GPU runner pool: the default pool
 # ("test-runs-on-multi-gpu") and each named pool above, each with an optional
-# "-labels" weighted list variant. When adding a pool, add it to both this list
-# and MULTI_GPU_POOL_NAMES or its key will not be forwarded to the test matrix.
+# "-labels" weighted list variant, plus "test-runs-on-multi-gpu-sandbox", the
+# ASan counterpart of "test-runs-on-sandbox". The config publishes one sandbox
+# pool per family rather than one per GPU-count tier, and its machines hold two
+# GPUs, so only the "2gpu" pool draws it (see _select_multi_gpu_runner());
+# larger tiers would not fit and keep their regular runners. When adding a
+# pool, add it to both this list and MULTI_GPU_POOL_NAMES or its key will not
+# be forwarded to the test matrix.
 MULTI_GPU_RUNNER_KEYS = [
     "test-runs-on-multi-gpu",
     "test-runs-on-multi-gpu-labels",
+    "test-runs-on-multi-gpu-sandbox",
     "test-runs-on-2gpu",
     "test-runs-on-2gpu-labels",
     "test-runs-on-4gpu",
@@ -287,6 +293,10 @@ amdgpu_family_info_matrix dictionary fields:
     "multi_gpu_pool" in fetch_test_configurations.py. Pools never fall back to one another: a
     family without the named pool skips those components, so 2-GPU-capable jobs stay off the
     scarce 8-GPU nodes and jobs needing 8 GPUs never land on a 2-GPU node.
+- test-runs-on-multi-gpu-sandbox: (optional) ASan sandbox runner shared by multi-GPU jobs, the
+    counterpart of test-runs-on-sandbox. These machines hold 2 GPUs, so only the "2gpu" pool
+    draws them; ASan builds prefer it over test-runs-on-2gpu, and absent or blank they fall back
+    to that regular pool.
 - test-runs-on-apptainer-labels / test-runs-on-multi-gpu-apptainer-labels: (optional) Apptainer
     runner pools (e.g. Crusoe), same format as test-runs-on-labels. Only component tests draw
     them, joined to test-runs-on-labels / test-runs-on-multi-gpu-labels; they get Apptainer
@@ -927,20 +937,6 @@ def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
     if external_config is not None:
         result = _overlay_runner_config(result, external_config)
 
-    # These sandbox pools are reserved for rocm-systems PR testing. Apply the
-    # policy to both setup and component selection, including local fallbacks.
-    # TODO(#6624): Move sandbox repository/trigger restrictions into each
-    # family's dictionary so the policy is explicit and can vary by family.
-    if (
-        os.environ.get("GITHUB_REPOSITORY") != "ROCm/rocm-systems"
-        or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
-    ):
-        for family in ("gfx94x", "gfx950"):
-            runners = result.get(family, {}).get("linux", {})
-            if "test-runs-on-sandbox" in runners:
-                runners["test-runs-on-sandbox"] = ""
-                runners["test-runs-on-sandbox-labels"] = []
-
     _withhold_onboarding_runners(result, os.environ.get("GITHUB_REPOSITORY"))
     return result
 
@@ -1058,15 +1054,23 @@ CI_LABEL_REQUIRED_ARTIFACTS: dict[str, list[str]] = {
 
 
 def get_wsl_test_runner(
-    platform_info: dict, *, labels: list[str], test_runs_on: str, build_variant: str
+    platform_info: dict,
+    *,
+    labels: list[str],
+    test_runs_on: str,
+    build_variant: str,
+    release_type: str,
 ) -> str:
     """WSL runner that also tests a family's Linux build, or "" for none.
 
     platform_info is the family's "linux" entry, with runners from the CI config.
     WSL reuses the Linux artifacts, so it follows the family's Linux GPU test
-    decision (test_runs_on) and needs ci:run-wsl. ASAN builds are not tested on WSL.
+    decision (test_runs_on). It is requested by ci:run-wsl, and by nightly releases
+    for continuous coverage and dev releases for testing release changes. ASAN
+    builds are not tested on WSL.
     """
-    if WSL_RUN_LABEL not in labels or not test_runs_on or "asan" in build_variant:
+    requested = WSL_RUN_LABEL in labels or release_type in ("nightly", "dev")
+    if not requested or not test_runs_on or "asan" in build_variant:
         return ""
     return platform_info.get("test-runs-on-wsl", "")
 
