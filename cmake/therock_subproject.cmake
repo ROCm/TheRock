@@ -36,6 +36,7 @@ set_property(GLOBAL PROPERTY THEROCK_DEFAULT_CMAKE_VARS
 
   # Debug info handling.
   THEROCK_SPLIT_DEBUG_INFO
+  THEROCK_SLIM_ARTIFACTS
 )
 
 # Whenever a new package is advertised by the super-project, it is added here.
@@ -889,6 +890,8 @@ function(therock_cmake_subproject_activate target_name)
   if(THEROCK_SLIM_ARTIFACTS AND NOT WIN32)
     string(APPEND _init_contents
       "add_link_options(\"$<$<LINK_LANGUAGE:C,CXX,HIP>:-Wl,--strip-all>\")\n")
+    # Autotools sysdeps pass CMAKE_SHARED_LINKER_FLAGS on as LDFLAGS, which add_link_options does not reach.
+    string(APPEND _init_contents "string(APPEND CMAKE_SHARED_LINKER_FLAGS \" -Wl,--strip-all\")\n")
   endif()
 
   # Link half of the driver build options. This cannot go through
