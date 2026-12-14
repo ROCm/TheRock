@@ -3,106 +3,6 @@
   "status": "prototype",
   "entries": [
     {
-      "platform": "linux",
-      "name": "amd-llvm",
-      "component": "dbg",
-      "target": "generic",
-      "fingerprint": "fdabf82851a3177886572642e771598b0346e436ddd8609cb1da11967dab633d",
-      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_dbg_generic.fprint",
-      "provenance": {
-        "repository": "ROCm/TheRock",
-        "run_id": "49241683572"
-      },
-      "outputs": [
-        {
-          "key": "amd-llvm_dbg_generic.tar.zst",
-          "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_dbg_generic.tar.zst",
-          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_dbg_generic.tar.zst.sha256sum",
-          "digest": "b33b8bf918e8ee6ea3843a1bfaa030f5ebf33c78a711271641927355aed2a10d"
-        }
-      ]
-    },
-    {
-      "platform": "linux",
-      "name": "amd-llvm",
-      "component": "dev",
-      "target": "generic",
-      "fingerprint": "fdabf82851a3177886572642e771598b0346e436ddd8609cb1da11967dab633d",
-      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_dev_generic.fprint",
-      "provenance": {
-        "repository": "ROCm/TheRock",
-        "run_id": "49241683572"
-      },
-      "outputs": [
-        {
-          "key": "amd-llvm_dev_generic.tar.zst",
-          "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_dev_generic.tar.zst",
-          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_dev_generic.tar.zst.sha256sum",
-          "digest": "4b2d434b5c7ab0362177d01d8ff3548da7e357d30e161fc3bc67e502395b9682"
-        }
-      ]
-    },
-    {
-      "platform": "linux",
-      "name": "amd-llvm",
-      "component": "doc",
-      "target": "generic",
-      "fingerprint": "fdabf82851a3177886572642e771598b0346e436ddd8609cb1da11967dab633d",
-      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_doc_generic.fprint",
-      "provenance": {
-        "repository": "ROCm/TheRock",
-        "run_id": "49241683572"
-      },
-      "outputs": [
-        {
-          "key": "amd-llvm_doc_generic.tar.zst",
-          "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_doc_generic.tar.zst",
-          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_doc_generic.tar.zst.sha256sum",
-          "digest": "9b4bf41215e5b3eccb7e8caf293bacc49599dea633ef25098119fcabc3f2b5cc"
-        }
-      ]
-    },
-    {
-      "platform": "linux",
-      "name": "amd-llvm",
-      "component": "lib",
-      "target": "generic",
-      "fingerprint": "fdabf82851a3177886572642e771598b0346e436ddd8609cb1da11967dab633d",
-      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_lib_generic.fprint",
-      "provenance": {
-        "repository": "ROCm/TheRock",
-        "run_id": "49241683572"
-      },
-      "outputs": [
-        {
-          "key": "amd-llvm_lib_generic.tar.zst",
-          "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_lib_generic.tar.zst",
-          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_lib_generic.tar.zst.sha256sum",
-          "digest": "4168f6339efea58007dbd9300aaa80f6aee0d18ca3111482b7e8f7f7320084d1"
-        }
-      ]
-    },
-    {
-      "platform": "linux",
-      "name": "amd-llvm",
-      "component": "run",
-      "target": "generic",
-      "fingerprint": "fdabf82851a3177886572642e771598b0346e436ddd8609cb1da11967dab633d",
-      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_run_generic.fprint",
-      "provenance": {
-        "repository": "ROCm/TheRock",
-        "run_id": "49241683572"
-      },
-      "outputs": [
-        {
-          "key": "amd-llvm_run_generic.tar.zst",
-          "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_run_generic.tar.zst",
-          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-linux/amd-llvm_run_generic.tar.zst.sha256sum",
-          "digest": "3e91d69997f3b49ddd98701caaee3e66fb0507e4945221a2101e11cc1dee663f"
-        }
-      ]
-    },
-    {
       "platform": "windows",
       "name": "amd-llvm",
       "component": "dbg",
@@ -199,6 +99,106 @@
           "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-windows/amd-llvm_run_generic.tar.zst",
           "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49241683572-windows/amd-llvm_run_generic.tar.zst.sha256sum",
           "digest": "9f7c195dc76fb365aadaecbc46dc0f86c139fc1ff70422f3fd79a5ef55a00b5c"
+        }
+      ]
+    },
+    {
+      "platform": "linux",
+      "name": "amd-llvm",
+      "component": "dbg",
+      "target": "generic",
+      "fingerprint": "fc01231c3783783c843dbabbb903600e3fb7dd7e146acccdd9c1e63d852a0489",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_dbg_generic.fprint",
+      "provenance": {
+        "repository": "ROCm/TheRock",
+        "run_id": "49355845874"
+      },
+      "outputs": [
+        {
+          "key": "amd-llvm_dbg_generic.tar.zst",
+          "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_dbg_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_dbg_generic.tar.zst.sha256sum",
+          "digest": "db144e1ef301bc634a67d2f003ee7b06edbbac36af264a1037b1dfb5b02e4775"
+        }
+      ]
+    },
+    {
+      "platform": "linux",
+      "name": "amd-llvm",
+      "component": "dev",
+      "target": "generic",
+      "fingerprint": "fc01231c3783783c843dbabbb903600e3fb7dd7e146acccdd9c1e63d852a0489",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_dev_generic.fprint",
+      "provenance": {
+        "repository": "ROCm/TheRock",
+        "run_id": "49355845874"
+      },
+      "outputs": [
+        {
+          "key": "amd-llvm_dev_generic.tar.zst",
+          "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_dev_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_dev_generic.tar.zst.sha256sum",
+          "digest": "3617e2369eb551382c26779141e851fff86f3dc5733f902ce04838e774301b74"
+        }
+      ]
+    },
+    {
+      "platform": "linux",
+      "name": "amd-llvm",
+      "component": "doc",
+      "target": "generic",
+      "fingerprint": "fc01231c3783783c843dbabbb903600e3fb7dd7e146acccdd9c1e63d852a0489",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_doc_generic.fprint",
+      "provenance": {
+        "repository": "ROCm/TheRock",
+        "run_id": "49355845874"
+      },
+      "outputs": [
+        {
+          "key": "amd-llvm_doc_generic.tar.zst",
+          "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_doc_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_doc_generic.tar.zst.sha256sum",
+          "digest": "2de5e79d934d4d1b24009fbd95ed0f667a51812598d0102c1cde9ca18538cc17"
+        }
+      ]
+    },
+    {
+      "platform": "linux",
+      "name": "amd-llvm",
+      "component": "lib",
+      "target": "generic",
+      "fingerprint": "fc01231c3783783c843dbabbb903600e3fb7dd7e146acccdd9c1e63d852a0489",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_lib_generic.fprint",
+      "provenance": {
+        "repository": "ROCm/TheRock",
+        "run_id": "49355845874"
+      },
+      "outputs": [
+        {
+          "key": "amd-llvm_lib_generic.tar.zst",
+          "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_lib_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_lib_generic.tar.zst.sha256sum",
+          "digest": "3941785964981ab1779c6644a914f9ac65644cab09ffc494f9c45eb64a785540"
+        }
+      ]
+    },
+    {
+      "platform": "linux",
+      "name": "amd-llvm",
+      "component": "run",
+      "target": "generic",
+      "fingerprint": "fc01231c3783783c843dbabbb903600e3fb7dd7e146acccdd9c1e63d852a0489",
+      "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_run_generic.fprint",
+      "provenance": {
+        "repository": "ROCm/TheRock",
+        "run_id": "49355845874"
+      },
+      "outputs": [
+        {
+          "key": "amd-llvm_run_generic.tar.zst",
+          "uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_run_generic.tar.zst",
+          "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/49355845874-linux/amd-llvm_run_generic.tar.zst.sha256sum",
+          "digest": "67f7dc3bb3097ee5a24b74d68827e607ddc5547bc873fd15867627b7304cc72d"
         }
       ]
     }
