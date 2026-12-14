@@ -64,7 +64,9 @@ ON (set in the top-level `CMakeLists.txt`; an explicit `-D` overrides it).
 `THEROCK_SLIM_ARTIFACTS` is OFF for every GPU target unless set explicitly.
 When it is ON, `THEROCK_ENABLE_FLANG` and `THEROCK_ENABLE_CLANG_TOOLS_EXTRA`
 default to OFF, so the compiler is built without flang, MLIR and clang-tidy;
-each can still be set explicitly in either direction.
+each can still be set explicitly in either direction. It also sets
+`THEROCK_RELEASE_OPT_LEVEL` to 2, so the sub-projects' Release builds use `-O2`
+instead of CMake's `-O3`; set it to another level, or to empty to restore `-O3`.
 `THEROCK_ENABLE_ICF` enables
 LLD identical code folding, and `THEROCK_HIP_HIDE_INLINE_SYMBOLS` changes HIP
 inline symbol visibility. `THEROCK_MIOPEN_PACK_RELATIVE_RELOCS` enables packed

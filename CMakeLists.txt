@@ -323,7 +323,8 @@ therock_validate_amdgpu_targets()
 # -D<OPTION>=ON|OFF on the command line wins. Edit the defaults below to change
 # them. All options are OFF for every GPU target, except that these follow
 # THEROCK_SLIM_ARTIFACTS: ICF is ON on Linux, THEROCK_ENABLE_FLANG and
-# THEROCK_ENABLE_CLANG_TOOLS_EXTRA are OFF (ON otherwise).
+# THEROCK_ENABLE_CLANG_TOOLS_EXTRA are OFF (ON otherwise), and
+# THEROCK_RELEASE_OPT_LEVEL is 2 (empty, i.e. CMake's -O3, otherwise).
 ################################################################################
 
 # Link without .symtab (only .dynsym) and leave THEROCK_SLIM_EXCLUDES out of artifacts.
@@ -362,6 +363,14 @@ if(NOT DEFINED THEROCK_ENABLE_CLANG_TOOLS_EXTRA)
     set(THEROCK_ENABLE_CLANG_TOOLS_EXTRA ON)
   endif()
 endif()
+# Optimization level of the sub-projects' Release builds; empty keeps CMake's -O3.
+if(NOT DEFINED THEROCK_RELEASE_OPT_LEVEL)
+  if(THEROCK_SLIM_ARTIFACTS AND NOT MSVC)
+    set(THEROCK_RELEASE_OPT_LEVEL 2)
+  else()
+    set(THEROCK_RELEASE_OPT_LEVEL "")
+  endif()
+endif()
 # LLVM C++ API headers only; lib/llvm/include/c++ (libc++) is shipped on purpose by artifact-amd-llvm.toml.
 set(THEROCK_SLIM_EXCLUDES "lib/llvm/lib/*.a;lib/libdevice_*_operations.a;lib/librocshmem.a;lib/rdc/grpc/lib/*.a;lib/llvm/include/llvm/**;lib/llvm/include/clang/**;lib/llvm/include/mlir/**;lib/llvm/include/flang/**" CACHE STRING "Patterns relative to each stage dir that THEROCK_SLIM_ARTIFACTS leaves out of artifacts")
 # Fuzzing, profiling and hardening runtimes; not needed to compile or link normal programs.
@@ -379,7 +388,7 @@ endif()
 if(THEROCK_SLIM_ARTIFACTS AND THEROCK_SPLIT_DEBUG_INFO)
   message(FATAL_ERROR "THEROCK_SLIM_ARTIFACTS drops debug info at link time; THEROCK_SPLIT_DEBUG_INFO would produce empty dbg artifacts")
 endif()
-message(STATUS "Size options: ICF=${THEROCK_ENABLE_ICF} SLIM_ARTIFACTS=${THEROCK_SLIM_ARTIFACTS} HIP_HIDE_INLINE_SYMBOLS=${THEROCK_HIP_HIDE_INLINE_SYMBOLS} MIOPEN_PACK_RELATIVE_RELOCS=${THEROCK_MIOPEN_PACK_RELATIVE_RELOCS}")
+message(STATUS "Size options: ICF=${THEROCK_ENABLE_ICF} SLIM_ARTIFACTS=${THEROCK_SLIM_ARTIFACTS} HIP_HIDE_INLINE_SYMBOLS=${THEROCK_HIP_HIDE_INLINE_SYMBOLS} MIOPEN_PACK_RELATIVE_RELOCS=${THEROCK_MIOPEN_PACK_RELATIVE_RELOCS} RELEASE_OPT_LEVEL=${THEROCK_RELEASE_OPT_LEVEL}")
 
 ################################################################################
 # Global setup
