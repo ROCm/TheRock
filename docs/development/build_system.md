@@ -641,7 +641,7 @@ tests cover argument sensitivity, prebuilt behavior, and source identities:
 python cmake/tests/therock_subproject_cmake_args_test.py
 python cmake/tests/therock_subproject_prebuilt_test.py
 python cmake/tests/therock_subproject_source_deps_test.py
-python cmake/tests/therock_subproject_fprint_git_test.py
+python cmake/tests/therock_subproject_fprint_test.py
 ```
 
 ### Sources outside the sub-project directory
