@@ -9,6 +9,7 @@ directory the way the real tools do: the fetch writes a `.prebuilt` marker,
 and configure rewrites the fingerprints.
 """
 
+from collections.abc import Callable
 from contextlib import redirect_stdout
 import io
 import json
@@ -49,7 +50,7 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
         self.llvm_marker().parent.mkdir(parents=True, exist_ok=True)
         self.llvm_marker().touch()
 
-    def fake_configure(self, change_fingerprint: bool = False):
+    def fake_configure(self, change_fingerprint: bool = False) -> Callable[[Path], str]:
         def configure(build_dir: Path) -> str:
             self.configures += 1
             if change_fingerprint:
@@ -61,7 +62,12 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
     def llvm_marker(self) -> Path:
         return self.build / "compiler" / "amd-llvm" / "stage.prebuilt"
 
-    def run_restore(self, expected=None, fetch=None, configure=None):
+    def run_restore(
+        self,
+        expected: dict[str, str] | None = None,
+        fetch: Callable[[list[str]], None] | None = None,
+        configure: Callable[[Path], str] | None = None,
+    ) -> tuple[int, str]:
         expected = {LLVM_LIB: FINGERPRINT} if expected is None else expected
         argv = [
             "--build-dir", str(self.build), "--platform", "linux",
