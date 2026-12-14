@@ -179,7 +179,7 @@ class EndToEndTest(unittest.TestCase):
         # The step must outlast every workload hitting run_jax_e2e.py's own
         # timeout, or it is killed before the results are collected.
         count = len(matrix_script.read_workload_list(REPO_ROOT / job["e2e_list"]))
-        self.assertGreaterEqual(
+        self.assertGreater(
             job["e2e_timeout_minutes"],
             count * matrix_script.WORKLOAD_TIMEOUT_MINUTES,
         )

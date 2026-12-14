@@ -56,13 +56,18 @@ python external-builds/jax/run_jax_e2e.py --jax-lab-dir jax-lab \
 
 - They run on the Python 3.12 job only, the version jax-lab runs and pins.
 - The test workflow checks out jax-lab at a pinned commit, so a jax-lab change
-  reaches these runs through a PR here.
+  reaches these runs through a PR here. The pin does not cover what the
+  workloads fetch when they run: MaxText (`rocm-main`) and Flax (`main`) at
+  moving branches, the `nlp_seq` data, and unpinned pip packages. An upstream
+  change or an unreachable server can fail a workload with no change to the
+  wheels under test.
 - Each workload gets 60 minutes, as in jax-lab's CI, and the step's budget is
   their sum plus room for the summary, both from `run_jax_e2e.py`'s
-  `WORKLOAD_TIMEOUT_MINUTES`.
-- They share the job's venv, where jax-lab's CI gives each a fresh container,
-  so `USE_TF=0` keeps `transformers` off the TensorFlow `flax_release`
-  installs.
+  `WORKLOAD_TIMEOUT_MINUTES`. A workload that overruns stops the run, since a
+  hang can leave the GPUs unusable, and the rest are reported as not run.
+- They share the job's venv, where jax-lab's CI gives each a fresh container.
+  `flax_release` runs last because it installs TensorFlow and more into it,
+  and `USE_TF=0` keeps `transformers` off that TensorFlow if the order changes.
 
 `large` runs every jax-lab workload that fits a gfx942. `medium` runs two
 MaxText ones: `llama3_1_8b`, the dense baseline, and `deepseek2_16b`, which adds

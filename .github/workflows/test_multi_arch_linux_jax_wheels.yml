@@ -351,6 +351,8 @@ jobs:
           path: jax-lab
           repository: ROCm/jax-lab
           # Pinned, so that a jax-lab change reaches these runs through a PR here.
+          # The workloads still fetch MaxText and Flax at moving branches, the
+          # nlp_seq data and unpinned pip packages when they run.
           ref: fce9d69230b9732fc19021ab69f269bc9c520e2a
 
       - name: Set up Python

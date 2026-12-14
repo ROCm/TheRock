@@ -207,10 +207,12 @@ class RunWorkloadTest(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "jax-lab runs on Linux only")
 class MainTest(unittest.TestCase):
-    # A stand-in for jax-lab's run.sh: notes that it ran, writes result.json
-    # unless told not to, and fails for the workload named in FAIL.
+    # A stand-in for jax-lab's run.sh: notes that it ran, hangs for the workload
+    # named in HANG, writes result.json unless told not to, and fails for the
+    # workload named in FAIL.
     RUN_SH = (
         'touch "ran-$1"\n'
+        '[ "$1" != "$HANG" ] || sleep 60\n'
         '[ -n "$NO_RESULT" ] || {\n'
         '  mkdir -p "targets/maxtext_release/run_artifacts/$1"\n'
         "  echo '{}' > \"targets/maxtext_release/run_artifacts/$1/result.json\"\n"
@@ -230,8 +232,8 @@ class MainTest(unittest.TestCase):
         patch = mock.patch.object(e2e, "installed_jax_stack", lambda: STACK)
         patch.start()
         self.addCleanup(patch.stop)
-        # Each test sets FAIL or NO_RESULT for the run.sh above.
-        for name in ["FAIL", "NO_RESULT"]:
+        # Each test sets FAIL, HANG or NO_RESULT for the run.sh above.
+        for name in ["FAIL", "HANG", "NO_RESULT"]:
             env = mock.patch.dict(os.environ, {name: ""})
             env.start()
             self.addCleanup(env.stop)
@@ -287,7 +289,21 @@ class MainTest(unittest.TestCase):
             self.assertEqual(e2e.main(self.argv()), 1)
 
         self.assertEqual(self.ran(), {"llama3_1_8b", "gemma3_4b"})
-        self.assertIn("1 of 2 workloads failed", out.getvalue())
+        self.assertIn("1 of 2 workloads did not pass", out.getvalue())
+
+    def test_a_timeout_stops_the_run(self):
+        self.list.write_text(
+            "maxtext_release llama3_1_8b 8\nmaxtext_release gemma3_4b 8\n"
+        )
+        os.environ["HANG"] = "llama3_1_8b"
+
+        # 0.02 minutes is about a second.
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(e2e.main(self.argv("--timeout-minutes", "0.02")), 1)
+
+        self.assertEqual(self.ran(), {"llama3_1_8b"})
+        self.assertIn("timed out  maxtext_release/llama3_1_8b", out.getvalue())
+        self.assertIn("not run  maxtext_release/gemma3_4b", out.getvalue())
 
     def test_each_result_is_collected(self):
         self.list.write_text(

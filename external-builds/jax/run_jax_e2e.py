@@ -14,11 +14,12 @@ result.json. This adds only what is ours:
     workload's own requirements cannot replace them either;
   * the GPU count jax-lab's CI gives each workload, since a workload spreads
     over every device it can see and its batch sizes are set for that count;
-  * a timeout per workload, so that one hang does not cost the others their
-    result.
+  * a timeout per workload. A workload that overruns stops the run, since a
+    hang can leave the GPUs unusable for the rest, which are reported as not
+    run.
 
-Every workload runs, and the run fails if any of them did. Each result.json is
-copied to --results-dir/<target>/<workload>/.
+The run fails if any workload did not pass. Each result.json is copied to
+--results-dir/<target>/<workload>/.
 
 Example usage:
 
@@ -49,7 +50,7 @@ from typing import Literal
 # the workflow step from this.
 WORKLOAD_TIMEOUT_MINUTES = 60
 
-Outcome = Literal["passed", "failed", "timed out"]
+Outcome = Literal["passed", "failed", "timed out", "not run"]
 
 
 @dataclass(frozen=True)
@@ -211,7 +212,9 @@ def summarize(outcomes: dict[str, Outcome]) -> int:
         print(f"{outcome:>9}  {label}")
     failed = [label for label, outcome in outcomes.items() if outcome != "passed"]
     if failed:
-        print(f"::error::{len(failed)} of {len(outcomes)} workloads failed: {failed}")
+        print(
+            f"::error::{len(failed)} of {len(outcomes)} workloads did not pass: {failed}"
+        )
         return 1
     return 0
 
@@ -241,7 +244,7 @@ def cmd_arguments(argv: list[str]) -> argparse.Namespace:
     )
     p.add_argument(
         "--timeout-minutes",
-        type=int,
+        type=float,
         default=WORKLOAD_TIMEOUT_MINUTES,
         help=f"Budget for each workload (default: {WORKLOAD_TIMEOUT_MINUTES})",
     )
@@ -277,7 +280,7 @@ def main(argv: list[str]) -> int:
     constraint_file.write_text(constraints(stack))
 
     outcomes: dict[str, Outcome] = {}
-    for workload in workloads:
+    for index, workload in enumerate(workloads):
         env = workload_env(
             dict(os.environ),
             workload,
@@ -309,6 +312,13 @@ def main(argv: list[str]) -> int:
                 f"{workload.label} replaced the JAX wheels under test:"
                 f" {stack} -> {now}"
             )
+        if outcome == "timed out":
+            # A hang can leave the GPUs unusable, so the rest would prove
+            # nothing and would hold the shared runner.
+            rest = workloads[index + 1 :]
+            outcomes.update({skipped.label: "not run" for skipped in rest})
+            print(f"::error::{workload.label} timed out, so {len(rest)} did not run")
+            break
 
     return summarize(outcomes)
 
