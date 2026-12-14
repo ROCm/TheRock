@@ -2,31 +2,46 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Tests how git state affects subproject source fingerprints.
+"""Test when subproject fingerprints should match, change, or become invalid.
 
-A subproject's fingerprint includes the identity of its source directory. For a
-git source that is its commit, and the fingerprint is dropped when the source is
-dirty. Sources that were downloaded into an ignored build directory carry a
-stable `.<name>.smrev` fingerprint instead. They are not tracked by git, but
-they sit inside TheRock's own work tree, so an enclosing repository is always
-found above them.
+Fingerprints identify build inputs so cached artifacts can be reused. These
+tests check both sides of that decision: equivalent inputs should keep the same
+fingerprint, while meaningful changes must not silently reuse the old one.
 
-The fixtures cover a downloaded source, a tracked source, and an unrelated
-tracked file. The tests check that editing the unrelated file does not
-invalidate the fingerprint of the downloaded source, and that editing a tracked
-source still does.
+The cases cover:
+- Configuring the same inputs in different build directories keeps fingerprints
+  stable, including when selecting a compiler built by another subproject.
+- Changing dependency contents, flags, build type, external paths, or fetch
+  options changes the affected fingerprints.
+- Editing tracked source files invalidates their fingerprints. An unrelated
+  edit does not invalidate a downloaded source's fingerprint.
 
-They drive `cmake/therock_subproject.cmake` through a miniature superproject
-inside a throwaway git repository rather than TheRock itself, so they need no
-submodules, no compiler, and no bundled sysdeps.
+Small CMake projects exercise the real build-system code without a compiler,
+ROCm submodules, or network downloads. They check fingerprints, not generated
+file contents or internal path variables. Real builds validate that the build
+configuration works; artifact reuse needs separate integration coverage.
+
+TODO: Extend coverage to the real superproject configured in two build directories,
+comparing subproject and artifact fingerprints while accounting for artifacts
+that intentionally have no fingerprint.
+TODO: Test reuse of real artifacts in another build tree, including installed
+consumers that must work after the original build tree is removed.
 """
 
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+
+from therock_fingerprint_test_utils import (
+    FingerprintTestCase,
+    ProjectFingerprints,
+    cmake_project_setup,
+    write,
+)
 
 THEROCK_ROOT = Path(__file__).resolve().parents[2]
 
@@ -213,6 +228,210 @@ class SubprojectFprintGitTest(unittest.TestCase):
         fingerprints = self.configure_and_read()
 
         self.assertFalse(fingerprints["tracked_project"])
+
+
+class BuildInputFingerprintTest(FingerprintTestCase):
+    required_tools = ("cmake", "ninja")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.source = self.root / "source"
+        self.builds = (self.root / "build a", self.root / "nested" / "build b")
+        write(
+            self.source / "CMakeLists.txt",
+            cmake_project_setup("build_input_fingerprints")
+            + """
+            file(WRITE "${ROCM_BUILD_FLAGS_STATE_FILE}" "# ${TEST_FLAG_CONTENT}\n")
+            foreach(_name dep amd-llvm hip-clr consumer)
+              set(_options)
+              if(_name STREQUAL "consumer")
+                list(APPEND _options RUNTIME_DEPS dep
+                  COMPILER_TOOLCHAIN "${TEST_TOOLCHAIN}")
+              endif()
+              therock_cmake_subproject_declare(${_name}
+                EXTERNAL_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${_name}"
+                BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/${_name}"
+                FPRINT_SOURCE_HASH
+                DISABLE_AMDGPU_TARGETS
+                NO_MERGE_COMPILE_COMMANDS
+                INTERFACE_INCLUDE_DIRS include ${TEST_EXTERNAL_INCLUDE}
+                INTERFACE_LINK_DIRS lib
+                INTERFACE_PROGRAM_DIRS bin
+                INTERFACE_PKG_CONFIG_DIRS lib/pkgconfig
+                ${_options}
+              )
+              if(_name STREQUAL "dep")
+                therock_cmake_subproject_provide_package(dep
+                  PathFixture lib/cmake/PathFixture)
+              endif()
+              therock_cmake_subproject_activate(${_name})
+              get_target_property(_fprint ${_name} THEROCK_FPRINT)
+              file(WRITE "${CMAKE_BINARY_DIR}/${_name}.fprint" "${_fprint}")
+            endforeach()
+            """,
+        )
+        for name in ("dep", "amd-llvm", "hip-clr", "consumer"):
+            write(self.source / name / "payload.txt", "payload\n")
+            write(
+                self.source / name / "CMakeLists.txt",
+                """
+                cmake_minimum_required(VERSION 3.25)
+                project(fixture NONE)
+                """,
+            )
+
+    def configure(self, build: Path, *args: str) -> ProjectFingerprints:
+        self.run_command(
+            "cmake",
+            "-S",
+            self.source,
+            "-B",
+            build,
+            "-GNinja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            *args,
+        )
+        fingerprints = {
+            path.stem: path.read_text(encoding="utf-8").strip()
+            for path in build.glob("*.fprint")
+        }
+        self.assertTrue(fingerprints)
+        for name, fingerprint in fingerprints.items():
+            self.assertRegex(fingerprint, r"^[0-9a-f]{64}$", name)
+        return fingerprints
+
+    def test_build_directory_does_not_change_fingerprints(self) -> None:
+        """The same inputs produce matching fingerprints in different build trees.
+
+        This holds for the default compiler and compilers built by subprojects,
+        including when reconfiguring an existing build tree.
+        """
+        for toolchain in ("", "amd-llvm", "amd-hip"):
+            with self.subTest(toolchain=toolchain):
+                args = (f"-DTEST_TOOLCHAIN={toolchain}",)
+                first, second = self.builds
+                fingerprints = self.configure(first, *args)
+                self.assertEqual(
+                    set(fingerprints), {"dep", "amd-llvm", "hip-clr", "consumer"}
+                )
+                self.assertEqual(fingerprints, self.configure(second, *args))
+                self.assertEqual(fingerprints, self.configure(first, *args))
+
+    def test_compiler_selection_changes_consumer_fingerprint(self) -> None:
+        """Selecting a different compiler changes the consumer's fingerprint.
+
+        Projects whose compiler selection has not changed keep their fingerprints.
+        """
+        fingerprints = [
+            self.configure(self.builds[0], f"-DTEST_TOOLCHAIN={toolchain}")
+            for toolchain in ("", "amd-llvm", "amd-hip")
+        ]
+        self.assertEqual(len({result["consumer"] for result in fingerprints}), 3)
+        for name in ("dep", "amd-llvm", "hip-clr"):
+            self.assertEqual(len({result[name] for result in fingerprints}), 1, name)
+
+    def test_external_paths_remain_significant(self) -> None:
+        """Different external include directories change the consumer's fingerprint.
+
+        Sharing a textual prefix with the build directory does not make an
+        external directory part of that build tree.
+        """
+        build = self.builds[0]
+        fingerprints = []
+        for suffix in ("-external-a", "-external-b"):
+            external = Path(str(build) + suffix) / "include"
+            fingerprints.append(
+                self.configure(build, f"-DTEST_EXTERNAL_INCLUDE={external.as_posix()}")
+            )
+        self.assertNotEqual(fingerprints[0]["consumer"], fingerprints[1]["consumer"])
+
+    def test_dependency_content_changes_propagate(self) -> None:
+        """A source edit changes its project's fingerprint and its consumer's.
+
+        Projects that do not depend on the edited source keep their fingerprints.
+        """
+        build = self.builds[0]
+        before = self.configure(build)
+        write(self.source / "dep" / "payload.txt", "changed\n")
+        after = self.configure(build)
+        self.assertEqual(
+            {name for name in before if before[name] != after[name]},
+            {"dep", "consumer"},
+        )
+
+    def test_build_type_remains_significant(self) -> None:
+        """Release and Debug configurations must not share fingerprints."""
+        build = self.builds[0]
+        before = self.configure(build)
+        after = self.configure(build, "-DCMAKE_BUILD_TYPE=Debug")
+        for name in before:
+            self.assertNotEqual(before[name], after[name], name)
+
+    def test_flag_file_contents_remain_significant(self) -> None:
+        """Changing the shared flag file changes every project's fingerprint.
+
+        The path stays the same; its contents must still contribute to the key.
+        """
+        build = self.builds[0]
+        before = self.configure(build)
+        after = self.configure(build, "-DTEST_FLAG_CONTENT=changed")
+        for name in before:
+            self.assertNotEqual(before[name], after[name], name)
+
+    def create_fetch_fixture(self) -> None:
+        """Declare a fetched subproject using a local archive, without fetching it."""
+        archive = self.source / "payload.tar"
+        with tarfile.open(archive, "w") as output:
+            output.add(self.source / "dep", arcname="payload")
+        write(
+            self.source / "CMakeLists.txt",
+            cmake_project_setup("fetch_paths")
+            + """
+            set(_source "${CMAKE_BINARY_DIR}/downloaded")
+            file(MAKE_DIRECTORY "${_source}")
+            file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/payload.tar" _hash)
+            therock_subproject_fetch(download
+              SOURCE_DIR "${_source}"
+              PREFIX "${CMAKE_BINARY_DIR}/fetch"
+              URL "${CMAKE_CURRENT_SOURCE_DIR}/payload.tar"
+              URL_HASH "SHA256=${_hash}"
+              PATCH_COMMAND "${CMAKE_COMMAND}" -E echo "${TEST_FETCH_OPTION}"
+              CMAKE_PROJECT
+            )
+            therock_cmake_subproject_declare(fetched
+              EXTERNAL_SOURCE_DIR "${_source}"
+              BINARY_DIR "${CMAKE_BINARY_DIR}/fetched"
+              DISABLE_AMDGPU_TARGETS
+              NO_MERGE_COMPILE_COMMANDS
+            )
+            therock_cmake_subproject_activate(fetched)
+            get_target_property(_fprint fetched THEROCK_FPRINT)
+            file(WRITE "${CMAKE_BINARY_DIR}/fetched.fprint" "${_fprint}")
+            """,
+        )
+
+    def test_build_directory_does_not_change_fetched_source_fingerprint(self) -> None:
+        """Identical fetch inputs keep their fingerprint across build directories.
+
+        The archive and checksum stay fixed; only the download and build
+        directories change. This checks configuration without running the fetch.
+        """
+        self.create_fetch_fixture()
+        first, second = self.builds
+        self.assertEqual(self.configure(first), self.configure(second))
+
+    def test_patch_command_changes_fetched_source_fingerprint(self) -> None:
+        """Changing a patch-command argument changes the fetched project's key.
+
+        The archive, checksum, and build directory stay fixed. The command is
+        fingerprinted at configuration time, not executed by this test.
+        """
+        self.create_fetch_fixture()
+        build = self.builds[0]
+        before = self.configure(build)
+        self.assertNotEqual(
+            before, self.configure(build, "-DTEST_FETCH_OPTION=changed")
+        )
 
 
 if __name__ == "__main__":
