@@ -3,7 +3,7 @@
 Produces human-readable markdown explaining what CI will do and why.
 """
 
-from configure_multi_arch_ci import (
+from multi_arch_ci_data import (
     CIInputs,
     CIOutputs,
     RUN_ON_DRAFT_LABEL,
