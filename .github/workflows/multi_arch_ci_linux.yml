@@ -55,7 +55,7 @@ permissions:
 
 jobs:
   copy_prebuilt_stages:
-    name: Copy Prebuilt Stages
+    name: &job_display_name Copy Prebuilt Stages
     if: >-
       ${{
         fromJSON(inputs.build_config).build_rocm == true &&
@@ -70,7 +70,7 @@ jobs:
       # https://hub.docker.com/_/python/tags?name=3.12-slim
       image: python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
     env:
-      JOB_DISPLAY_NAME: "Copy Prebuilt Stages"
+      JOB_DISPLAY_NAME: *job_display_name
     steps:
       - name: Checking out repository
         env:

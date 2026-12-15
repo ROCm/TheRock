@@ -48,7 +48,7 @@ permissions:
 
 jobs:
   test_component:
-    name: >-
+    name: &job_display_name >-
       Test ${{ fromJSON(inputs.component).job_name }}
       (shard ${{ matrix.shard }}/${{ fromJSON(inputs.component).total_shards }})
       (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || '' }})
@@ -81,7 +81,7 @@ jobs:
       run:
         shell: bash
     env:
-      JOB_DISPLAY_NAME: "Test ${{ fromJSON(inputs.component).job_name }} (shard ${{ matrix.shard }}/${{ fromJSON(inputs.component).total_shards }}) (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || '' }}) ${{ fromJSON(inputs.component).expect_failure == true && '(xfail)' || '' }}"
+      JOB_DISPLAY_NAME: *job_display_name
       QUARTZ_REPORTING_WORKFLOW: test_component.yml
       QUARTZ_WORKFLOW_POSTFIX: "- test ROCm component"
       VENV_DIR: ${{ github.workspace }}/.venv

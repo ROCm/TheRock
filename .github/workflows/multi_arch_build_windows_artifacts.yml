@@ -86,7 +86,7 @@ permissions:
 
 jobs:
   build_stage:
-    name: ${{ inputs.stage_display_name }}
+    name: &job_display_name ${{ inputs.stage_display_name }}
     runs-on: ${{ inputs.build_runs_on_large }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
@@ -98,7 +98,7 @@ jobs:
       run:
         shell: bash
     env:
-      JOB_DISPLAY_NAME: "${{ inputs.stage_display_name }}"
+      JOB_DISPLAY_NAME: *job_display_name
       QUARTZ_REPORTING_WORKFLOW: multi_arch_build_windows_artifacts.yml
       QUARTZ_WORKFLOW_POSTFIX: "- build ROCm artifacts"
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}

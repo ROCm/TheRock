@@ -269,7 +269,7 @@ jobs:
       id-token: write
 
   ci_summary:
-    name: CI Summary
+    name: &job_display_name CI Summary
     if: always()
     needs:
       - setup
@@ -278,7 +278,7 @@ jobs:
       - manifest_diff
     runs-on: ubuntu-26.04
     env:
-      JOB_DISPLAY_NAME: "CI Summary"
+      JOB_DISPLAY_NAME: *job_display_name
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:

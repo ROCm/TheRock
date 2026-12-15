@@ -56,7 +56,7 @@ permissions:
 
 jobs:
   build_stage:
-    name: ${{ inputs.stage_display_name }}
+    name: &job_display_name ${{ inputs.stage_display_name }}
     runs-on:
       group: ROCR-Runtime-libhsakmt-WSL
     timeout-minutes: ${{ inputs.timeout_minutes }}
@@ -69,7 +69,7 @@ jobs:
       run:
         shell: bash
     env:
-      JOB_DISPLAY_NAME: "${{ inputs.stage_display_name }}"
+      JOB_DISPLAY_NAME: *job_display_name
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
       ROCM_PACKAGE_VERSION: ${{ inputs.rocm_package_version }}
       QUARTZ_REPORTING_WORKFLOW: multi_arch_build_wsl_rocdxg_artifacts.yml
