@@ -255,8 +255,45 @@ option(THEROCK_RESET_FEATURES "One-shot flag which forces all feature flags to t
 # Include generated topology (contains feature definitions)
 include("${CMAKE_CURRENT_BINARY_DIR}/cmake/therock_topology.cmake")
 
+################################################################################
+# Manual features that don't map to artifacts
+################################################################################
+
+# Core Features.
+# The HIP runtime for ROCm uses different implementations per platform today:
+#   * HIP on Linux uses the HSA runtime in ROCR-Runtime, used by CLR.
+#   * HIP on Windows uses the PAL runtime included directly as part of CLR.
+#     The ROCR-Runtime/rocminfo payload in core-runtime can be enabled
+#     experimentally with THEROCK_FLAG_HSA_WINDOWS_SHARED_RUNTIME.
+# https://rocm.docs.amd.com/projects/install-on-windows/en/latest/reference/component-support.html
+# Platform-specific dependencies are handled automatically by therock_add_feature().
+
+# Optional sub-features that control behavior within artifacts
+cmake_dependent_option(THEROCK_MIOPEN_USE_COMPOSABLE_KERNEL
+  "Enables composable kernel in MIOpen" ON
+  "THEROCK_ENABLE_COMPOSABLE_KERNEL" OFF)
+
+cmake_dependent_option(THEROCK_ROCWMMA_ENABLE_BENCHMARKS
+  "Enables building rocWMMA benchmarks" ON
+  "THEROCK_ENABLE_ROCWMMA;THEROCK_BUILD_TESTING;NOT WIN32" OFF)
+
+# Additional manual features that don't map to artifacts
+
+set(THEROCK_ENABLE_EXPERIMENTAL_RUNTIMES OFF)
+# TODO: Move ROCDDI_RUNTIMES to BUILD_TOPOLOGY.toml once it produces artifacts.
+therock_add_feature(ROCDDI_RUNTIMES
+  GROUP EXPERIMENTAL_RUNTIMES
+  DESCRIPTION "Enables the rocddi runtimes build target"
+  REQUIRES BASE COMPILER
+  DISABLE_PLATFORMS windows
+)
+
+# Finalize all feature flags.
+therock_finalize_features()
+therock_report_features()
+
 # Per-distribution toggles for amd-llvm staging (see clang/cmake/caches/ROCm.cmake).
-# Defined after topology so THEROCK_ENABLE_COMPILER exists. Compose
+# The compiler can be enabled implicitly during feature finalization. Compose
 # THEROCK_AMD_LLVM_DISTRIBUTION; empty aggregate = full cmake --install.
 if(THEROCK_ENABLE_COMPILER)
   option(THEROCK_ENABLE_COMPILER_DISTRIBUTION
@@ -318,43 +355,6 @@ if(THEROCK_ENABLE_COMPILER)
     FORCE)
   unset(_therock_amd_llvm_distribution)
 endif()
-
-################################################################################
-# Manual features that don't map to artifacts
-################################################################################
-
-# Core Features.
-# The HIP runtime for ROCm uses different implementations per platform today:
-#   * HIP on Linux uses the HSA runtime in ROCR-Runtime, used by CLR.
-#   * HIP on Windows uses the PAL runtime included directly as part of CLR.
-#     The ROCR-Runtime/rocminfo payload in core-runtime can be enabled
-#     experimentally with THEROCK_FLAG_HSA_WINDOWS_SHARED_RUNTIME.
-# https://rocm.docs.amd.com/projects/install-on-windows/en/latest/reference/component-support.html
-# Platform-specific dependencies are handled automatically by therock_add_feature().
-
-# Optional sub-features that control behavior within artifacts
-cmake_dependent_option(THEROCK_MIOPEN_USE_COMPOSABLE_KERNEL
-  "Enables composable kernel in MIOpen" ON
-  "THEROCK_ENABLE_COMPOSABLE_KERNEL" OFF)
-
-cmake_dependent_option(THEROCK_ROCWMMA_ENABLE_BENCHMARKS
-  "Enables building rocWMMA benchmarks" ON
-  "THEROCK_ENABLE_ROCWMMA;THEROCK_BUILD_TESTING;NOT WIN32" OFF)
-
-# Additional manual features that don't map to artifacts
-
-set(THEROCK_ENABLE_EXPERIMENTAL_RUNTIMES OFF)
-# TODO: Move ROCDDI_RUNTIMES to BUILD_TOPOLOGY.toml once it produces artifacts.
-therock_add_feature(ROCDDI_RUNTIMES
-  GROUP EXPERIMENTAL_RUNTIMES
-  DESCRIPTION "Enables the rocddi runtimes build target"
-  REQUIRES BASE COMPILER
-  DISABLE_PLATFORMS windows
-)
-
-# Finalize all feature flags.
-therock_finalize_features()
-therock_report_features()
 
 ################################################################################
 # GPU target selection
