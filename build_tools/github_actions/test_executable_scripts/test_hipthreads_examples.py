@@ -342,22 +342,40 @@ def build_segv_probe(environ_vars: dict) -> Path | None:
     return lib
 
 
+DEBUG_RUN_TIMEOUT_SECONDS = 120
+
+
 def run_variant(example: dict, binary: Path, env: dict, tag: str, log_filter=None):
     """Runs one example variant; returns (rc, marker_found). Never raises."""
     log_path = binary.parent.parent / f"{example['name']}.{tag}.log"
     cmd = [str(binary), *example["args"]]
     logging.info(f"++ Run [{example['name']}:{tag}]$ {shlex.join(cmd)}")
     with open(log_path, "wt") as f:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=EXAMPLES_ROOT / example["subdir"],
+            stdout=f,
+            stderr=subprocess.STDOUT,
+            env=env,
+        )
         try:
-            rc = subprocess.run(
-                cmd,
-                cwd=EXAMPLES_ROOT / example["subdir"],
-                stdout=f,
-                stderr=subprocess.STDOUT,
-                env=env,
-                timeout=RUN_TIMEOUT_SECONDS,
-            ).returncode
+            rc = proc.wait(timeout=DEBUG_RUN_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
+            logging.error(
+                f"[diag] {example['name']}:{tag} HUNG > {DEBUG_RUN_TIMEOUT_SECONDS}s, "
+                f"pid {proc.pid}; collecting stacks"
+            )
+            _sh(f"cat /proc/{proc.pid}/status | grep -E 'State|Threads'; "
+                f"for t in /proc/{proc.pid}/task/*; do echo \"$t $(cat $t/comm) $(cat $t/wchan 2>/dev/null)\"; cat $t/stack 2>/dev/null | head -12; done")
+            _sh(f"command -v gdb && timeout 90 gdb -p {proc.pid} -batch -nx "
+                f"-ex 'set pagination off' -ex 'thread apply all bt 20' 2>&1 | tail -200 "
+                f"|| echo 'no gdb'")
+            proc.send_signal(6)  # SIGABRT -> probe prints a backtrace
+            try:
+                proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
             rc = "timeout"
     found = rc == 0 and _file_contains(log_path, example["marker"])
     logging.info(f"[diag] {example['name']}:{tag} rc={rc} marker={found}")
@@ -378,8 +396,8 @@ def run_variant(example: dict, binary: Path, env: dict, tag: str, log_filter=Non
     return rc, found
 
 
-def debug_inoneweekend(example: dict, binary: Path, environ_vars: dict) -> None:
-    probe = build_segv_probe(environ_vars)
+def debug_example(example: dict, binary: Path, environ_vars: dict, probe) -> list:
+    """Runs the debug variants for one example; returns [(name:tag, rc, ok)]."""
 
     def env_with(**kw):
         e = dict(environ_vars)
@@ -400,17 +418,17 @@ def debug_inoneweekend(example: dict, binary: Path, environ_vars: dict) -> None:
         ("devsignals0-2", env_with(DEBUG_CLR_DEV_SIGNALS=0), None),
         ("amdlog4", env_with(AMD_LOG_LEVEL=4), amd_log_filter),
     ]
+    if example["name"] != "inOneWeekend":
+        variants = [v for v in variants if v[0] in ("default-1", "devsignals0-1")]
     results = []
+    hung = False
     for tag, env, filt in variants:
+        if hung and tag.startswith("default"):
+            continue  # one hang per example is enough; keep the job under its timeout
         rc, found = run_variant(example, binary, env, tag, filt)
-        results.append((tag, rc, found))
-
-    logging.info(
-        "[diag] ===== inOneWeekend summary =====\n"
-        + "\n".join(f"  {t:16s} rc={rc!s:8s} marker={m}" for t, rc, m in results)
-    )
-    if not all(m for t, _, m in results if t.startswith("default")):
-        raise RuntimeError("inOneWeekend default runs failed (see [diag] output)")
+        hung |= rc == "timeout"
+        results.append((f"{example['name']}:{tag}", rc, found))
+    return results
 
 
 def _file_contains(path: Path, needle: str) -> bool:
@@ -482,14 +500,25 @@ environ_vars = build_environment()
 logging.info(f"ROCM_PATH: {environ_vars['ROCM_PATH']}")
 logging.info(f"EXAMPLES_ROOT: {EXAMPLES_ROOT}")
 
-if not IS_WINDOWS:
-    dump_runner_facts(environ_vars)
-
-for example in EXAMPLES:
-    binary = configure_and_build(example, gpu_arch, environ_vars)
-    if example["name"] == "inOneWeekend" and not IS_WINDOWS:
-        debug_inoneweekend(example, binary, environ_vars)  # TEMP #16625
-    else:
+if IS_WINDOWS:
+    for example in EXAMPLES:
+        binary = configure_and_build(example, gpu_arch, environ_vars)
         run_example(example, binary, environ_vars)
+else:
+    # TEMP #16625: build everything first, run inOneWeekend first (saxpy was
+    # seen hanging on CS-RORDMZ-DT83), never fail fast, summarize at the end.
+    dump_runner_facts(environ_vars)
+    probe = build_segv_probe(environ_vars)
+    binaries = {e["name"]: configure_and_build(e, gpu_arch, environ_vars) for e in EXAMPLES}
+    order = sorted(EXAMPLES, key=lambda e: e["name"] != "inOneWeekend")
+    all_results = []
+    for example in order:
+        all_results += debug_example(example, binaries[example["name"]], environ_vars, probe)
+    logging.info(
+        "[diag] ===== summary =====\n"
+        + "\n".join(f"  {t:28s} rc={rc!s:8s} marker={m}" for t, rc, m in all_results)
+    )
+    if not all(m for t, _, m in all_results if ":default" in t):
+        raise RuntimeError("default runs failed (see [diag] output)")
 
 logging.info("All hipThreads example apps built and ran successfully.")
