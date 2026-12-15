@@ -1010,18 +1010,18 @@ class BuildConfig:
     skip_stages: list[str] = field(default_factory=list)
     baseline_run_id: str = ""
     baseline_repository: str = ""  # For cross-repo artifact reuse
-    # Granular artifact-level reuse within stages
+    # Granular artifact-level reuse within stages, from baseline_run_id
     rebuild_artifacts: list[str] = field(default_factory=list)
     reusable_artifacts: list[str] = field(default_factory=list)
+    # Fingerprint-based artifact cache (ci:artifact-cache), still in
+    # development: reuses matching artifacts from any run in its index.
+    artifact_cache: bool = False
     # Cross-platform pair, populated identically in linux and windows configs.
     linux_amdgpu_families: str = ""  # Semicolon-separated
     windows_amdgpu_families: str = ""  # Semicolon-separated
     # Families whose Linux build is also tested on WSL (ci:run-wsl). Same shape
     # as per_family_info, with the WSL runner as test-runs-on.
     wsl_per_family_info: list[dict] = field(default_factory=list)
-    # Run the experimental artifact cache job (ci:artifact-cache) before the
-    # stage builds; compiler-runtime restores what it copied.
-    artifact_cache: bool = False
 
     def to_dict(self) -> dict:
         d = asdict(self)
