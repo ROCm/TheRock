@@ -48,6 +48,7 @@
       "hipblaslt",
       "hipccl_tests",
       "hipsparselt",
+      "hiptensor",
       "libhipcxx",
       "libhipcxx_tests",
       "rccl",
@@ -259,7 +260,9 @@
     ]
   },
   "mirage": {
-    "consumers": []
+    "consumers": [
+      "miopen"
+    ]
   },
   "mxdatagenerator": {
     "consumers": [
@@ -335,6 +338,7 @@
   },
   "rocjitsu": {
     "consumers": [
+      "miopen",
       "rccl-translate",
       "rocjitsu-hotswap"
     ]
@@ -867,6 +871,7 @@
     "consumers": [
       "amd-llvm",
       "kfdtest",
+      "profiler-hub",
       "rdc",
       "rocgdb",
       "rocprofiler-compute",

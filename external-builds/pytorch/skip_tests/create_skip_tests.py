@@ -243,6 +243,8 @@ def get_tests(
         A pytest -k compatible expression string.
         - Skip list format: "not test1 and not test2 and not test3"
         - Include list format: "test1 or test2 or test3"
+        - Empty string when there are no tests to skip or include, which pytest
+          treats as "no filter".
 
     """
     list_type = "skipped" if create_skip_list else "included"
@@ -260,7 +262,9 @@ def get_tests(
     # Format as pytest -k expression
     if create_skip_list:
         # Skip list: "not test1 and not test2 and not test3"
-        expr = "not " + " and not ".join(tests)
+        # A bare "not " is an invalid -k expression (pytest exits with code 4
+        # without running any tests), so an empty skip list must stay empty.
+        expr = "not " + " and not ".join(tests) if tests else ""
     else:
         # Include list: "test1 or test2 or test3"
         expr = " or ".join(tests)

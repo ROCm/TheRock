@@ -7,7 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       target_branch:
-        description: 'TheRock PR base: main, release/therock-*, or release/bkc/therock-* (for releases: "all" bumps systems and libraries only)'
+        description: >-
+          TheRock PR base: main, release/therock-*, or release/bkc/therock-*
+          (for releases: "all" bumps systems and libraries only).
+          Pull requests are labeled based on the target branch type.
         required: false
         default: 'main'
         type: string
@@ -78,7 +81,7 @@ jobs:
           python-version: '3.11'
 
       - name: Generate GitHub App token rocm-systems
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: systems-token
         with:
           app-id: ${{ secrets.ROCM_SYSTEMS_APP_ID }}
@@ -91,7 +94,7 @@ jobs:
           permission-workflows: write     # Update TheRock refs in upstream workflow files.
 
       - name: Generate GitHub App token rocm-libraries
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: librarian-token
         with:
           app-id: ${{ secrets.ROCM_LIBRARIES_APP_ID }}

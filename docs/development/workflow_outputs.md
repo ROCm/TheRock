@@ -97,7 +97,7 @@ families in parallel, producing identically-named log files (e.g.,
                 ...
 
     packages/msi/                               (Windows MSI installers)
-        *.msi                                   (one per package, e.g. amdrocm-runtime.msi)
+        *.msi                                   (one per package, e.g. amdrocm-runtime-10.3.0.msi)
 
     amd-repo-setup/{os_profile}/                (repo setup packages)
         amd-repo-setup*.deb or *.rpm            (the builder's file names, one per build)
