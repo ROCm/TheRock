@@ -156,7 +156,11 @@ def test_workflow_orders_sdk_binding_publication_and_gpu_validation(monkeypatch)
     assert "needs.setup.outputs.test_matrix" in build["validate"]["strategy"]["matrix"]
     assert "needs.setup.outputs.build_matrix" in build["build"]["strategy"]["matrix"]
     assert set(build["validate"]["needs"]) == {"setup", "build"}
-    assert all(job["runs-on"] == "ubuntu-26.04" for job in build.values())
+    assert build["setup"]["runs-on"] == "ubuntu-26.04"
+    for name in ("build", "validate", "upload"):
+        assert build[name]["runs-on"] == (
+            "${{ github.repository_owner == 'ROCm' && inputs.build_runs_on || 'ubuntu-26.04' }}"
+        )
     assert not any(
         "actions/upload-artifact" in step.get("uses", "")
         or "actions/download-artifact" in step.get("uses", "")

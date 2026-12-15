@@ -16,7 +16,8 @@ def sdk_manifest() -> tuple[dict, str]:
     paths = [
         distribution.locate_file(path)
         for path in distribution.files or []
-        if str(path).endswith("/share/therock/therock_manifest.json")
+        if Path(str(path).replace("\\", "/")).parts[-3:]
+        == ("share", "therock", "therock_manifest.json")
     ]
     if len(paths) != 1:
         raise RuntimeError("SDK must contain exactly one TheRock source manifest")

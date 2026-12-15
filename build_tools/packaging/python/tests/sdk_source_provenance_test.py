@@ -5,7 +5,7 @@
 
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 import tempfile
@@ -93,6 +93,20 @@ class SDKSourceProvenanceTest(unittest.TestCase):
             recorded, digest = sdk_manifest()
         self.assertEqual(recorded, self.manifest)
         self.assertEqual(digest, hashlib.sha256(manifest.read_bytes()).hexdigest())
+
+    def test_windows_manifest_path_is_recognized(self):
+        manifest = self.root / "therock_manifest.json"
+        manifest.write_text(json.dumps(self.manifest))
+        self.sdk.stop()
+        with patch(
+            "sdk_source_provenance.importlib.metadata.distribution"
+        ) as distribution:
+            distribution.return_value.files = [
+                PureWindowsPath("_rocm_sdk_core/share/therock/therock_manifest.json")
+            ]
+            distribution.return_value.locate_file.return_value = manifest
+            recorded, _ = sdk_manifest()
+        self.assertEqual(recorded, self.manifest)
 
     def test_missing_sdk_manifest_is_rejected(self):
         with patch(

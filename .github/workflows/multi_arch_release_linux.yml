@@ -200,6 +200,7 @@ jobs:
     if: ${{ fromJSON(inputs.build_config).build_origami == true }}
     uses: ./.github/workflows/build_python_origami_packages.yml
     with:
+      quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
       sdk_version: ${{ inputs.rocm_package_version }}
       sdk_find_links: ${{ needs.build_python_packages.outputs.package_find_links_url }}
       family_info: ${{ toJSON(fromJSON(inputs.build_config).per_family_info) }}
@@ -276,6 +277,7 @@ jobs:
       contents: read
       id-token: write
     with:
+      quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
       release_type: ${{ inputs.release_type }}
       sdk_index: ${{ needs.publish_to_release_buckets.outputs.package_index_url }}
       sdk_version: ${{ inputs.rocm_package_version }}

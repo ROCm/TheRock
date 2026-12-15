@@ -5,6 +5,10 @@ name: Test published Origami wheels on GPUs
 on:
   workflow_call:
     inputs:
+      quartz_tracking_id:
+        description: Internal release lineage tracking ID
+        type: string
+        default: ""
       sdk_index:
         type: string
         required: true
@@ -36,6 +40,7 @@ jobs:
       has_tests: ${{ steps.matrix.outputs.has_tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 15
         with:
           persist-credentials: false
           repository: ${{ inputs.repository || github.repository }}
@@ -69,11 +74,13 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 15
         with:
           persist-credentials: false
           repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.ref }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 15
         with:
           persist-credentials: false
           repository: ROCm/rocm-libraries

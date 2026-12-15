@@ -376,6 +376,10 @@ remain under the run's S3 `logs/python-packages/origami-*` directories, using
 TheRock's [workflow output layout](../development/workflow_outputs.md) and
 [artifact bucket configuration](../development/s3_buckets.md). Manual dispatch can also select an exact
 SDK version, its find-links URL and a device target.
+Jobs that upload S3 outputs use the configurable `build_runs_on` self-hosted
+runner in ROCm, so fork PRs can use baseline storage credentials. Setup and
+hosted fallback jobs use Ubuntu 26.04. Reusable calls forward the release
+tracking ID, and checkout steps have bounded timeouts.
 
 The workflow reads `therock_manifest.json` from the installed SDK and checks out
 that immutable Libraries commit. A clean binding checkout must match the manifest.

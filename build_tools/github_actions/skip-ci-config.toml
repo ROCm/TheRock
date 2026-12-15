@@ -113,6 +113,7 @@ jax = [
 # by hand.
 [ci_workflows]
 filenames = [
+    "build_python_origami_packages.yml",
     "build_portable_linux_python_packages.yml",
     "build_windows_python_packages.yml",
     "manifest-diff.yml",
