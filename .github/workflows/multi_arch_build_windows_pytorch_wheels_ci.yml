@@ -136,7 +136,7 @@ jobs:
       id-token: write
       contents: read
     env:
-      JOB_DISPLAY_NAME: "Windows-Build-PyTorch-${{ inputs.artifact_group }}-py${{ inputs.python_version }}"
+      JOB_DISPLAY_NAME: "Build PyTorch | ${{ inputs.artifact_group }} | torch ${{ inputs.pytorch_git_ref }} | py${{ inputs.python_version }}"
       PYTHON_VERSION: ${{ inputs.python_version }}
       CACHE_TYPE: ${{ inputs.cache_type }}
       PYTORCH_GIT_REF: ${{ inputs.pytorch_git_ref }}
@@ -163,8 +163,7 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        env:
-          STEP_NAME: "Checkout"
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -172,21 +171,18 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Configure Git Identity
-        env:
-          STEP_NAME: "Configure-Git-Identity"
+        id: configure_git_identity
         run: |
           git config --global user.name "therockbot"
           git config --global user.email "therockbot@amd.com"
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        env:
-          STEP_NAME: "Setup-Python"
+        id: setup_python
         with:
           python-version: ${{ inputs.python_version }}
 
       - name: Select Python version
-        env:
-          STEP_NAME: "Select-Python-Version"
+        id: select_python_version
         run: |
           python build_tools/github_actions/python_to_cp_version.py \
             --python-version "${PYTHON_VERSION}"
@@ -196,8 +192,6 @@ jobs:
       # type once (downgrading sccache -> none on forks) so every sccache step
       # below keys off a single decision instead of repeating fork checks.
       - name: Determine cache type
-        env:
-          STEP_NAME: "Determine-Cache-Type"
         id: cache
         run: |
           python build_tools/github_actions/compute_pytorch_cache_type.py \
@@ -205,8 +199,7 @@ jobs:
 
       # TODO(amd-justchen): share with build_windows_artifacts.yml. Include in VM image? Dockerfile?
       - name: Install requirements
-        env:
-          STEP_NAME: "Install-Requirements"
+        id: install_requirements
         run: |
           choco source disable -n=chocolatey
           choco source add -n=internal -s http://nexus-service.nexus-ns.svc.cluster.local:8081/repository/choco-group/ --priority=1
@@ -216,8 +209,7 @@ jobs:
       # gloo requires >= 1.26; v1.47.0 matches upstream's source build.
       # https://github.com/pytorch/pytorch/blob/main/.ci/pytorch/windows/arm64/bootstrap_libuv.bat
       - name: Build libuv from source for GLOO
-        env:
-          STEP_NAME: "Build-Libuv-From-Source-For-GLOO"
+        id: build_libuv_from_source_for_gloo
         run: |
           git clone https://github.com/libuv/libuv.git -b v1.47.0 --depth 1
           cmake -S libuv -B libuv/build -DBUILD_TESTING=OFF
@@ -226,8 +218,7 @@ jobs:
           echo "libuv_ROOT=${{ github.workspace }}/libuv-install" >> $GITHUB_ENV
 
       - name: Install sccache
-        env:
-          STEP_NAME: "Install-Sccache"
+        id: install_sccache
         if: ${{ steps.cache.outputs.cache_type == 'sccache' }}
         run: |
           choco install --no-progress -y sccache
@@ -235,19 +226,16 @@ jobs:
 
       # After other installs, so MSVC gets priority in the PATH.
       - name: Configure MSVC
-        env:
-          STEP_NAME: "Configure-MSVC"
+        id: configure_msvc
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
       - name: Install python deps for CI
-        env:
-          STEP_NAME: "Install-Python-Deps-For-CI"
+        id: install_python_deps_for_ci
         run: |
           pip install -r external-builds/pytorch/requirements-ci.txt
 
       - name: Checkout PyTorch source (nightly)
-        env:
-          STEP_NAME: "Checkout-PyTorch-Source-Nightly"
+        id: checkout_pytorch_source_nightly
         if: ${{ inputs.pytorch_git_ref == 'nightly' }}
         timeout-minutes: 30
         run: |
@@ -258,8 +246,7 @@ jobs:
             --no-commit-hipify
 
       - name: Checkout PyTorch source (stable)
-        env:
-          STEP_NAME: "Checkout-PyTorch-Source-Stable"
+        id: checkout_pytorch_source_stable
         if: ${{ inputs.pytorch_git_ref != 'nightly' }}
         timeout-minutes: 30
         run: |
@@ -273,16 +260,14 @@ jobs:
       # Note: determine_version.py sets optional_build_prod_arguments in
       # GITHUB_ENV, which includes --rocm-sdk-version and --version-suffix.
       - name: Determine optional arguments passed to `build_prod_wheels.py`
-        env:
-          STEP_NAME: "Determine-Optional-Arguments-Passed-To-Build_prod_wheels.py"
+        id: determine_optional_arguments_passed_to_build_prod_wheels_py
         if: ${{ inputs.rocm_version }}
         run: |
           python build_tools/github_actions/determine_version.py \
             --rocm-version "${ROCM_VERSION}"
 
       - name: Configure AWS Credentials for sccache
-        env:
-          STEP_NAME: "Configure-AWS-Credentials-For-Sccache"
+        id: configure_aws_credentials_for_sccache
         if: ${{ steps.cache.outputs.cache_type == 'sccache' }}
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
@@ -294,8 +279,7 @@ jobs:
           special-characters-workaround: true
 
       - name: Verify sccache
-        env:
-          STEP_NAME: "Verify-Sccache"
+        id: verify_sccache
         if: ${{ steps.cache.outputs.cache_type == 'sccache' }}
         run: |
           echo "sccache version: $(sccache --version)"
@@ -303,8 +287,6 @@ jobs:
           echo "SCCACHE_S3_KEY_PREFIX=${SCCACHE_S3_KEY_PREFIX}"
 
       - name: Expand amdgpu families to gfx targets
-        env:
-          STEP_NAME: "Expand-Amdgpu-Families-To-Gfx-Targets"
         if: ${{ inputs.amdgpu_families != '' }}
         id: expand
         run: |
@@ -329,9 +311,9 @@ jobs:
       # caller plumbs the value through and the fallback in
       # build_prod_wheels.py::get_rocm_sdk_targets is removed.
       - name: Build PyTorch wheels
+        id: build_pytorch_wheels
         shell: cmd # zizmor: ignore[misfeature]
         env:
-          STEP_NAME: "Build-PyTorch-Wheels"
           CACHE_TYPE: ${{ steps.cache.outputs.cache_type }}
           AMDGPU_TARGETS: ${{ steps.expand.outputs.targets }}
         # determine_version.py emits multiple arguments from a parsed ROCm version.
@@ -359,9 +341,9 @@ jobs:
             ${{ env.optional_build_prod_arguments }}
 
       - name: Report cache stats
+        id: report_cache_stats
         if: ${{ !cancelled() && steps.cache.outputs.cache_type != 'none' }}
         env:
-          STEP_NAME: "Report-Cache-Stats"
           CACHE_TYPE: ${{ steps.cache.outputs.cache_type }}
         run: |
           if [ "${CACHE_TYPE}" = "sccache" ]; then
@@ -375,8 +357,7 @@ jobs:
           fi
 
       - name: Sanity check wheel
-        env:
-          STEP_NAME: "Sanity-Check-Wheel"
+        id: sanity_check_wheel
         # Keep CMD for compatibility with the Windows wheel build and validation.
         shell: cmd # zizmor: ignore[misfeature]
         run: |
@@ -388,15 +369,13 @@ jobs:
       # The outer actions/checkout skips submodules for speed, so pull in
       # rocm-systems here for the splitter.
       - name: Init rocm-systems submodule
-        env:
-          STEP_NAME: "Init-Rocm-Systems-Submodule"
+        id: init_rocm_systems_submodule
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git submodule update --init --depth=1 rocm-systems
 
       - name: Install kpack tooling
-        env:
-          STEP_NAME: "Install-Kpack-Tooling"
+        id: install_kpack_tooling
         run: |
           pip install \
             -e rocm-systems/python/rocm-bootstrap \
@@ -406,8 +385,7 @@ jobs:
       # rocm_kpack.tools.split_python_wheels flow into build_prod_wheels.py and
       # document the standalone developer workflow.
       - name: Split PyTorch fat wheel
-        env:
-          STEP_NAME: "Split-PyTorch-Fat-Wheel"
+        id: split_pytorch_fat_wheel
         run: |
           DIST_DIR="$(cygpath -u "${PACKAGE_DIST_DIR}")"
 
@@ -457,8 +435,7 @@ jobs:
           ls -lh "${DIST_DIR}/"
 
       - name: Configure AWS Credentials
-        env:
-          STEP_NAME: "Configure-AWS-Credentials"
+        id: configure_aws_credentials
         uses: ./.github/actions/configure_aws_artifacts_credentials
         with:
           release_type: ci
@@ -466,8 +443,7 @@ jobs:
       # When ROCm was built in this run, its wheels share this prefix;
       # otherwise only the new PyTorch wheels are uploaded.
       - name: Upload PyTorch wheels
-        env:
-          STEP_NAME: "Upload-PyTorch-Wheels"
+        id: upload_pytorch_wheels
         run: |
           python build_tools/github_actions/upload_python_packages.py \
             --input-packages-dir="${PACKAGE_DIST_DIR}" \

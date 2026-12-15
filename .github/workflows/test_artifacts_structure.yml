@@ -77,7 +77,7 @@ jobs:
       # https://hub.docker.com/_/python/tags?name=3.12-slim
       image: python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
     env:
-      JOB_DISPLAY_NAME: "Validate-Artifact-Structure-${{ inputs.platform }}"
+      JOB_DISPLAY_NAME: "Validate artifact structure"
       ARTIFACT_GITHUB_REPO: ${{ inputs.artifact_github_repo }}
       ARTIFACT_RUN_ID: "${{ inputs.artifact_run_id != '' && inputs.artifact_run_id || github.run_id }}"
       AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
@@ -87,8 +87,7 @@ jobs:
       THEROCK_ARTIFACTS_DIR: ${{ github.workspace }}/.download_cache
     steps:
       - name: Checkout repository
-        env:
-          STEP_NAME: "Checkout-Repository"
+        id: checkout_repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
@@ -97,14 +96,13 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Install test requirements
-        env:
-          STEP_NAME: "Install-Test-Requirements"
+        id: install_test_requirements
         run: |
           pip install -r requirements-test.txt
 
       - name: Fetch artifact archives (no extract)
+        id: fetch_artifact_archives_no_extract
         env:
-          STEP_NAME: "Fetch-Artifact-Archives-No-Extract"
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           # Kpack splits family builds into per-target archives; validate those too.
@@ -122,8 +120,7 @@ jobs:
           # artifacts land in THEROCK_ARTIFACTS_DIR ($OUTPUT_ROOT/.download_cache).
 
       - name: Validate artifact structure
-        env:
-          STEP_NAME: "Validate-Artifact-Structure"
+        id: validate_artifact_structure
         run: |
           python -m pytest tests/test_artifact_structure.py \
             -v --log-cli-level=info --timeout=300

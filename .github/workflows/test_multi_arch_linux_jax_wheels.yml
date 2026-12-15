@@ -264,7 +264,7 @@ jobs:
         shell: bash
 
     env:
-      JOB_DISPLAY_NAME: "Linux-Test-JAX-${{ inputs.test_amdgpu_family }}-${{ inputs.test_size }}-${{ inputs.test_subset }}"
+      JOB_DISPLAY_NAME: "Test JAX | ${{ inputs.test_size }} | ${{ inputs.test_subset }} | ${{ inputs.test_amdgpu_family }}"
       QUARTZ_REPORTING_WORKFLOW: test_multi_arch_linux_jax_wheels.yml
       QUARTZ_WORKFLOW_POSTFIX: "- test JAX wheels (partial)"
       TEST_AMDGPU_FAMILY: ${{ inputs.test_amdgpu_family }}
@@ -284,8 +284,7 @@ jobs:
 
     steps:
       - name: "Quartz - started ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
-        env:
-          STEP_NAME: "Quartz-Started"
+        id: quartz_started
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
@@ -297,8 +296,7 @@ jobs:
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
       - name: Checkout
-        env:
-          STEP_NAME: "Checkout"
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -306,8 +304,7 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Checkout rocm-jax
-        env:
-          STEP_NAME: "Checkout-Rocm-Jax"
+        id: checkout_rocm_jax
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -316,8 +313,7 @@ jobs:
           ref: ${{ inputs.rocm_jax_ref || inputs.jax_ref }}
 
       - name: Checkout JAX
-        env:
-          STEP_NAME: "Checkout-JAX"
+        id: checkout_jax
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -326,16 +322,14 @@ jobs:
           ref: ${{ inputs.jax_commit || inputs.jax_ref }}
 
       - name: Set up Python
-        env:
-          STEP_NAME: "Set-Up-Python"
+        id: set_up_python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python_version }}
           check-latest: true
 
       - name: System deps, venv configure
-        env:
-          STEP_NAME: "System-Deps-Venv-Configure"
+        id: system_deps_venv_configure
         run: |
           python3 -m venv "${VIRTUAL_ENV}"
           echo "PATH=${VIRTUAL_ENV}/bin:${PATH}" >> "$GITHUB_ENV"
@@ -344,14 +338,12 @@ jobs:
             --activate-in-future-github-actions-steps
 
       - name: Install base JAX test requirements
-        env:
-          STEP_NAME: "Install-Base-JAX-Test-Requirements"
+        id: install_base_jax_test_requirements
         run: |
           pip install -r external-builds/jax/requirements-jax.txt
 
       - name: Determine JAX package versions
-        env:
-          STEP_NAME: "Determine-JAX-Package-Versions"
+        id: determine_jax_package_versions
         run: |
           # The plugin/pjrt wheels embed the ROCm major version in their package
           # name (jax_rocm7_*, jax_rocm10_*), tracking the ROCm release they were
@@ -376,8 +368,6 @@ jobs:
           fi
 
       - name: Compute ROCm device extras
-        env:
-          STEP_NAME: "Compute-ROCm-Device-Extras"
         id: expand
         run: |
           python build_tools/github_actions/expand_amdgpu_families.py \
@@ -387,8 +377,8 @@ jobs:
       # rocm[libraries] alone, since that is what RELEASES.md tells users to
       # install: anything the wheels need belongs there, not in [devel].
       - name: Install ROCm packages
+        id: install_rocm_packages
         env:
-          STEP_NAME: "Install-ROCm-Packages"
           ROCM_PACKAGES: rocm[libraries${{ steps.expand.outputs.device_extras && format(',{0}', steps.expand.outputs.device_extras) || '' }}]==${{ inputs.rocm_version }}
         run: |
           python build_tools/setup_venv.py "${VIRTUAL_ENV}" \
@@ -398,16 +388,14 @@ jobs:
 
       # Package names, versions and where to get them arrive as env vars above.
       - name: Install JAX wheels
-        env:
-          STEP_NAME: "Install-JAX-Wheels"
+        id: install_jax_wheels
         run: |
           python external-builds/jax/install_jax_wheels.py
 
       # jaxlib comes from upstream PyPI and only knows the ROCm majors that
       # existed when it was released, so it has to be taught about newer ones.
       - name: Patch installed JAX for the ROCm major version
-        env:
-          STEP_NAME: "Patch-Installed-JAX-For-The-ROCm-Major-Version"
+        id: patch_installed_jax_for_the_rocm_major_version
         run: |
           python external-builds/jax/patch_installed_jax_rocm_plugin_names.py \
             --plugin-package "${JAX_PLUGIN_PACKAGE}"
@@ -415,15 +403,13 @@ jobs:
       # The device serial numbers it prints identify a recurring bad device
       # across runs, since the runner and the device index change every time.
       - name: Driver / GPU sanity check
-        env:
-          STEP_NAME: "Driver-GPU-Sanity-Check"
+        id: driver_gpu_sanity_check
         timeout-minutes: 3
         run: |
           python build_tools/print_driver_gpu_info.py
 
       - name: Install JAX test requirements
-        env:
-          STEP_NAME: "Install-JAX-Test-Requirements"
+        id: install_jax_test_requirements
         run: |
           python external-builds/jax/install_jax_test_requirements.py \
             --jax-dir jax \
@@ -433,11 +419,11 @@ jobs:
       # allocation and both layers of retry, so that the same command
       # reproduces this job locally. See the comments in the script.
       - name: Run JAX tests
+        id: run_jax_tests
         # What a size selects and how long that takes is decided once, in
         # configure_jax_test_matrix.py, and arrives here as the caller's inputs.
         timeout-minutes: ${{ inputs.test_timeout_minutes }}
         env:
-          STEP_NAME: "Run-JAX-Tests"
           JAX_TEST_LIST: ${{ inputs.test_list }}
         run: |
           python external-builds/jax/run_jax_tests.py \
@@ -451,9 +437,9 @@ jobs:
       # need those GPUs, so they ride along with it instead of asking the pool
       # for a slot of their own.
       - name: Run end-to-end workloads
+        id: run_end_to_end_workloads
         if: ${{ inputs.test_subset == 'multi' }}
         env:
-          STEP_NAME: "Run-End-To-End-Workloads"
           E2E_SCOPE: ${{ inputs.test_size == 'large' && 'full' || 'partial' }}
         run: |
           # TODO: run the ROCm/jax-lab workloads once that repository is public:
@@ -461,8 +447,7 @@ jobs:
           echo "::warning::End-to-end workloads (${E2E_SCOPE}) are not wired yet"
 
       - name: Upload test logs
-        env:
-          STEP_NAME: "Upload-Test-Logs"
+        id: upload_test_logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -473,15 +458,12 @@ jobs:
           if-no-files-found: ignore
 
       - name: Capture job summary
-        env:
-          STEP_NAME: "Capture-Job-Summary"
         id: summary
         if: always()
         run: python build_tools/github_actions/capture_job_summary.py
 
       - name: "Quartz - completed ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
-        env:
-          STEP_NAME: "Quartz-Completed"
+        id: quartz_completed
         continue-on-error: true
         if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3

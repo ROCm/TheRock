@@ -100,7 +100,7 @@ jobs:
     container:
       image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
     env:
-      JOB_DISPLAY_NAME: "Linux-Build-${{ inputs.stage_name }}${{ inputs.amdgpu_family && format('-{0}', inputs.amdgpu_family) || '' }}"
+      JOB_DISPLAY_NAME: "${{ inputs.stage_display_name }}"
       QUARTZ_REPORTING_WORKFLOW: multi_arch_build_portable_linux_artifacts.yml
       QUARTZ_WORKFLOW_POSTFIX: "- build ROCm artifacts"
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
@@ -117,8 +117,7 @@ jobs:
 
     steps:
       - name: "Quartz - started ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
-        env:
-          STEP_NAME: "Quartz-Started-${{ inputs.stage_name }}"
+        id: quartz_started
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
@@ -130,8 +129,7 @@ jobs:
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
       - name: Checkout TheRock
-        env:
-          STEP_NAME: "Checkout-TheRock-${{ inputs.stage_name }}"
+        id: checkout_therock
         timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,20 +138,17 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Install python deps
-        env:
-          STEP_NAME: "Install-Python-Deps-${{ inputs.stage_name }}"
+        id: install_python_deps
         run: pip install -r requirements.txt
 
       - name: Adjust git config
-        env:
-          STEP_NAME: "Adjust-Git-Config-${{ inputs.stage_name }}"
+        id: adjust_git_config
         run: |
           git config --global --add safe.directory $PWD
           git config fetch.parallel 10
 
       - name: Setup ccache
-        env:
-          STEP_NAME: "Setup-Ccache-${{ inputs.stage_name }}"
+        id: setup_ccache
         run: |
           ./build_tools/setup_ccache.py \
             --release-type "${RELEASE_TYPE}" \
@@ -161,16 +156,14 @@ jobs:
             --local-path "$CACHE_DIR/ccache"
 
       - name: Runner health status
-        env:
-          STEP_NAME: "Runner-Health-Status-${{ inputs.stage_name }}"
+        id: runner_health_status
         run: |
           ./build_tools/health_status.py
 
       # Note: no AWS credentials should be needed here since our CI buckets
       # all currently have public read access.
       - name: Fetch inbound artifacts
-        env:
-          STEP_NAME: "Fetch-Inbound-Artifacts-${{ inputs.stage_name }}"
+        id: fetch_inbound_artifacts
         run: |
           python build_tools/artifact_manager.py fetch \
             --run-id=${{ github.run_id }} \
@@ -180,17 +173,15 @@ jobs:
             --bootstrap
 
       - name: Fetch submodules with fetch_sources.py
+        id: fetch_submodules_with_fetch_sources_py
         timeout-minutes: 30
         env:
-          STEP_NAME: "Fetch-Submodules-With-Fetch_sources.py-${{ inputs.stage_name }}"
           GH_TOKEN: ${{ github.token }}
         run: |
           gh auth setup-git --hostname github.com
           ./build_tools/fetch_sources.py --stage ${STAGE_NAME} --jobs 12 --depth 1
 
       - name: Get stage configuration
-        env:
-          STEP_NAME: "Get-Stage-Configuration-${{ inputs.stage_name }}"
         id: stage_config
         run: |
           python build_tools/configure_stage.py \
@@ -202,8 +193,7 @@ jobs:
             --gha-output
 
       - name: Install stage python deps
-        env:
-          STEP_NAME: "Install-Stage-Python-Deps-${{ inputs.stage_name }}"
+        id: install_stage_python_deps
         if: ${{ steps.stage_config.outputs.pip_install_cmd }}
         # configure_stage.py emits argument fragments from repository build configuration.
         # Trust that configuration as executable build input; multiple arguments are intentional.
@@ -211,11 +201,11 @@ jobs:
           pip install ${{ steps.stage_config.outputs.pip_install_cmd }}
 
       - name: Configure
+        id: configure
         # configure_stage.py emits argument fragments from repository build configuration.
         # Trust that configuration and the caller-provided preset/external repo options
         # as executable build inputs; their shell quoting and multiple arguments are intentional.
         env:
-          STEP_NAME: "Configure-${{ inputs.stage_name }}"
           # Reaches the script as data rather than as text substituted into it,
           # so a caller's options cannot run as shell commands. Split into an
           # array because the input carries several -D options in one string.
@@ -238,22 +228,20 @@ jobs:
             "${extra_cmake_options[@]}"
 
       - name: Build stage
-        env:
-          STEP_NAME: "Build-Stage-${{ inputs.stage_name }}"
+        id: build_stage
         run: |
           cmake --build "${BUILD_DIR}" --target stage-${STAGE_NAME} therock-artifacts -- -k 0
 
       - name: Generate failed log summaries
-        env:
-          STEP_NAME: "Generate-Failed-Log-Summaries-${{ inputs.stage_name }}"
+        id: generate_failed_log_summaries
         if: ${{ !cancelled() }}
         run: |
           python3 build_tools/github_actions/detect_failed_logs.py
 
       - name: Run build tests (Comgr, blocking)
+        id: run_build_tests_comgr_blocking
         if: ${{ !cancelled() && inputs.stage_name == 'compiler-runtime' }}
         env:
-          STEP_NAME: "Run-Build-Tests-Comgr-Blocking-${{ inputs.stage_name }}"
           TEATIME_FORCE_INTERACTIVE: 1
         # TODO(#7628): build therock-build-tests, as on Windows, instead of a
         # subproject-specific target; it leaves out prebuilt subprojects.
@@ -266,17 +254,16 @@ jobs:
 
       # Rocjitsu and mirage build tests report failures without gating CI.
       - name: Run build tests (emulation, non-blocking)
+        id: run_build_tests_emulation_non_blocking
         if: ${{ !cancelled() && inputs.stage_name == 'emulation' }}
         continue-on-error: true
         env:
-          STEP_NAME: "Run-Build-Tests-Emulation-Non-Blocking-${{ inputs.stage_name }}"
           TEATIME_FORCE_INTERACTIVE: 1
         run: |
           cmake --build "${BUILD_DIR}" --target therock-build-tests -- -k 0
 
       - name: Report
-        env:
-          STEP_NAME: "Report-${{ inputs.stage_name }}"
+        id: report
         if: ${{ !cancelled() }}
         run: |
           echo "CCache Stats:"
@@ -285,14 +272,12 @@ jobs:
           ls -lh "${BUILD_DIR}"/artifacts/*.tar.xz 2>/dev/null || echo "No artifacts found"
 
       - name: Test Packaging
-        env:
-          STEP_NAME: "Test-Packaging-${{ inputs.stage_name }}"
+        id: test_packaging
         run: |
           ctest --test-dir ${BUILD_DIR} --output-on-failure
 
       - name: Configure AWS credentials for artifact uploads
-        env:
-          STEP_NAME: "Configure-AWS-Credentials-For-Artifact-Uploads-${{ inputs.stage_name }}"
+        id: configure_aws_credentials_for_artifact_uploads
         if: ${{ always() }}
         uses: ./.github/actions/configure_aws_artifacts_credentials
         with:
@@ -304,8 +289,7 @@ jobs:
       #     if the build succeeded but did not produce artifacts. That's _not_ useful
       #     if the workflow failed or was cancelled before the build even started though.
       - name: Push stage artifacts
-        env:
-          STEP_NAME: "Push-Stage-Artifacts-${{ inputs.stage_name }}"
+        id: push_stage_artifacts
         run: |
           python build_tools/artifact_manager.py push \
             --run-id ${{ github.run_id }} \
@@ -313,8 +297,7 @@ jobs:
             --build-dir="${BUILD_DIR}"
 
       - name: Upload stage logs
-        env:
-          STEP_NAME: "Upload-Stage-Logs-${{ inputs.stage_name }}"
+        id: upload_stage_logs
         if: ${{ always() }}
         run: |
           python build_tools/github_actions/post_stage_upload.py \
@@ -324,15 +307,12 @@ jobs:
             --amdgpu-family="${AMDGPU_FAMILIES}"
 
       - name: Capture job summary
-        env:
-          STEP_NAME: "Capture-Job-Summary-${{ inputs.stage_name }}"
         id: summary
         if: always()
         run: python build_tools/github_actions/capture_job_summary.py
 
       - name: "Quartz - completed ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
-        env:
-          STEP_NAME: "Quartz-Completed-${{ inputs.stage_name }}"
+        id: quartz_completed
         continue-on-error: true
         if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3

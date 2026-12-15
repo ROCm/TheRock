@@ -184,11 +184,10 @@ jobs:
       platform: ${{ steps.configure.outputs.platform }}
       shard_arr: ${{ steps.configure.outputs.shard_arr }}
     env:
-      JOB_DISPLAY_NAME: "Configure-Test-Matrix-${{ inputs.amdgpu_families }}"
+      JOB_DISPLAY_NAME: "Configure test matrix (${{ inputs.amdgpu_families }}${{ contains(inputs.test_runs_on, 'wsl') && ', WSL' || '' }})"
     steps:
       - name: "Quartz - started - test ROCm artifacts"
-        env:
-          STEP_NAME: "Quartz-Started-Test-ROCm-Artifacts"
+        id: quartz_started_test_rocm_artifacts
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
@@ -200,8 +199,7 @@ jobs:
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
       - name: Checking out repository
-        env:
-          STEP_NAME: "Checking-Out-Repository"
+        id: checking_out_repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
@@ -210,8 +208,7 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Checkout CI config
-        env:
-          STEP_NAME: "Checkout-CI-Config"
+        id: checkout_ci_config
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
@@ -222,8 +219,7 @@ jobs:
         continue-on-error: true
 
       - name: Setting up Python
-        env:
-          STEP_NAME: "Setting-Up-Python"
+        id: setting_up_python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: 3.12
@@ -234,7 +230,6 @@ jobs:
         # in sync by test_consumer_graph_drift.yml.
         shell: bash
         env:
-          STEP_NAME: "Determine-Test-Dependencies"
           CHANGED_PROJECTS: ${{ inputs.changed_projects }}
         run: |
           python ./test_tools/determine_rocm_test_dependencies.py \
@@ -244,7 +239,6 @@ jobs:
       - name: "Configuring CI options"
         id: configure
         env:
-          STEP_NAME: "Configuring-CI-Options"
           ARTIFACT_GROUP: ${{ inputs.artifact_group }}
           AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
           # include/exclude_family match these (family overrides included); empty = static matrix.
@@ -351,11 +345,10 @@ jobs:
     timeout-minutes: 10
     continue-on-error: true
     env:
-      JOB_DISPLAY_NAME: "Quartz-Completed-Test-Artifacts-${{ inputs.amdgpu_families }}"
+      JOB_DISPLAY_NAME: "Quartz - completed - test ROCm artifacts"
     steps:
       - name: "Quartz - completed - test ROCm artifacts"
-        env:
-          STEP_NAME: "Quartz-Completed-Test-ROCm-Artifacts"
+        id: quartz_completed_test_rocm_artifacts
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: completed

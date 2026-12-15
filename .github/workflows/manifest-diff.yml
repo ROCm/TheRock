@@ -86,7 +86,7 @@ jobs:
     container:
       image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
     env:
-      JOB_DISPLAY_NAME: "Manifest-Diff"
+      JOB_DISPLAY_NAME: "Generate Manifest Diff Report"
       END_REF: ${{ inputs.end_ref || (github.event_name == 'pull_request' && github.event.pull_request.head.sha) || github.sha }}
       START_REF: ${{ inputs.start_ref || (github.event_name == 'push' && github.event.before) || '' }}
       FIND_LAST_RUN: ${{ inputs.find_last_run }}
@@ -95,8 +95,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        env:
-          STEP_NAME: "Checkout-Repository"
+        id: checkout_repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -105,15 +104,13 @@ jobs:
           fetch-depth: 0
 
       - name: Adjust git config
-        env:
-          STEP_NAME: "Adjust-Git-Config"
+        id: adjust_git_config
         run: |
           git config --global --add safe.directory $PWD
 
       - name: Generate manifest diff report
         id: gen-report
         env:
-          STEP_NAME: "Generate-Manifest-Diff-Report"
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 build_tools/generate_manifest_diff_report.py \
@@ -126,14 +123,12 @@ jobs:
             --output-dir reports
 
       - name: Configure AWS credentials for artifact uploads
-        env:
-          STEP_NAME: "Configure-AWS-Credentials-For-Artifact-Uploads"
+        id: configure_aws_credentials_for_artifact_uploads
         if: ${{ steps.gen-report.conclusion == 'success' }}
         uses: ./.github/actions/configure_aws_artifacts_credentials
 
       - name: Upload Report to S3
-        env:
-          STEP_NAME: "Upload-Report-To-S3"
+        id: upload_report_to_s3
         if: ${{ steps.gen-report.conclusion == 'success' }}
         run: |
           python3 build_tools/github_actions/upload_test_report_script.py \

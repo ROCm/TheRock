@@ -278,17 +278,16 @@ jobs:
       - manifest_diff
     runs-on: ubuntu-26.04
     env:
-      JOB_DISPLAY_NAME: "CI-Summary"
+      JOB_DISPLAY_NAME: "CI Summary"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        env:
-          STEP_NAME: "Checkout"
+        id: checkout
         timeout-minutes: 5
         with:
           persist-credentials: false
       - name: Evaluate workflow results
+        id: evaluate_workflow_results
         env:
-          STEP_NAME: "Evaluate-Workflow-Results"
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
