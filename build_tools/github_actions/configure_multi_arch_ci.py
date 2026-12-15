@@ -106,27 +106,27 @@ from github_actions_api import (
     gha_set_output,
 )
 from get_latest_python_package_version import get_latest_python_package_version
-from stage_impact import stages_affected_by_subprojects
-from stage_reuse_decision import (
-    StageReuseMode,
-    compute_auto_stage_reuse,
-    render_step_summary,
-)
 from multi_arch_ci_data import (
+    EXACTLY_LABEL,
+    RUN_ON_DRAFT_LABEL,
     BuildConfig,
     BuildConfigs,
     BuildRocmDecision,
     CIInputs,
     CIOutputs,
-    EXACTLY_LABEL,
     GitContext,
     JobAction,
     JobDecisions,
     JobGroupDecision,
-    RUN_ON_DRAFT_LABEL,
     TargetSelection,
     TestRocmDecision,
     parse_comma_list,
+)
+from stage_impact import stages_affected_by_subprojects
+from stage_reuse_decision import (
+    StageReuseMode,
+    compute_auto_stage_reuse,
+    render_step_summary,
 )
 
 # ---------------------------------------------------------------------------
