@@ -165,7 +165,11 @@ Steps 1 to 5 complete before any stage is skipped, so a failed check still leave
 the stage to build.
 
 A lookup hit is only a candidate. Missing objects, transfer errors, invalid
-checksums, restoration failures, or changed post-restoration fingerprints must fall back to a source build for the affected restore group: remove its restored state and prebuilt markers, then reconfigure. Restoration of a restore group is all-or-nothing; if the fallback itself is interrupted, the next configure must detect and clear any orphaned prebuilt markers before building. Failed reuse must not leave prebuilt state that suppresses that build.
+checksums, restoration failures, or changed post-restoration fingerprints must fall back to a source build for the affected restore group: remove its restored state and prebuilt markers, then reconfigure. Restoration of a restore group is all-or-nothing; if the fallback itself is interrupted, the next configure must detect and clear any orphaned prebuilt markers before building. Failed reuse must not leave prebuilt state that suppresses that build. Fallback
+also covers objects already copied into the current run's artifact location: a
+restore group becomes visible to downstream jobs only once it is complete and
+verified, and any incomplete or partially copied outputs are invalidated before
+falling back, so downstream jobs never consume a partial restore group.
 
 Population copies objects into the current run's artifact location so downstream
 jobs can keep fetching by run id through the existing artifact mechanism, rather
@@ -381,4 +385,6 @@ in end-to-end build time.
   compiler/toolchain id, host CPU architecture) required until #9525 validates
   fingerprint coverage.
 - Consistency of published records under concurrent or retried producers.
+- Atomic visibility of a complete restore group and invalidation of partially
+  copied outputs on fallback.
 - Quantitative rollout criteria and conditions for retiring baseline-run reuse.
