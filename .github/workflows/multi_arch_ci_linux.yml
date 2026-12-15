@@ -477,6 +477,7 @@ jobs:
       ${{
         !failure() && !cancelled() &&
         !contains(needs.*.result, 'cancelled') &&
+        fromJSON(inputs.build_config).build_jax == true &&
         contains(fromJSON(inputs.build_config).dist_amdgpu_families, 'gfx950-dcgpu')
       }}
     uses: ./.github/workflows/test_multi_arch_linux_xla.yml
