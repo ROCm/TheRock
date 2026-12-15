@@ -1380,7 +1380,8 @@ def run_lookup(args: argparse.Namespace) -> None:
         artifact = ArtifactId(
             name=match.name, component=match.component, target=match.target
         )
-        log(f"  {artifact.stem}: {match.status.upper()} ({match.reason})")
+        source = f", run {match.provenance.run_id}" if match.provenance else ""
+        log(f"  {artifact.stem}: {match.status.upper()} ({match.reason}{source})")
     log(f"Action: {plan.action}. Plan: {args.output}")
 
 
