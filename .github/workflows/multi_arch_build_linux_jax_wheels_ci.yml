@@ -186,7 +186,9 @@ jobs:
       contents: read
       id-token: write # Authenticate to AWS to upload wheels.
     name: Build JAX | ${{ inputs.artifact_group }} | jax ${{ inputs.jax_ref }} | py ${{ inputs.python_version }}
-    runs-on: ${{ github.repository_owner == 'ROCm' && 'az-linux-scale-rocm-default-prod' || 'ubuntu-26.04' }}
+    # TEST ONLY, revert before merge: run on the dev scale set, where the EngFlow
+    # cache-reader token is mounted at /etc/engflow (ROCm/TheRock-Infra#1534).
+    runs-on: ${{ github.repository_owner == 'ROCm' && 'az-linux-scale-rocm-default-dev' || 'ubuntu-26.04' }}
     # The runner is a Kubernetes-mode ARC scale set with no Docker daemon,
     # so the job runs in the build image instead of starting it by hand.
     container:
@@ -279,7 +281,9 @@ jobs:
       - name: Stage Bazel remote cache credentials
         id: cache_credentials
         env:
-          JAX_BAZEL_CACHE_CREDENTIALS_DIR: ${{ vars.JAX_BAZEL_CACHE_CREDENTIALS_DIR }}
+          # TEST ONLY, revert before merge: the repository variable is not set, so
+          # point at the dev runners' mount instead of the default /data.
+          JAX_BAZEL_CACHE_CREDENTIALS_DIR: ${{ vars.JAX_BAZEL_CACHE_CREDENTIALS_DIR || '/etc/engflow' }}
           AWS_ACCESS_KEY_ID: ${{ steps.cache_writer_aws.outputs.aws-access-key-id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.cache_writer_aws.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.cache_writer_aws.outputs.aws-session-token }}
