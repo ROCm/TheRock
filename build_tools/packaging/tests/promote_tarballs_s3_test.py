@@ -431,10 +431,41 @@ class PreflightTest(unittest.TestCase):
 
 
 class PlanTest(unittest.TestCase):
-    def plan(self, client, folders=("tarball", "tarball-asan"), overwrite=False):
+    def plan(
+        self,
+        client,
+        folders=("tarball", "tarball-asan"),
+        overwrite=False,
+        include=(),
+        exclude=(),
+    ):
         return pts.plan_entries(
-            client, SRC, DEST, folders, "10.2.0rc2", "10.2.0", overwrite
+            client,
+            SRC,
+            DEST,
+            folders,
+            "10.2.0rc2",
+            "10.2.0",
+            overwrite,
+            include,
+            exclude,
         )
+
+    def test_globs_limit_the_tarballs_and_exclude_wins(self):
+        objects = two_tarballs()
+        windows = f"{TARBALL}therock-dist-windows-gfx110X-all-10.2.0rc2.tar.gz"
+        objects[(SRC, windows)] = obj()
+
+        def planned(include, exclude):
+            entries = self.plan(FakeS3Client(objects), include=include, exclude=exclude)
+            return sorted(e.source.key for e in entries)
+
+        everything = planned([], [])
+        self.assertEqual(len(everything), 3)
+        self.assertEqual(planned(["*windows*"], []), [windows])
+        self.assertEqual(len(planned([], ["*windows*"])), 2)
+        self.assertEqual(planned(["*gfx110X*"], ["*linux*"]), [windows])
+        self.assertEqual(planned(["nothing*"], []), [])
 
     def test_selects_matching_rc_in_both_folders(self):
         objects = two_tarballs()
