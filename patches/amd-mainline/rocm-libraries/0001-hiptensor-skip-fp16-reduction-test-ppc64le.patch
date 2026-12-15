@@ -1,0 +1,48 @@
+From 23a97b813723fb7053cf01c21ca5cbc96daed596 Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Tue, 15 Dec 2026 19:49:09 +0000
+Subject: hiptensor: skip FP16 reduction typed-test on ppc64le (unfinalized
+ _Float16 ABI)
+
+reduction_output_copy_test runs a gtest TYPED_TEST_SUITE over
+::testing::Types<_Float16, hip_bfloat16, float, double>. gtest names typed
+suites with GetTypeName<T>(), which calls typeid(T).name(), so it references
+typeinfo for _Float16 (_ZTIDF16_).
+
+The _Float16 ABI for ppc64le is not yet finalized: amd-clang has added support
+for the type, but GCC has not, so the GCC-built libstdc++ that provides the C++
+RTTI runtime emits no typeinfo for _Float16. clang still emits the reference, so
+ld.lld fails to link the test (the symbol survives --gc-sections via the TOC):
+
+  ld.lld: error: undefined symbol: typeinfo for _Float16
+  >>> referenced by reduction_output_copy_test.cpp ... (.toc+0x28)
+
+Drop _Float16 from this type-parameterized matrix on ppc64le until the ABI is
+finalized; BF16/FP32/FP64 coverage is unchanged, and all other platforms keep
+FP16. Test-only.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ .../test/03_reduction/reduction_output_copy_test.cpp      | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/projects/hiptensor/test/03_reduction/reduction_output_copy_test.cpp b/projects/hiptensor/test/03_reduction/reduction_output_copy_test.cpp
+index c29616d158f..80f08bd77be 100644
+--- a/projects/hiptensor/test/03_reduction/reduction_output_copy_test.cpp
++++ b/projects/hiptensor/test/03_reduction/reduction_output_copy_test.cpp
+@@ -251,7 +251,15 @@ namespace
+     class ReductionOutputCopyTest : public ::testing::Test
+     {
+     };
++    // The _Float16 ABI for ppc64le is not yet finalized: amd-clang has added
++    // support for the type, but GCC has not, so the GCC-built libstdc++ runtime
++    // provides no RTTI (typeinfo) for _Float16. gtest names typed suites via
++    // typeid(T).name(), so including it here fails to link. Drop FP16 on ppc64le.
++#if defined(__powerpc64__) || defined(__PPC64__)
++    using ReductionDataTypes = ::testing::Types<hip_bfloat16, float, double>;
++#else
+     using ReductionDataTypes = ::testing::Types<_Float16, hip_bfloat16, float, double>;
++#endif
+ } // namespace
+ 
+ TYPED_TEST_SUITE(ReductionOutputCopyTest, ReductionDataTypes);

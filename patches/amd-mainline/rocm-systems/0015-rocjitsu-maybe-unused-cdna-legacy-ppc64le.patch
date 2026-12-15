@@ -1,0 +1,33 @@
+From 7787110bceef88abc5643da3412bb13a00edb553 Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Tue, 15 Dec 2026 16:38:53 +0000
+Subject: rocjitsu: mark cdna_legacy [[maybe_unused]] for non-x86 targets
+
+In lib/arith/src/fp/div_fixup.cpp, run()'s constexpr bool cdna_legacy is
+referenced only inside the RJ_ARITH_HAVE_X86_64_V3 / _V4 guarded blocks that
+compute simd_flushes. On targets without those SIMD levels (ppc64le, and any
+other non-x86 build) both blocks are preprocessed out, leaving cdna_legacy
+unused and tripping -Werror=unused-variable.
+
+Mark it [[maybe_unused]], matching the sibling simd_width local a few lines
+down, which upstream already annotates for exactly this reason. No behavioral
+change on x86, where the variable is still used.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ emulation/rocjitsu/lib/arith/src/fp/div_fixup.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/emulation/rocjitsu/lib/arith/src/fp/div_fixup.cpp b/emulation/rocjitsu/lib/arith/src/fp/div_fixup.cpp
+index 59d094a1342..6553e87540c 100644
+--- a/emulation/rocjitsu/lib/arith/src/fp/div_fixup.cpp
++++ b/emulation/rocjitsu/lib/arith/src/fp/div_fixup.cpp
+@@ -122,7 +122,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
+     return RJ_ARITH_SUCCESS;
+   }
+   constexpr bool cdna_numeric = Cdna && !Gfx950;
+-  constexpr bool cdna_legacy = Cdna && !Gfx950;
++  [[maybe_unused]] constexpr bool cdna_legacy = Cdna && !Gfx950;
+   [[maybe_unused]] const bool simd_width =
+       Width != 16 || cdna_numeric || !(flags & RJ_ARITH_FP_ROUND_MASK);
+   bool simd_flushes = false;
