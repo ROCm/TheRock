@@ -1680,7 +1680,7 @@ def compute_test_configurations(
 
             # Enforce test_type_for_family if set in the family matrix.
             # This is a strict override - families with limited hardware (e.g., MI455)
-            # should always run quick tests regardless of what's passed in TEST_TYPE.
+            # pin their own tier regardless of what's passed in TEST_TYPE.
             test_type_for_family = platform_info.get("test_type_for_family")
             if test_type_for_family and test_type_for_family != test_type:
                 logging.info(
