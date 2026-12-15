@@ -377,8 +377,9 @@ if(NOT DEFINED THEROCK_RELEASE_OPT_LEVEL)
 endif()
 # LLVM C++ API headers only; lib/llvm/include/c++ (libc++) is shipped on purpose by artifact-amd-llvm.toml.
 set(THEROCK_SLIM_EXCLUDES "lib/llvm/lib/*.a;lib/libdevice_*_operations.a;lib/librocshmem.a;lib/rdc/grpc/lib/*.a;lib/llvm/include/llvm/**;lib/llvm/include/clang/**;lib/llvm/include/mlir/**;lib/llvm/include/flang/**" CACHE STRING "Patterns relative to each stage dir that THEROCK_SLIM_ARTIFACTS leaves out of artifacts")
-# Fuzzing, profiling and hardening runtimes; not needed to compile or link normal programs.
-foreach(_rt memprof scudo_standalone fuzzer xray cfi safestack stats dd dyndd ctx_profile)
+# Fuzzing, profiling, hardening and non-asan sanitizer runtimes; not needed to compile or link normal programs.
+foreach(_rt memprof scudo_standalone fuzzer xray cfi safestack stats dd dyndd ctx_profile
+            tsan msan hwasan nsan dfsan tysan rtsan)
   list(APPEND THEROCK_SLIM_EXCLUDES "lib/llvm/lib/clang/*/lib/linux/libclang_rt.${_rt}*")
 endforeach()
 # No in-tree consumer of libclang; tblgen only matters with the LLVM headers and static libs left out above.
