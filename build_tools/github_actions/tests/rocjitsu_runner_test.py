@@ -3,6 +3,7 @@
 
 import contextlib
 import io
+import json
 import os
 import platform
 import signal
@@ -16,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent / "test_executable_scripts"))
 
-import run_under_rocjitsu
+import rocjitsu_runner
 
 # Stands in for the rocjitsu launcher: drops its options up to "--", then runs
 # the rest of the command line.
@@ -25,39 +26,161 @@ _STUB_LAUNCHER = (
 )
 
 
-# Writes a gtest JSON report with $1 tests, the way a test binary does when
-# GTEST_OUTPUT is "json:<dir>/".
+# Writes a gtest JSON report with $1 completed tests and $2 skipped ones, the way
+# a test binary does when GTEST_OUTPUT is "json:<dir>/".
 _REPORT = (
-    'd=${GTEST_OUTPUT#json:}; echo "{\\"tests\\": $1}" > "${d}report_$SHARD_INDEX.json"'
+    'd=${GTEST_OUTPUT#json:}; t=""; '
+    'for ((i=0; i<$1; i++)); do t="$t{\\"result\\": \\"COMPLETED\\"},"; done; '
+    'for ((i=0; i<${2:-0}; i++)); do t="$t{\\"result\\": \\"SKIPPED\\"},"; done; '
+    'echo "{\\"testsuites\\": [{\\"testsuite\\": [${t%,}]}]}" > "${d}report_$SHARD_INDEX.json"'
 )
 
 
-def _report(tests: str) -> str:
-    return f"report() {{ {_REPORT}; }}; report {tests}"
+def _report(passed: str, skipped: str = "0") -> str:
+    return f"report() {{ {_REPORT}; }}; report {passed} {skipped}"
 
 
-class GtestTestsRunTest(unittest.TestCase):
-    def test_sums_every_report(self):
+def _write_report(path: Path, results: list[dict]) -> None:
+    path.write_text(json.dumps({"testsuites": [{"testsuite": results}]}))
+
+
+class GtestCountsTest(unittest.TestCase):
+    def test_counts_passed_and_total_across_reports(self):
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "a.json").write_text('{"tests": 10, "failures": 0}')
-            Path(tmp, "b.json").write_text('{"tests": 1}')
-            self.assertEqual(run_under_rocjitsu.gtest_tests_run(Path(tmp)), 11)
+            _write_report(
+                Path(tmp, "a.json"),
+                [{"result": "COMPLETED"}, {"result": "SKIPPED"}],
+            )
+            _write_report(
+                Path(tmp, "b.json"),
+                [{"result": "COMPLETED", "failures": [{"failure": "x"}]}],
+            )
+            self.assertEqual(rocjitsu_runner.gtest_counts(Path(tmp)), (1, 3))
 
     def test_none_without_a_report(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertIsNone(run_under_rocjitsu.gtest_tests_run(Path(tmp)))
+            self.assertIsNone(rocjitsu_runner.gtest_counts(Path(tmp)))
+
+    def test_unreadable_report_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.json").write_text("{not json")
+            with self.assertRaises(ValueError):
+                rocjitsu_runner.gtest_counts(Path(tmp))
+
+
+class RocjitsuLauncherTest(unittest.TestCase):
+    def test_relative_config_is_in_the_install(self):
+        launcher = rocjitsu_runner.RocjitsuLauncher.from_install(
+            Path("/opt/rocm/bin"), "cfg.json"
+        )
+        self.assertEqual(launcher.launcher, Path("/opt/rocm/bin/rocjitsu"))
+        self.assertEqual(
+            launcher.config, Path("/opt/rocm/share/rocjitsu/configs/cfg.json")
+        )
+
+    def test_absolute_config_is_kept(self):
+        config = Path(tempfile.gettempdir()).resolve() / "cfg.json"
+        launcher = rocjitsu_runner.RocjitsuLauncher.from_install(
+            Path("/opt/rocm/bin"), str(config)
+        )
+        self.assertEqual(launcher.config, config)
+
+    def test_command(self):
+        launcher = rocjitsu_runner.RocjitsuLauncher(
+            Path("/b/rocjitsu"), Path("/c/cfg.json")
+        )
+        self.assertEqual(
+            launcher.command("rocminfo", "-v"),
+            [
+                str(Path("/b/rocjitsu")),
+                "--daemon",
+                "--config",
+                str(Path("/c/cfg.json")),
+                "--",
+                "rocminfo",
+                "-v",
+            ],
+        )
+
+
+class EmulatorEnvTest(unittest.TestCase):
+    def test_env(self):
+        env = rocjitsu_runner.emulator_env({"HSA_HOTSWAP_ENABLE": "1", "KEEP": "x"}, 5)
+        self.assertNotIn("HSA_HOTSWAP_ENABLE", env)
+        self.assertEqual(env["HSA_ENABLE_DXG_DETECTION"], "0")
+        self.assertEqual(env["ROCM_TEST_EMULATION"], "1")
+        self.assertEqual(env["ROCM_TEST_TIMEOUT_MULTIPLIER"], "5")
+        self.assertEqual(env["KEEP"], "x")
+
+
+class CheckEmulatedGpuTest(unittest.TestCase):
+    check = staticmethod(rocjitsu_runner.check_emulated_gpu)
+
+    def test_expected_target_with_shipping_revision(self):
+        self.check([{"name": "gfx1250", "revision": 1}], ["gfx1250"])
+
+    def test_gfx1250_revision_zero_fails(self):
+        with self.assertRaisesRegex(rocjitsu_runner.EmulatedGpuError, "revision 0"):
+            self.check([{"name": "gfx1250", "revision": 0}], ["gfx1250"])
+
+    def test_revision_zero_is_fine_for_other_targets(self):
+        self.check([{"name": "gfx942", "revision": 0}], ["gfx942"])
+
+    def test_wrong_target_fails(self):
+        with self.assertRaisesRegex(rocjitsu_runner.EmulatedGpuError, "gfx950"):
+            self.check([{"name": "gfx1250", "revision": 1}], ["gfx950"])
+
+    def test_no_agents_fails(self):
+        with self.assertRaisesRegex(rocjitsu_runner.EmulatedGpuError, "no GPU agent"):
+            self.check([], ["gfx1250"])
+
+    def test_no_expected_targets_accepts_any_agent(self):
+        self.check([{"name": "gfx950", "revision": 0}], [])
+
+
+class RunSanityCheckTest(unittest.TestCase):
+    """run_sanity_check runs rocminfo and the agent query under the emulator."""
+
+    def run_check(self, agents_stdout, agents_returncode=0):
+        launcher = rocjitsu_runner.RocjitsuLauncher(
+            Path("/b/rocjitsu"), Path("/c/cfg.json")
+        )
+
+        def fake_run(argv, **_kwargs):
+            if argv[-1].endswith("rocminfo"):
+                return subprocess.CompletedProcess(argv, 0, "rocminfo output", "")
+            return subprocess.CompletedProcess(
+                argv, agents_returncode, agents_stdout, ""
+            )
+
+        with mock.patch.object(rocjitsu_runner.subprocess, "run", fake_run):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rocjitsu_runner.run_sanity_check(launcher, Path("/b"), ["gfx1250"])
+        return out.getvalue()
+
+    def test_passes_for_the_expected_gpu(self):
+        out = self.run_check('[{"name": "gfx1250", "revision": 1}]\n')
+        self.assertIn("rocminfo output", out)
+
+    def test_raises_when_the_agent_query_fails(self):
+        with self.assertRaisesRegex(rocjitsu_runner.EmulatedGpuError, "exit 1"):
+            self.run_check("", agents_returncode=1)
+
+    def test_raises_for_the_wrong_gpu(self):
+        with self.assertRaises(rocjitsu_runner.EmulatedGpuError):
+            self.run_check('[{"name": "gfx950", "revision": 1}]\n')
 
 
 class SubShardsTest(unittest.TestCase):
     def test_one_batch_keeps_the_shard(self):
-        self.assertEqual(run_under_rocjitsu.sub_shards(3, 10, 1), [(3, 10)])
+        self.assertEqual(rocjitsu_runner.sub_shards(3, 10, 1), [(3, 10)])
 
     def test_batches_of_every_shard_cover_each_sub_shard_once(self):
         total, batches = 10, 4
         covered = sorted(
             index
             for shard in range(1, total + 1)
-            for index, sub_total in run_under_rocjitsu.sub_shards(shard, total, batches)
+            for index, sub_total in rocjitsu_runner.sub_shards(shard, total, batches)
             if sub_total == total * batches
         )
         self.assertEqual(covered, list(range(1, total * batches + 1)))
@@ -65,22 +188,22 @@ class SubShardsTest(unittest.TestCase):
 
 class BatchTimeLimitTest(unittest.TestCase):
     def test_reserves_time_for_each_later_batch(self):
-        self.assertEqual(run_under_rocjitsu.batch_time_limit(600, 0, 60), 600)
-        self.assertEqual(run_under_rocjitsu.batch_time_limit(600, 3, 60), 420)
+        self.assertEqual(rocjitsu_runner.batch_time_limit(600, 0, 60), 600)
+        self.assertEqual(rocjitsu_runner.batch_time_limit(600, 3, 60), 420)
 
     def test_reserve_capped_at_half_the_budget(self):
-        reserve = run_under_rocjitsu.batch_reserve_seconds
+        reserve = rocjitsu_runner.batch_reserve_seconds
         # CI: 175-minute budget, 40 batches -> the full 60 s each.
         self.assertEqual(reserve(175 * 60, 40), 60)
         # A small budget: the 39 later batches together hold back half of it.
         self.assertEqual(reserve(600, 40), 7.5)
-        first_batch = run_under_rocjitsu.batch_time_limit(600, 39, reserve(600, 40))
+        first_batch = rocjitsu_runner.batch_time_limit(600, 39, reserve(600, 40))
         self.assertGreaterEqual(first_batch, 300)
 
 
 class CappedParallelTest(unittest.TestCase):
     def test_one_emulator_per_16_cores(self):
-        capped = run_under_rocjitsu.capped_parallel
+        capped = rocjitsu_runner.capped_parallel
         self.assertEqual(capped(8, 128), 8)
         self.assertEqual(capped(8, 32), 2)
         self.assertEqual(capped(8, 4), 1)
@@ -116,8 +239,13 @@ class MainTest(unittest.TestCase):
         time_budget_minutes=None,
         parallel=1,
         cores=128,
+        passing_report=False,
         **env,
     ):
+        # passing_report: also write a gtest report with one passed test, for tests
+        # about something other than the reports.
+        if passing_report:
+            script = f"{script}; {_report('1')}"
         environ = {
             "PATH": os.environ["PATH"],
             "THEROCK_BIN_DIR": str(self.tmp / "bin"),
@@ -143,11 +271,11 @@ class MainTest(unittest.TestCase):
         self.messages = io.StringIO()
         # 128 cores by default, so the test machine does not cap --parallel.
         with mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(
-            run_under_rocjitsu, "host_cpu_count", return_value=cores
+            rocjitsu_runner, "host_cpu_count", return_value=cores
         ):
             with contextlib.redirect_stdout(self.messages):
                 with contextlib.redirect_stderr(io.StringIO()):
-                    rc = run_under_rocjitsu.main(argv)
+                    rc = rocjitsu_runner.main(argv)
         lines = self.out.read_text().split() if self.out.exists() else []
         return rc, lines
 
@@ -157,6 +285,7 @@ class MainTest(unittest.TestCase):
             batches=4,
             shard_index="3",
             total_shards="10",
+            passing_report=True,
         )
         self.assertEqual(rc, 0)
         self.assertEqual(lines, ["3/40", "13/40", "23/40", "33/40"])
@@ -177,6 +306,7 @@ class MainTest(unittest.TestCase):
             batches=1,
             timeout_multiplier=20,
             HSA_HOTSWAP_ENABLE="1",
+            passing_report=True,
         )
         self.assertEqual(rc, 0)
         self.assertEqual(lines, ["unset:0:1:20"])
@@ -189,7 +319,7 @@ class MainTest(unittest.TestCase):
             f"if [[ $SHARD_INDEX == 2 ]]; then sleep 300 & echo $! > {pid_file}; wait; fi"
         )
         # 4 s budget, 1 s reserve per later batch: batch 2 gets about 3 s.
-        with mock.patch.object(run_under_rocjitsu, "BATCH_RESERVE_SECONDS", 1):
+        with mock.patch.object(rocjitsu_runner, "BATCH_RESERVE_SECONDS", 1):
             rc, lines = self.run_main(script, batches=3, time_budget_minutes=4 / 60)
         self.assertEqual(rc, 1)
         self.assertEqual(lines, ["1", "2", "3"])
@@ -204,7 +334,7 @@ class MainTest(unittest.TestCase):
         script = (
             f'echo "$SHARD_INDEX" >> {self.out}; [[ $SHARD_INDEX != 1 ]] || sleep 300'
         )
-        with mock.patch.object(run_under_rocjitsu, "BATCH_RESERVE_SECONDS", 0):
+        with mock.patch.object(rocjitsu_runner, "BATCH_RESERVE_SECONDS", 0):
             rc, lines = self.run_main(script, batches=2, time_budget_minutes=1.5 / 60)
         self.assertEqual(rc, 1)
         self.assertEqual(lines, ["1"])
@@ -218,13 +348,20 @@ class MainTest(unittest.TestCase):
             f'sleep 1; echo "$SHARD_INDEX/$TOTAL_SHARDS" >> {self.out}',
             batches=4,
             parallel=4,
+            passing_report=True,
         )
         self.assertEqual(rc, 0)
         self.assertEqual(sorted(lines), ["1/4", "2/4", "3/4", "4/4"])
         self.assertLess(time.monotonic() - begun, 3)
 
     def test_parallel_capped_on_a_small_host(self):
-        rc, _ = self.run_main(f"echo x >> {self.out}", batches=4, parallel=4, cores=16)
+        rc, _ = self.run_main(
+            f"echo x >> {self.out}",
+            batches=4,
+            parallel=4,
+            cores=16,
+            passing_report=True,
+        )
         self.assertEqual(rc, 0)
         self.assertIn(
             "--parallel 4 capped to 1 for 16 host cores", self.messages.getvalue()
@@ -236,6 +373,7 @@ class MainTest(unittest.TestCase):
             'echo "begin $SHARD_INDEX"; sleep 0.5; echo "end $SHARD_INDEX"',
             batches=3,
             parallel=3,
+            passing_report=True,
         )
         self.assertEqual(rc, 0)
         lines = self.messages.getvalue().splitlines()
@@ -246,20 +384,25 @@ class MainTest(unittest.TestCase):
     def test_shard_whose_gtest_batches_ran_no_tests_fails(self):
         rc, _ = self.run_main(_report("0"), batches=3, parallel=2)
         self.assertEqual(rc, 1)
-        self.assertIn("ran 0 tests in total", self.messages.getvalue())
+        self.assertIn("no test passed (0 tests ran", self.messages.getvalue())
+
+    def test_shard_whose_tests_all_skipped_fails(self):
+        rc, _ = self.run_main(_report("0", "4"), batches=2)
+        self.assertEqual(rc, 1)
+        self.assertIn("no test passed (8 tests ran", self.messages.getvalue())
 
     def test_empty_batches_pass_when_others_ran_tests(self):
         script = "n=0; [[ $SHARD_INDEX == 2 ]] && n=7; " + _report("$n")
         rc, _ = self.run_main(script, batches=3, parallel=3)
         self.assertEqual(rc, 0)
         messages = self.messages.getvalue()
-        self.assertIn("rocjitsu tests run: 7", messages)
+        self.assertIn("rocjitsu tests passed: 7 of 7", messages)
         self.assertIn("rocjitsu batch 2 (shard 2 of 3) passed in", messages)
-        self.assertIn(", 7 tests", messages)
+        self.assertIn(", 7 of 7 tests passed", messages)
 
-    def test_script_without_gtest_reports_only_warns(self):
+    def test_script_without_gtest_reports_fails(self):
         rc, _ = self.run_main(f"touch {self.out}", batches=2)
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 1)
         self.assertIn("no gtest reports found", self.messages.getvalue())
 
     def test_parallel_failure_and_timeout_are_reported(self):
@@ -267,7 +410,7 @@ class MainTest(unittest.TestCase):
             f'echo "$SHARD_INDEX" >> {self.out}; '
             "[[ $SHARD_INDEX != 2 ]] || exit 3; [[ $SHARD_INDEX != 3 ]] || sleep 300"
         )
-        with mock.patch.object(run_under_rocjitsu, "BATCH_RESERVE_SECONDS", 0):
+        with mock.patch.object(rocjitsu_runner, "BATCH_RESERVE_SECONDS", 0):
             rc, lines = self.run_main(
                 script, batches=4, parallel=2, time_budget_minutes=3 / 60
             )
@@ -284,23 +427,26 @@ class MainTest(unittest.TestCase):
         argv = ["--config", "nope.json", "--script", f"touch {self.out}"]
         with mock.patch.dict(os.environ, environ):
             with self.assertRaisesRegex(FileNotFoundError, "nope.json not found"):
-                run_under_rocjitsu.main(argv)
+                rocjitsu_runner.main(argv)
         self.assertFalse(self.out.exists())
 
     def test_failed_sanity_check_stops_before_running(self):
         environ = {"THEROCK_BIN_DIR": str(self.tmp / "bin")}
         argv = ["--config", "cfg.json", "--script", f"touch {self.out}"]
+        failure = rocjitsu_runner.EmulatedGpuError("no GPU agent")
         with mock.patch.dict(os.environ, environ), mock.patch.object(
-            run_under_rocjitsu, "run_sanity_check", return_value=False
+            rocjitsu_runner, "run_sanity_check", side_effect=failure
         ):
-            with self.assertRaisesRegex(SystemExit, "failed its sanity check"):
-                run_under_rocjitsu.main(argv)
+            with self.assertRaisesRegex(
+                rocjitsu_runner.EmulatedGpuError, "no GPU agent"
+            ):
+                rocjitsu_runner.main(argv)
         self.assertFalse(self.out.exists())
 
     def test_kill_session_tolerates_exited_batch(self):
         process = subprocess.Popen(["true"], start_new_session=True)
         process.wait()
-        run_under_rocjitsu.kill_session(process)
+        rocjitsu_runner.kill_session(process)
 
     def test_cancel_signal_kills_the_running_batch(self):
         for signum in (signal.SIGINT, signal.SIGTERM):
@@ -309,7 +455,7 @@ class MainTest(unittest.TestCase):
                 wrapper = subprocess.Popen(
                     [
                         sys.executable,
-                        run_under_rocjitsu.__file__,
+                        rocjitsu_runner.__file__,
                         "--config",
                         "cfg.json",
                         "--skip-sanity-check",
