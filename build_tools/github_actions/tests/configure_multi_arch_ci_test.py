@@ -20,6 +20,7 @@ from unittest.mock import call, patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 import configure_multi_arch_ci as cm
+import configure_multi_arch_ci_types as ct
 import fetch_test_configurations
 import configure_pytorch_release_matrix as pytorch_release_matrix
 from amdgpu_family_matrix import (
@@ -107,13 +108,13 @@ def _jobs(
     )
 
 
-def _no_stage_reuse() -> cm.AutoStageReuse:
+def _no_stage_reuse() -> ct.AutoStageReuse:
     """A reuse analysis that found nothing to reuse.
 
     Stands in for compute_auto_stage_reuse() in tests about other decisions,
     which must not reach GitHub or artifact storage to look for a baseline.
     """
-    return cm.AutoStageReuse(
+    return ct.AutoStageReuse(
         mode=cm.StageReuseMode.DRY_RUN,
         candidate_stages=(),
         rebuild_stages=(),
@@ -235,7 +236,7 @@ class TestCIInputs(unittest.TestCase):
         name here would reject a label the matrix goes on to run.
         https://github.com/ROCm/TheRock/pull/10434#pullrequestreview-6264937419
         """
-        allowed = cm._get_allowed_test_labels_for_stages(["debug-tools"])
+        allowed = ct._get_allowed_test_labels_for_stages(["debug-tools"])
         self.assertNotIn("rocgdb", allowed)
         self.assertTrue(
             set(fetch_test_configurations.TEST_LABEL_GROUPS["rocgdb"]) <= set(allowed)
@@ -275,7 +276,7 @@ class TestCIInputs(unittest.TestCase):
         )
         self.assertEqual(inputs.linux_test_labels, ["ci:run-wsl"])
         self.assertEqual(
-            cm._get_allowed_test_labels_for_stages(stages),
+            ct._get_allowed_test_labels_for_stages(stages),
             [
                 "amdsmi",
                 "aqlprofile",
@@ -359,13 +360,13 @@ class TestAllowedTestLabelsForStages(unittest.TestCase):
             for selector in (key, entry.get("base_project", key))
         }
         for stage in cm._get_all_build_stages():
-            for label in cm._get_allowed_test_labels_for_stages([stage]):
+            for label in ct._get_allowed_test_labels_for_stages([stage]):
                 self.assertIn(label, selectors, f"{label!r} is not a test job")
 
     def test_components_are_testable_by_the_stage_that_builds_them(self):
         # math-libs builds miopen, so a math-libs build must be allowed to test
         # it. The mapping is derived from the topology to keep that true.
-        allowed = cm._get_allowed_test_labels_for_stages(["math-libs"])
+        allowed = ct._get_allowed_test_labels_for_stages(["math-libs"])
         for component in ["miopen", "miopenprovider", "hipdnn", "rocblas"]:
             self.assertIn(component, allowed)
 
@@ -512,7 +513,7 @@ class TestCIInputsFromEnviron(unittest.TestCase):
             if isinstance(live_pr, Exception)
             else {"return_value": live_pr}
         )
-        with patch.object(cm, "gha_query_pull_request", **mock_kwargs) as query:
+        with patch.object(ct, "gha_query_pull_request", **mock_kwargs) as query:
             inputs = _run_from_environ(
                 event_name="pull_request",
                 event_payload={
@@ -553,7 +554,7 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         self.assertTrue(inputs.is_draft_pr)
         outputs = cm.configure(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
         self.assertFalse(outputs.is_ci_enabled)
-        self.assertEqual(outputs.summary_failure_reason, cm.DRAFT_SKIP_SUMMARY_FAILURE)
+        self.assertEqual(outputs.summary_failure_reason, ct.DRAFT_SKIP_SUMMARY_FAILURE)
 
     def test_pull_request_live_labels_override_stale_payload(self):
         """Labels added after the event fired are honored.
@@ -580,7 +581,7 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         """An API error keeps the payload values instead of failing setup."""
         inputs, query = self._run_pull_request_with_live_state(
             payload_pr={"draft": True, "labels": [{"name": "ci:gfx950"}]},
-            live_pr=cm.GitHubAPIError("HTTP 502 error"),
+            live_pr=ct.GitHubAPIError("HTTP 502 error"),
         )
         query.assert_called_once()
         self.assertTrue(inputs.is_draft_pr)
@@ -588,7 +589,7 @@ class TestCIInputsFromEnviron(unittest.TestCase):
 
     def test_pull_request_without_number_uses_payload(self):
         """Without a pull request number there is nothing to look up."""
-        with patch.object(cm, "gha_query_pull_request") as query:
+        with patch.object(ct, "gha_query_pull_request") as query:
             inputs = _run_from_environ(
                 event_name="pull_request",
                 event_payload={"pull_request": {"draft": True}},
@@ -601,7 +602,7 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         """push, schedule and workflow_dispatch runs make no pull request lookup."""
         for event_name in ("push", "schedule", "workflow_dispatch"):
             with self.subTest(event_name=event_name):
-                with patch.object(cm, "gha_query_pull_request") as query:
+                with patch.object(ct, "gha_query_pull_request") as query:
                     _run_from_environ(
                         event_name=event_name,
                         event_payload={"number": 42, "pull_request": {"number": 42}},
@@ -1852,7 +1853,7 @@ class TestDecideJobs(unittest.TestCase):
 
     def test_debug_tools_stage_allows_all_debugger_tests(self):
         self.assertEqual(
-            cm._get_allowed_test_labels_for_stages(["debug-tools"]),
+            ct._get_allowed_test_labels_for_stages(["debug-tools"]),
             ["rocgdb-cpu", "rocgdb-gpu", "rocr-debug-agent"],
         )
 
@@ -1860,8 +1861,8 @@ class TestDecideJobs(unittest.TestCase):
         stages = ["math-libs", "emulation"]
         labels = ["test:hipblaslt-rocjitsu-race"]
         self.assertEqual(
-            cm._apply_stage_test_labels(
-                "Linux", labels, stages, cm._get_allowed_test_labels_for_stages(stages)
+            ct._apply_stage_test_labels(
+                "Linux", labels, stages, ct._get_allowed_test_labels_for_stages(stages)
             ),
             labels,
         )
@@ -1876,7 +1877,7 @@ class TestDecideJobs(unittest.TestCase):
         to compute_auto_stage_reuse.
         """
         # Setup mock to return a valid AutoStageReuse result
-        mock_reuse.return_value = cm.AutoStageReuse(
+        mock_reuse.return_value = ct.AutoStageReuse(
             mode=cm.StageReuseMode.DRY_RUN,
             candidate_stages=(),
             rebuild_stages=(),
@@ -4077,7 +4078,7 @@ class TestWriteOutputs(unittest.TestCase):
         github_output, _ = self._write_outputs(outputs)
 
         self.assertIn(
-            f"summary_failure_reason={cm.DRAFT_SKIP_SUMMARY_FAILURE}\n", github_output
+            f"summary_failure_reason={ct.DRAFT_SKIP_SUMMARY_FAILURE}\n", github_output
         )
 
     def test_platform_outputs_follow_selected_stages(self):
@@ -4206,12 +4207,12 @@ class TestConfigurePipeline(unittest.TestCase):
         inputs = self._pull_request_inputs(is_draft_pr=True)
         outputs = cm.configure(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
         self.assertFalse(outputs.is_ci_enabled)
-        self.assertEqual(outputs.summary_failure_reason, cm.DRAFT_SKIP_SUMMARY_FAILURE)
+        self.assertEqual(outputs.summary_failure_reason, ct.DRAFT_SKIP_SUMMARY_FAILURE)
 
     def test_draft_summary_failure_message_is_shell_safe(self):
         """Callers splice the message into single-quoted shell strings."""
-        self.assertNotIn("'", cm.DRAFT_SKIP_SUMMARY_FAILURE)
-        self.assertNotIn("\n", cm.DRAFT_SKIP_SUMMARY_FAILURE)
+        self.assertNotIn("'", ct.DRAFT_SKIP_SUMMARY_FAILURE)
+        self.assertNotIn("\n", ct.DRAFT_SKIP_SUMMARY_FAILURE)
 
     def test_other_skips_leave_summary_passing(self):
         """Only the draft skip fails the summary; other skips still pass."""
@@ -4270,7 +4271,7 @@ class TestConfigurePipeline(unittest.TestCase):
         )
         outputs = cm.configure(inputs, cm.GitContext(changed_files=["CMakeLists.txt"]))
         self.assertFalse(outputs.is_ci_enabled)
-        self.assertEqual(outputs.summary_failure_reason, cm.DRAFT_SKIP_SUMMARY_FAILURE)
+        self.assertEqual(outputs.summary_failure_reason, ct.DRAFT_SKIP_SUMMARY_FAILURE)
 
     def test_draft_with_run_on_draft_label_runs_without_summary_failure(self):
         """ci:run-on-draft runs CI on a draft, so nothing forces a failure."""
