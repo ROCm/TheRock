@@ -219,6 +219,200 @@ def run_example(example: dict, binary: Path, environ_vars: dict) -> None:
     logging.info(f"PASS: {example['name']} (exit 0, found marker {marker!r})")
 
 
+# ---------------------------------------------------------------------------
+# TEMP DEBUG for rocm-libraries#16625 (inOneWeekend SIGSEGV on gfx120X desktop
+# runners). Not for merge.
+# ---------------------------------------------------------------------------
+
+SEGV_PROBE_SRC = r"""
+#define _GNU_SOURCE
+#include <execinfo.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static char maps_buf[8 << 20];
+
+static void dump_maps_near(unsigned long addr) {
+    int fd = open("/proc/self/maps", O_RDONLY);
+    if (fd < 0) return;
+    size_t len = 0; ssize_t r;
+    while (len < sizeof(maps_buf) - 1 &&
+           (r = read(fd, maps_buf + len, sizeof(maps_buf) - 1 - len)) > 0) len += r;
+    close(fd);
+    maps_buf[len] = 0;
+    const unsigned long win = 64ul << 20;
+    int total = 0, containing = 0;
+    char out[512];
+    for (char *line = maps_buf; line && *line;) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        unsigned long lo = strtoul(line, NULL, 16);
+        char *dash = strchr(line, '-');
+        unsigned long hi = dash ? strtoul(dash + 1, NULL, 16) : lo;
+        total++;
+        int in = addr >= lo && addr < hi;
+        containing |= in;
+        if (in || (addr + win > lo && addr < hi + win)) {
+            int n = snprintf(out, sizeof out, "[segv-probe] %s %s\n", in ? "HIT " : "near", line);
+            write(2, out, n);
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    int n = snprintf(out, sizeof out, "[segv-probe] maps: %d entries, fault addr %s mapped\n",
+                     total, containing ? "IS" : "is NOT");
+    write(2, out, n);
+}
+
+static void handler(int sig, siginfo_t *si, void *uc) {
+    (void)uc;
+    char buf[256];
+    int n = snprintf(buf, sizeof buf, "\n[segv-probe] pid %d tid %ld signal %d si_code %d si_addr %p\n",
+                     getpid(), (long)gettid(), sig, si->si_code, si->si_addr);
+    write(2, buf, n);
+    void *bt[64];
+    int k = backtrace(bt, 64);
+    backtrace_symbols_fd(bt, k, 2);
+    if (sig != SIGABRT) dump_maps_near((unsigned long)si->si_addr);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+__attribute__((constructor)) static void install(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+}
+"""
+
+
+def _sh(cmd: str) -> None:
+    """Runs a diagnostic shell command and logs its output; never fails."""
+    try:
+        out = subprocess.run(
+            ["bash", "-c", cmd], capture_output=True, text=True, timeout=120
+        )
+        text = (out.stdout + out.stderr).strip()
+    except Exception as e:  # noqa: BLE001 - diagnostics must not abort the job
+        text = f"<failed: {e}>"
+    logging.info(f"[diag] $ {cmd}\n{text}")
+
+
+def dump_runner_facts(environ_vars: dict) -> None:
+    rocminfo = OUTPUT_ARTIFACTS_PATH / "bin" / "rocminfo"
+    for cmd in [
+        "hostname; uname -a; cat /proc/cmdline",
+        "cat /sys/module/amdgpu/version 2>/dev/null; modinfo -F version amdgpu 2>/dev/null",
+        "grep -m1 'model name' /proc/cpuinfo; nproc; free -g | head -2; ulimit -a",
+        "env | grep -E '^(ROCR|HIP|HSA|GPU|AMD|DEBUG_CLR|KUBE)' | sort",
+        # BAR sizes without lspci: resource file is 'start end flags' per BAR.
+        "for c in /sys/class/drm/card*; do [[ $c =~ card[0-9]+$ ]] || continue; d=$c/device; echo \"== $d $(cat $d/vendor) $(cat $d/device) rev $(cat $d/revision 2>/dev/null)\";"
+        " i=0; while read s e f; do if (( e > s )); then echo \"  BAR$i size $(( (e - s + 1) >> 20 )) MiB\"; fi; i=$((i+1)); done < $d/resource;"
+        " for f in mem_info_vram_total mem_info_vis_vram_total mem_info_gtt_total; do echo \"  $f $(cat $d/$f 2>/dev/null)\"; done; done",
+        "lspci -nn 2>/dev/null | grep -iE 'vga|display'",
+        f"{rocminfo} 2>&1 | grep -E '^\\s+(Name|Marketing Name|Uuid|Compute Unit):' | head -20",
+        "cat /sys/class/kfd/kfd/topology/nodes/*/properties 2>/dev/null | grep -E 'gfx_target_version|simd_count|local_mem_size|drm_render_minor'",
+    ]:
+        _sh(cmd)
+
+
+def build_segv_probe(environ_vars: dict) -> Path | None:
+    out_dir = OUTPUT_ARTIFACTS_PATH / "hipthreads" / "debug16625"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    src = out_dir / "segv_probe.c"
+    lib = out_dir / "libsegv_probe.so"
+    src.write_text(SEGV_PROBE_SRC)
+    clang = OUTPUT_ARTIFACTS_PATH / "lib" / "llvm" / "bin" / "clang"
+    res = subprocess.run(
+        [str(clang), "-O1", "-g", "-shared", "-fPIC", "-o", str(lib), str(src)],
+        capture_output=True,
+        text=True,
+        env=environ_vars,
+    )
+    if res.returncode != 0:
+        logging.warning(f"[diag] segv probe build failed:\n{res.stdout}{res.stderr}")
+        return None
+    return lib
+
+
+def run_variant(example: dict, binary: Path, env: dict, tag: str, log_filter=None):
+    """Runs one example variant; returns (rc, marker_found). Never raises."""
+    log_path = binary.parent.parent / f"{example['name']}.{tag}.log"
+    cmd = [str(binary), *example["args"]]
+    logging.info(f"++ Run [{example['name']}:{tag}]$ {shlex.join(cmd)}")
+    with open(log_path, "wt") as f:
+        try:
+            rc = subprocess.run(
+                cmd,
+                cwd=EXAMPLES_ROOT / example["subdir"],
+                stdout=f,
+                stderr=subprocess.STDOUT,
+                env=env,
+                timeout=RUN_TIMEOUT_SECONDS,
+            ).returncode
+        except subprocess.TimeoutExpired:
+            rc = "timeout"
+    found = rc == 0 and _file_contains(log_path, example["marker"])
+    logging.info(f"[diag] {example['name']}:{tag} rc={rc} marker={found}")
+    if rc != 0:
+        # The raytracer writes a multi-million-line PPM to stdout; only show
+        # non-pixel lines (probe output, runtime errors, HSA fault reports).
+        with open(log_path, "rt", errors="replace") as lf:
+            lines = [
+                l for l in lf
+                if not l[:1].isdigit() or "[segv-probe]" in l
+            ]
+        if log_filter:
+            lines = log_filter(lines)
+        logging.error(
+            f"---- {example['name']}:{tag} non-PPM output (last 300) ----\n"
+            + "".join(lines[-300:])
+        )
+    return rc, found
+
+
+def debug_inoneweekend(example: dict, binary: Path, environ_vars: dict) -> None:
+    probe = build_segv_probe(environ_vars)
+
+    def env_with(**kw):
+        e = dict(environ_vars)
+        if probe:
+            e["LD_PRELOAD"] = str(probe)
+        e.update({k: str(v) for k, v in kw.items()})
+        return e
+
+    def amd_log_filter(lines):
+        keep = [l for l in lines if "Signal pool" in l or "ROCclr version" in l]
+        return keep + ["...\n"] + lines[-300:]
+
+    variants = [
+        ("default-1", env_with(), None),
+        ("default-2", env_with(), None),
+        ("default-3", env_with(), None),
+        ("devsignals0-1", env_with(DEBUG_CLR_DEV_SIGNALS=0), None),
+        ("devsignals0-2", env_with(DEBUG_CLR_DEV_SIGNALS=0), None),
+        ("amdlog4", env_with(AMD_LOG_LEVEL=4), amd_log_filter),
+    ]
+    results = []
+    for tag, env, filt in variants:
+        rc, found = run_variant(example, binary, env, tag, filt)
+        results.append((tag, rc, found))
+
+    logging.info(
+        "[diag] ===== inOneWeekend summary =====\n"
+        + "\n".join(f"  {t:16s} rc={rc!s:8s} marker={m}" for t, rc, m in results)
+    )
+    if not all(m for t, _, m in results if t.startswith("default")):
+        raise RuntimeError("inOneWeekend default runs failed (see [diag] output)")
+
+
 def _file_contains(path: Path, needle: str) -> bool:
     with open(path, "rt", errors="replace") as f:
         for line in f:
@@ -288,8 +482,14 @@ environ_vars = build_environment()
 logging.info(f"ROCM_PATH: {environ_vars['ROCM_PATH']}")
 logging.info(f"EXAMPLES_ROOT: {EXAMPLES_ROOT}")
 
+if not IS_WINDOWS:
+    dump_runner_facts(environ_vars)
+
 for example in EXAMPLES:
     binary = configure_and_build(example, gpu_arch, environ_vars)
-    run_example(example, binary, environ_vars)
+    if example["name"] == "inOneWeekend" and not IS_WINDOWS:
+        debug_inoneweekend(example, binary, environ_vars)  # TEMP #16625
+    else:
+        run_example(example, binary, environ_vars)
 
 logging.info("All hipThreads example apps built and ran successfully.")
