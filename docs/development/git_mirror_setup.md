@@ -35,7 +35,6 @@ The mirror directory layout follows the GitHub URL structure:
     ├── rocm-libraries.git
     ├── rocm-systems.git
     ├── half.git
-    ├── HIPIFY.git
     ├── rocm-cmake.git
     ├── SPIRV-LLVM-Translator.git
     ├── rocprof-trace-decoder.git
