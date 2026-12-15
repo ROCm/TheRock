@@ -33,10 +33,6 @@ on:
         type: string
         default: ""
         description: "Extra install_rocm_from_artifacts.py args for the report job"
-      codecov_flag:
-        type: string
-        default: ""
-        description: "Codecov flag to file the report under"
       amdgpu_families:
         type: string
         description: "GPU family to test coverage on"
@@ -58,10 +54,6 @@ on:
         description: "Branch, tag, or SHA to checkout. Defaults to the triggering ref."
         type: string
         default: ""
-    secrets:
-      CODECOV_TOKEN:
-        description: "Codecov upload token. Without it, the report is not uploaded to Codecov."
-        required: false
 
 permissions:
   contents: read
@@ -69,7 +61,7 @@ permissions:
 jobs:
   configure_test_matrix:
     name: Configure Coverage Tests (${{ inputs.project_name }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       components: ${{ steps.configure.outputs.components }}
       platform: ${{ steps.configure.outputs.platform }}
@@ -146,25 +138,16 @@ jobs:
 
   aggregate_coverage:
     name: Coverage Report (${{ inputs.project_name }})
-    needs: [configure_test_matrix, test_coverage]
-    # Runs even if some shards failed: a partial report beats none, and a
-    # failing test still exercises code.
-    if: >-
-      ${{
-        !cancelled() &&
-        needs.configure_test_matrix.result == 'success' &&
-        needs.configure_test_matrix.outputs.components != '' &&
-        needs.configure_test_matrix.outputs.components != '[]'
-      }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      id-token: write
+    needs: test_coverage
+    # A failed shard leaves the report incomplete, so report only when every
+    # shard passed. If configuring failed or found no tests, test_coverage is
+    # skipped and so is this job.
+    if: ${{ needs.test_coverage.result == 'success' }}
+    runs-on: ubuntu-26.04
     env:
       OUTPUT_ARTIFACTS_DIR: ${{ github.workspace }}/build
       PROFRAW_DIR: ${{ github.workspace }}/coverage-profraw
       REPORT_DIR: ${{ github.workspace }}/coverage-report
-      HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
     steps:
       - name: Checking out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -184,7 +167,6 @@ jobs:
         with:
           pattern: coverage-profraw-${{ inputs.project_name }}-${{ inputs.amdgpu_families }}-*
           path: ${{ env.PROFRAW_DIR }}
-        continue-on-error: true
 
       - name: Install python deps
         run: pip install -r requirements.txt
@@ -192,14 +174,15 @@ jobs:
       - name: Download instrumented artifacts
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_RUN_ID: ${{ github.run_id }}
           RELEASE_TYPE: ${{ inputs.release_type }}
           FETCH_ARTIFACT_ARGS: ${{ inputs.fetch_artifact_args }}
           AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
         run: |
           python ./build_tools/install_rocm_from_artifacts.py \
-            --run-id=${{ github.run_id }} \
+            --run-id="${ARTIFACT_RUN_ID}" \
             --artifact-group="${AMDGPU_FAMILIES}" \
-            --output-dir=${OUTPUT_ARTIFACTS_DIR} \
+            --output-dir="${OUTPUT_ARTIFACTS_DIR}" \
             ${FETCH_ARTIFACT_ARGS}
 
       - name: Merge profraw and generate reports
@@ -214,56 +197,25 @@ jobs:
             --lcov-output="${REPORT_DIR}/coverage.info" \
             --summary-output="${REPORT_DIR}/coverage_summary.txt"
 
-      # Put totals on the run summary page, readable without downloading.
+      # Put the per-file table on the job page and in the log, readable without
+      # downloading the artifact.
       - name: Publish the summary to the job page
-        if: ${{ always() }}
         env:
           PROJECT_NAME: ${{ inputs.project_name }}
           AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
         run: |
-          summary="${REPORT_DIR}/coverage_summary.txt"
-          [[ -f "${summary}" ]] || exit 0
           {
             echo "## Coverage: ${PROJECT_NAME} (${AMDGPU_FAMILIES})"
             echo '```'
-            tail -n 3 "${summary}"
+            cat "${REPORT_DIR}/coverage_summary.txt"
             echo '```'
-          } >> "${GITHUB_STEP_SUMMARY}"
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload coverage report
-        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: coverage-report-${{ inputs.project_name }}-${{ inputs.amdgpu_families }}
-          # coverage.info for Codecov, coverage_summary.txt for the numbers.
           path: |
             ${{ env.REPORT_DIR }}/coverage.info
             ${{ env.REPORT_DIR }}/coverage_summary.txt
-          if-no-files-found: warn
-
-      # Skip (not fail) when there's no Codecov token, so forks and first-time
-      # setups still get the lcov artifact above, but say so on the run page.
-      - name: Note the skipped Codecov upload
-        if: ${{ env.HAS_CODECOV_TOKEN != 'true' }}
-        run: echo "::warning::CODECOV_TOKEN is not set, so the report was not uploaded to Codecov."
-
-      # An upload error (e.g. a token Codecov rejects) doesn't fail the job,
-      # whose report artifact is already published, but the next step flags it.
-      - name: Upload report to Codecov
-        id: codecov
-        if: ${{ env.HAS_CODECOV_TOKEN == 'true' }}
-        continue-on-error: true
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: ${{ env.REPORT_DIR }}/coverage.info
-          # Without this, the uploader also sends any workspace file it takes
-          # for a coverage report.
-          disable_search: true
-          flags: ${{ inputs.codecov_flag || inputs.project_name }}
-          name: ${{ inputs.project_name }}-${{ inputs.amdgpu_families }}
-          fail_ci_if_error: true
-
-      - name: Flag the failed Codecov upload
-        if: ${{ steps.codecov.outcome == 'failure' }}
-        run: echo "::warning::Uploading the report to Codecov failed; see the 'Upload report to Codecov' step."
+          if-no-files-found: error
