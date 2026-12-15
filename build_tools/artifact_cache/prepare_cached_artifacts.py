@@ -32,6 +32,9 @@ import os
 from pathlib import Path
 import sys
 
+# Add build_tools to the path for sibling imports.
+sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent))
+
 import artifact_cache
 from artifact_cache import (
     DEFAULT_INDEX,
@@ -41,6 +44,7 @@ from artifact_cache import (
     PopulateGroup,
     PopulateResult,
 )
+from github_actions.github_actions_api import gha_set_output
 
 
 def load_result(path: Path) -> PopulateResult:
@@ -140,12 +144,6 @@ def summary_markdown(
     return "\n".join(lines) + "\n"
 
 
-def write_github_output(path: Path, values: dict[str, str]) -> None:
-    with open(path, "a", encoding="utf-8") as output:
-        for key, value in values.items():
-            output.write(f"{key}={value}\n")
-
-
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -173,12 +171,6 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="Directory for the plan and the populate result",
     )
     parser.add_argument("--index", type=Path, default=DEFAULT_INDEX)
-    parser.add_argument(
-        "--github-output",
-        type=Path,
-        default=os.getenv("GITHUB_OUTPUT") or None,
-        help="File to append the outputs to (default: GITHUB_OUTPUT)",
-    )
     parser.add_argument(
         "--summary-file",
         type=Path,
@@ -226,10 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             reused_fingerprints(plan, result), sort_keys=True
         ),
     }
-    for key, value in outputs.items():
-        artifact_cache.log(f"{key}: {value}")
-    if args.github_output:
-        write_github_output(args.github_output, outputs)
+    gha_set_output(outputs)
     if args.summary_file:
         repository = os.getenv("GITHUB_REPOSITORY", "ROCm/TheRock")
         report = summary_markdown(

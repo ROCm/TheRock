@@ -400,9 +400,10 @@ checked-in index and, on a hit, does not build it:
    from source, as without the label.
 
 Every line printed by `artifact_cache.py` and both CI scripts starts with
-`[artifact-cache]`. The `artifact_manager.py fetch` lines in the restore step
-are not tagged; tagged `Fetching` and `Fetched` lines come before and after
-them.
+`[artifact-cache]`, except for lines from shared helpers: `gha_set_output`
+logging the setup job's outputs, and the `artifact_manager.py fetch` lines in
+the restore step, which have tagged `Fetching` and `Fetched` lines before and
+after them.
 
 Only CI runs use it (`release_type` `ci`), and only when compiler-runtime is
 built in the run. The index must contain an entry recorded from a run with the

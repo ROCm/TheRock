@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 sys.path.insert(0, os.fspath(Path(__file__).parent))
@@ -45,10 +46,11 @@ class PrepareCachedArtifactsTest(CacheTestCase):
             "--fingerprints-dir", str(self.local_fingerprints(fingerprints)),
             "--platform", "linux", "--run-id", "local-run",
             "--work-dir", str(self.work_dir), "--index", str(self.index_path),
-            "--github-output", str(self.github_output),
             "--summary-file", str(self.summary), *include,
         ]  # fmt: skip
-        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        with mock.patch.dict(
+            os.environ, {"GITHUB_OUTPUT": str(self.github_output)}
+        ), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             code = prepare_cached_artifacts.main(argv)
         outputs = {}
         if self.github_output.exists():
