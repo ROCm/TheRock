@@ -404,3 +404,8 @@ in end-to-end build time.
 - Infrastructure ownership, operational readiness, observability, and measurable
   cost savings before production enablement.
 - Quantitative rollout criteria and conditions for retiring baseline-run reuse.
+
+These infrastructure requirements (raised in review) are tracked as sub-tickets
+under [#8651](https://github.com/ROCm/TheRock/issues/8651) and are not MVP
+prerequisites; the MVP enables reuse for the compiler slice with the
+compatibility-scope checks above.
