@@ -226,6 +226,14 @@ publication, and historical queries relating artifacts and fingerprints to
 producer runs. Replacing the static backend should not require rewriting
 restoration logic.
 
+The database is an availability-optimizing service, not a hard CI dependency.
+Lookups use a bounded timeout and bounded retries; on database unavailability,
+throttling, or degraded performance the build bypasses the cache and builds from
+source. Publication failures are observable but do not fail an otherwise
+successful build. The service is sized for concurrent requests from TheRock and
+downstream component CI, and is intended to be reusable across ROCm repositories
+and infrastructure providers rather than coupled to TheRock.
+
 #### Lookup identity and records
 
 Conceptually, lookup uses:
@@ -387,4 +395,9 @@ in end-to-end build time.
 - Consistency of published records under concurrent or retried producers.
 - Atomic visibility of a complete restore group and invalidation of partially
   copied outputs on fallback.
+- Database as a soft dependency (bounded timeouts, bypass on unavailability,
+  non-fatal publication) and reuse across multiple ROCm repositories and
+  infrastructure providers.
+- Infrastructure ownership, operational readiness, observability, and measurable
+  cost savings before production enablement.
 - Quantitative rollout criteria and conditions for retiring baseline-run reuse.
