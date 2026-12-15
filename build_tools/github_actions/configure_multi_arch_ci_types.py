@@ -1,7 +1,7 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Typed interfaces between the steps of the Multi-Arch CI configuration pipeline.
+"""Types passed between the steps of the Multi-Arch CI configuration pipeline.
 
 `configure_multi_arch_ci.py` is a pipeline of data transformations. This module
 holds the dataclasses those steps pass between each other, so that the steps

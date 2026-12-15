@@ -18,8 +18,8 @@ Most steps are pure functions operating on typed dataclasses, independently
 testable without environment variables or filesystem access. Some exceptions are
 where version resolution queries remote package indexes when published packages
 are needed. The dataclasses the steps pass between each other live in
-`multi_arch_ci_data.py`, so modules that only need the shapes do not have to
-import this pipeline.
+`configure_multi_arch_ci_types.py`, so modules that only need the shapes do not
+have to import this pipeline.
 
 The usual source-build dependencies form a DAG of job groups:
 
@@ -99,14 +99,7 @@ from configure_ci_path_filters import (
 )
 from configure_jax_release_matrix import generate_jax_matrix_for_release_type
 from configure_multi_arch_ci_summary import format_summary
-from configure_pytorch_release_matrix import generate_pytorch_matrix_for_release_type
-from configure_rocm_python_test_matrix import build_rocm_python_test_matrix
-from github_actions_api import (
-    gha_append_step_summary,
-    gha_set_output,
-)
-from get_latest_python_package_version import get_latest_python_package_version
-from multi_arch_ci_data import (
+from configure_multi_arch_ci_types import (
     EXACTLY_LABEL,
     RUN_ON_DRAFT_LABEL,
     BuildConfig,
@@ -122,6 +115,13 @@ from multi_arch_ci_data import (
     TestRocmDecision,
     parse_comma_list,
 )
+from configure_pytorch_release_matrix import generate_pytorch_matrix_for_release_type
+from configure_rocm_python_test_matrix import build_rocm_python_test_matrix
+from github_actions_api import (
+    gha_append_step_summary,
+    gha_set_output,
+)
+from get_latest_python_package_version import get_latest_python_package_version
 from stage_impact import stages_affected_by_subprojects
 from stage_reuse_decision import (
     StageReuseMode,
