@@ -69,8 +69,12 @@ jobs:
     container:
       # https://hub.docker.com/_/python/tags?name=3.12-slim
       image: python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+    env:
+      JOB_DISPLAY_NAME: "Linux-Copy-Prebuilt-Stages"
     steps:
       - name: Checking out repository
+        env:
+          STEP_NAME: "Checking-Out-Repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
@@ -79,15 +83,20 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Install artifact manager dependencies
+        env:
+          STEP_NAME: "Install-Artifact-Manager-Dependencies"
         run: pip install boto3==1.39.15
 
       - name: Configure AWS credentials for artifact uploads
+        env:
+          STEP_NAME: "Configure-AWS-Credentials-For-Artifact-Uploads"
         uses: ./.github/actions/configure_aws_artifacts_credentials
         with:
           release_type: ${{ inputs.release_type }}
 
       - name: Copy prebuilt stage artifacts
         env:
+          STEP_NAME: "Copy-Prebuilt-Stage-Artifacts"
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_TYPE: ${{ inputs.release_type }}
           BUILD_CONFIG_BASELINE_RUN_ID: ${{ fromJSON(inputs.build_config).baseline_run_id }}

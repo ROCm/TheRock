@@ -99,8 +99,12 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: true
+    env:
+      JOB_DISPLAY_NAME: "Windows-Quartz-Started-Build"
     steps:
       - name: "Quartz - started - build ROCm"
+        env:
+          STEP_NAME: "Quartz-Started-Build-ROCm"
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: started
@@ -282,9 +286,12 @@ jobs:
     # Skipped rather than failed; see the Linux copy for why.
     needs: [runtime-tests, debug-tools, media-libs]
     runs-on: ubuntu-26.04
+    env:
+      JOB_DISPLAY_NAME: "Windows-Libraries-Baseline-Ready"
     steps:
       - name: Report reused stage results
         env:
+          STEP_NAME: "Report-Reused-Stage-Results"
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: echo "${NEEDS_JSON}"
 
@@ -295,8 +302,12 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: true
+    env:
+      JOB_DISPLAY_NAME: "Windows-Quartz-Completed-Build"
     steps:
       - name: "Quartz - completed - build ROCm"
+        env:
+          STEP_NAME: "Quartz-Completed-Build-ROCm"
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: completed

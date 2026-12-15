@@ -229,6 +229,7 @@ jobs:
       ref: ${{ steps.checkout.outputs.commit }}
       external_repo_config: ${{ steps.external_repo_config.outputs.config_json }}
     env:
+      JOB_DISPLAY_NAME: "Setup-Multi-Arch"
       QUARTZ_REPORTING_WORKFLOW: setup_multi_arch.yml
       QUARTZ_WORKFLOW_POSTFIX: "- setup"
       BUILD_RELEASE_TYPE: ${{ inputs.release_type }}
@@ -236,6 +237,8 @@ jobs:
       EXTERNAL_REPO: ${{ inputs.external_repo }}
     steps:
       - name: "Quartz - started ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
+        env:
+          STEP_NAME: "Quartz-Started"
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
@@ -247,6 +250,8 @@ jobs:
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
       - name: Checking out repository
+        env:
+          STEP_NAME: "Checking-Out-Repository"
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -258,6 +263,8 @@ jobs:
           fetch-depth: 2
 
       - name: Checkout CI config
+        env:
+          STEP_NAME: "Checkout-CI-Config"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
@@ -270,6 +277,8 @@ jobs:
       # Checkout external repo config (skip-ci-config.toml) for path-based CI skip.
       # This sparse checkout fetches only the .github directory to minimize checkout time.
       - name: Checkout external repo config
+        env:
+          STEP_NAME: "Checkout-External-Repo-Config"
         if: inputs.external_repo != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -297,6 +306,7 @@ jobs:
       - name: Compute package version
         id: rocm_package_version
         env:
+          STEP_NAME: "Compute-Package-Version"
           CHECKOUT_COMMIT: ${{ steps.checkout.outputs.commit }}
           BUILD_VARIANT: ${{ inputs.build_variant }}
         run: |
@@ -315,6 +325,7 @@ jobs:
       - name: Configuring CI options
         id: configure
         env:
+          STEP_NAME: "Configuring-CI-Options"
           ROCM_PACKAGE_VERSION: ${{ steps.rocm_package_version.outputs.rocm_package_version }}
           BUILD_VARIANT: ${{ inputs.build_variant }}
           RELEASE_TYPE: ${{ inputs.release_type }}
@@ -357,6 +368,8 @@ jobs:
         run: python ./build_tools/github_actions/configure_multi_arch_ci.py
 
       - name: Detect external repo config
+        env:
+          STEP_NAME: "Detect-External-Repo-Config"
         id: external_repo_config
         if: ${{ inputs.external_repo != '' }}
         run: |
@@ -364,6 +377,8 @@ jobs:
             --external-repo-json="${EXTERNAL_REPO}"
 
       - name: "Quartz - completed ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
+        env:
+          STEP_NAME: "Quartz-Completed"
         continue-on-error: true
         if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3

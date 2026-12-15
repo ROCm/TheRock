@@ -69,6 +69,7 @@ jobs:
       run:
         shell: bash
     env:
+      JOB_DISPLAY_NAME: "Linux-Build-${{ inputs.stage_name }}"
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
       ROCM_PACKAGE_VERSION: ${{ inputs.rocm_package_version }}
       QUARTZ_REPORTING_WORKFLOW: multi_arch_build_wsl_rocdxg_artifacts.yml
@@ -87,6 +88,8 @@ jobs:
 
     steps:
       - name: "Quartz - started ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
+        env:
+          STEP_NAME: "Quartz-Started-${{ inputs.stage_name }}"
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
@@ -99,10 +102,14 @@ jobs:
 
       # Enable git longpaths before checkout (needed for external repos with long paths)
       - name: Enable git longpaths
+        env:
+          STEP_NAME: "Enable-Git-Longpaths-${{ inputs.stage_name }}"
         if: ${{ inputs.external_repo_config != '' }}
         run: git config --system core.longpaths true
 
       - name: Checkout TheRock
+        env:
+          STEP_NAME: "Checkout-TheRock-${{ inputs.stage_name }}"
         timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,29 +118,40 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Setting up Python
+        env:
+          STEP_NAME: "Setting-Up-Python-${{ inputs.stage_name }}"
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install python deps
+        env:
+          STEP_NAME: "Install-Python-Deps-${{ inputs.stage_name }}"
         run: pip install -r requirements.txt
 
       - name: Runner health status
+        env:
+          STEP_NAME: "Runner-Health-Status-${{ inputs.stage_name }}"
         run: python build_tools/health_status.py
 
       - name: Adjust git config
+        env:
+          STEP_NAME: "Adjust-Git-Config-${{ inputs.stage_name }}"
         run: |
           git config --global core.symlinks true
           git config --global core.longpaths true
           git config fetch.parallel 10
 
       - name: Configure MSVC
+        env:
+          STEP_NAME: "Configure-MSVC-${{ inputs.stage_name }}"
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
       - name: Detect Windows SDK version
         id: detect_sdk
         shell: powershell
         env:
+          STEP_NAME: "Detect-Windows-SDK-Version-${{ inputs.stage_name }}"
           WINDOWS_SDK_INCLUDE_ROOT: C:\Program Files (x86)\Windows Kits\10\Include
         run: |
           if (-not (Test-Path $env:WINDOWS_SDK_INCLUDE_ROOT)) {
@@ -147,18 +165,23 @@ jobs:
           "sdk_version=$latestVersion" >> $env:GITHUB_OUTPUT
 
       - uses: iterative/setup-dvc@6c05772f52d19792ed73aedb6c2bf65ec92adebb # v3.0.0
+        env:
+          STEP_NAME: "Setup-Dvc-${{ inputs.stage_name }}"
         with:
           version: "3.62.0"
 
       - name: Fetch submodules with fetch_sources.py
         timeout-minutes: 30
         env:
+          STEP_NAME: "Fetch-Submodules-With-Fetch_sources.py-${{ inputs.stage_name }}"
           GH_TOKEN: ${{ github.token }}
         run: |
           gh auth setup-git --hostname github.com
           python build_tools/fetch_sources.py --stage ${STAGE_NAME} --jobs 12 --depth 1
 
       - name: Set up WSL with Ubuntu
+        env:
+          STEP_NAME: "Set-Up-WSL-With-Ubuntu-${{ inputs.stage_name }}"
         uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
         with:
           distribution: Ubuntu-24.04
@@ -166,6 +189,8 @@ jobs:
           additional-packages: docker.io python3 python3-pip python3-psutil python3-venv rsync
 
       - name: Start Docker in WSL
+        env:
+          STEP_NAME: "Start-Docker-In-WSL-${{ inputs.stage_name }}"
         shell: wsl-bash {0}
         run: |
           # WSL2 has no init system here, so launch the daemon detached and wait
@@ -185,6 +210,8 @@ jobs:
           docker pull "${MANYLINUX_IMAGE}"
 
       - name: Set up WSL venv
+        env:
+          STEP_NAME: "Set-Up-WSL-Venv-${{ inputs.stage_name }}"
         shell: wsl-bash {0}
         run: |
           # setup-wsl's default wsl-bash wrapper runs `bash --noprofile --norc -euo pipefail`.
@@ -196,6 +223,8 @@ jobs:
           "${wsl_venv_dir}/bin/python" -m pip install -r "${THEROCK_HOST_WORKSPACE}/requirements.txt"
 
       - name: Get stage configuration
+        env:
+          STEP_NAME: "Get-Stage-Configuration-${{ inputs.stage_name }}"
         id: stage_config
         # This is a pure topology calculation, so keep it on the Windows host
         # where GitHub step outputs are native. The explicit --platform=linux
@@ -208,6 +237,8 @@ jobs:
             --gha-output
 
       - name: Install stage python deps
+        env:
+          STEP_NAME: "Install-Stage-Python-Deps-${{ inputs.stage_name }}"
         if: ${{ steps.stage_config.outputs.pip_install_cmd }}
         shell: wsl-bash {0}
         # configure_stage.py emits argument fragments from repository build configuration.
@@ -219,6 +250,7 @@ jobs:
       - name: Prepare WSL paths
         shell: wsl-bash {0}
         env:
+          STEP_NAME: "Prepare-WSL-Paths-${{ inputs.stage_name }}"
           # Made available in WSL via job-level WSLENV
           THEROCK_WIN_SDK_SHARED: C:\Program Files (x86)\Windows Kits\10\Include\${{ steps.detect_sdk.outputs.sdk_version }}\shared
         run: |
@@ -230,6 +262,8 @@ jobs:
           mkdir -p "${wsl_build_dir}"
 
       - name: Sync source tree to WSL
+        env:
+          STEP_NAME: "Sync-Source-Tree-To-WSL-${{ inputs.stage_name }}"
         shell: wsl-bash {0}
         run: |
           # Subproject source files are checked out on the Windows side via actions/checkout.
@@ -244,6 +278,8 @@ jobs:
           rsync -a "${THEROCK_HOST_WORKSPACE}/" "${wsl_src_dir}/"
 
       - name: Fetch inbound artifacts
+        env:
+          STEP_NAME: "Fetch-Inbound-Artifacts-${{ inputs.stage_name }}"
         shell: wsl-bash {0}
         run: |
           stage_name="${STAGE_NAME}"
@@ -261,6 +297,7 @@ jobs:
       - name: Configure
         shell: wsl-bash {0}
         env:
+          STEP_NAME: "Configure-${{ inputs.stage_name }}"
           # Made available in WSL via job-level WSLENV
           THEROCK_WIN_SDK_SHARED: C:\Program Files (x86)\Windows Kits\10\Include\${{ steps.detect_sdk.outputs.sdk_version }}\shared
           WSLENV: ${{ env.WSLENV }}:ROCM_PACKAGE_VERSION
@@ -296,6 +333,7 @@ jobs:
       - name: Build stage
         shell: wsl-bash {0}
         env:
+          STEP_NAME: "Build-Stage-${{ inputs.stage_name }}"
           # Made available in WSL via job-level WSLENV
           THEROCK_WIN_SDK_SHARED: C:\Program Files (x86)\Windows Kits\10\Include\${{ steps.detect_sdk.outputs.sdk_version }}\shared
         run: |
@@ -317,6 +355,8 @@ jobs:
             '
 
       - name: Report
+        env:
+          STEP_NAME: "Report-${{ inputs.stage_name }}"
         if: ${{ !cancelled() }}
         shell: wsl-bash {0}
         run: |
@@ -325,6 +365,8 @@ jobs:
           ls -lh "${wsl_build_dir}"/artifacts/*.tar.xz 2>/dev/null || echo "No artifacts found"
 
       - name: Configure AWS credentials for artifact uploads
+        env:
+          STEP_NAME: "Configure-AWS-Credentials-For-Artifact-Uploads-${{ inputs.stage_name }}"
         if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) }}
         uses: ./.github/actions/configure_aws_artifacts_credentials
         with:
@@ -334,6 +376,7 @@ jobs:
         if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) }}
         shell: wsl-bash {0}
         env:
+          STEP_NAME: "Push-Stage-Artifacts-${{ inputs.stage_name }}"
           # Append AWS creds set by the "Configure AWS credentials" step
           WSLENV: ${{ env.WSLENV }}:AWS_ACCESS_KEY_ID:AWS_SECRET_ACCESS_KEY:AWS_SESSION_TOKEN:AWS_DEFAULT_REGION:AWS_REGION
         run: |
@@ -350,6 +393,7 @@ jobs:
         if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) }}
         shell: wsl-bash {0}
         env:
+          STEP_NAME: "Upload-Stage-Logs-${{ inputs.stage_name }}"
           # Append AWS creds set by the "Configure AWS credentials" step
           WSLENV: ${{ env.WSLENV }}:AWS_ACCESS_KEY_ID:AWS_SECRET_ACCESS_KEY:AWS_SESSION_TOKEN:AWS_DEFAULT_REGION:AWS_REGION
         run: |
@@ -363,11 +407,15 @@ jobs:
             --amdgpu-family=""
 
       - name: Capture job summary
+        env:
+          STEP_NAME: "Capture-Job-Summary-${{ inputs.stage_name }}"
         id: summary
         if: always()
         run: python build_tools/github_actions/capture_job_summary.py
 
       - name: "Quartz - completed ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
+        env:
+          STEP_NAME: "Quartz-Completed-${{ inputs.stage_name }}"
         continue-on-error: true
         if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3

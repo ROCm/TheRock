@@ -81,6 +81,7 @@ jobs:
       run:
         shell: bash
     env:
+      JOB_DISPLAY_NAME: "Test-${{ fromJSON(inputs.component).job_name }}-${{ inputs.amdgpu_families }}-${{ inputs.platform }}-shard${{ matrix.shard }}"
       QUARTZ_REPORTING_WORKFLOW: test_component.yml
       QUARTZ_WORKFLOW_POSTFIX: "- test ROCm component"
       VENV_DIR: ${{ github.workspace }}/.venv
@@ -93,6 +94,8 @@ jobs:
       BUILD_VARIANT: ${{ inputs.build_variant }}
     steps:
       - name: "Quartz - started ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
+        env:
+          STEP_NAME: "Quartz-Started-${{ fromJSON(inputs.component).job_name }}"
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
@@ -104,6 +107,8 @@ jobs:
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
       - name: "Fetch 'build_tools' from repository"
+        env:
+          STEP_NAME: "Fetch-Build_tools-From-Repository-${{ fromJSON(inputs.component).job_name }}"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -113,17 +118,23 @@ jobs:
           path: "prejob"
 
       - name: Pre-job cleanup processes on Windows
+        env:
+          STEP_NAME: "Pre-Job-Cleanup-Processes-On-Windows-${{ fromJSON(inputs.component).job_name }}"
         if: ${{ runner.os == 'Windows' }}
         timeout-minutes: 5
         shell: powershell
         run: . '${{ github.workspace }}\prejob\build_tools\github_actions\cleanup_processes.ps1'
 
       - name: Pre-job cleanup GPU processes on Linux
+        env:
+          STEP_NAME: "Pre-Job-Cleanup-GPU-Processes-On-Linux-${{ fromJSON(inputs.component).job_name }}"
         if: ${{ runner.os == 'Linux' }}
         timeout-minutes: 5
         run: bash ./prejob/build_tools/github_actions/cleanup_processes.sh
 
       - name: Checking repository
+        env:
+          STEP_NAME: "Checking-Repository-${{ fromJSON(inputs.component).job_name }}"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -133,6 +144,7 @@ jobs:
       - name: Run setup test environment workflow
         timeout-minutes: ${{ inputs.build_variant == 'asan' && 60 || 15 }}
         env:
+          STEP_NAME: "Run-Setup-Test-Environment-Workflow-${{ fromJSON(inputs.component).job_name }}"
           RETRY_THIS_STEP: "true"
           STEP_TIMEOUT_MINUTES: ${{ inputs.build_variant == 'asan' && '60' || '15' }}
         uses: './.github/actions/setup_test_environment'
@@ -148,11 +160,15 @@ jobs:
 
       # safe.directory must be set before Runner Health Status
       - name: Adjust git config
+        env:
+          STEP_NAME: "Adjust-Git-Config-${{ fromJSON(inputs.component).job_name }}"
         run: |
           git config --global --add safe.directory $PWD
           git config fetch.parallel 10
 
       - name: Runner health status
+        env:
+          STEP_NAME: "Runner-Health-Status-${{ fromJSON(inputs.component).job_name }}"
         run: |
           python ./build_tools/health_status.py
 
@@ -161,6 +177,7 @@ jobs:
       - name: Enable sanitizer-specific test flags
         if: ${{ contains(inputs.artifact_group, 'asan') }}
         env:
+          STEP_NAME: "Enable-Sanitizer-Specific-Test-Flags-${{ fromJSON(inputs.component).job_name }}"
           # Host-only ASAN variants ("host-asan", "host-asan-debug") do not
           # instrument device code, so they do not need XNACK.
           HSA_XNACK: ${{ startsWith(inputs.build_variant, 'host-asan') && '0' || '1' }}
@@ -177,6 +194,7 @@ jobs:
         if: ${{ !fromJSON(inputs.component).linux_cpu_runner }}
         timeout-minutes: 3
         env:
+          STEP_NAME: "Driver-GPU-Sanity-Check-${{ fromJSON(inputs.component).job_name }}"
           # Preload ASAN runtime so Python can load ASAN-instrumented libraries
           LD_PRELOAD: ${{ env.ASAN_RUNTIME_PATH }}
           # The probes load instrumented ROCm libraries, so LeakSanitizer reports
@@ -191,6 +209,7 @@ jobs:
 
       - name: Setup Additional Requirements
         env:
+          STEP_NAME: "Setup-Additional-Requirements-${{ fromJSON(inputs.component).job_name }}"
           REQUIREMENTS_FILES: ${{ join(fromJSON(inputs.component).additional_requirements_files, ',') }}
         run: |
           python ./build_tools/install_additional_requirements.py \
@@ -200,6 +219,8 @@ jobs:
       # Set thread limits from KUBE_CPU_REQUEST (Kubernetes-injected) to avoid oversubscription.
       # Must be done at runtime since container env vars aren't in GitHub's env context.
       - name: Set thread limits
+        env:
+          STEP_NAME: "Set-Thread-Limits-${{ fromJSON(inputs.component).job_name }}"
         run: |
           if [[ -n "${KUBE_CPU_REQUEST:-}" ]]; then
             CPU_COUNT="${KUBE_CPU_REQUEST%.*}"
@@ -252,6 +273,7 @@ jobs:
       - name: Print test reproduction command
         if: ${{ failure() && steps.test.outcome == 'failure' }}
         env:
+          STEP_NAME: "Print-Test-Reproduction-Command-${{ fromJSON(inputs.component).job_name }}"
           MATRIX_SHARD: ${{ matrix.shard }}
           COMPONENT_TEST_SCRIPT: ${{ fromJSON(inputs.component).test_script }}
           COMPONENT_TOTAL_SHARDS: ${{ fromJSON(inputs.component).total_shards }}
@@ -273,22 +295,30 @@ jobs:
             --additional-requirements-files="${REQUIREMENTS_FILES}"
 
       - name: Post-job cleanup GPU processes on Linux
+        env:
+          STEP_NAME: "Post-Job-Cleanup-GPU-Processes-On-Linux-${{ fromJSON(inputs.component).job_name }}"
         if: ${{ always() && runner.os == 'Linux' }}
         timeout-minutes: 5
         run: bash ./build_tools/github_actions/cleanup_processes.sh
 
       - name: Post-job cleanup processes on Windows
+        env:
+          STEP_NAME: "Post-Job-Cleanup-Processes-On-Windows-${{ fromJSON(inputs.component).job_name }}"
         if: ${{ always() && runner.os == 'Windows' }}
         timeout-minutes: 5
         shell: powershell
         run: . '${{ github.workspace }}\build_tools\github_actions\cleanup_processes.ps1'
 
       - name: Capture job summary
+        env:
+          STEP_NAME: "Capture-Job-Summary-${{ fromJSON(inputs.component).job_name }}"
         id: summary
         if: always()
         run: python build_tools/github_actions/capture_job_summary.py
 
       - name: "Quartz - completed ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
+        env:
+          STEP_NAME: "Quartz-Completed-${{ fromJSON(inputs.component).job_name }}"
         continue-on-error: true
         if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3

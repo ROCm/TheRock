@@ -195,6 +195,7 @@ jobs:
       jax_pjrt_version: ${{ steps.write_jax_versions.outputs.jax_pjrt_version }}
       jax_commit: ${{ steps.checkout_jax.outputs.commit }}
     env:
+      JOB_DISPLAY_NAME: "Linux-Build-JAX-${{ inputs.artifact_group }}-py${{ inputs.python_version }}"
       ROCM_VERSION: ${{ inputs.rocm_version }}
       RELEASE_TYPE: ci
       BUILD_IMAGE: ${{ inputs.build_image }}
@@ -202,6 +203,8 @@ jobs:
 
     steps:
       - name: Checkout TheRock
+        env:
+          STEP_NAME: "Checkout-TheRock"
         timeout-minutes: 15
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -210,6 +213,8 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Checkout JAX
+        env:
+          STEP_NAME: "Checkout-JAX"
         id: checkout_jax
         timeout-minutes: 15
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -221,22 +226,29 @@ jobs:
 
 
       - name: Configure Git Identity
+        env:
+          STEP_NAME: "Configure-Git-Identity"
         run: |
           git config --global user.name "therockbot"
           git config --global user.email "therockbot@amd.com"
 
       - name: Set up Python
+        env:
+          STEP_NAME: "Set-Up-Python"
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python_version }}
 
       - name: Install python deps for CI
+        env:
+          STEP_NAME: "Install-Python-Deps-For-CI"
         run: |
           pip install -r external-builds/jax/requirements-jax.txt
 
       - name: Resolve JAX wheel version
         id: resolve_jax_version
         env:
+          STEP_NAME: "Resolve-JAX-Wheel-Version"
           WHEEL_TYPE: ${{ inputs.wheel_type }}
         run: |
           python build_tools/github_actions/resolve_jax_version.py \
@@ -248,11 +260,15 @@ jobs:
       # EngFlow rejects. Only pushes to main assume the writer role to fetch
       # the cache-writer token, which is never pre-mounted on a runner.
       - name: Plan Bazel remote cache credentials
+        env:
+          STEP_NAME: "Plan-Bazel-Remote-Cache-Credentials"
         id: cache_plan
         run: |
           python build_tools/github_actions/write_jax_bazel_cache_credentials.py --plan
 
       - name: Configure AWS credentials for the Bazel cache writer
+        env:
+          STEP_NAME: "Configure-AWS-Credentials-For-The-Bazel-Cache-Writer"
         id: cache_writer_aws
         if: ${{ steps.cache_plan.outputs.writer_role != '' }}
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
@@ -268,6 +284,7 @@ jobs:
       - name: Stage Bazel remote cache credentials
         id: cache_credentials
         env:
+          STEP_NAME: "Stage-Bazel-Remote-Cache-Credentials"
           JAX_BAZEL_CACHE_CREDENTIALS_DIR: ${{ vars.JAX_BAZEL_CACHE_CREDENTIALS_DIR }}
           AWS_ACCESS_KEY_ID: ${{ steps.cache_writer_aws.outputs.aws-access-key-id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.cache_writer_aws.outputs.aws-secret-access-key }}
@@ -278,6 +295,7 @@ jobs:
       - name: Build JAX wheels
         working-directory: jax-source
         env:
+          STEP_NAME: "Build-JAX-Wheels"
           PYTHON_VERSION: ${{ inputs.python_version }}
           JAX_COMMIT: ${{ steps.checkout_jax.outputs.commit }}
           ML_WHEEL_VERSION_SUFFIX: ${{ steps.resolve_jax_version.outputs.ml_wheel_version_suffix }}
@@ -348,22 +366,29 @@ jobs:
       - name: Remove Bazel remote cache credentials
         if: ${{ always() && steps.cache_credentials.outputs.credentials_dir != '' }}
         env:
+          STEP_NAME: "Remove-Bazel-Remote-Cache-Credentials"
           CACHE_CREDENTIALS_DIR: ${{ steps.cache_credentials.outputs.credentials_dir }}
         run: |
           rm -rf "${CACHE_CREDENTIALS_DIR}"
 
       - name: Extract JAX versions from built wheels
+        env:
+          STEP_NAME: "Extract-JAX-Versions-From-Built-Wheels"
         id: write_jax_versions
         run: |
           python3 ./build_tools/github_actions/write_jax_versions.py \
             --dist-dir "${PACKAGE_DIST_DIR}"
 
       - name: Configure AWS Credentials
+        env:
+          STEP_NAME: "Configure-AWS-Credentials"
         uses: ./.github/actions/configure_aws_artifacts_credentials
         with:
           release_type: ci
 
       - name: Upload JAX wheels to CI artifacts
+        env:
+          STEP_NAME: "Upload-JAX-Wheels-To-CI-Artifacts"
         id: upload_jax_wheels
         run: |
           python build_tools/github_actions/upload_python_packages.py \
@@ -379,11 +404,14 @@ jobs:
       enabled: ${{ steps.configure.outputs.enabled }}
       matrix: ${{ steps.configure.outputs.matrix }}
     env:
+      JOB_DISPLAY_NAME: "Linux-Configure-JAX-Tests"
       TEST_AMDGPU_FAMILY: ${{ inputs.test_amdgpu_family }}
       TEST_SIZE: ${{ inputs.test_size }}
 
     steps:
       - name: Checking out repository
+        env:
+          STEP_NAME: "Checking-Out-Repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 15
         with:
@@ -394,6 +422,8 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Checkout CI config
+        env:
+          STEP_NAME: "Checkout-CI-Config"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 15
         with:
@@ -406,6 +436,7 @@ jobs:
       - name: Configure JAX test matrix
         id: configure
         env:
+          STEP_NAME: "Configure-JAX-Test-Matrix"
           CI_CONFIG_PATH: ci-config
         run: |
           python ./build_tools/github_actions/configure_jax_test_matrix.py \

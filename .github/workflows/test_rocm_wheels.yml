@@ -129,6 +129,7 @@ jobs:
       run:
         shell: bash
     env:
+      JOB_DISPLAY_NAME: "Test-ROCm-Wheels-${{ inputs.amdgpu_family }}-py${{ inputs.python_version }}"
       AMDGPU_FAMILY: ${{ inputs.amdgpu_family }}
       ROCM_VERSION: ${{ inputs.rocm_version }}
       PACKAGE_INDEX_URL: ${{ inputs.package_index_url }}
@@ -143,6 +144,8 @@ jobs:
 
     steps:
       - name: Checkout
+        env:
+          STEP_NAME: "Checkout-${{ inputs.amdgpu_family }}"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -151,12 +154,16 @@ jobs:
 
       # actions/setup-python only has prebuilt binaries for Ubuntu
       - name: Set up Python
+        env:
+          STEP_NAME: "Set-Up-Python-${{ inputs.amdgpu_family }}"
         if: ${{ inputs.container_image_url == '' || contains(inputs.container_image_name, 'ubuntu') }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python_version }}
 
       - name: Compute ROCm device extras
+        env:
+          STEP_NAME: "Compute-ROCm-Device-Extras-${{ inputs.amdgpu_family }}"
         id: device_extras
         run: |
           python build_tools/github_actions/expand_amdgpu_families.py \
@@ -167,6 +174,7 @@ jobs:
       - name: Install rocm[libraries]
         id: install_libraries
         env:
+          STEP_NAME: "Install-Rocm-Libraries-${{ inputs.amdgpu_family }}"
           DEVICE_EXTRAS: ${{ steps.device_extras.outputs.device_extras }}
         run: |
           pkg="rocm[libraries]"
@@ -180,6 +188,8 @@ jobs:
             --activate-in-future-github-actions-steps
 
       - name: Show installed packages (libraries)
+        env:
+          STEP_NAME: "Show-Installed-Packages-Libraries-${{ inputs.amdgpu_family }}"
         if: ${{ !cancelled() && steps.install_libraries.outcome == 'success' }}
         run: |
           pip freeze
@@ -188,6 +198,8 @@ jobs:
       # before any `rocm-sdk test`, which needs ASAN_RUNTIME_PATH to preload.
       # No --artifacts-dir: ROCm is installed as Python packages here.
       - name: Enable sanitizer-specific test flags
+        env:
+          STEP_NAME: "Enable-Sanitizer-Specific-Test-Flags-${{ inputs.amdgpu_family }}"
         if: ${{ !cancelled() && steps.install_libraries.outcome == 'success' && contains(inputs.artifact_group, 'asan') }}
         run: |
           python ./build_tools/github_actions/configure_asan_env.py
@@ -197,6 +209,7 @@ jobs:
         if: ${{ !cancelled() && steps.install_libraries.outcome == 'success' }}
         timeout-minutes: 5
         env:
+          STEP_NAME: "Test-Rocm-Libraries-${{ inputs.amdgpu_family }}"
           # rocm_sdk.initialize_process() ctypes-loads instrumented ROCm
           # libraries into this interpreter. CPython is not instrumented, so
           # without the runtime already loaded the process aborts with "ASan
@@ -209,6 +222,7 @@ jobs:
         id: install_devel
         if: ${{ !cancelled() && steps.install_libraries.outcome == 'success' }}
         env:
+          STEP_NAME: "Install-Rocm-Libraries-Devel-${{ inputs.amdgpu_family }}"
           DEVICE_EXTRAS: ${{ steps.device_extras.outputs.device_extras }}
         run: |
           pkg="rocm[libraries,devel]"
@@ -221,6 +235,8 @@ jobs:
             --find-links="${PACKAGE_FIND_LINKS_URL}"
 
       - name: Show installed packages (libraries,devel)
+        env:
+          STEP_NAME: "Show-Installed-Packages-Libraries-Devel-${{ inputs.amdgpu_family }}"
         if: ${{ !cancelled() && steps.install_devel.outcome == 'success' }}
         run: |
           pip freeze
@@ -229,6 +245,7 @@ jobs:
         if: ${{ !cancelled() && steps.install_devel.outcome == 'success' }}
         timeout-minutes: 5
         env:
+          STEP_NAME: "Test-Rocm-Libraries-Devel-${{ inputs.amdgpu_family }}"
           # Same venv as rocm[libraries], so the values resolved above still apply.
           LD_PRELOAD: ${{ env.ASAN_RUNTIME_PATH }}
         run: |
@@ -240,6 +257,8 @@ jobs:
       # validates that documented minimal install. rocm-profiler is a generic
       # (non-target-specific) package, so no device_extras are appended.
       - name: Install rocm[profiler]
+        env:
+          STEP_NAME: "Install-Rocm-Profiler-${{ inputs.amdgpu_family }}"
         id: install_profiler
         # rocm[profiler] is not built on Windows, so skip the whole flow there
         # (the two dependent steps gate on this step's success).
@@ -255,6 +274,8 @@ jobs:
             --activate-in-future-github-actions-steps
 
       - name: Show installed packages (profiler)
+        env:
+          STEP_NAME: "Show-Installed-Packages-Profiler-${{ inputs.amdgpu_family }}"
         if: ${{ !cancelled() && steps.install_profiler.outcome == 'success' }}
         run: |
           pip freeze
@@ -262,6 +283,8 @@ jobs:
       # rocm[profiler] installs into its own venv, so the runtime has to be
       # resolved again from that tree rather than reusing the value above.
       - name: Enable sanitizer-specific test flags (profiler)
+        env:
+          STEP_NAME: "Enable-Sanitizer-Specific-Test-Flags-Profiler-${{ inputs.amdgpu_family }}"
         if: ${{ !cancelled() && steps.install_profiler.outcome == 'success' && contains(inputs.artifact_group, 'asan') }}
         run: |
           python ./build_tools/github_actions/configure_asan_env.py
@@ -270,6 +293,7 @@ jobs:
         if: ${{ !cancelled() && steps.install_profiler.outcome == 'success' }}
         timeout-minutes: 5
         env:
+          STEP_NAME: "Test-Rocm-Profiler-${{ inputs.amdgpu_family }}"
           LD_PRELOAD: ${{ env.ASAN_RUNTIME_PATH }}
         run: |
           rocm-sdk test
@@ -279,6 +303,8 @@ jobs:
       # and installed into their own venv. The extra's dependencies come from
       # PyPI rather than the ROCm index, hence --extra-index-url.
       - name: Install rocm-profiler[compute-analyze]
+        env:
+          STEP_NAME: "Install-Rocm-Profiler-Compute-Analyze-${{ inputs.amdgpu_family }}"
         id: install_compute_analyze
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
@@ -290,6 +316,8 @@ jobs:
             --activate-in-future-github-actions-steps
 
       - name: Show installed packages (compute-analyze)
+        env:
+          STEP_NAME: "Show-Installed-Packages-Compute-Analyze-${{ inputs.amdgpu_family }}"
         if: ${{ !cancelled() && steps.install_compute_analyze.outcome == 'success' }}
         run: |
           pip freeze
@@ -297,6 +325,8 @@ jobs:
       # Fails if any package pinned in rocprofiler-compute's requirements.txt is
       # missing or at the wrong version.
       - name: Test rocprof-compute analyze
+        env:
+          STEP_NAME: "Test-Rocprof-Compute-Analyze-${{ inputs.amdgpu_family }}"
         if: ${{ !cancelled() && steps.install_compute_analyze.outcome == 'success' }}
         timeout-minutes: 5
         run: |
