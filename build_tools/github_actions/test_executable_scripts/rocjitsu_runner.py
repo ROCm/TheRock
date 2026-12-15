@@ -4,38 +4,51 @@
 
 """Run a test script on a GPU emulated by rocjitsu, in parallel batches.
 
-Emulated test jobs run their test script through this. It first checks that the
-emulator presents the expected GPU, then runs the script.
+Emulated test jobs run their test script through this. It uses the rocjitsu
+launcher (bin/rocjitsu) and emulator configs (share/rocjitsu/configs) from
+TheRock's rocjitsu artifact. It first checks that the emulator presents the
+expected GPU, then runs the script and checks that tests passed.
 
-Batches: emulated device memory lives in host RAM, and a test process holds it
-until it exits. With --batches N, the job's shard runs as N sub-shards, each with a
-fresh emulator and test process: shard k of T becomes sub-shards k, k+T, ...,
-k+(N-1)T of N*T, passed to the script as SHARD_INDEX and TOTAL_SHARDS. One emulator
-keeps only a few host cores busy, so --parallel N runs up to N batches at once,
-capped at one per CORES_PER_EMULATOR host cores.
+Arguments:
+  --config               The emulator config: a file name in share/rocjitsu/configs,
+                         or a path. It decides which GPU is emulated.
+  --batches N            Runs the job's shard as N sub-shards, each with a fresh
+                         emulator and test process. Emulated device memory lives in
+                         host RAM and a test process holds it until it exits, so
+                         this bounds memory per process. Shard k of T becomes
+                         sub-shards k, k+T, ..., k+(N-1)T of N*T, passed to the
+                         script as SHARD_INDEX and TOTAL_SHARDS.
+  --parallel N           Runs up to N batches at once, each with its own emulator,
+                         since one emulator keeps only a few host cores busy.
+                         Capped at one per CORES_PER_EMULATOR host cores.
+  --timeout-multiplier   Exported as ROCM_TEST_TIMEOUT_MULTIPLIER, which test
+                         runners and tests stretch their timeouts by.
+  --time-budget-minutes  Bounds all batches together, so one slow batch cannot use
+                         up the job's step timeout and leave the rest unreported.
+                         Each batch gets the time left, less a reserve for each
+                         wave of batches after it. A batch that runs out of time is
+                         killed with its emulator; a batch with no time left is not
+                         run.
+  --skip-sanity-check    Skips the emulated-GPU check, for local runs.
+  --script               The shell program to run on the emulated GPU.
 
-Time budget: --time-budget-minutes bounds all batches together, so one slow batch
-cannot use up the job's step timeout and leave the rest unreported. Each batch gets
-the time left, less a reserve for each wave of batches after it. A batch that runs
-out of time is killed with its emulator; a batch with no time left is not run.
-SIGINT or SIGTERM (a cancelled or timed-out step) kills the running batches too.
-
-Results: each batch's output is printed whole when it ends. gtest writes a JSON
-report per test process (GTEST_OUTPUT). An empty gtest shard exits 0, so the run
-fails if the reports add up to 0 tests; a script with no gtest reports gets a
-warning instead.
+Each batch's output is printed whole when it ends. gtest writes a JSON report per
+test process (GTEST_OUTPUT). The run fails if no batch writes a report, or if no
+test passed: an empty or fully skipped gtest shard exits 0. SIGINT or SIGTERM (a
+cancelled or timed-out step) kills the running batches too.
 
 Environment: THEROCK_BIN_DIR (default build/bin in this checkout), SHARD_INDEX and
 TOTAL_SHARDS (1-based, default 1), AMDGPU_TARGETS (the GPU the sanity check
 expects).
 
 Example:
-    python run_under_rocjitsu.py --config gfx1250_mi455x.json --batches 40 \\
+    python rocjitsu_runner.py --config gfx1250_mi455x.json --batches 40 \\
         --parallel 4 --script "python build_tools/github_actions/test_executable_scripts/test_runner.py"
 """
 
 import argparse
 import concurrent.futures
+import ctypes
 import dataclasses
 import json
 import math
@@ -49,13 +62,16 @@ import time
 from pathlib import Path
 
 THEROCK_DIR = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(THEROCK_DIR / "build_tools"))
-from _therock_utils.rocjitsu_helpers import (  # noqa: E402
-    DEFAULT_TIMEOUT_MULTIPLIER,
-    RocjitsuLauncher,
-    emulator_env,
-    run_sanity_check,
-)
+
+# Default factor to stretch test timeouts by under emulation. One emulator runs a
+# test about 18x slower than gfx942 hardware, but batches run only a small slice
+# of a suite per test process: hipBLASLt's slowest quick batch took 1014 s against
+# a 600 s ctest timeout.
+DEFAULT_TIMEOUT_MULTIPLIER = 5
+
+# Targets whose shipping revision is a nonzero ASIC revision. The emulator config
+# must emulate that revision.
+SHIPPING_REVISION_TARGETS = {"gfx1250"}
 
 # Most time held back for each wave of batches still waiting when a batch starts.
 BATCH_RESERVE_SECONDS = 60
@@ -63,6 +79,160 @@ BATCH_RESERVE_SECONDS = 60
 # Host cores to allow per emulator when capping --parallel: a hipBLASLt emulator
 # keeps about 10 cores busy on average.
 CORES_PER_EMULATOR = 12
+
+
+class EmulatedGpuError(RuntimeError):
+    """The emulator did not present the expected GPU."""
+
+
+@dataclasses.dataclass(frozen=True)
+class RocjitsuLauncher:
+    """The rocjitsu launcher in an install, and the emulator config it runs."""
+
+    launcher: Path
+    config: Path
+
+    @classmethod
+    def from_install(cls, bin_dir: Path, config: str) -> "RocjitsuLauncher":
+        """A relative config names a file in the install's share/rocjitsu/configs."""
+        config_path = Path(config)
+        if not config_path.is_absolute():
+            config_path = (
+                bin_dir.parent / "share" / "rocjitsu" / "configs" / config_path
+            )
+        return cls(bin_dir / "rocjitsu", config_path)
+
+    def check_installed(self) -> None:
+        """Raise FileNotFoundError if the launcher or config is missing."""
+        for path in (self.launcher, self.config):
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"{path} not found (is the rocjitsu artifact installed?)"
+                )
+
+    def command(self, *argv: str) -> list[str]:
+        """argv, and every process it starts, on one emulated GPU (daemon mode)."""
+        return [
+            str(self.launcher),
+            "--daemon",
+            "--config",
+            str(self.config),
+            "--",
+            *argv,
+        ]
+
+
+def emulator_env(base: dict[str, str], timeout_multiplier: int = 1) -> dict[str, str]:
+    """The environment for a process that runs on the emulated GPU."""
+    env = dict(base)
+    # Run code objects as built: the HSA hotswap tool must not rewrite them.
+    env.pop("HSA_HOTSWAP_ENABLE", None)
+    # Keep the runtime off the WSL /dev/dxg path, which bypasses the emulator: under
+    # WSL the process would silently use the host's real GPU.
+    env["HSA_ENABLE_DXG_DETECTION"] = "0"
+    # Tell tests and test runners they are emulated, so they can leave out
+    # hardware-only tests.
+    env["ROCM_TEST_EMULATION"] = "1"
+    # Stretch test timeouts by this factor.
+    env["ROCM_TEST_TIMEOUT_MULTIPLIER"] = str(timeout_multiplier)
+    return env
+
+
+def print_gpu_agents(hsa_runtime: Path) -> None:
+    """Print this process's HSA GPU agents as JSON: [{"name", "revision"}, ...]."""
+    # hsa.h and hsa_ext_amd.h
+    HSA_AGENT_INFO_NAME = 0
+    HSA_AGENT_INFO_DEVICE = 17
+    HSA_DEVICE_TYPE_GPU = 1
+    HSA_AMD_AGENT_INFO_ASIC_REVISION = 0xA012
+
+    hsa = ctypes.CDLL(str(hsa_runtime))
+    if hsa.hsa_init() != 0:
+        raise EmulatedGpuError("hsa_init failed")
+    handles: list[int] = []
+    callback_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p)
+
+    def collect(handle: int, _data: ctypes.c_void_p) -> int:
+        handles.append(handle)
+        return 0
+
+    callback = callback_type(collect)
+    hsa.hsa_iterate_agents(callback, None)
+    agents = []
+    for handle in handles:
+        agent = ctypes.c_uint64(handle)
+        device_type = ctypes.c_uint32()
+        hsa.hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, ctypes.byref(device_type))
+        if device_type.value != HSA_DEVICE_TYPE_GPU:
+            continue
+        name = ctypes.create_string_buffer(64)
+        hsa.hsa_agent_get_info(agent, HSA_AGENT_INFO_NAME, name)
+        revision = ctypes.c_uint32()
+        hsa.hsa_agent_get_info(
+            agent, HSA_AMD_AGENT_INFO_ASIC_REVISION, ctypes.byref(revision)
+        )
+        agents.append({"name": name.value.decode(), "revision": revision.value})
+    hsa.hsa_shut_down()
+    print(json.dumps(agents))
+
+
+def check_emulated_gpu(agents: list[dict], expected_targets: list[str]) -> None:
+    """Raise EmulatedGpuError unless the agents include an expected, shipping GPU."""
+    if not agents:
+        raise EmulatedGpuError("the emulator presented no GPU agent")
+    names = [agent["name"] for agent in agents]
+    if expected_targets and not any(name in expected_targets for name in names):
+        raise EmulatedGpuError(
+            f"emulated GPU agents {names} are not in {expected_targets}"
+        )
+    for agent in agents:
+        if agent["name"] in SHIPPING_REVISION_TARGETS and agent["revision"] == 0:
+            raise EmulatedGpuError(
+                f"emulated {agent['name']} reports ASIC revision 0; the rocjitsu "
+                f"config must emulate the shipping {agent['name']} (nonzero revision)"
+            )
+
+
+def run_sanity_check(
+    rocjitsu: RocjitsuLauncher, bin_dir: Path, expected_targets: list[str]
+) -> None:
+    """Check that the emulator presents the expected GPU; raise EmulatedGpuError if not.
+
+    rocminfo is printed for the log only; the HSA agent query decides the result.
+    """
+    print(f"=== Sanity check: emulated GPU ({rocjitsu.config.name}) ===", flush=True)
+    env = emulator_env(dict(os.environ))
+    commands = {
+        "rocminfo": [str(bin_dir / "rocminfo")],
+        "GPU agents": [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--print-gpu-agents",
+            str(bin_dir.parent / "lib" / "libhsa-runtime64.so"),
+        ],
+    }
+    results = {}
+    for title, argv in commands.items():
+        results[title] = subprocess.run(
+            rocjitsu.command(*argv),
+            env=env,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+        print(
+            f"--- {title} (exit {results[title].returncode}) ---\n"
+            f"{results[title].stdout.rstrip()}\n{results[title].stderr.rstrip()}",
+            flush=True,
+        )
+    query = results["GPU agents"]
+    if query.returncode != 0:
+        raise EmulatedGpuError(
+            f"querying the emulated GPU agents failed (exit {query.returncode})"
+        )
+    agents = json.loads(query.stdout.strip().splitlines()[-1])
+    check_emulated_gpu(agents, expected_targets)
+    print(f"emulated GPU agents: {agents}", flush=True)
 
 
 def batch_reserve_seconds(budget_seconds: float, waves: int) -> float:
@@ -119,12 +289,23 @@ def kill_session(process: subprocess.Popen) -> None:
         pass  # The session already exited.
 
 
-def gtest_tests_run(report_dir: Path) -> int | None:
-    """Tests run according to the gtest JSON reports in report_dir, or None if none."""
+def gtest_counts(report_dir: Path) -> tuple[int, int] | None:
+    """(passed, total) tests in the gtest JSON reports in report_dir, or None if none.
+
+    A test passed if it completed with no failures; skipped tests count only in the
+    total. Raises ValueError for an unreadable report.
+    """
     reports = sorted(report_dir.glob("*.json"))
     if not reports:
         return None
-    return sum(json.loads(report.read_text()).get("tests", 0) for report in reports)
+    passed = total = 0
+    for report in reports:
+        for suite in json.loads(report.read_text()).get("testsuites", []):
+            for test in suite.get("testsuite", []):
+                total += 1
+                if test.get("result") == "COMPLETED" and not test.get("failures"):
+                    passed += 1
+    return passed, total
 
 
 @dataclasses.dataclass
@@ -135,7 +316,8 @@ class BatchResult:
     status: str
     message: str
     output: str = ""
-    tests_run: int | None = None
+    # (passed, total) from the batch's gtest reports, or None without reports.
+    tests: tuple[int, int] | None = None
 
 
 class BatchRunner:
@@ -217,23 +399,27 @@ class BatchRunner:
             elapsed = time.monotonic() - started
             log.seek(0)
             output = log.read().decode(errors="replace")
-            tests_run = gtest_tests_run(Path(reports))
+            try:
+                tests = gtest_counts(Path(reports))
+            except (OSError, ValueError) as error:
+                return BatchResult(
+                    number,
+                    label,
+                    "failed",
+                    f"wrote an unreadable gtest report: {error}",
+                    output,
+                )
         if returncode is None:
             return BatchResult(
                 number, label, "timed out", f"timed out after {elapsed:.0f} s", output
             )
         if returncode != 0:
             return BatchResult(
-                number, label, "failed", f"exited with {returncode}", output, tests_run
+                number, label, "failed", f"exited with {returncode}", output, tests
             )
-        tests = "" if tests_run is None else f", {tests_run} tests"
+        counts = "" if tests is None else f", {tests[0]} of {tests[1]} tests passed"
         return BatchResult(
-            number,
-            label,
-            "passed",
-            f"passed in {elapsed:.0f} s{tests}",
-            output,
-            tests_run,
+            number, label, "passed", f"passed in {elapsed:.0f} s{counts}", output, tests
         )
 
 
@@ -266,14 +452,23 @@ def report_summary(results: list[BatchResult], parallel: int, wall: float, cpu) 
                 f"{status}: {numbers}",
                 flush=True,
             )
-    counts = [r.tests_run for r in results if r.tests_run is not None]
-    if counts and sum(counts) == 0:
-        print("error: the rocjitsu batches ran 0 tests in total", flush=True)
+    counts = [r.tests for r in results if r.tests is not None]
+    passed = sum(c[0] for c in counts)
+    total = sum(c[1] for c in counts)
+    if not counts:
+        print("error: no gtest reports found; cannot confirm any test ran", flush=True)
         problems = True
-    elif counts:
-        print(f"rocjitsu tests run: {sum(counts)} (from gtest reports)", flush=True)
+    elif passed == 0:
+        print(
+            f"error: no test passed ({total} tests ran, all skipped or failed)",
+            flush=True,
+        )
+        problems = True
     else:
-        print("warning: no gtest reports found; cannot confirm tests ran", flush=True)
+        print(
+            f"rocjitsu tests passed: {passed} of {total} (from gtest reports)",
+            flush=True,
+        )
     return 1 if problems else 0
 
 
@@ -355,8 +550,7 @@ def main(argv: list[str] | None = None) -> int:
     rocjitsu.check_installed()
     if not args.skip_sanity_check:
         expected = [t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t]
-        if not run_sanity_check(rocjitsu, bin_dir, expected):
-            raise SystemExit("error: the emulated GPU failed its sanity check")
+        run_sanity_check(rocjitsu, bin_dir, expected)
 
     parallel = capped_parallel(args.parallel, host_cpu_count())
     if parallel < args.parallel:
@@ -397,4 +591,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # The sanity check runs this script under the emulator to query its GPU agents.
+    if len(sys.argv) == 3 and sys.argv[1] == "--print-gpu-agents":
+        print_gpu_agents(Path(sys.argv[2]))
+        sys.exit(0)
     sys.exit(main())

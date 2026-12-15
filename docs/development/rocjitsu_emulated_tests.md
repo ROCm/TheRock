@@ -10,14 +10,13 @@ that family. Emulated tests supplement real-GPU testing; they do not replace it.
 ## How an emulated job runs
 
 An emulated test job runs its test script through
-[`run_under_rocjitsu.py`](../../build_tools/github_actions/test_executable_scripts/run_under_rocjitsu.py),
+[`rocjitsu_runner.py`](../../build_tools/github_actions/test_executable_scripts/rocjitsu_runner.py),
 using the emulator from the `rocjitsu` artifact:
 
 1. **Sanity check.** It first checks that the emulator presents a GPU of the
    job's target (`AMDGPU_TARGETS`), and that a target in
-   `SHIPPING_REVISION_TARGETS` (in
-   [`rocjitsu_helpers.py`](../../build_tools/_therock_utils/rocjitsu_helpers.py))
-   reports a nonzero ASIC revision, the revision that ships.
+   `SHIPPING_REVISION_TARGETS` reports a nonzero ASIC revision, the revision
+   that ships.
 1. **Batches.** Emulated device memory lives in host RAM, and a test process
    keeps it until it exits; hipBLASLt's tests hold about 1 to 1.5 GB each.
    `--batches N` runs the job's shard as N sub-shards, each with a fresh emulator
@@ -29,9 +28,9 @@ using the emulator from the `rocjitsu` artifact:
 1. **Time budget.** `--time-budget-minutes` bounds all batches together, a few
    minutes under the step timeout. A batch that runs out of time is stopped with
    its emulator and reported, and the rest still run.
-1. **Results.** Each batch's output is printed whole when it ends. An empty gtest
-   shard exits 0, so the job fails if the batches' gtest JSON reports add up to 0
-   tests.
+1. **Results.** Each batch's output is printed whole when it ends. The job counts
+   the tests that passed from gtest's JSON reports, and fails if no batch wrote a
+   report or no test passed: an empty or fully skipped gtest shard exits 0.
 
 Tests run several times slower under emulation. The wrapper exports
 `ROCM_TEST_TIMEOUT_MULTIPLIER` (default 5), which stretches test timeouts (see
@@ -48,7 +47,7 @@ python build_tools/install_rocm_from_artifacts.py \
 
 export THEROCK_BIN_DIR=build/bin AMDGPU_TARGETS=gfx1250
 SHARD_INDEX=1 TOTAL_SHARDS=10 TEST_COMPONENT=hipblaslt TEST_TYPE=quick \
-python build_tools/github_actions/test_executable_scripts/run_under_rocjitsu.py \
+python build_tools/github_actions/test_executable_scripts/rocjitsu_runner.py \
   --config gfx1250_mi455x.json --batches 40 \
   --script "python build_tools/github_actions/test_executable_scripts/test_runner.py"
 ```
