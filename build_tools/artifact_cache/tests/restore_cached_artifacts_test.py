@@ -40,7 +40,6 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
         # An inbound artifact restored earlier by the stage job.
         (self.build / "base" / "stage.prebuilt").parent.mkdir(parents=True)
         (self.build / "base" / "stage.prebuilt").touch()
-        self.summary = Path(temp.name) / "summary.md"
         self.configures = 0
         self.fetched: list[list[str]] = []
 
@@ -74,7 +73,6 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
             "--build-dir", str(self.build), "--platform", "linux",
             "--run-id", "50000000000", "--artifacts", "amd-llvm",
             "--fingerprints", json.dumps(expected),
-            "--summary-file", str(self.summary),
         ]  # fmt: skip
         out = io.StringIO()
         with mock.patch.object(
@@ -93,7 +91,6 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
         self.assertTrue(self.llvm_marker().exists())
         self.assertEqual(self.configures, 1)
         self.assertEqual(self.fetched, [["amd-llvm"]])
-        self.assertIn("Restored amd-llvm", self.summary.read_text())
 
     def test_other_configured_fingerprints_restore_nothing(self):
         """The stage must have the fingerprints the cache lookup saw."""

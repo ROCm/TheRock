@@ -181,12 +181,6 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         required=True,
         help="JSON object {archive stem: fingerprint} from the cache lookup",
     )
-    parser.add_argument(
-        "--summary-file",
-        type=Path,
-        default=os.getenv("GITHUB_STEP_SUMMARY") or None,
-        help="Markdown file to append the report to (default: GITHUB_STEP_SUMMARY)",
-    )
     return parser.parse_args(argv)
 
 
@@ -208,9 +202,6 @@ def main(argv: list[str] | None = None) -> int:
         expected=expected,
     )
     log(report)
-    if args.summary_file:
-        with open(args.summary_file, "a", encoding="utf-8") as summary:
-            summary.write(f"\n### Artifact cache restore\n\n{report}\n")
     return 0
 
 
