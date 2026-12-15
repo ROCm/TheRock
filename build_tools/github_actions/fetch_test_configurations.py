@@ -800,7 +800,7 @@ test_matrix = {
         # RAM until its process exits, so a shard runs as 130 processes of about
         # 10 tests, several at once.
         "test_script": (
-            f"python {_get_script_path('run_under_rocjitsu.py')} "
+            f"python {_get_script_path('rocjitsu_runner.py')} "
             "--config gfx1250_mi455x.json --batches 130 --parallel 6 "
             "--time-budget-minutes 25 --script "
             f"'TEST_COMPONENT=hipblaslt TEST_TYPE=quick python {_get_script_path('test_runner.py')}'"

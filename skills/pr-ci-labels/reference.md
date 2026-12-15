@@ -86,7 +86,7 @@ Add these where the diff needs them, even on a narrowed run:
   feature (its code or the workflow that runs it), and say which file needs it.
 - Emulated tests: `ci:rocjitsu:<family>` (an architecture label; the family's emulated test
   entries run on CPU runners, advisory) when the diff touches emulated testing
-  (`run_under_rocjitsu.py`, `rocjitsu_helpers.py`, `-rocjitsu` entries in
+  (`rocjitsu_runner.py`, `-rocjitsu` entries in
   `fetch_test_configurations.py`), or as a supplement for a family without free GPU runners. It
   is not a substitute for real-GPU tests.
 
