@@ -281,6 +281,8 @@ jobs:
       JOB_DISPLAY_NAME: "CI Summary"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GITHUB_JOB_ID: ${{ job.check_run_id }}
         id: checkout
         timeout-minutes: 5
         with:
@@ -288,6 +290,7 @@ jobs:
       - name: Evaluate workflow results
         id: evaluate_workflow_results
         env:
+          GITHUB_JOB_ID: ${{ job.check_run_id }}
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |

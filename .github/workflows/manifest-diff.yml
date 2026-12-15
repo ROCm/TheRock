@@ -95,6 +95,8 @@ jobs:
 
     steps:
       - name: Checkout repository
+        env:
+          GITHUB_JOB_ID: ${{ job.check_run_id }}
         id: checkout_repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,6 +106,8 @@ jobs:
           fetch-depth: 0
 
       - name: Adjust git config
+        env:
+          GITHUB_JOB_ID: ${{ job.check_run_id }}
         id: adjust_git_config
         run: |
           git config --global --add safe.directory $PWD
@@ -111,6 +115,7 @@ jobs:
       - name: Generate manifest diff report
         id: gen-report
         env:
+          GITHUB_JOB_ID: ${{ job.check_run_id }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 build_tools/generate_manifest_diff_report.py \
@@ -123,11 +128,15 @@ jobs:
             --output-dir reports
 
       - name: Configure AWS credentials for artifact uploads
+        env:
+          GITHUB_JOB_ID: ${{ job.check_run_id }}
         id: configure_aws_credentials_for_artifact_uploads
         if: ${{ steps.gen-report.conclusion == 'success' }}
         uses: ./.github/actions/configure_aws_artifacts_credentials
 
       - name: Upload Report to S3
+        env:
+          GITHUB_JOB_ID: ${{ job.check_run_id }}
         id: upload_report_to_s3
         if: ${{ steps.gen-report.conclusion == 'success' }}
         run: |
