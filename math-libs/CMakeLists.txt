@@ -35,6 +35,7 @@ if(THEROCK_ENABLE_RAND)
       -DBUILD_BENCHMARK=${_primlibs_benchmark_enable}
     CMAKE_INCLUDES
       ${_primlibs_benchmark_includes}
+      therock_offload_compress.cmake
     COMPILER_TOOLCHAIN
       amd-hip
     BUILD_DEPS
