@@ -275,6 +275,10 @@ cmake_dependent_option(THEROCK_ROCWMMA_ENABLE_BENCHMARKS
 
 # Finalize all feature flags.
 therock_finalize_features()
+# OpenBLAS is only used by the BLAS test clients (SuiteSparse still pulls it in for rocSOLVER).
+if(THEROCK_BUILD_TESTING AND THEROCK_ENABLE_BLAS)
+  set(THEROCK_ENABLE_HOST_BLAS ON)
+endif()
 therock_report_features()
 
 ################################################################################

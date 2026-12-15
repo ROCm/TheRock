@@ -628,7 +628,8 @@ source_paths = ["hip-tests"]
 [artifacts.blas]
 artifact_group = "math-libs"
 type = "target-specific"
-artifact_deps = ["core-runtime", "core-hip", "core-amdsmi", "host-blas", "rocprofiler-sdk", "spdlog"]
+artifact_deps = ["core-runtime", "core-hip", "core-amdsmi", "rocprofiler-sdk", "spdlog"]
+test_artifacts = ["host-blas"]  # OpenBLAS is only used by the BLAS test clients
 split_databases = ["rocblas", "hipblaslt"]
 source_paths = ["rocblas", "hipblas", "hipblas-common", "hipblaslt", "rocroller", "origami", "tensile", "stinkytofu"]
 

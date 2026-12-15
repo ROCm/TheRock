@@ -21,6 +21,12 @@ endif()
 ##############################################################################
 set(_blas_subproject_names)
 
+# therock-host-blas exists only when HOST_BLAS is enabled.
+set(_host_blas_dep)
+if(TARGET therock-host-blas)
+  list(APPEND _host_blas_dep therock-host-blas)
+endif()
+
 therock_cmake_subproject_declare(hipBLAS-common
 EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hipblas-common"
 BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipBLAS-common"
@@ -86,7 +92,7 @@ if(_enable_rocRoller)
       therock-yaml-cpp
       # therock-cl11 # will need this dep to enable client
     RUNTIME_DEPS
-      therock-host-blas
+      ${_host_blas_dep}
       hip-clr
       ${optional_profiler_deps}
   )
@@ -178,6 +184,8 @@ therock_cmake_subproject_declare(hipBLASLt
     -DTENSILELITE_BUILD_TESTING=$<IF:$<BOOL:${WIN32}>,OFF,${THEROCK_BUILD_TESTING}>
     -DTENSILELITE_ENABLE_CLIENT=$<IF:$<BOOL:${WIN32}>,OFF,${THEROCK_BUILD_TESTING}>
     -DHIPBLASLT_BUILD_TESTING=${THEROCK_BUILD_TESTING}
+    # The client apps need OpenBLAS (cblas.h) and are not shipped when tests are off.
+    -DHIPBLASLT_ENABLE_CLIENT=${THEROCK_BUILD_TESTING}
     -DHIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS=${THEROCK_BUILD_TESTING}
     -DROCISA_USE_STABLE_ABI=ON
     -DHIPBLASLT_ENABLE_ROCROLLER=${_enable_rocRoller}
@@ -196,7 +204,7 @@ therock_cmake_subproject_declare(hipBLASLt
   RUNTIME_DEPS
     hip-clr
     origami
-    therock-host-blas
+    ${_host_blas_dep}
     ${hipBLASLt_rocRoller_runtime_deps}
     ${hipBLASLt_runtime_deps}
     ${optional_profiler_deps}
@@ -396,7 +404,7 @@ if(THEROCK_ENABLE_SPARSE)
         hip-clr
         hipBLASLt
         origami
-        therock-host-blas
+        ${_host_blas_dep}
         ${hipSPARSELt_runtime_deps}
         ${optional_profiler_deps}
     )
