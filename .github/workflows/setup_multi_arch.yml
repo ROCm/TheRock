@@ -229,7 +229,6 @@ jobs:
       ref: ${{ steps.checkout.outputs.commit }}
       external_repo_config: ${{ steps.external_repo_config.outputs.config_json }}
     env:
-      JOB_DISPLAY_NAME: "${{ github.job }}"
       QUARTZ_REPORTING_WORKFLOW: setup_multi_arch.yml
       QUARTZ_WORKFLOW_POSTFIX: "- setup"
       BUILD_RELEASE_TYPE: ${{ inputs.release_type }}
