@@ -138,6 +138,22 @@ class CheckEmulatedGpuTest(unittest.TestCase):
         self.check([{"name": "gfx950", "revision": 0}], [])
 
 
+class ParseArgsTest(unittest.TestCase):
+    def test_print_gpu_agents_needs_no_config_or_script(self):
+        with mock.patch.object(rocjitsu_runner, "print_gpu_agents") as print_agents:
+            self.assertEqual(
+                rocjitsu_runner.main(["--print-gpu-agents", "/lib/libhsa.so"]), 0
+            )
+        print_agents.assert_called_once_with(Path("/lib/libhsa.so"))
+
+    def test_config_and_script_are_required_otherwise(self):
+        for argv in (["--script", "true"], ["--config", "cfg.json"]):
+            with self.subTest(argv=argv):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        rocjitsu_runner.parse_args(argv)
+
+
 class RunSanityCheckTest(unittest.TestCase):
     """run_sanity_check runs rocminfo and the agent query under the emulator."""
 

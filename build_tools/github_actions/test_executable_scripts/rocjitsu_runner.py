@@ -31,6 +31,8 @@ Arguments:
                          run.
   --skip-sanity-check    Skips the emulated-GPU check, for local runs.
   --script               The shell program to run on the emulated GPU.
+  --print-gpu-agents     Internal: prints this process's GPU agents as JSON and
+                         exits. The sanity check runs it under the emulator.
 
 Each batch's output is printed whole when it ends. gtest writes a JSON report per
 test process (GTEST_OUTPUT). The run fails if no batch writes a report, or if no
@@ -495,7 +497,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--config",
-        required=True,
         help="rocjitsu config: a file name in share/rocjitsu/configs, or a path",
     )
     parser.add_argument(
@@ -531,10 +532,21 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--script",
-        required=True,
         help="Shell program to run (with bash -c) on the emulated GPU",
     )
+    parser.add_argument(
+        "--print-gpu-agents",
+        metavar="LIBHSA",
+        type=Path,
+        help="Print this process's GPU agents as JSON, using this libhsa-runtime64 "
+        "(used by the sanity check)",
+    )
     args = parser.parse_args(argv)
+    if args.print_gpu_agents:
+        return args
+    for name in ("config", "script"):
+        if not getattr(args, name):
+            parser.error(f"--{name} is required")
     for name in ("batches", "parallel", "timeout_multiplier"):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} must be at least 1")
@@ -545,6 +557,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.print_gpu_agents:
+        print_gpu_agents(args.print_gpu_agents)
+        return 0
     bin_dir = Path(os.environ.get("THEROCK_BIN_DIR", THEROCK_DIR / "build" / "bin"))
     rocjitsu = RocjitsuLauncher.from_install(bin_dir, args.config)
     rocjitsu.check_installed()
@@ -591,8 +606,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # The sanity check runs this script under the emulator to query its GPU agents.
-    if len(sys.argv) == 3 and sys.argv[1] == "--print-gpu-agents":
-        print_gpu_agents(Path(sys.argv[2]))
-        sys.exit(0)
     sys.exit(main())
