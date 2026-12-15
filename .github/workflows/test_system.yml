@@ -1,0 +1,345 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Runs the end-to-end system tests from https://github.com/ROCm/rocm-tests
+# against the ROCm artifacts produced by a TheRock CI run.
+#
+# This mirrors the job in rocm-tests' .github/workflows/e2e-tests.yml, but
+# installs artifacts from `artifact_run_id` (like test_component.yml) instead of
+# a nightly release. Linux only: the Windows targets in rocm-tests' testplan.ini
+# are all disabled.
+
+name: Test system
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: "Workflow run ID to retrieve build artifacts from."
+        type: string
+        required: true
+      artifact_group:
+        description: 'Artifact group name used to fetch build artifacts (e.g., "multi-arch-release").'
+        type: string
+      amdgpu_families:
+        description: 'GPU family group to test (e.g., "gfx110X-all").'
+        type: string
+      amdgpu_targets:
+        description: 'Specific GPU targets within a family (e.g., "gfx1100"). The first is used as the compiler arch.'
+        type: string
+        default: ""
+      test_runs_on:
+        description: "GitHub Actions GPU runner label."
+        type: string
+      release_type:
+        description: "Release type for the artifacts being tested."
+        type: string
+        default: ci
+      rocm_tests_ref:
+        description: "ROCm/rocm-tests branch, tag, or SHA to run."
+        type: string
+        default: "43b6a7f778f10f1d7ccec717ce507c511fa1af08"
+      tests_filters:
+        description: "System test tier."
+        type: choice
+        options:
+          - quick
+          - standard
+        default: standard
+      keyword_filter:
+        description: "pytest -k keyword expression to further filter tests by name."
+        type: string
+        default: ""
+      test_paths:
+        description: "Space-separated list of rocm-tests paths to run."
+        type: string
+        default: "tests/e2e/"
+  workflow_call:
+    inputs:
+      artifact_run_id:
+        type: string
+        default: ""
+      artifact_group:
+        type: string
+      amdgpu_families:
+        type: string
+      amdgpu_targets:
+        type: string
+        default: ""
+      test_runs_on:
+        type: string
+      platform:
+        type: string
+        default: linux
+      release_type:
+        type: string
+        default: ci
+      repository:
+        description: "Repository to checkout. Defaults to github.repository."
+        type: string
+      ref:
+        description: "Branch, tag, or SHA to checkout. Defaults to the triggering ref."
+        type: string
+      build_variant:
+        description: "Build variant (e.g., release, asan)."
+        type: string
+        default: "release"
+      default_container_image:
+        type: string
+        default: "ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:a13e8370a2d1d33a910e47669cdf075dbe9554685e78592f22935ec7c7c35e39"
+      quartz_tracking_id:
+        type: string
+        default: ""
+      rocm_tests_ref:
+        description: "ROCm/rocm-tests branch, tag, or SHA to run."
+        type: string
+        default: "43b6a7f778f10f1d7ccec717ce507c511fa1af08"
+      tests_filters:
+        description: "System test tier (quick, standard) or a raw pytest -m expression."
+        type: string
+        default: "standard"
+      keyword_filter:
+        description: "pytest -k keyword expression."
+        type: string
+        default: ""
+      test_paths:
+        description: "Space-separated list of rocm-tests paths to run."
+        type: string
+        default: "tests/e2e/"
+      timeout_minutes:
+        type: number
+        default: 180
+
+permissions:
+  contents: read
+
+jobs:
+  test_system:
+    name: System tests (${{ inputs.amdgpu_families }})
+    runs-on: ${{ inputs.test_runs_on }}
+    timeout-minutes: 230
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
+    container:
+      image: ${{ inputs.default_container_image || 'ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:a13e8370a2d1d33a910e47669cdf075dbe9554685e78592f22935ec7c7c35e39' }} # zizmor: ignore[unpinned-images]
+      # Keep in sync with _BASE_CONTAINER_OPTIONS and _GPU_CONTAINER_OPTIONS["linux"]
+      # in build_tools/github_actions/fetch_test_configurations.py.
+      options: >-
+        --ipc host
+        --user 0:0
+        --ulimit memlock=-1:-1
+        --ulimit nofile=1048576:1048576
+        --security-opt seccomp=unconfined
+        --group-add video
+        --device /dev/kfd
+        --device /dev/dri
+        --group-add 993
+        --group-add 992
+        --group-add 110
+        --env-file /etc/podinfo/gha-gpu-isolation-settings
+        -e ROCR_VISIBLE_DEVICES
+        -e KUBE_CPU_REQUEST
+    defaults:
+      run:
+        shell: bash
+    env:
+      QUARTZ_REPORTING_WORKFLOW: test_system.yml
+      QUARTZ_WORKFLOW_POSTFIX: "- test ROCm system"
+      VENV_DIR: ${{ github.workspace }}/.venv
+      ARTIFACT_RUN_ID: "${{ inputs.artifact_run_id != '' && inputs.artifact_run_id || github.run_id }}"
+      OUTPUT_ARTIFACTS_DIR: "./build"
+      AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+      AMDGPU_TARGETS: ${{ inputs.amdgpu_targets }}
+      ARTIFACT_GROUP: ${{ inputs.artifact_group }}
+    steps:
+      - name: "Quartz - started ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
+        continue-on-error: true
+        if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
+        uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
+        with:
+          run_phase: started
+          reporting_workflow: ${{ env.QUARTZ_REPORTING_WORKFLOW }}
+          workflow_inputs: ${{ toJSON(inputs) }}
+          gh_app_client_id: ${{ secrets.GH_APP_HAULY_CID }}
+          gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
+
+      - name: "Fetch 'build_tools' from repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
+          sparse-checkout: build_tools
+          path: "prejob"
+
+      - name: Pre-job cleanup GPU processes on Linux
+        timeout-minutes: 5
+        run: bash ./prejob/build_tools/github_actions/cleanup_processes.sh
+
+      - name: Checking repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
+
+      - name: Run setup test environment workflow
+        timeout-minutes: 30
+        env:
+          RETRY_THIS_STEP: "true"
+          STEP_TIMEOUT_MINUTES: "30"
+        uses: './.github/actions/setup_test_environment'
+        with:
+          ARTIFACT_RUN_ID: ${{ env.ARTIFACT_RUN_ID }}
+          # TODO(#3381): revert back to `inputs.artifact_group` once issue is resolved
+          ARTIFACT_GROUP: ${{ inputs.amdgpu_families }}
+          AMDGPU_TARGETS: ${{ inputs.amdgpu_targets }}
+          OUTPUT_ARTIFACTS_DIR: ${{ env.OUTPUT_ARTIFACTS_DIR }}
+          VENV_DIR: ${{ env.VENV_DIR }}
+          # Same component set that rocm-tests' e2e-tests.yml installs, plus the
+          # _dev artifacts (headers, CMake configs) needed to compile test binaries.
+          FETCH_ARTIFACT_ARGS: >-
+            --tests --dev --blas --fft --hipdnn --miopen --miopenprovider
+            --rocdecode --rocjpeg --rocprofiler-compute --rocprofiler-sdk
+            --rocprofiler-systems --prim --rand --rocwmma --hipblasltprovider
+            --libhipcxx --rccl --solver --sparse --hipfile --hiptensor --rocalution
+          RELEASE_TYPE: ${{ inputs.release_type }}
+
+      # safe.directory must be set before Runner Health Status
+      - name: Adjust git config
+        run: |
+          git config --global --add safe.directory $PWD
+          git config fetch.parallel 10
+
+      - name: Runner health status
+        run: |
+          python ./build_tools/health_status.py
+
+      - name: Driver / GPU sanity check
+        timeout-minutes: 3
+        run: |
+          python ./build_tools/print_driver_gpu_info.py
+
+      - name: Checkout rocm-tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          repository: ROCm/rocm-tests
+          ref: ${{ inputs.rocm_tests_ref }}
+          path: rocm-tests
+
+      - name: Install rocm-tests requirements
+        timeout-minutes: 15
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends make pciutils
+          uv pip install -r rocm-tests/requirements.txt
+
+      # Set thread limits from KUBE_CPU_REQUEST (Kubernetes-injected) to avoid oversubscription.
+      # Must be done at runtime since container env vars aren't in GitHub's env context.
+      - name: Set thread limits
+        run: |
+          if [[ -n "${KUBE_CPU_REQUEST:-}" ]]; then
+            CPU_COUNT="${KUBE_CPU_REQUEST%.*}"
+            echo "OPENBLAS_NUM_THREADS=${CPU_COUNT}" >> $GITHUB_ENV
+            echo "OMP_NUM_THREADS=${CPU_COUNT}" >> $GITHUB_ENV
+            echo "Thread limits set: OPENBLAS_NUM_THREADS=${CPU_COUNT}, OMP_NUM_THREADS=${CPU_COUNT} (from KUBE_CPU_REQUEST=${KUBE_CPU_REQUEST})"
+          else
+            echo "KUBE_CPU_REQUEST not set, thread limits not configured"
+          fi
+
+      - name: Test
+        id: test
+        working-directory: rocm-tests
+        timeout-minutes: ${{ inputs.timeout_minutes || 180 }}
+        env:
+          TESTS_FILTERS: ${{ inputs.tests_filters }}
+          KEYWORD_FILTER: ${{ inputs.keyword_filter }}
+          TEST_PATHS: ${{ inputs.test_paths }}
+        run: |
+          # hipcc/clang++ need a concrete chip (e.g. gfx1100), not a family
+          # alias (e.g. gfx110X-all). Use the first requested target.
+          COMPILER_GPU_ARCH="${AMDGPU_TARGETS%%,*}"
+          COMPILER_GPU_ARCH="${COMPILER_GPU_ARCH:-${AMDGPU_FAMILIES}}"
+          ROCK_DIR="${GITHUB_WORKSPACE}/build"
+          export LD_LIBRARY_PATH="${ROCK_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+
+          KEYWORD_ARGS=()
+          if [[ -n "${KEYWORD_FILTER}" ]]; then
+            KEYWORD_ARGS=(-k "${KEYWORD_FILTER}")
+          fi
+          IFS=' ' read -ra TEST_PATHS_ARRAY <<< "${TEST_PATHS:-tests/e2e/}"
+
+          # Map CI tiers to rocm-tests marker expressions; pass anything else through.
+          case "${TESTS_FILTERS:-standard}" in
+            quick)    MARKER_EXPR="ci.pr and hw.gpu" ;;
+            standard) MARKER_EXPR="ci.nightly and hw.gpu" ;;
+            *)        MARKER_EXPR="${TESTS_FILTERS}" ;;
+          esac
+          echo "System test tier: ${TESTS_FILTERS:-standard} (-m \"${MARKER_EXPR}\")" | tee -a "${GITHUB_STEP_SUMMARY}"
+
+          pytest "${TEST_PATHS_ARRAY[@]}" \
+            --rock-dir="${ROCK_DIR}" \
+            --gpu-arch="${COMPILER_GPU_ARCH}" \
+            --html=system_report.html --self-contained-html \
+            --md-report --md-report-verbose=1 --md-report-color=never \
+            --md-report-flavor gfm --md-report-output=md_summary.md --md-report-tee \
+            --md-report-show-duration --tb=short \
+            --json-report --json-report-file=test_report.json \
+            -v \
+            -m "${MARKER_EXPR}" \
+            "${KEYWORD_ARGS[@]}"
+
+      - name: Write test summary
+        if: ${{ always() && steps.test.outcome != 'skipped' }}
+        run: |
+          if [[ -f rocm-tests/md_summary.md ]]; then
+            {
+              echo "<details open><summary>System test report (${AMDGPU_FAMILIES})</summary>"
+              echo ""
+              cat rocm-tests/md_summary.md
+              echo ""
+              echo "</details>"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "_No system test summary generated._" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload test reports
+        if: ${{ always() && steps.test.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: system-test-report-${{ inputs.amdgpu_families }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            rocm-tests/system_report.html
+            rocm-tests/md_summary.md
+            rocm-tests/test_report.json
+            rocm-tests/output/artifacts/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Post-job cleanup GPU processes on Linux
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: bash ./build_tools/github_actions/cleanup_processes.sh
+
+      - name: Capture job summary
+        id: summary
+        if: always()
+        run: python build_tools/github_actions/capture_job_summary.py
+
+      - name: "Quartz - completed ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
+        continue-on-error: true
+        if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
+        uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
+        with:
+          run_phase: completed
+          run_conclusion: ${{ job.status }}
+          reporting_workflow: ${{ env.QUARTZ_REPORTING_WORKFLOW }}
+          workflow_inputs: ${{ toJSON(inputs) }}
+          workflow_step_outputs: ${{ toJSON(steps) }}
+          gh_app_client_id: ${{ secrets.GH_APP_HAULY_CID }}
+          gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}

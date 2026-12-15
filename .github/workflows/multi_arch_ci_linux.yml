@@ -41,6 +41,10 @@ on:
         description: 'Comma-separated list of projects to test (e.g., "rocblas,hipblas" or "projects/rocblas"). Empty = run all tests.'
         type: string
         default: ""
+      system_tests_filters:
+        description: "System test tier override (quick, standard, comprehensive, full) or a raw pytest -m expression. Empty = use build_config.system_tests_filters."
+        type: string
+        default: ""
       repository:
         description: "Repository to checkout. Defaults to github.repository."
         type: string
@@ -189,6 +193,7 @@ jobs:
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
       build_variant: ${{ fromJSON(inputs.build_config).build_variant_label }}
+      system_tests_filters: ${{ inputs.system_tests_filters || fromJSON(inputs.build_config).system_tests_filters }}
 
   # The same Linux build tested on WSL-hosted runners, for the families that
   # configure_multi_arch_ci.py gave a WSL runner (ci:run-wsl).
