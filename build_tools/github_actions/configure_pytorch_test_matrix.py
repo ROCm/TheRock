@@ -29,11 +29,19 @@ from github_actions.github_actions_api import gha_append_step_summary, gha_set_o
 from configure_pytorch_release_matrix import PYTORCH_TEST_LEVELS
 
 
+# Release builds run the full PyTorch suite on this family and these runners.
+RELEASE_FULL_SUITE_ROW = {
+    "amdgpu_family": "gfx94X-dcgpu",
+    "test_runs_on": "linux-gfx942-1gpu-ccs-csp-ossci-rocm",
+    "test_runs_on_multi_gpu": "linux-gfx942-4gpu-ossci-rocm",
+}
+
+
 def split_families(value: str) -> list[str]:
     return list(dict.fromkeys(f.strip() for f in value.split(";") if f.strip()))
 
 
-def find_test_runs_on(*, amdgpu_family: str, platform: str) -> str:
+def find_platform_info(*, amdgpu_family: str, platform: str) -> dict:
     matrix = get_all_families_for_trigger_types(["presubmit", "postsubmit", "nightly"])
     for info_for_key in matrix.values():
         platform_info = info_for_key.get(platform)
@@ -42,9 +50,56 @@ def find_test_runs_on(*, amdgpu_family: str, platform: str) -> str:
 
         family = platform_info["family"]
         if amdgpu_family.lower() == family.lower():
-            return platform_info["test-runs-on"]
+            return platform_info
 
     raise ValueError(f"No {platform} AMDGPU family entry found for {amdgpu_family!r}")
+
+
+def find_test_runs_on(
+    *, amdgpu_family: str, platform: str, build_variant: str = ""
+) -> str:
+    # ASAN wheels are tested only on the ASAN sandbox pools (MI325/MI35x),
+    # never on the production runners. Families without a sandbox runner
+    # resolve to "" and are skipped.
+    platform_info = find_platform_info(amdgpu_family=amdgpu_family, platform=platform)
+    if "asan" in build_variant:
+        return platform_info.get("test-runs-on-sandbox", "")
+    return platform_info["test-runs-on"]
+
+
+def build_full_test_matrix(
+    *, amdgpu_families: list[str], platform: str, build_variant: str = ""
+) -> dict[str, list[dict[str, str]]]:
+    """Rows for test_pytorch_wheels_full.yml, one per AMDGPU family.
+
+    Release builds use RELEASE_FULL_SUITE_ROW (production runners). ASAN
+    builds test every family with an ASAN sandbox runner, using the 1-GPU and
+    multi-GPU (2-GPU) sandbox pools.
+    """
+    if "asan" not in build_variant:
+        family = RELEASE_FULL_SUITE_ROW["amdgpu_family"].lower()
+        built = family in (f.lower() for f in amdgpu_families)
+        return {"include": [dict(RELEASE_FULL_SUITE_ROW)] if built else []}
+
+    include: list[dict[str, str]] = []
+    for amdgpu_family in amdgpu_families:
+        platform_info = find_platform_info(
+            amdgpu_family=amdgpu_family, platform=platform
+        )
+        test_runs_on = platform_info.get("test-runs-on-sandbox", "")
+        if not test_runs_on:
+            print(f"Skipping {amdgpu_family} full suite: no ASAN sandbox runner")
+            continue
+        include.append(
+            {
+                "amdgpu_family": amdgpu_family,
+                "test_runs_on": test_runs_on,
+                "test_runs_on_multi_gpu": platform_info.get(
+                    "test-runs-on-multi-gpu-sandbox", ""
+                ),
+            }
+        )
+    return {"include": include}
 
 
 def build_test_matrix(
@@ -52,6 +107,7 @@ def build_test_matrix(
     amdgpu_families: list[str],
     platform: str,
     test_level: str,
+    build_variant: str = "",
 ) -> dict[str, list[dict[str, str]]]:
     if test_level not in PYTORCH_TEST_LEVELS:
         raise ValueError(f"Unknown PyTorch test level: {test_level!r}")
@@ -79,6 +135,7 @@ def build_test_matrix(
         test_runs_on = find_test_runs_on(
             amdgpu_family=requested_family,
             platform=platform,
+            build_variant=build_variant,
         )
 
         if not test_runs_on:
@@ -166,11 +223,16 @@ def format_test_summary(
     return "\n".join(lines)
 
 
-def emit_outputs(matrix: dict[str, list[dict[str, str]]]) -> None:
+def emit_outputs(
+    matrix: dict[str, list[dict[str, str]]],
+    full_matrix: dict[str, list[dict[str, str]]],
+) -> None:
     gha_set_output(
         {
             "enabled": str(bool(matrix["include"])).lower(),
             "matrix": json.dumps(matrix, separators=(",", ":")),
+            "full_enabled": str(bool(full_matrix["include"])).lower(),
+            "full_matrix": json.dumps(full_matrix, separators=(",", ":")),
         }
     )
 
@@ -200,6 +262,14 @@ def main(argv: list[str]) -> None:
         ),
     )
     parser.add_argument(
+        "--build-variant",
+        default="",
+        help=(
+            "Build variant of the wheels under test. ASAN variants are tested "
+            "on the ASAN sandbox runners only."
+        ),
+    )
+    parser.add_argument(
         "--platform",
         choices=["linux", "windows"],
         default=platform_module.system().lower(),
@@ -226,6 +296,7 @@ def main(argv: list[str]) -> None:
         amdgpu_families=test_amdgpu_families,
         platform=args.platform,
         test_level=args.test_level,
+        build_variant=args.build_variant,
     )
     gha_append_step_summary(
         format_test_summary(
@@ -237,7 +308,12 @@ def main(argv: list[str]) -> None:
             matrix=matrix,
         )
     )
-    emit_outputs(matrix)
+    full_matrix = build_full_test_matrix(
+        amdgpu_families=built_families,
+        platform=args.platform,
+        build_variant=args.build_variant,
+    )
+    emit_outputs(matrix, full_matrix)
 
 
 if __name__ == "__main__":
