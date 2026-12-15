@@ -211,10 +211,6 @@ else()
 
   list(APPEND post_commands
     COMMAND
-      # Patch in the RUNPATH. xmlwf also gets the library's $ORIGIN from
-      # LDFLAGS, and libtool adds the absolute install libdir.
-      ${PATCHELF} --set-rpath '\$\$ORIGIN/../lib' ${CMAKE_INSTALL_PREFIX}/bin/xmlwf
-    COMMAND
       "${CMAKE_COMMAND}" -E env
         "PATCHELF=${PATCHELF}"
         "THEROCK_SOURCE_DIR=${THEROCK_SOURCE_DIR}"
