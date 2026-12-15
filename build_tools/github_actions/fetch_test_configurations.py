@@ -80,6 +80,7 @@ TEST_ONLY_TARGET_STAGES: dict[str, str] = {
     "rocgdb-cpu": "debug-tools",  # split job
     "rocgdb-gpu": "debug-tools",  # split job
     "hipthreads_examples": "math-libs",  # ctest target
+    "hipblaslt-rocjitsu-race": "math-libs",  # ships inside hipBLASLt
     "miopen-dbsync": "math-libs",  # ctest target
     "tensilelite": "math-libs",  # ships inside hipBLASLt
     "tensilelite-common": "math-libs",  # ships inside hipBLASLt
@@ -777,6 +778,33 @@ test_matrix = {
                 # gfx1250 only; gfx1250-strict runs.
                 "gfx1250",
             ],
+        },
+    },
+    # The hipBLASLt clients ship the runner and define the supported emulated
+    # devices. The two small workloads fit in the quick tier. Keep the test
+    # advisory during rollout and exclude ASAN builds until their instrumented
+    # libraries have been validated under rocjitsu.
+    "hipblaslt-rocjitsu-race": {
+        "job_name": "hipblaslt-rocjitsu-race",
+        "base_project": "hipblaslt",
+        "skip_stages": ["emulation", "math-libs"],
+        "fetch_artifact_args": "--blas --rocjitsu --tests",
+        "additional_requirements_files": [
+            _get_artifact_path("share/hipblaslt/tensilelite/requirements-test.txt"),
+        ],
+        "timeout_minutes": 15,
+        "test_script": f"python {_get_artifact_path('share/hipblaslt/rocjitsu/rocjitsu_race_smoke.py')}",
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "include_family": {
+            "linux": ["gfx942", "gfx950"],
+        },
+        "expect_failure": {
+            "linux": ["gfx942", "gfx950"],
+        },
+        "total_shards_dict": {
+            "linux": 1,
         },
     },
     # SOLVER tests
@@ -1906,20 +1934,17 @@ def compute_test_configurations(
             )
             continue
 
-        # Key used for test-label / project selection. Split jobs (e.g. the
-        # multi-GPU variants) declare a "base_project" so that selecting the base
-        # component (via `test:hipfft` label or PROJECTS_TO_TEST=hipfft) also picks
-        # up the variant, which otherwise has no matching label of its own.
+        # Split jobs inherit project selection and test labels from their base
+        # component. They can also be selected by a label matching their key.
         selection_key = test_matrix[key].get("base_project", key)
+        label_matches = (
+            key in expanded_test_labels or selection_key in expanded_test_labels
+        )
 
         # When there is no projects_to_test scope, the labels are the whole
         # selection, so drop anything they do not name. Benchmarks never use
         # test_labels (always empty list).
-        if (
-            key != "sanity"
-            and labels_are_the_scope
-            and selection_key not in expanded_test_labels
-        ):
+        if key != "sanity" and labels_are_the_scope and not label_matches:
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
             continue
 
@@ -1956,7 +1981,7 @@ def compute_test_configurations(
             key == "sanity"
             or selection_key in project_array
             or "*" in project_array
-            or selection_key in expanded_test_labels
+            or label_matches
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
 
