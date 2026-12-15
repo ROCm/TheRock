@@ -98,6 +98,7 @@ from configure_ci_path_filters import (
     load_skip_ci_patterns_for_external_repo,
 )
 from configure_jax_release_matrix import generate_jax_matrix_for_release_type
+from configure_multi_arch_ci_summary import format_summary
 from configure_pytorch_release_matrix import generate_pytorch_matrix_for_release_type
 from configure_rocm_python_test_matrix import build_rocm_python_test_matrix
 from github_actions_api import (
@@ -1904,10 +1905,6 @@ def write_outputs(
         "summary_failure_reason": outputs.summary_failure_reason,
     }
     gha_set_output(output_vars)
-
-    # Lazy import: configure_multi_arch_ci_summary imports types from this
-    # module, so importing it at the top level would create a circular import.
-    from configure_multi_arch_ci_summary import format_summary
 
     gha_append_step_summary(
         format_summary(
