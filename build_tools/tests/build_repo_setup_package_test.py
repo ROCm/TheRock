@@ -33,7 +33,7 @@ DEV_BASE = "https://dev.repo.amd.com/rocm/core/packages"
 # The signing key, supplied whole. It is not under the packages base, and where
 # it sits differs by stream, which is why it is a separate input.
 STABLE_KEY_URL = "https://stable.repo.amd.com/rocm/gpg/packages.gpg"
-NIGHTLY_KEY_URL = "https://nightly.repo.amd.com/rocm/core/gpg/nightly.gpg"
+NIGHTLY_KEY_URL = "https://nightly.repo.amd.com/rocm/gpg/nightly.gpg"
 NIGHTLY_SUB = "20260716-12345"
 
 

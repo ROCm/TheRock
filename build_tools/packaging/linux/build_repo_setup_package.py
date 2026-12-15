@@ -72,7 +72,7 @@ python build_repo_setup_package.py \
     --stream nightly \
     --repo-base-url https://nightly.repo.amd.com/rocm/core/packages \
     --repo-sub-folder 20260716-12345 \
-    --gpg-key-url https://nightly.repo.amd.com/rocm/core/gpg/nightly.gpg \
+    --gpg-key-url https://nightly.repo.amd.com/rocm/gpg/nightly.gpg \
     --rocm-version 10.0.0~20260716 \
     --dest-dir ./output
 ```
