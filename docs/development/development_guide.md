@@ -89,7 +89,7 @@ First, build TheRock as usual but requesting only a certain component. This is d
 
 ### Build directory layout
 
-The `hipify` sources are in the `compiler/hipify` directory and the outer build target and CMake flags are contained in the `compiler/CMakeLists.txt` file. Once the initial configure is done, you will see a corresponding directory in your build directory. At the time of writing, this directory looks something like this:
+The `hipify` sources are in the `compiler/amd-llvm/amd/hipify` directory (HIPIFY ships inside the `llvm-project` monorepo rather than as its own submodule) and the outer build target and CMake flags are contained in the `compiler/CMakeLists.txt` file. Once the initial configure is done, you will see a corresponding directory in your build directory — `build/compiler/hipify`, named for the sub-project rather than its source path. At the time of writing, this directory looks something like this:
 
 ```bash
 $ ls -lh

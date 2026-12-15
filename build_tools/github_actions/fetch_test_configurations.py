@@ -5,12 +5,13 @@
 This script determines what test configurations to run.
 
 Outputs (written to $GITHUB_OUTPUT):
-  - sanity_component: JSON object for sanity, or null when excluded. When
-    selected, sanity must pass before other components run. Its ``test_runner``
-    field is non-empty only on GPU runners.
-  - components: JSON array of component configs for the regular test matrix
-    (excludes sanity, which is output separately above).
-  - platform: lowercase OS name derived from RUNNER_OS.
+  - test_config: JSON object bundling the whole test matrix, with keys:
+      - sanity_component: JSON object for sanity, or null when excluded. When
+        selected, sanity must pass before other components run. Its
+        ``test_runner`` field is non-empty only on GPU runners.
+      - components: JSON array of component configs for the regular test matrix
+        (excludes sanity, which is nested separately above).
+      - platform: lowercase OS name derived from RUNNER_OS.
 
 Required environment variables:
   - RUNNER_OS (https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-what-your-workflow-does/store-information-in-variables#detecting-the-operating-system)
@@ -22,8 +23,14 @@ import json
 import logging
 import os
 import platform as platform_module
+import sys
 from collections.abc import Collection
+from functools import cache
 from pathlib import Path
+
+# build_tools/, for _therock_utils.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _therock_utils.build_topology import get_topology
 
 from github_actions_api import *
 from amdgpu_family_matrix import (
@@ -63,6 +70,77 @@ TEST_LABEL_GROUPS: dict[str, list[str]] = {
     "rocgdb": ["rocgdb-cpu", "rocgdb-gpu"],
     "tensilelite": ["tensilelite", "tensilelite-common"],
 }
+
+
+# Test targets the build topology cannot place by name: ctest targets, split
+# jobs, and suites named after the thing under test rather than the artifact
+# carrying it. Everything else has its stage derived, so this is the only
+# hand-maintained half. A target missing from both halves drops out of every
+# partial build, so the mapping is required to be total.
+TEST_ONLY_TARGET_STAGES: dict[str, str] = {
+    "rocgdb-cpu": "debug-tools",  # split job
+    "rocgdb-gpu": "debug-tools",  # split job
+    "hipthreads_examples": "math-libs",  # ctest target
+    "hipblaslt-rocjitsu-race": "math-libs",  # ships inside hipBLASLt
+    "miopen-dbsync": "math-libs",  # ctest target
+    "tensilelite": "math-libs",  # ships inside hipBLASLt
+    "tensilelite-common": "math-libs",  # ships inside hipBLASLt
+    "libhipcxx_amdclang": "math-libs",  # libhipcxx test mode
+    "libhipcxx_hiprtc": "math-libs",  # libhipcxx test mode
+    "hipdnn_install": "math-libs",  # consumes the hipdnn artifact
+    "hipdnn-cudnn-samples": "math-libs",  # consumes the hipdnn artifact
+}
+
+# Exempt from that totality: sanity is gated on no one stage, and the
+# availability check skips it.
+UNATTRIBUTED_TEST_SELECTORS: frozenset[str] = frozenset({"sanity"})
+
+
+@cache
+def _stage_test_components() -> dict[str, tuple[str, ...]]:
+    """Map each build stage to the test components it can run.
+
+    Derived from the build topology rather than hand-maintained, so it cannot
+    name a stage that does not exist or miss one that does. Keyed the way the
+    selector matches: a job's base_project when it declares one, else its own
+    name.
+    """
+    topology = get_topology()
+    aliases = topology.get_alias_to_artifact_map()
+    result: dict[str, set[str]] = {}
+    for key, entry in test_matrix.items():
+        for target in {key, entry.get("base_project", key)}:
+            stage = TEST_ONLY_TARGET_STAGES.get(target)
+            if stage is None:
+                artifact = aliases.get(target.lower())
+                stage = topology.get_stage_for_artifact(artifact) if artifact else None
+            if stage:
+                result.setdefault(stage, set()).add(target)
+    return {stage: tuple(sorted(targets)) for stage, targets in result.items()}
+
+
+def components_for_stages(build_stages: Collection[str]) -> list[str]:
+    """The test components the given build stages can run, sorted."""
+    allowed: set[str] = set()
+    for stage in build_stages:
+        allowed.update(_stage_test_components().get(stage, ()))
+    return sorted(allowed)
+
+
+def testable_components(skip_stages: Collection[str]) -> list[str]:
+    """The components this run has artifacts for, or [] when nothing is missing.
+
+    skip_stages names the stages that were neither built nor copied from a
+    baseline, so the complement is what exists. Deriving the ceiling from it
+    keeps the build and the tests reading the same signal instead of a second
+    input that could disagree with it.
+    """
+    skipped = {s for s in skip_stages if s}
+    if not skipped:
+        return []
+    return components_for_stages(
+        [s for s in get_topology().build_stages if s not in skipped]
+    )
 
 
 # Keys on a test_matrix entry that only drive the filtering in
@@ -514,13 +592,6 @@ test_matrix = {
             "linux": 6,
             "windows": 6,
         },
-        "exclude_family": {
-            "linux": [
-                # KNOWN FAILURE (rocblas-test_quick_suite crash/no gtest output, cannot filter individual tests)
-                # https://github.com/ROCm/TheRock/actions/runs/35820932302/job/107052684531
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # rocBLAS multi-GPU subset: only the *multi_gpu* rocblas tests, scheduled on
     # 8-GPU runners. Shares the rocblas-test binary/artifacts with the single-GPU
@@ -703,6 +774,33 @@ test_matrix = {
             ],
         },
     },
+    # The hipBLASLt clients ship the runner and define the supported emulated
+    # devices. The two small workloads fit in the quick tier. Keep the test
+    # advisory during rollout and exclude ASAN builds until their instrumented
+    # libraries have been validated under rocjitsu.
+    "hipblaslt-rocjitsu-race": {
+        "job_name": "hipblaslt-rocjitsu-race",
+        "base_project": "hipblaslt",
+        "skip_stages": ["emulation", "math-libs"],
+        "fetch_artifact_args": "--blas --rocjitsu --tests",
+        "additional_requirements_files": [
+            _get_artifact_path("share/hipblaslt/tensilelite/requirements-test.txt"),
+        ],
+        "timeout_minutes": 15,
+        "test_script": f"python {_get_artifact_path('share/hipblaslt/rocjitsu/rocjitsu_race_smoke.py')}",
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "include_family": {
+            "linux": ["gfx942", "gfx950"],
+        },
+        "expect_failure": {
+            "linux": ["gfx942", "gfx950"],
+        },
+        "total_shards_dict": {
+            "linux": 1,
+        },
+    },
     # SOLVER tests
     "hipsolver": {
         "job_name": "hipsolver",
@@ -713,10 +811,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            # known failure
-            "linux": ["gfx125X-dcgpu"],
         },
     },
     "rocsolver": {
@@ -768,12 +862,6 @@ test_matrix = {
         **_rocgdb_common,
         "job_name": "rocgdb-gpu",
         "test_script": "python ./build/tests/rocgdb/test_rocgdb.py --parallel -f 0.25 --toolchain llvm --tests gdb.rocm",
-        "exclude_family": {
-            "linux": [
-                # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     "rocr-debug-agent": {
         "job_name": "rocr-debug-agent",
@@ -784,13 +872,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            "linux": [
-                # FAILURE (15 test failures, custom test framework doesn't support GTEST_FILTER)
-                # https://github.com/ROCm/TheRock/actions/runs/35803014951/job/106997748160
-                "gfx125X-dcgpu",
-            ],
         },
     },
     "rocthrust": {
@@ -803,13 +884,6 @@ test_matrix = {
             "linux": 1,
             "windows": 1,
         },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (amd-smi hangs): rocthrust test hangs during amd-smi GPU detection
-                # https://github.com/ROCm/TheRock/actions/runs/35798263253/job/106982866530
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # SPARSE tests
     "hipsparse": {
@@ -821,13 +895,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 3,
             "windows": 3,
-        },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (hang): test causes hang during execution
-                # https://github.com/ROCm/TheRock/actions/runs/36174684654/job/108202860306
-                "gfx125X-dcgpu",
-            ],
         },
     },
     "rocsparse": {
@@ -843,14 +910,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 3,
             "windows": 3,
-        },
-        "exclude_family": {
-            "linux": [
-                # KNOWN FAILURE: sddmm f16 compute tests fail with tolerance issues
-                # individual tests fail but GTEST_FILTER plumbing not available (ctest overrides env var)
-                # https://github.com/ROCm/TheRock/actions/runs/35914840519/job/107363781930
-                "gfx125X-dcgpu",
-            ],
         },
     },
     "hipsparselt": {
@@ -886,9 +945,6 @@ test_matrix = {
                 "gfx117X-all",
                 "gfx1200",
                 "gfx1201",
-                # KNOWN FAILURE (timeout): Quick suite exceeds 900s on FP16 strided-batched clipped-ReLU
-                # Related: ROCM-28013
-                "gfx125X-dcgpu",
             ],
             "windows": [
                 "gfx908",
@@ -942,12 +998,6 @@ test_matrix = {
             "linux": 2,
             "windows": 2,
         },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (hang): test causes hang during execution
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     "hipfft": {
         "job_name": "hipfft",
@@ -958,12 +1008,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 2,
             "windows": 2,
-        },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (hang): test causes hang during execution
-                "gfx125X-dcgpu",
-            ],
         },
     },
     # hipFFT multi-GPU subset: only the *multi_gpu* hipfft tests, scheduled on
@@ -1021,14 +1065,6 @@ test_matrix = {
             "linux": 4,
             "windows": 4,
         },
-        "exclude_family": {
-            "linux": [
-                # KNOWN FAILURE: Gemm solver FP16 tests fail on gfx125X
-                # individual tests fail but GTEST_FILTER plumbing not available (ctest overrides env var)
-                # https://github.com/ROCm/TheRock/actions/runs/35914840519/job/107363782290
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # MIOpen dbsync (StaticFDBSync) -- GPU-free under the rocjitsu KMD interposer on a CPU runner.
     # The runner ships in the MIOpen dist (share/miopen/bin/run_dbsync_rocjitsu.py, pulled via
@@ -1050,7 +1086,8 @@ test_matrix = {
         # or rocjitsu build is paid for on quick (the runner script also self-skips on
         # TEST_TYPE=quick as a backstop). Runs serially (MIOPEN_DBSYNC_MAX_THREADS=1)
         # under rocjitsu; full set (gfx942 304+228, gfx950 256) + artifact fetch + rocjitsu
-        # build measures ~15 min, so 30 gives margin and fails a hung interposer faster.
+        # build measures ~15 min, so 30 gives margin and fails a hung interposer faster. A
+        # gfx120X-all job runs two compute unit configs (gfx1200 and gfx1201).
         "timeout_minutes": 30,
         "test_script": "python ./build/share/miopen/bin/run_dbsync_rocjitsu.py",
         "platform": ["linux"],
@@ -1059,7 +1096,12 @@ test_matrix = {
         # StaticFDBSync skips itself at runtime under ASAN.
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
         "include_family": {
-            "linux": ["gfx942", "gfx950", "gfx90a"],
+            "linux": [
+                "gfx942",
+                "gfx950",
+                "gfx90a",
+                "gfx120X-all",
+            ],
         },
         "total_shards_dict": {
             "linux": 1,
@@ -1121,13 +1163,6 @@ test_matrix = {
         # mpiexec. OpenMPI is not bundled in TheRock artifacts and is provided via
         # the specialized openmpi image.
         "container_image": "ghcr.io/rocm/no_rocm_image_ubuntu24_04_openmpi@sha256:64f8d6e3e6dfd46e2b1b9321b99aa72fd09140025638e27e5a0d50acb0e69e89",
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (pytest hangs): rocprofiler-sdk test hangs during pytest collection
-                # https://github.com/ROCm/TheRock/actions/runs/35820932302/job/107052684462
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # hipDNN tests
     "hipdnn": {
@@ -1139,13 +1174,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (MES hang): TestGpuLayernormBwdRefValidation.AcceptsValidParamsNormalizeDimThree5D
-                # causes MES queue hang. Related: ROCM-31227
-                "gfx125X-dcgpu",
-            ],
         },
     },
     # hipDNN install/consumption tests
@@ -1173,12 +1201,6 @@ test_matrix = {
             "linux": 2,
             "windows": 2,
         },
-        "exclude_family": {
-            "linux": [
-                # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # hipDNN samples tests. Every provider is fetched so that samples whose
     # operations only hipBLASLt (matmul) or hip-kernel-provider (layer norm,
@@ -1192,12 +1214,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            # CRITICAL FAILURE on gfx125X-dcgpu: hipdnn_sample_conv_fprop hangs and
-            # becomes a zombie process, blocking the test job indefinitely.
-            # See: https://github.com/ROCm/TheRock/actions/runs/15831078820/job/107341707111
-            "linux": ["gfx125X-dcgpu"],
         },
     },
     # NVIDIA cuDNN sample corpus built against hipDNN's cuDNN compatibility
@@ -1231,10 +1247,6 @@ test_matrix = {
         "platform": ["linux"],
         "linux_cpu_runner": True,
         "total_shards_dict": {"linux": 1},
-        "exclude_family": {
-            # known failure
-            "linux": ["gfx125X-dcgpu"],
-        },
     },
     # MIOpen provider tests
     "miopenprovider": {
@@ -1247,13 +1259,6 @@ test_matrix = {
             "linux": 2,
             "windows": 2,
         },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (amd-smi hangs): miopenprovider test hangs during amd-smi GPU detection
-                # https://github.com/ROCm/TheRock/actions/runs/35803014951/job/106997748208
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # hipBLASLt provider tests
     "hipblasltprovider": {
@@ -1265,14 +1270,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            "linux": [
-                # KNOWN FAILURE: TestGpuMatmulPlan and TestHipblasltMatmulPlanBuilder tests fail
-                # individual tests fail but GTEST_FILTER plumbing not available (ctest overrides env var)
-                # https://github.com/ROCm/TheRock/actions/runs/35914840519/job/107363782678
-                "gfx125X-dcgpu",
-            ],
         },
     },
     # hip-kernel-provider tests. test_hipkernelprovider.py installs the staged
@@ -1292,12 +1289,6 @@ test_matrix = {
             "linux": 4,
             "windows": 4,
         },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (hang): test hangs during execution
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # rocWMMA tests
     "rocwmma": {
@@ -1315,9 +1306,6 @@ test_matrix = {
             "linux": [
                 # rocWMMA does not support gfx103X (see TheRock#1944)
                 "gfx1030",
-                # CRITICAL FAILURE (GPU hang): rocwmma test causes GPU hang during parallel test execution
-                # https://github.com/ROCm/TheRock/actions/runs/36077293577
-                "gfx125X-dcgpu",
             ],
         },
     },
@@ -1331,11 +1319,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            # CRITICAL FAILURE (GPU hang): rocalution test causes MES queue hang during parallel test execution
-            # https://github.com/ROCm/TheRock/actions/runs/36077293577
-            "linux": ["gfx125X-dcgpu"],
         },
     },
     # profiler tests
@@ -1359,8 +1342,6 @@ test_matrix = {
                 "gfx1101",
                 "gfx1102",
                 "gfx1103",
-                # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
-                "gfx125X-dcgpu",
             ],
         },
     },
@@ -1377,13 +1358,6 @@ test_matrix = {
             "linux": 1,
         },
         "container_options": ["--cap-add=SYS_PTRACE", "--cap-add=PERFMON"],
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (amd-smi hangs): rocprofiler-systems test hangs during amd-smi GPU detection
-                # https://github.com/ROCm/TheRock/actions/runs/35820932302/job/107052684535
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # libhipcxx amdclang++ tests (formerly libhipcxx_hipcc)
     "libhipcxx_amdclang": {
@@ -1402,12 +1376,6 @@ test_matrix = {
             "linux": 1,
             "windows": 1,
         },
-        "exclude_family": {
-            "linux": [
-                # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # libhipcxx hiprtc tests
     "libhipcxx_hiprtc": {
@@ -1423,12 +1391,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            "linux": [
-                # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
-                "gfx125X-dcgpu",
-            ],
         },
     },
     # hipthreads lit tests
@@ -1446,11 +1408,6 @@ test_matrix = {
             "windows": 1,
         },
         "exclude_family": {
-            "linux": [
-                # KNOWN FAILURE (hipErrorNoBinaryForGpu/hsa-hotswap errors - fundamental gfx1250 arch issue)
-                # https://github.com/ROCm/TheRock/actions/runs/35881596668/job/107251861504
-                "gfx125X-dcgpu",
-            ],
             "windows": [
                 "gfx117X-all",
             ],
@@ -1576,9 +1533,6 @@ test_matrix = {
                 "gfx906",
                 "gfx101X-all",
                 "gfx103X-all",
-                # CRITICAL FAILURE (test hangs): hiptensor test hangs during execution
-                # https://github.com/ROCm/TheRock/actions/runs/35816223373/job/107038471042
-                "gfx125X-dcgpu",
             ],
             "windows": ["gfx900", "gfx90c", "gfx906", "gfx101X-all", "gfx103X-all"],
         },
@@ -1622,6 +1576,8 @@ def compute_test_configurations(
     amdgpu_targets = amdgpu_targets or []
     test_labels = test_labels or []
     skip_stages = skip_stages or []
+    # What this run has artifacts for. Empty means nothing was skipped.
+    available = testable_components(skip_stages)
 
     # Check for ci:run-multi-gpu label to force multi-GPU tests
     enable_multi_gpu_by_label = "ci:run-multi-gpu" in test_labels
@@ -1740,6 +1696,34 @@ def compute_test_configurations(
     # This string -> array conversion ensures no partial strings are detected during test selection (ex: "hipblas" in ["hipblaslt", "rocblas"] = false)
     project_array = [item.strip() for item in projects_to_test.split(",")]
 
+    # Component selectors named by test:* labels. ci:* are control labels, not
+    # selectors, and must be dropped *before* "test:" is stripped: stripping
+    # first turns ci:test:gfx94x into the apparent component "gfx94x", which
+    # matches no job and (with no scope) empties the matrix. Group labels
+    # expand last (test:rocgdb -> the two rocgdb jobs).
+    expanded_test_labels = [
+        member
+        for label in (
+            c.removeprefix("test:") for c in test_labels if not c.startswith("ci:")
+        )
+        for member in TEST_LABEL_GROUPS.get(label, [label])
+    ]
+
+    # test:* labels and projects_to_test combine as a union, not an
+    # intersection: a label requests an extra component, it does not narrow the
+    # components the changed files already selected.
+    #
+    # The exception is projects_to_test == "*", which means no scope was
+    # computed at all. There is nothing to add to, and a union would select
+    # every component, so the labels become the entire selection instead.
+    scope_is_known = "*" not in project_array
+    labels_are_the_scope = bool(expanded_test_labels) and not scope_is_known
+    if expanded_test_labels and not labels_are_the_scope:
+        logging.info(
+            f"Test labels {sorted(set(expanded_test_labels))} are added to the "
+            f"project scope {sorted(project_array)}"
+        )
+
     all_components = []
     for key in test_matrix:
         job_name = test_matrix[key]["job_name"]
@@ -1800,28 +1784,25 @@ def compute_test_configurations(
             )
             continue
 
-        # Key used for test-label / project selection. Split jobs (e.g. the
-        # multi-GPU variants) declare a "base_project" so that selecting the base
-        # component (via `test:hipfft` label or PROJECTS_TO_TEST=hipfft) also picks
-        # up the variant, which otherwise has no matching label of its own.
+        # Split jobs inherit project selection and test labels from their base
+        # component. They can also be selected by a label matching their key.
         selection_key = test_matrix[key].get("base_project", key)
+        label_matches = (
+            key in expanded_test_labels or selection_key in expanded_test_labels
+        )
 
-        # If test labels are populated, and the test job name is not in the test labels, skip the test
-        # Note: Benchmarks never use test_labels (always empty list)
-        # Filter out ci: control labels - they're not test component selectors
-        component_test_labels = [c for c in test_labels if not c.startswith("ci:")]
-        parsed_test_labels = [c.split("test:")[-1] for c in component_test_labels]
-        expanded_test_labels = [
-            member
-            for label in parsed_test_labels
-            for member in TEST_LABEL_GROUPS.get(label, [label])
-        ]
-        if (
-            key != "sanity"
-            and expanded_test_labels
-            and selection_key not in expanded_test_labels
-        ):
+        # When there is no projects_to_test scope, the labels are the whole
+        # selection, so drop anything they do not name. Benchmarks never use
+        # test_labels (always empty list).
+        if key != "sanity" and labels_are_the_scope and not label_matches:
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
+            continue
+
+        # Each test needs artifacts from some build stage, but build jobs may be
+        # excluded for a number of reasons. Exclude test jobs whose build
+        # requirements are not available.
+        if key != "sanity" and available and selection_key not in available:
+            logging.info(f"Excluding job {job_name}: not built by this run's stages")
             continue
 
         # Tier gate: a component may declare which test tiers it runs on via
@@ -1841,8 +1822,16 @@ def compute_test_configurations(
         # into its own sanity_component GHA output after the loop (see gha_set_output below).
         # Split jobs match via selection_key (base_project) so PROJECTS_TO_TEST=hipfft
         # also selects hipfft-multi-gpu.
+        # A test:* label also selects a job on its own, in addition to whatever
+        # projects_to_test selected, so requesting an extra component never
+        # costs the run the components the changed files selected. The
+        # availability check above still applies: a label cannot schedule a test
+        # whose artifacts this run did not build.
         if platform in test_matrix[key]["platform"] and (
-            key == "sanity" or selection_key in project_array or "*" in project_array
+            key == "sanity"
+            or selection_key in project_array
+            or "*" in project_array
+            or label_matches
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
 
@@ -2112,13 +2101,7 @@ def run():
         event_name=os.getenv("GITHUB_EVENT_NAME"),
         actor=os.getenv("GITHUB_ACTOR"),
     )
-    gha_set_output(
-        {
-            "sanity_component": json.dumps(result["sanity_component"]),
-            "components": json.dumps(result["components"]),
-            "platform": result["platform"],
-        }
-    )
+    gha_set_output({"test_config": json.dumps(result)})
 
 
 if __name__ == "__main__":

@@ -198,6 +198,12 @@ def parse_and_validate_external_repo_config(raw: str | None) -> dict | None:
 # Path of the subtree registry within a calling repository.
 REPOS_CONFIG_PATH = ".github/repos-config.json"
 
+# The monorepos submoduled into TheRock, as submodule paths relative to the
+# repository root. These are also the THEROCK_ROCM_{LIBRARIES,SYSTEMS}_SOURCE_DIR
+# defaults; a cache override is not honored. Lives here, in a stdlib-only
+# module, so that naming a monorepo never drags in the CMake parser.
+EXTERNAL_MONOREPO_ROOTS = ("rocm-libraries", "rocm-systems")
+
 
 @dataclass
 class RepoEntry:

@@ -85,10 +85,10 @@ identifier appears in the path:
 The signing key is *not* under the repository base, and where it sits differs by
 stream, so the two are supplied separately when building the package:
 
-| Stream         | Signing key                                              |
-| -------------- | -------------------------------------------------------- |
-| `stable`, `rc` | `https://<stream>.repo.amd.com/rocm/gpg/packages.gpg`    |
-| `nightly`      | `https://nightly.repo.amd.com/rocm/core/gpg/nightly.gpg` |
+| Stream         | Signing key                                           |
+| -------------- | ----------------------------------------------------- |
+| `stable`, `rc` | `https://<stream>.repo.amd.com/rocm/gpg/packages.gpg` |
+| `nightly`      | `https://nightly.repo.amd.com/rocm/gpg/nightly.gpg`   |
 
 `stable` and `rc` share one key; `nightly` is signed with its own.
 
@@ -225,7 +225,7 @@ python3 build_tools/packaging/linux/build_repo_setup_package.py \
     --stream nightly \
     --repo-base-url https://nightly.repo.amd.com/rocm/core/packages \
     --repo-sub-folder 20260722-123456789 \
-    --gpg-key-url https://nightly.repo.amd.com/rocm/core/gpg/nightly.gpg \
+    --gpg-key-url https://nightly.repo.amd.com/rocm/gpg/nightly.gpg \
     --rocm-version 10.0.0~20260722 \
     --dest-dir ./repo-setup-package-out
 ```
