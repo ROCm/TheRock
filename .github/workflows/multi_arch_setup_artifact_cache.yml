@@ -86,7 +86,7 @@ jobs:
       ${{ inputs.runs_on || (inputs.platform == 'windows'
           && 'az-windows-scale-rocm-default-prod'
           || 'az-linux-scale-rocm-default-prod') }}
-    timeout-minutes: 60
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write # Copy cached artifacts into this run's bucket.
