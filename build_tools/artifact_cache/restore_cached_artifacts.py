@@ -14,9 +14,9 @@ prepare_cached_artifacts.py copied into this run and their fingerprints:
 3. The build is configured again, and every fingerprint must be unchanged.
 
 If the fetch fails or adds no markers, the configure fails, or a fingerprint
-changed, the markers added in step 2 are removed and the build is configured
-again, so the stage builds from source. That is a normal result (exit 0). Other
-errors stop the step.
+changed, the markers added in step 2 and the files restored beside them are
+removed and the build is configured again, so the stage builds from source.
+That is a normal result (exit 0). Other errors stop the step.
 
 Example:
     python build_tools/artifact_cache/restore_cached_artifacts.py \
@@ -40,6 +40,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 sys.path.insert(0, os.fspath(Path(__file__).resolve().parent.parent))
 
 import artifact_manager
+from _therock_utils.os_util import rmtree_with_retry
 from artifact_cache import log
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -152,10 +153,13 @@ def restore(
                 problem = f"fingerprints changed after restoring ({', '.join(changed)})"
 
     if problem:
-        # All or nothing: drop the markers added here, so the stage builds
-        # every artifact from source.
+        # All or nothing: drop the markers added here and the files restored
+        # beside them, so the stage builds every artifact from source.
         for marker in prebuilt_markers(build_dir) - markers_before:
-            marker.unlink(missing_ok=True)
+            marker.unlink()
+            stage_dir = marker.with_name(marker.name.removesuffix(".prebuilt"))
+            if stage_dir.exists():
+                rmtree_with_retry(stage_dir)
         configure(build_dir)
         return f"Not reused: {problem}. The stage builds from source."
     prebuilt = sum("Marked as pre-built" in line for line in output.splitlines())

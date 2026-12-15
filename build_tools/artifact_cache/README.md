@@ -395,8 +395,9 @@ checked-in index and, on a hit, does not build it:
    `.prebuilt` markers, configures again, and requires every fingerprint to be
    unchanged. CMake then prints `DISABLING BUILD: Marked as pre-built` for the
    restored subprojects, and the build skips them.
-1. If anything fails or a fingerprint differs, the markers it added are removed
-   and the stage builds from source, as without the label.
+1. If the fetch or the configure fails or a fingerprint differs, the markers it
+   added and the files restored beside them are removed, and the stage builds
+   from source, as without the label.
 
 Every line printed by `artifact_cache.py` and both CI scripts starts with
 `[artifact-cache]`. The `artifact_manager.py fetch` lines in the restore step

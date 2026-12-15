@@ -38,7 +38,8 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
         for stem in (LLVM_LIB, "base_lib_generic"):
             (self.build / "artifacts" / f"{stem}.fprint").write_text(FINGERPRINT)
         # An inbound artifact restored earlier by the stage job.
-        (self.build / "base" / "stage.prebuilt").parent.mkdir(parents=True)
+        (self.build / "base" / "stage").mkdir(parents=True)
+        (self.build / "base" / "stage" / "base.txt").touch()
         (self.build / "base" / "stage.prebuilt").touch()
         self.configures = 0
         self.fetched: list[list[str]] = []
@@ -47,7 +48,8 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
         # The names file only exists during the call.
         names_file = Path(argv[argv.index("--artifacts-file") + 1])
         self.fetched.append(names_file.read_text().splitlines())
-        self.llvm_marker().parent.mkdir(parents=True, exist_ok=True)
+        self.llvm_stage().mkdir(parents=True, exist_ok=True)
+        (self.llvm_stage() / "clang").touch()
         self.llvm_marker().touch()
 
     def fake_configure(self, change_fingerprint: bool = False) -> Callable[[Path], str]:
@@ -58,6 +60,9 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
             return "--   DISABLING BUILD: Marked as pre-built\n"
 
         return configure
+
+    def llvm_stage(self) -> Path:
+        return self.build / "compiler" / "amd-llvm" / "stage"
 
     def llvm_marker(self) -> Path:
         return self.build / "compiler" / "amd-llvm" / "stage.prebuilt"
@@ -101,13 +106,15 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
         self.assertIn("other fingerprints than the cache lookup", out)
 
     def test_changed_fingerprint_falls_back_to_building(self):
-        """Only the markers added by the restore are removed, then reconfigured."""
+        """Only what the restore added is removed, then reconfigured."""
         code, out = self.run_restore(
             configure=self.fake_configure(change_fingerprint=True)
         )
         self.assertEqual(code, 0)
         self.assertFalse(self.llvm_marker().exists())
+        self.assertFalse(self.llvm_stage().exists())
         self.assertTrue((self.build / "base" / "stage.prebuilt").exists())
+        self.assertTrue((self.build / "base" / "stage" / "base.txt").exists())
         self.assertEqual(self.configures, 2)
         self.assertIn(f"fingerprints changed after restoring ({LLVM_LIB})", out)
 
