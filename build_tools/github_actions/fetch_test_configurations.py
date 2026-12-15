@@ -562,6 +562,10 @@ test_matrix = {
         "test_types": ["standard", "comprehensive", "full"],
         "multi_gpu": {"linux": ["gfx94X-dcgpu", "gfx950-dcgpu"]},
         "multi_gpu_pool": "2gpu",
+        "exclude_family": {
+            # No multi-GPU MI455 runner pool.
+            "linux": ["gfx125X-dcgpu"],
+        },
     },
     # hipFile (storage-libs) unit tests. CPU-only (mocked), so they run quickly
     # and do not require a GPU runner.
@@ -624,6 +628,10 @@ test_matrix = {
         "multi_gpu": {"linux": ["gfx94X-dcgpu"]},
         # The tests use up to 4 GPUs and run on as many as are visible.
         "multi_gpu_pool": "2gpu",
+        "exclude_family": {
+            # No multi-GPU MI455 runner pool.
+            "linux": ["gfx125X-dcgpu"],
+        },
     },
     "rocroller": {
         "job_name": "rocroller",
@@ -1198,6 +1206,10 @@ test_matrix = {
         "multi_gpu_pool": "2gpu",
         # RCCL collective ops use cross-process shared memory via /dev/shm
         "container_options": ["--ipc host"],
+        "exclude_family": {
+            # No multi-GPU MI455 runner pool.
+            "linux": ["gfx125X-dcgpu"],
+        },
     },
     # rocSHMEM tests
     "rocshmem": {
@@ -1212,6 +1224,10 @@ test_matrix = {
         # rocSHMEM functional/unit tests launch via mpirun with RANKS 2..64, so
         # they need a multi-GPU runner (same setup as rccl).
         "multi_gpu": {"linux": ["gfx94X-dcgpu", "gfx950-dcgpu"]},
+        "exclude_family": {
+            # No multi-GPU MI455 runner pool.
+            "linux": ["gfx125X-dcgpu"],
+        },
     },
     # rocprofiler-sdk tests
     "rocprofiler-sdk": {
