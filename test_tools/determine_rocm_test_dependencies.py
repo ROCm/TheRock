@@ -153,7 +153,7 @@ _CI_TEST_SELECTOR_ALIASES = {
     # test_every_test_job_is_selectable guards the set.
     "hipthreads": ["hipthreads", "hipthreads_examples"],
     "libhipcxx": ["libhipcxx", "libhipcxx_amdclang", "libhipcxx_hiprtc"],
-    "miopen": ["miopen", "miopen-dbsync"],
+    "miopen": ["miopen", "miopen-wrapper", "miopen-dbsync"],
     "rocgdb": ["rocgdb-cpu", "rocgdb-gpu"],
     "rocr-debug-agent-tests": ["rocr-debug-agent"],
     # The common GEMM suite is its own CI job. Aliasing here, rather than a

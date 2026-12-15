@@ -1344,7 +1344,7 @@ class TestExplain(_FixtureTestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             selected = set(json.loads(proc.stdout.strip()))
-            self.assertEqual(selected, {"miopen", "miopen-dbsync"})
+            self.assertEqual(selected, {"miopen", "miopen-wrapper", "miopen-dbsync"})
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

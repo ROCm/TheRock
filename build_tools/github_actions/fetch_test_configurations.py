@@ -82,6 +82,7 @@ TEST_ONLY_TARGET_STAGES: dict[str, str] = {
     "rocgdb-gpu": "debug-tools",  # split job
     "hipthreads_examples": "math-libs",  # ctest target
     "hipblaslt-rocjitsu-race": "math-libs",  # ships inside hipBLASLt
+    "miopen-wrapper": "math-libs",  # ctest target (bin/MIOpenWrapper/)
     "miopen-dbsync": "math-libs",  # ctest target
     "tensilelite": "math-libs",  # ships inside hipBLASLt
     "tensilelite-common": "math-libs",  # ships inside hipBLASLt
@@ -1131,6 +1132,29 @@ test_matrix = {
                 # KNOWN FAILURE: Gemm solver FP16 tests fail on gfx125X
                 # individual tests fail but GTEST_FILTER plumbing not available (ctest overrides env var)
                 # https://github.com/ROCm/TheRock/actions/runs/35914840519/job/107363782290
+                "gfx125X-dcgpu",
+            ],
+        },
+    },
+    # MIOpen hipDNN wrapper tests (dedicated lightweight miopen_wrapper_gtest binary +
+    # bin/MIOpenWrapper/CTestTestfile.cmake). Runs 4-tier forwarding parity and fast
+    # wrapper ABI/re-entry/failure-mode checks independently of monolithic miopen_gtest.
+    "miopen-wrapper": {
+        "job_name": "miopen-wrapper",
+        # --hipkernelprovider: some ops the MIOpen shim tests forward to hipDNN are served only
+        # by hip-kernel-provider's engines (e.g. resample backward). Without it, hipDNN finds
+        # no engine for those graphs and the tests fail with "No engine configurations".
+        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests",
+        "timeout_minutes": 60,
+        "test_script": f"python {_get_script_path('test_runner.py')}",
+        "platform": ["linux", "windows"],
+        "total_shards_dict": {
+            "linux": 1,
+            "windows": 1,
+        },
+        "exclude_family": {
+            "linux": [
+                # Match miopen exclusion on gfx125X until gfx125X MIOpen support stabilizes.
                 "gfx125X-dcgpu",
             ],
         },
