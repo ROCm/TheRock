@@ -3,16 +3,17 @@
 Tools for reusing prebuilt TheRock artifacts instead of rebuilding them, by
 matching a build's artifact fingerprints (`THEROCK_FPRINT`) with fingerprints
 from earlier CI runs. See [#8651](https://github.com/ROCm/TheRock/issues/8651)
-and RFC0016, [Fingerprint-Based CI Artifact Cache](https://github.com/ROCm/TheRock/pull/9500).
+and RFC0017, [Fingerprint-Based CI Artifact Cache](https://github.com/ROCm/TheRock/pull/9500).
 
 This directory is expected to grow. Planned contents include populating a local
 cache, using the cache in a build, testing the cache, and talking to a
-server-side cache. Today it contains only the first step: a prototype that finds
-matching artifacts and writes a reuse plan.
+server-side cache. Today it can find matching artifacts, write a reuse plan, and
+copy the matching artifacts into the current run. It does not yet skip any
+compilation.
 
 | File                                  | Purpose                                        |
 | ------------------------------------- | ---------------------------------------------- |
-| `artifact_cache.py`                   | The `record` and `lookup` subcommands          |
+| `artifact_cache.py`                   | The `record`, `lookup` and `populate` commands |
 | `prototype_artifact_cache_index.json` | Prototype index of known CI artifacts          |
 | `artifact_cache_test.py`              | Unit tests (no network or AWS access required) |
 
@@ -54,16 +55,25 @@ Each entry describes one artifact component on one platform:
   "component": "lib",
   "target": "generic",
   "fingerprint": "2d156bc1…",
+  "fingerprint_uri": "https://therock-ci-artifacts.s3.amazonaws.com/43936062480-linux/amd-llvm_lib_generic.fprint",
   "provenance": { "repository": "ROCm/TheRock", "run_id": "43936062480" },
   "outputs": [
     {
       "key": "amd-llvm_lib_generic.tar.zst",
       "uri": "https://therock-ci-artifacts.s3.amazonaws.com/43936062480-linux/amd-llvm_lib_generic.tar.zst",
+      "checksum_uri": "https://therock-ci-artifacts.s3.amazonaws.com/43936062480-linux/amd-llvm_lib_generic.tar.zst.sha256sum",
       "digest": "ad988f39…"
     }
   ]
 }
 ```
+
+`uri`, `checksum_uri`, and `fingerprint_uri` are the full locations of the
+archive, its `.sha256sum` file, and the `.fprint` file. `record` writes them when
+it reads a run; nothing else derives a location from the run ID, so entries keep
+working if the layout of CI artifacts changes. The index has
+`"schema_version": 2`; version 1 entries had no checksum or fingerprint
+locations.
 
 `digest` is the SHA-256 of the archive. An optional `epoch` records the
 `THEROCK_FPRINT_EPOCH` the producer used. The epoch is already part of the
@@ -75,7 +85,8 @@ Run the `record` subcommand manually with a CI run ID. It reads the run's
 fingerprint and checksum files through the artifact backend in
 `build_tools/_therock_utils` (the code `fetch_artifacts.py` uses), then saves
 their values and artifact locations in the artifact cache index. It never
-downloads the archives, and it needs `boto3` for S3 access (`pip install boto3`).
+downloads the archives. Every subcommand needs `boto3`, which is in
+`requirements.txt`.
 As in `artifact_manager.py`, it asks GitHub for the workflow run to pick the
 right bucket; set `GITHUB_TOKEN` or log in with the `gh` CLI to avoid API rate limits.
 
@@ -158,7 +169,7 @@ printf 'Temporary artifact cache index: %s\n' "$artifact_cache_index"
 
 (
   set -e
-  printf '%s\n' '{"schema_version": 1, "entries": []}' > "$artifact_cache_index"
+  printf '%s\n' '{"schema_version": 2, "entries": []}' > "$artifact_cache_index"
 
   for cache_platform in linux windows; do
     python build_tools/artifact_cache/artifact_cache.py record \
@@ -265,8 +276,103 @@ python -m json.tool build/artifact-cache-plan.json
   have none.
 
 Both results return exit code `0`; input or I/O errors return `2`. A hit
-identifies candidate artifacts. The future population step must verify their
-availability and archive checksums before reuse.
+identifies candidate artifacts. Copy them with
+[`populate`](#copy-the-hits-into-the-current-run-with-the-populate-subcommand),
+which checks that they are still available before reusing them.
+
+### Copy the hits into the current run with the `populate` subcommand
+
+`populate` copies the artifacts that hit in a plan into the current run's
+artifact location. Each file is copied from the location recorded for it in the
+index, so hits can come from any number of runs, buckets, or artifact layouts.
+
+```bash
+python build_tools/artifact_cache/artifact_cache.py populate \
+  --plan build/artifact-cache-plan.json \
+  --output build/artifact-cache-result.json
+```
+
+| Option     | Purpose                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `--plan`   | The plan written by `lookup` (required).                                                      |
+| `--output` | Where to write the result (required).                                                         |
+| `--run-id` | Run that receives the copies (default: `THEROCK_RUN_ID`, then `GITHUB_RUN_ID`, then `local`). |
+| `--index`  | Index file to read locations from (default: the prototype index).                             |
+
+The destination is chosen like in `artifact_manager.py`: S3 for the run, or a
+local directory when `THEROCK_LOCAL_STAGING_DIR` is set. The platform comes from
+the plan. The source must be the same kind of location as the destination, so set
+`THEROCK_LOCAL_STAGING_DIR` for both or for neither, and the destination must not
+be the same location as a source.
+
+For each artifact group (all components with the same name and target) that hit
+in the plan:
+
+1. The source of each file is its `uri`, `checksum_uri`, or `fingerprint_uri`
+   in the index, used as recorded. Locations in the plan are ignored. S3 sources
+   are `s3://<bucket>/<key>` or `https://<bucket>.s3.amazonaws.com/<key>`; a
+   group with any other location fails with `unsupported_location`. In the
+   destination, files get the standard artifact names that `fetch` looks for.
+1. Before copying anything, every archive must exist, the checksum file must
+   equal the index digest, and the fingerprint file must equal the indexed
+   fingerprint. Only the small checksum and fingerprint files are read, not the
+   archives.
+1. Archives and checksums are copied. In S3 this is a copy within S3; the
+   archives are never downloaded.
+1. Only then are the fingerprints copied. A fingerprint in the destination
+   therefore means its archives were copied.
+
+Each step runs over all groups at once, up to 16 files at a time, and every
+transfer uses one S3 client. Nothing is created per source run, and no GitHub API
+calls are made. Transient errors are retried up to 3 times; a missing file is not
+retried.
+
+Uploads come from TheRock's own CI, so populate trusts a successful copy: it does
+not read the copied files back or download the archives to hash them.
+
+A group is reused only if all of its components pass every step. A group that
+missed in the plan is skipped and left for the build. Nothing is reused in part.
+
+The result file says what happened. Use it, not the presence of files in the
+destination, to decide whether to skip a build: a backend cannot delete files,
+so a failed copy can leave some files behind.
+
+```json
+{
+  "result_version": 1,
+  "platform": "linux",
+  "destination": "s3://.../<run-id>-linux",
+  "status": "reused",
+  "groups": [
+    {
+      "name": "amd-llvm",
+      "target": "generic",
+      "status": "reused",
+      "reason": "all_files_copied",
+      "artifacts": ["amd-llvm_dbg_generic", "..."]
+    }
+  ]
+}
+```
+
+| Group `status` | `reason`                                                                                                               |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `reused`       | `all_files_copied`                                                                                                     |
+| `skipped`      | `group_not_a_hit`, `incomplete_group`, `inconsistent_group_fingerprints`                                               |
+| `failed`       | `unsupported_location`, `source_unavailable`, `source_checksum_mismatch`, `source_fingerprint_mismatch`, `copy_failed` |
+
+The overall `status` is `reused` when every group was reused, `partial` when only
+some were, and `none` otherwise.
+
+A failed copy is a normal outcome, because the build can always produce the
+artifacts, so `populate` exits with `0` and writes the result. It exits with `2`
+for invalid input, for example a plan that does not match the index. A previous
+result is deleted first, so a failed run cannot leave an old `reused` behind.
+
+`populate` is for CI, where sources and destination are both in S3. A local build
+cannot populate from S3 into a local directory; it downloads the hits directly
+from the runs that produced them, for example with
+`artifact_manager.py fetch --run-id <source run> --bootstrap`.
 
 ### Local test procedure
 
@@ -304,7 +410,7 @@ mkdir "$cache_test_dir/empty-fingerprints" \
       "$cache_test_dir/incomplete-fingerprints" \
       "$cache_test_dir/base-fingerprints"
 
-printf '%s\n' '{"schema_version": 1, "entries": []}' \
+printf '%s\n' '{"schema_version": 2, "entries": []}' \
   > "$cache_test_dir/artifact_cache_index.json"
 printf 'Test directory: %s\n' "$cache_test_dir"
 ```

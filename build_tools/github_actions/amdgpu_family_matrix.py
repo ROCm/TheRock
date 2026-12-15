@@ -275,6 +275,11 @@ all_build_variants = {
             "build_variant_suffix": "",
             "build_variant_cmake_preset": "windows-release",
         },
+        "windows-driver": {
+            "build_variant_label": "windows-driver",
+            "build_variant_suffix": "windows-driver",
+            "build_variant_cmake_preset": "windows-release-driver",
+        },
     },
 }
 
@@ -407,7 +412,7 @@ amdgpu_family_info_matrix = {
             "family": "gfx110X-all",
             "fetch-gfx-targets": ["gfx1100", "gfx1101", "gfx1102", "gfx1103"],
             "bypass_tests_for_releases": True,
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": [
                 "presubmit",
                 "postsubmit",
@@ -445,7 +450,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "windows-gfx1151-gpu-rocm",
             "family": "gfx1151",
             "fetch-gfx-targets": ["gfx1151"],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": [
                 "presubmit",
                 "postsubmit",
@@ -477,7 +482,7 @@ amdgpu_family_info_matrix = {
             "family": "gfx120X-all",
             "fetch-gfx-targets": ["gfx1200", "gfx1201"],
             "bypass_tests_for_releases": True,
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": [
                 "presubmit",
                 "postsubmit",
@@ -536,7 +541,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "",
             "family": "gfx90a",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": [
                 "postsubmit",
                 "submodule_bump",
@@ -588,7 +593,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "",
             "family": "gfx900",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": [],
         },
@@ -608,7 +613,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "",
             "family": "gfx90c",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": [],
         },
@@ -632,7 +637,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "",
             "family": "gfx906",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": [],
         },
@@ -653,7 +658,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "",
             "family": "gfx908",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": [],
         },
@@ -672,7 +677,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "",
             "family": "gfx101X-dgpu",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": [],
         },
@@ -691,7 +696,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "windows-gfx1030-gpu-rocm",
             "family": "gfx103X-all",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": ["nightly"],
         },
@@ -710,7 +715,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "",
             "family": "gfx1150",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": [],
         },
@@ -729,7 +734,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "",
             "family": "gfx1152",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": [],
         },
@@ -748,7 +753,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "",
             "family": "gfx1153",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": [],
         },
@@ -771,7 +776,7 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "windows-gfx117x-gpu-rocm",
             "family": "gfx117X-all",
             "fetch-gfx-targets": [],
-            "build_variants": ["release"],
+            "build_variants": ["release", "windows-driver"],
             "builds_on_trigger": ["nightly", "submodule_bump"],
             "bypass_tests_for_releases": True,
             "tests_on_trigger": ["nightly"],
@@ -936,21 +941,6 @@ def get_all_families_for_trigger_types(trigger_types: list[str]) -> dict:
     external_config = load_external_runner_config()
     if external_config is not None:
         result = _overlay_runner_config(result, external_config)
-
-    # These sandbox pools are reserved for rocm-systems PR testing. Apply the
-    # policy to both setup and component selection, including local fallbacks.
-    # TODO(#6624): Move sandbox repository/trigger restrictions into each
-    # family's dictionary so the policy is explicit and can vary by family.
-    if (
-        os.environ.get("GITHUB_REPOSITORY") != "ROCm/rocm-systems"
-        or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
-    ):
-        for family in ("gfx94x", "gfx950"):
-            runners = result.get(family, {}).get("linux", {})
-            for key in ("test-runs-on-sandbox", "test-runs-on-multi-gpu-sandbox"):
-                if key in runners:
-                    runners[key] = ""
-                    runners[f"{key}-labels"] = []
 
     _withhold_onboarding_runners(result, os.environ.get("GITHUB_REPOSITORY"))
     return result
