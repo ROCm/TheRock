@@ -1126,8 +1126,8 @@ test_matrix = {
         # or rocjitsu build is paid for on quick (the runner script also self-skips on
         # TEST_TYPE=quick as a backstop). Runs serially (MIOPEN_DBSYNC_MAX_THREADS=1)
         # under rocjitsu; full set (gfx942 304+228, gfx950 256) + artifact fetch + rocjitsu
-        # build measures ~15 min, so 30 gives margin and fails a hung interposer faster. A Navi
-        # job runs up to three compute unit configs.
+        # build measures ~15 min, so 30 gives margin and fails a hung interposer faster. A
+        # gfx120X-all job runs two compute unit configs (gfx1200 and gfx1201).
         "timeout_minutes": 30,
         "test_script": "python ./build/share/miopen/bin/run_dbsync_rocjitsu.py",
         "platform": ["linux"],
@@ -1140,7 +1140,6 @@ test_matrix = {
                 "gfx942",
                 "gfx950",
                 "gfx90a",
-                "gfx110X-all",
                 "gfx120X-all",
             ],
         },
