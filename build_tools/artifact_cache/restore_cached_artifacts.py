@@ -13,9 +13,10 @@ prepare_cached_artifacts.py copied into this run and their fingerprints:
    and writes `.prebuilt` markers, so CMake skips building them.
 3. The build is configured again, and every fingerprint must be unchanged.
 
-If anything fails or a fingerprint changed, the markers added in step 2 are
-removed and the build is configured again, so the stage builds from source.
-That is a normal result (exit 0).
+If the fetch fails or adds no markers, the configure fails, or a fingerprint
+changed, the markers added in step 2 are removed and the build is configured
+again, so the stage builds from source. That is a normal result (exit 0). Other
+errors stop the step.
 
 Example:
     python build_tools/artifact_cache/restore_cached_artifacts.py \
@@ -72,6 +73,48 @@ def differing(expected: dict[str, str], actual: dict[str, str]) -> list[str]:
     return sorted(stem for stem, value in expected.items() if actual.get(stem) != value)
 
 
+def fetch_as_prebuilt(
+    build_dir: Path, platform: str, run_id: str, artifacts: str
+) -> str | None:
+    """Fetch the artifacts into the build as prebuilt; return why it failed."""
+    with tempfile.TemporaryDirectory(prefix="therock-cache-restore-") as temp:
+        # One name per line, so the list never goes on a command line.
+        names_file = Path(temp) / "artifacts.txt"
+        names_file.write_text(
+            "".join(f"{name.strip()}\n" for name in artifacts.split(",")),
+            encoding="utf-8",
+        )
+        # artifact_manager.py lines are not tagged; these two lines show
+        # where its output starts and ends.
+        log(f"Fetching {artifacts} from run {run_id}")
+        try:
+            artifact_manager.main(
+                [
+                    "fetch",
+                    "--run-id", run_id,
+                    "--platform", platform,
+                    "--artifacts-file", os.fspath(names_file),
+                    "--output-dir", os.fspath(build_dir),
+                    "--bootstrap",
+                ]
+            )  # fmt: skip
+        except SystemExit as error:
+            # fetch exits with 1 when a download or an extraction fails; any
+            # other exit, such as 2 for invalid arguments, is a bug.
+            # TODO(#9533): Catch an error from fetch instead, once do_fetch
+            # raises one rather than calling sys.exit(1).
+            if error.code != 1:
+                raise
+            return "fetch failed (exited with 1)"
+        except RuntimeError as error:
+            # fetch found none of the copied artifacts in this run.
+            return f"fetch failed ({error})"
+        except (BotoCoreError, ClientError, Boto3Error) as error:
+            return f"fetch failed (S3 unavailable: {error})"
+    log(f"Fetched {artifacts}; configuring {build_dir} again")
+    return None
+
+
 def restore(
     build_dir: Path,
     platform: str,
@@ -92,47 +135,21 @@ def restore(
         )
 
     markers_before = prebuilt_markers(build_dir)
-    problem = None
-    try:
-        with tempfile.TemporaryDirectory(prefix="therock-cache-restore-") as temp:
-            # One name per line, so the list never goes on a command line.
-            names_file = Path(temp) / "artifacts.txt"
-            names_file.write_text(
-                "".join(f"{name.strip()}\n" for name in artifacts.split(",")),
-                encoding="utf-8",
-            )
-            # artifact_manager.py lines are not tagged; these two lines show
-            # where its output starts and ends.
-            log(f"Fetching {artifacts} from run {run_id}")
-            artifact_manager.main(
-                [
-                    "fetch",
-                    "--run-id", run_id,
-                    "--platform", platform,
-                    "--artifacts-file", os.fspath(names_file),
-                    "--output-dir", os.fspath(build_dir),
-                    "--bootstrap",
-                ]
-            )  # fmt: skip
-            log(f"Fetched {artifacts}; configuring {build_dir} again")
-        output = configure(build_dir)
-    except (
-        OSError,
-        ValueError,
-        RuntimeError,
-        subprocess.CalledProcessError,
-        BotoCoreError,
-        ClientError,
-        Boto3Error,
-        # artifact_manager.main exits when a download or an extraction fails.
-        SystemExit,
-    ) as error:
-        # A failed restore is not a build failure: the stage builds from source.
-        problem = f"restoring failed ({error})"
-    else:
-        changed = differing(before, read_fingerprints(build_dir))
-        if changed:
-            problem = f"fingerprints changed after restoring ({', '.join(changed)})"
+    problem = fetch_as_prebuilt(
+        build_dir=build_dir, platform=platform, run_id=run_id, artifacts=artifacts
+    )
+    if problem is None and not prebuilt_markers(build_dir) - markers_before:
+        problem = "fetch added no prebuilt markers"
+    if problem is None:
+        try:
+            output = configure(build_dir)
+        except subprocess.CalledProcessError as error:
+            # A configure that is broken anyway fails again below.
+            problem = f"configure failed ({error})"
+        else:
+            changed = differing(before, read_fingerprints(build_dir))
+            if changed:
+                problem = f"fingerprints changed after restoring ({', '.join(changed)})"
 
     if problem:
         # All or nothing: drop the markers added here, so the stage builds

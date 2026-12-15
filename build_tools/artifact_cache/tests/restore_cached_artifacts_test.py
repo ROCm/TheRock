@@ -15,6 +15,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -114,14 +115,50 @@ class RestoreCachedArtifactsTest(unittest.TestCase):
         self.assertIn(f"fingerprints changed after restoring ({LLVM_LIB})", out)
 
     def test_failed_fetch_falls_back_to_building(self):
-        def failing_fetch(argv: list[str]) -> None:
-            self.fake_fetch(argv)
-            raise RuntimeError("download failed")
+        for failure in (RuntimeError("no matching artifacts"), SystemExit(1)):
+            with self.subTest(failure=repr(failure)):
 
-        code, out = self.run_restore(fetch=failing_fetch)
+                def failing_fetch(argv: list[str]) -> None:
+                    self.fake_fetch(argv)
+                    raise failure
+
+                code, out = self.run_restore(fetch=failing_fetch)
+                self.assertEqual(code, 0)
+                self.assertFalse(self.llvm_marker().exists())
+                self.assertIn("fetch failed", out)
+
+    def test_fetch_without_markers_falls_back_to_building(self):
+        def empty_fetch(argv: list[str]) -> None:
+            pass
+
+        code, out = self.run_restore(fetch=empty_fetch)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.configures, 1)
+        self.assertIn("fetch added no prebuilt markers", out)
+
+    def test_failed_configure_falls_back_to_building(self):
+        def configure(build_dir: Path) -> str:
+            self.configures += 1
+            if self.configures == 1:
+                raise subprocess.CalledProcessError(1, ["cmake"])
+            return ""
+
+        code, out = self.run_restore(configure=configure)
         self.assertEqual(code, 0)
         self.assertFalse(self.llvm_marker().exists())
-        self.assertIn("restoring failed (download failed)", out)
+        self.assertEqual(self.configures, 2)
+        self.assertIn("configure failed", out)
+
+    def test_unexpected_fetch_errors_are_raised(self):
+        """Bugs and environment problems stop the step instead of building."""
+        for error in (ValueError("bad name"), OSError("disk full"), SystemExit(2)):
+            with self.subTest(error=repr(error)):
+
+                def failing_fetch(argv: list[str]) -> None:
+                    raise error
+
+                with self.assertRaises(type(error)):
+                    self.run_restore(fetch=failing_fetch)
 
     def test_invalid_fingerprints_are_an_error(self):
         for value in ("not json", "{}", "[]"):
