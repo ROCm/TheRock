@@ -19,7 +19,7 @@ class DetermineVersionTest(unittest.TestCase):
         suffix = determine_version.derive_version_suffix(rocm_version)
         self.assertEqual(
             suffix,
-            "+devrocm7.0.0.dev0-515115ea2cb85a0b71b5507ce56a627d14c7ae73",
+            "+devrocm7.0.0.dev0.515115ea2cb85a0b71b5507ce56a627d14c7ae73",
         )
 
     def test_nightly_version_suffix(self):
@@ -30,7 +30,16 @@ class DetermineVersionTest(unittest.TestCase):
     def test_bkc_version_suffix(self):
         rocm_version = "10.1.0a20260811+bkc.20260813"
         suffix = determine_version.derive_version_suffix(rocm_version)
-        self.assertEqual(suffix, "+rocm10.1.0a20260811-bkc.20260813")
+        self.assertEqual(suffix, "+rocm10.1.0a20260811.bkc.20260813")
+
+    def test_build_variant_version_suffix(self):
+        rocm_version = "10.4.0a20261215+asandebug"
+        suffix = determine_version.derive_version_suffix(rocm_version)
+        self.assertEqual(suffix, "+rocm10.4.0a20261215.asandebug")
+        # The suffix must already be in normalized form: tools such as the
+        # kpack wheel splitter use the raw version string in wheel filenames.
+        version = "2.17.0a0" + suffix
+        self.assertEqual(str(Version(version)), version)
 
     def test_version_suffix_sorting(self):
         # This tests that version suffixes follow this ordering:

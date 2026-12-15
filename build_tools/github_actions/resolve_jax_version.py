@@ -37,7 +37,7 @@ writes these step outputs to GITHUB_OUTPUT:
 
 An ASAN `--build-variant` fills `bazel_options` with host-only ASAN flags. The
 version needs no marker of its own: the ASAN ROCm version carries one, e.g.
-`+rocm10.3.0a20261119-asandebug`, as for PyTorch.
+`+rocm10.3.0a20261119.asandebug`, as for PyTorch.
 """
 
 import argparse

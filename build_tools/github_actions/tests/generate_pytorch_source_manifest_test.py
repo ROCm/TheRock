@@ -315,7 +315,7 @@ class GeneratePyTorchSourceManifestTest(unittest.TestCase):
             manifest = m.generate_manifest(
                 pytorch_git_ref="nightly",
                 rocm_version="7.13.0.dev0+abc",
-                version_suffix="+devrocm7.13.0.dev0-abc",
+                version_suffix="+devrocm7.13.0.dev0.abc",
                 platform="linux",
                 projects=[
                     "pytorch",
@@ -336,30 +336,30 @@ class GeneratePyTorchSourceManifestTest(unittest.TestCase):
                     repo="https://github.com/pytorch/pytorch",
                     commit=shas["pytorch"],
                     branch="nightly",
-                    version="2.11.0a0+devrocm7.13.0.dev0-abc",
+                    version="2.11.0a0+devrocm7.13.0.dev0.abc",
                 ),
                 "pytorch_audio": m.GitSourceInfo(
                     repo="https://github.com/pytorch/audio",
                     commit=shas["audio"],
                     branch="nightly",
-                    version="2.11.0a0+devrocm7.13.0.dev0-abc",
+                    version="2.11.0a0+devrocm7.13.0.dev0.abc",
                 ),
                 "pytorch_vision": m.GitSourceInfo(
                     repo="https://github.com/pytorch/vision",
                     commit=shas["vision"],
                     branch="nightly",
-                    version="0.26.0a0+devrocm7.13.0.dev0-abc",
+                    version="0.26.0a0+devrocm7.13.0.dev0.abc",
                 ),
                 "triton": m.GitSourceInfo(
                     repo="https://github.com/ROCm/triton",
                     commit=shas["triton"],
-                    version="3.6.0+devrocm7.13.0.dev0-abc",
+                    version="3.6.0+devrocm7.13.0.dev0.abc",
                 ),
                 "apex": m.GitSourceInfo(
                     repo="https://github.com/ROCm/apex",
                     commit=shas["apex"],
                     branch="master",
-                    version="1.11.0+devrocm7.13.0.dev0-abc",
+                    version="1.11.0+devrocm7.13.0.dev0.abc",
                 ),
                 "therock": m.GitSourceInfo(
                     repo="https://github.com/ROCm/TheRock",
@@ -426,7 +426,7 @@ class GeneratePyTorchSourceManifestTest(unittest.TestCase):
             manifest = m.generate_manifest(
                 pytorch_git_ref="nightly",
                 rocm_version="7.13.0.dev0+abc",
-                version_suffix="+devrocm7.13.0.dev0-abc",
+                version_suffix="+devrocm7.13.0.dev0.abc",
                 platform="windows",
                 projects=["pytorch", "pytorch_audio", "pytorch_vision", "triton"],
                 therock_commit="a" * 40,
@@ -439,7 +439,7 @@ class GeneratePyTorchSourceManifestTest(unittest.TestCase):
             m.GitSourceInfo(
                 repo="https://github.com/triton-lang/triton-windows",
                 commit=shas["triton_windows"],
-                version="3.6.0+devrocm7.13.0.dev0-abc",
+                version="3.6.0+devrocm7.13.0.dev0.abc",
             ),
         )
         self.assertNotIn("apex", manifest)

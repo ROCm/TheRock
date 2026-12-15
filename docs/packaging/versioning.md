@@ -213,7 +213,7 @@ possible version combinations:
 | stable            | `7.10.0`                       | `2.9.0+rocm7.10.0`                                                                 |
 | nightly           | `7.10.0a20251124`              | `2.9.0+rocm7.10.0a20251124`                                                        |
 | nightly-bkc       | `10.1.0a20260811+bkc.20260813` | `2.13.0+rocm10.1.0a20260811.bkc.20260813`                                          |
-| dev               | `7.10.0.dev0+efed3c`           | `2.9.0+devrocm7.10.0.dev0-efed3c`<br>_(Note the `devrocm` and `-` instead of `+`)_ |
+| dev               | `7.10.0.dev0+efed3c`           | `2.9.0+devrocm7.10.0.dev0.efed3c`<br>_(Note the `devrocm` and `.` instead of `+`)_ |
 
 These local version identifiers are specially constructed such that the expected
 version sorting of `stable > nightly > dev` is preserved. Note that per the
@@ -226,7 +226,7 @@ ordering can be tested like so:
 >>> from packaging.version import Version
 >>> stable = Version("2.9.0+rocm7.10.0")
 >>> nightly = Version("2.9.0+rocm7.10.0a20251124")
->>> dev = Version("2.9.0+devrocm7.10.0.dev0-efed3c")
+>>> dev = Version("2.9.0+devrocm7.10.0.dev0.efed3c")
 >>> stable > nightly
 True
 >>> nightly > dev

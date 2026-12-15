@@ -137,7 +137,7 @@ class ResolveJaxVersionTest(unittest.TestCase):
                 lines = output.read_text().splitlines()
                 # The ASAN ROCm version already labels the wheel, as for PyTorch.
                 self.assertIn(
-                    "ml_wheel_version_suffix=+rocm10.3.0a20261119-asandebug", lines
+                    "ml_wheel_version_suffix=+rocm10.3.0a20261119.asandebug", lines
                 )
                 self.assertIn(
                     "bazel_options=--bazel_options=--config=asan_shared"

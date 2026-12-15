@@ -51,15 +51,20 @@ def derive_version_suffix(rocm_version: str) -> str:
     | ----------- | ------------------ | -------------------------- |
     | final       | 7.10.0             | +rocm7.10.0                |
     | nightly     | 7.10.0a20251124    | +rocm7.10.0a20251124       |
-    | dev         | 7.10.0.dev0+efed3c | +devrocm7.10.0.dev0-efed3c |
+    | dev         | 7.10.0.dev0+efed3c | +devrocm7.10.0.dev0.efed3c |
                                             ^                 ^
                                             |                 |-- no ``+`` here
                                             |
                                             |--- devrocm sorts older than rocm
+
+    The ROCm local label is joined with ``.``, the separator PEP 440 normalizes
+    ``-`` and ``_`` to. Tools that build wheel filenames from the raw version
+    string (e.g. the kpack wheel splitter) would otherwise emit names like
+    ``...+rocm7.10.0a20251124-asandebug-cp312-...whl``, which do not parse.
     """
     parsed = parse(rocm_version)
     base_name = "devrocm" if "dev" in rocm_version else "rocm"
-    return f"+{base_name}{str(parsed).replace('+', '-')}"
+    return f"+{base_name}{str(parsed).replace('+', '.')}"
 
 
 def main(argv: list[str]):

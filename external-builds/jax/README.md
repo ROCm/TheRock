@@ -420,7 +420,7 @@ ASAN releases (`multi_arch_release_asan.yml` with `build_jax`) build the plugin
 and PJRT of the CI ref with host-only AddressSanitizer, against that release's
 ASAN ROCm packages, and publish them untested to `whl-next-asan`. As for
 PyTorch, the ASAN ROCm version labels them, e.g.
-`0.12.0+rocm10.3.0a20261119-asandebug`.
+`0.12.0+rocm10.3.0a20261119.asandebug`.
 
 Every ASAN variant builds the same host-only JAX: JAX compiles for plain gfx
 targets, while device ASAN needs `xnack+` ones, and its toolchain keeps
