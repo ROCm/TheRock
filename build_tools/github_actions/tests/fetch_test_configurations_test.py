@@ -954,12 +954,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         sys.argv = ["fetch_test_configurations.py", "--platform=windows"]
         os.environ["PROJECTS_TO_TEST"] = "miopen-dbsync"
         os.environ["AMDGPU_FAMILIES"] = self._FAKE_DBSYNC_FAMILY
-        os.environ["AMDGPU_TARGETS"] = ",".join(self._FAKE_DBSYNC_TARGETS)
-        with patch.dict(
-            fetch_test_configurations.test_matrix["miopen-dbsync"],
-            {"include_family": self._FAKE_DBSYNC_INCLUDE},
-        ):
-            self.assertNotIn("miopen-dbsync", self._selected_names())
+        self.assertNotIn("miopen-dbsync", self._selected_names())
 
     def test_miopen_dbsync_not_scheduled_on_asan_builds(self):
         # StaticFDBSync is compiled out under ASAN, so the job must not be scheduled.
