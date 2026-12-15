@@ -256,7 +256,10 @@ than being deleted.
 
 #### Publication and recovery
 
-Publish complete records after uploads finish. Readers must handle stale records
+Publish complete records after uploads finish. Publication is idempotent on the
+record key: concurrent producers of the same fingerprint, or a retried producer
+workflow, converge on one complete record without partially overwriting or
+corrupting an existing one. Readers must handle stale records
 whose objects have expired by falling back to building. The database must be
 recoverable from artifact storage or producer history while preserving trusted
 provenance and validating required metadata. A `.fprint` file alone is not enough
@@ -377,4 +380,5 @@ in end-to-end build time.
 - Minimum build-environment compatibility set (container image digest,
   compiler/toolchain id, host CPU architecture) required until #9525 validates
   fingerprint coverage.
+- Consistency of published records under concurrent or retried producers.
 - Quantitative rollout criteria and conditions for retiring baseline-run reuse.
