@@ -1,0 +1,76 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Per-variant host-ASAN workflow, manual dispatch only.
+#
+# This is a thin entry point: it forwards to multi_arch_ci_asan.yml with
+# `build_variant: host-asan` so the setup, Linux build/test and summary jobs
+# stay defined in exactly one place. All this file owns is the host-ASAN
+# policy (variant, default GPU families, tests always on) and the dispatch
+# surface. See the sanitizer enablement plan in
+# https://github.com/ROCm/TheRock/issues/9366.
+#
+# Pull requests are deliberately not a trigger. To opt a pull request into
+# host-ASAN, add a `pull_request` trigger here and pass
+# `pull_request_opt_in_label: "ci:host-asan"` to the called workflow.
+#
+# Host-ASAN instruments host code only (`-Xarch_host -fsanitize=address`). It
+# leaves GPU_TARGETS untouched and needs no xnack+ device instrumentation
+# (see cmake/therock_sanitizers.cmake), so it runs on each family's regular
+# test runner rather than the dedicated ASAN sandbox pools. Full ASAN and
+# asan-debug nightly testing remains blocked on sandbox runner capacity.
+#
+# Notes on security:
+#   * Runs only from the higher-trust `workflow_dispatch` event on this
+#     repository, so no secrets are forwarded to child workflows.
+
+name: Multi-Arch CI host-ASAN
+
+on:
+  workflow_dispatch:
+    inputs:
+      linux_amdgpu_families:
+        type: string
+        description: "Insert comma-separated list of Linux GPU families to build and test. ex: gfx94X, gfx120X"
+        default: ""
+      pr_labels:
+        type: string
+        description: "Comma-separated PR labels (e.g. ci:skip-pytorch,test:rocprim,test_filter:quick)."
+        default: ""
+      prebuilt_stages:
+        type: string
+        default: ""
+        description: "Comma-separated build stages to skip (or 'all' for all stages); artifacts are copied from baseline_run_id instead"
+      baseline_run_id:
+        type: string
+        default: ""
+        description: "Workflow run ID to copy prebuilt stage artifacts from; required when prebuilt_stages is set"
+
+permissions:
+  contents: read
+  actions: read # Required for stage reuse feature to query workflow runs
+
+concurrency:
+  # One host-ASAN run at a time per ref; a newer run supersedes an in-flight
+  # one so a manual dispatch is not queued behind an earlier run.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host_asan:
+    uses: ./.github/workflows/multi_arch_ci_asan.yml
+    with:
+      build_variant: "host-asan"
+      # gfx90a is the host-ASAN target in the sanitizer enablement plan
+      # (https://github.com/ROCm/TheRock/issues/9366). Other families opt in
+      # through `build_variants` and `tests_on_trigger` once capacity allows.
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
+      pr_labels: ${{ inputs.pr_labels || '' }}
+      prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
+      baseline_run_id: ${{ inputs.baseline_run_id || '' }}
+      # `run_rocm_tests` is left at its default: the called workflow runs tests
+      # on everything but pull requests, and this workflow is dispatch-only.
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
