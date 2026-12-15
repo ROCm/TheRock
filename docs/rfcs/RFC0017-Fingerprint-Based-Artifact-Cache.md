@@ -237,7 +237,12 @@ set of distinctions not yet proven to be covered by the fingerprint; it currentl
 holds `platform` (and a built target set only for any artifact class with
 target-set coupling). A distinction is removed from compatibility scope, and the
 epoch is bumped, once [#9525](https://github.com/ROCm/TheRock/issues/9525) shows
-the fingerprint covers it. Manually supplied build-variant labels should not
+the fingerprint covers it. Until [#9525](https://github.com/ROCm/TheRock/issues/9525) shows the fingerprint
+covers the build environment, compatibility scope also holds the environment
+dimensions that affect output equivalence but are not yet hashed — host CPU
+architecture, container image digest, and compiler/toolchain identity (plus any
+OS/SDK dependency a sub-project links against) — as mandatory match requirements
+for reuse. Manually supplied build-variant labels should not
 duplicate configuration already represented. `target` distinguishes records in the
 key; it is not folded into the fingerprint.
 
@@ -369,4 +374,7 @@ in end-to-end build time.
   reuse decision.
 - Isolation of trusted cache objects from untrusted (`pull_request`) workloads at
   the IAM/storage layer, with a dedicated publisher role.
+- Minimum build-environment compatibility set (container image digest,
+  compiler/toolchain id, host CPU architecture) required until #9525 validates
+  fingerprint coverage.
 - Quantitative rollout criteria and conditions for retiring baseline-run reuse.
