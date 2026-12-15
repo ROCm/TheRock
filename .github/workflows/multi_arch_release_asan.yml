@@ -43,6 +43,10 @@ on:
         description: "Build PyTorch wheels"
         type: boolean
         default: true
+      build_jax:
+        description: "Build ASAN JAX wheels"
+        type: boolean
+        default: false
       python_version:
         description: "Single Python version for wheel builds (empty for full matrix)"
         type: string
@@ -69,6 +73,10 @@ on:
         description: "Build PyTorch wheels"
         type: boolean
         default: true
+      build_jax:
+        description: "Build ASAN JAX wheels"
+        type: boolean
+        default: false
       python_version:
         description: "Single Python version for wheel builds (empty for full matrix)"
         type: string
@@ -87,15 +95,13 @@ jobs:
     uses: ./.github/workflows/setup_multi_arch.yml
     with:
       build_variant: "asan-debug"
-      # Keep nightly sanitizer runs build-only until a sanitizer test runner
-      # policy is decided.
-      run_rocm_tests: false
+      run_rocm_tests: true
       release_type: ${{ inputs.release_type || 'dev' }}
       prerelease_version: ${{ inputs.prerelease_version }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'all' }}
       windows_amdgpu_families: "none"
       build_pytorch: ${{ inputs.build_pytorch }}
-      build_jax: false
+      build_jax: ${{ inputs.build_jax }}
       python_version: ${{ inputs.python_version }}
       repository: ${{ inputs.repository || github.repository }}
       ref: ${{ inputs.ref }}
@@ -119,7 +125,7 @@ jobs:
       ref: ${{ needs.setup.outputs.ref }}
       run_full_pytorch_tests: ${{ inputs.run_full_pytorch_tests }}
       build_pytorch: ${{ inputs.build_pytorch }}
-      build_jax: false
+      build_jax: ${{ inputs.build_jax }}
       python_version: ${{ inputs.python_version }}
       build_variant: "asan-debug"
     permissions:

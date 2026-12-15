@@ -91,6 +91,7 @@ COMPONENT_DIR_MAPPING = {
     # Multi-GPU split jobs reuse the single-GPU component's test directory/binary.
     "hipfft-multi-gpu": "hipfft",
     "rocfft-multi-gpu": "rocfft",
+    "rocblas-multi-gpu": "rocblas",
     # Add more mappings as needed
 }
 
@@ -98,7 +99,7 @@ COMPONENT_DIR_MAPPING = {
 # component's tests. For these, the ctest label queried is "multigpu_<category>"
 # (e.g. multigpu_full) instead of the base "<category>" label, so the job selects
 # only the multi-GPU tests defined in the component's test_categories.yaml.
-MULTI_GPU_COMPONENTS = {"hipfft-multi-gpu", "rocfft-multi-gpu"}
+MULTI_GPU_COMPONENTS = {"hipfft-multi-gpu", "rocfft-multi-gpu", "rocblas-multi-gpu"}
 
 # Get the test component from environment (required - no default)
 test_component_job_name = os.getenv("TEST_COMPONENT")
@@ -127,8 +128,10 @@ TOTAL_SHARDS = os.getenv("TOTAL_SHARDS", 1)
 # coverage for any number of (gtest-binary) entries. Single-entry components are
 # unaffected either way, so this is safe to keep narrowly scoped.
 GTEST_ONLY_SHARDING_COMPONENTS = {
+    "rocfft",
     "rocsparse",
     "hipsparse",
+    "hipsparselt",
     "hipkernelprovider",
     "miopenprovider",
     "miopen",

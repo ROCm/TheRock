@@ -30,6 +30,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:exactly`               | Build and test only the architectures named by the `ci:gfx...` labels, dropping the defaults. See [Running exactly the architectures you label](#running-exactly-the-architectures-you-label).    |
 | `ci:asan`                  | Enable ASAN CI builds and tests. ASAN CI is skipped by default on PRs unless this label is present.                                                                                               |
 | `ci:host-asan`             | Alias for `ci:asan`. Enable ASAN CI builds and tests.                                                                                                                                             |
+| `ci:windows-driver`        | Enable Windows driver CI, which builds Comgr and the HIP/OpenCL runtimes with the `windows-release-driver` preset. Skipped by default on PRs unless this label is present.                        |
 | `ci:run-multi-gpu`         | Opt-in to running multi-GPU tests.                                                                                                                                                                |
 | `ci:run-wsl`               | Also test the Linux build on the WSL GPU runner (`test-runs-on-wsl`), as non-blocking `Test <family> (WSL)` jobs for WSL-capable components (hip-tests, rocrtst). Adds to native tests.           |
 | `ci:cpu-test-only`         | Run only CPU tests (skip GPU tests). Useful for changes that don't require GPU testing.                                                                                                           |
@@ -59,7 +60,23 @@ The following labels may be added to a pull request to modify CI behavior:
 Multi-Arch CI skips builds and tests on draft pull requests. A draft is usually
 not ready for review, and every push to one would otherwise cost a full CI run
 (builds plus GPU test time). The setup job still runs, logs why CI was skipped,
-and reports the reason in the job summary, so required status checks still pass.
+and reports the reason in the job summary.
+
+The workflow's summary check (for example `Multi-Arch CI Summary`) **fails** on
+a draft skip, with a message saying why. This is on purpose: a run that built
+and tested nothing must never satisfy a required check. A draft cannot be
+merged anyway, and the failure clears as soon as a run builds and tests.
+Skips for other reasons (`ci:skip`, docs-only changes, the per-workflow labels
+below) still pass. That includes a draft that would skip for one of those
+reasons once it is ready; for example, the ASAN workflow's summary stays green
+on a draft without the `ci:asan` label.
+
+The setup job reads the draft state and labels from the GitHub API when it
+starts, not from the event that triggered the run. GitHub does not guarantee the
+order in which runs start, so a run for a push made while the pull request was
+a draft can start after the pull request is marked ready. Reading the live state
+means that run builds instead of skipping. If the API lookup fails, setup falls
+back to the event's values and logs why.
 
 To get CI signal on a draft:
 
@@ -68,6 +85,10 @@ To get CI signal on a draft:
 - **Add the `ci:run-on-draft` label.** CI starts immediately (the workflows
   trigger on `labeled`) and keeps running on every subsequent push while the
   pull request stays a draft.
+- **Re-run all jobs** on the skipped run after doing either of the above.
+  Setup reads the current state, so the re-run builds and tests. **Re-run
+  failed jobs** does not work here: it re-runs only the failed summary, which
+  reuses the setup job's earlier draft-skip result and fails again.
 
 If a pull request has both `ci:skip` and `ci:run-on-draft`, `ci:skip` wins and
 nothing runs.
@@ -95,12 +116,14 @@ these inputs. They apply only to `pull_request` events and are ignored on
 CI is skipped by the first matching check:
 
 1. The `ci:skip` label is present.
-1. The pull request is a draft without the `ci:run-on-draft` label.
 1. `pull_request_opt_in_label` is set and the pull request lacks it.
 1. `pull_request_opt_out_label` is set and the pull request has it. The opt-out
    label takes precedence over the opt-in label.
-1. Only skippable files changed (see [Pull request](#pull-request)).
 1. The `asan` variant is built without the `ci:asan` or `ci:host-asan` label.
+1. Only skippable files changed (see [Pull request](#pull-request)).
+1. The pull request is a draft without the `ci:run-on-draft` label. This is
+   the only skip that fails the summary check (see
+   [Draft pull requests](#draft-pull-requests)).
 
 For example, with `pull_request_opt_in_label: "ci:asan"`, a pull request
 without the `ci:asan` label is skipped even if it has `ci:gfx...` or
@@ -109,7 +132,16 @@ without the `ci:asan` label is skipped even if it has `ci:gfx...` or
 TheRock's own workflows set the inputs as follows:
 
 - [`multi_arch_ci.yml`](../../.github/workflows/multi_arch_ci.yml) passes empty
-  values for both, so only the common skip checks apply.
+  values for both by default, so only the common skip checks apply. Callers
+  may set `pull_request_opt_in_label`.
+- [`multi_arch_ci_windows_driver.yml`](../../.github/workflows/multi_arch_ci_windows_driver.yml)
+  calls main CI with `build_variant: windows-driver` and
+  `pull_request_opt_in_label: "ci:windows-driver"`. With that label, it builds
+  the compiler-runtime stage, including Comgr and the HIP/OpenCL runtimes,
+  with the driver preset. This
+  variant disables other stages, artifact reuse, GPU tests, packages, and
+  frameworks, regardless of their enabling labels. Architecture labels select
+  the Windows GPU families as usual.
 - [`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml)
   passes `pull_request_opt_in_label: "ci:asan"` and an empty opt-out label.
   Because the opt-in check runs before the `asan` variant check, a pull request
@@ -202,9 +234,7 @@ with:
 > the family's sandbox runner was blank, which is the case outside rocm-systems
 > pull requests, including nightly and `workflow_dispatch` runs. With
 > `run_rocm_tests` defaulting to `true`, they now run on the regular runner.
-> Callers that want the old behavior set `run_rocm_tests: false`; TheRock's
-> [`multi_arch_release_asan.yml`](../../.github/workflows/multi_arch_release_asan.yml)
-> does so.
+> Callers that want the old behavior set `run_rocm_tests: false`.
 
 #### Building frameworks with published ROCm
 
@@ -245,7 +275,10 @@ CI runs on pushes to `main` if modified files pass the filters in
 The
 [`multi_arch_release.yml`](https://github.com/ROCm/rockrel/blob/main/.github/workflows/multi_arch_release.yml)
 workflow in https://github.com/ROCm/rockrel runs once a day. It selects _all_
-families, builds release artifacts, and runs comprehensive tests.
+families, builds release artifacts, and runs comprehensive tests. Families with
+a WSL runner (`test-runs-on-wsl`) are also tested on WSL, as with the
+`ci:run-wsl` label, in a separate non-blocking `test_artifacts.yml` run whose
+name includes the WSL runner label.
 
 ### Workflow dispatch
 
