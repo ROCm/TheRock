@@ -65,6 +65,7 @@ CI_LABELS: list[Label] = [
     Label("ci:run-non-multi-arch", COLOR_CI_GENERAL, "Opt-in to running non-multi-arch CI on a pull request"),
     Label("ci:asan", COLOR_CI_GENERAL, "Opt-in to building ASAN"),
     Label("ci:host-asan", COLOR_CI_GENERAL, "Opt-in to running multi-arch host-asan CI on a pull request"),
+    Label("ci:windows-driver", COLOR_CI_GENERAL, "Opt-in to building Windows driver Comgr and runtimes"),
     Label("ci:run-multi-gpu", COLOR_CI_GENERAL, "Opt-in to running multi-GPU tests"),
     Label("ci:run-wsl", COLOR_CI_GENERAL, "Opt-in to also running WSL-capable Linux tests on WSL GPU runners (non-blocking)"),
     Label("ci:cpu-test-only", COLOR_CI_GENERAL, "Run only CPU tests (skip GPU tests)"),
@@ -135,6 +136,7 @@ CI_LABELS: list[Label] = [
     Label("ci:rocjitsu:gfx125x", COLOR_CI_ROCJITSU_GFX, "Opt-in to gfx125x tests on the rocjitsu GPU emulator (CPU runners, adds build)"),
     # test: labels (project-specific test opt-in)
     Label("test:hipblaslt", COLOR_TEST, "Run full tests for hipblaslt"),
+    Label("test:hipblaslt-rocjitsu-race", COLOR_TEST, "Run the hipBLASLt rocjitsu race check (gfx942 and gfx950)"),
     Label("test:hipcub", COLOR_TEST, "Run full tests for hipcub"),
     Label("test:miopen", COLOR_TEST, "Run full tests for miopen"),
     Label("test:rocblas", COLOR_TEST, "Run full tests for rocblas"),

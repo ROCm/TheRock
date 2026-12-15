@@ -12,8 +12,10 @@ import pytest
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
 from _therock_utils.python_package_publishing import (
+    ASAN_BUILD_VARIANTS,
     build_variant_index_suffix,
     get_python_index,
+    is_asan_variant,
 )
 
 
@@ -88,3 +90,31 @@ def test_build_variant_index_suffix_rejects_unknown(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         build_variant_index_suffix(build_variant)
+
+
+# ---------------------------------------------------------------------------
+# ASAN_BUILD_VARIANTS / is_asan_variant
+# ---------------------------------------------------------------------------
+
+
+def test_asan_build_variants_are_the_asan_family() -> None:
+    assert set(ASAN_BUILD_VARIANTS) == {
+        "asan",
+        "asan-debug",
+        "host-asan",
+        "host-asan-debug",
+    }
+
+
+@pytest.mark.parametrize(
+    "build_variant, expected",
+    [
+        ("asan", True),
+        ("host-asan-debug", True),
+        ("release", False),
+        ("tsan", False),
+        ("foo", False),
+    ],
+)
+def test_is_asan_variant(build_variant: str, expected: bool) -> None:
+    assert is_asan_variant(build_variant) is expected

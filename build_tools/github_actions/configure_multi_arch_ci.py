@@ -424,6 +424,9 @@ class CIInputs:
     # Per-platform GPU family selections parsed from reusable workflow inputs.
     linux_amdgpu_families: list[str] = field(default_factory=list)
     windows_amdgpu_families: list[str] = field(default_factory=list)
+    # Families allowed to run tests; empty means no restriction.
+    linux_test_amdgpu_families: list[str] = field(default_factory=list)
+    windows_test_amdgpu_families: list[str] = field(default_factory=list)
     linux_test_labels: list[str] = field(default_factory=list)
     windows_test_labels: list[str] = field(default_factory=list)
 
@@ -642,6 +645,12 @@ class CIInputs:
             ),
             windows_amdgpu_families=_parse_comma_list(
                 os.environ.get("WINDOWS_AMDGPU_FAMILIES", "")
+            ),
+            linux_test_amdgpu_families=_parse_comma_list(
+                os.environ.get("LINUX_TEST_AMDGPU_FAMILIES", "")
+            ),
+            windows_test_amdgpu_families=_parse_comma_list(
+                os.environ.get("WINDOWS_TEST_AMDGPU_FAMILIES", "")
             ),
             linux_test_labels=linux_test_labels,
             windows_test_labels=windows_test_labels,
@@ -1597,6 +1606,8 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
 
     _validate_family_names(linux_names, all_families)
     _validate_family_names(windows_names, all_families)
+    _validate_family_names(ci_inputs.linux_test_amdgpu_families, all_families)
+    _validate_family_names(ci_inputs.windows_test_amdgpu_families, all_families)
 
     # Validate that test-only families have corresponding build labels.
     # Tests depend on build artifacts, so ci:test:gfx* requires ci:gfx* or ci:build:gfx*.
@@ -1611,6 +1622,17 @@ def select_targets(ci_inputs: CIInputs) -> TargetSelection:
             raise ValueError(
                 f"ci:test:{target} label requires a corresponding build label "
                 f"(ci:{target} or ci:build:{target}). Tests depend on build artifacts."
+            )
+    # Likewise, *_test_amdgpu_families can only list families that are built.
+    for platform, test_families, names in (
+        ("linux", ci_inputs.linux_test_amdgpu_families, linux_names),
+        ("windows", ci_inputs.windows_test_amdgpu_families, windows_names),
+    ):
+        missing = [f for f in test_families if f not in names]
+        if missing:
+            raise ValueError(
+                f"{platform}_test_amdgpu_families lists families that are not "
+                f"built on {platform}: {missing}. Tests depend on build artifacts."
             )
 
     # TODO: For workflow_dispatch, a family requested for a specific platform
@@ -1867,6 +1889,30 @@ def decide_jobs(
             build_pytorch=JobGroupDecision(action=build_pytorch_action),
             test_pytorch=JobGroupDecision(action=build_pytorch_action),
             build_jax=JobGroupDecision(action=build_jax_action),
+        )
+
+    if ci_inputs.build_variant == "windows-driver":
+        # Driver binaries use different build settings from standard stage
+        # artifacts. Always rebuild them and leave distribution jobs off.
+        print("  Windows driver build: compiler-runtime only, without stage reuse")
+        return JobDecisions(
+            build_rocm=BuildRocmDecision(
+                action=JobAction.RUN,
+                stage_decisions={
+                    stage: (
+                        JobAction.RUN if stage == "compiler-runtime" else JobAction.SKIP
+                    )
+                    for stage in _get_all_build_stages()
+                },
+            ),
+            test_rocm=TestRocmDecision(
+                action=JobAction.SKIP,
+                test_type_reason="Windows driver artifacts are validated by the build",
+            ),
+            build_rocm_python=JobGroupDecision(action=JobAction.SKIP),
+            build_pytorch=JobGroupDecision(action=JobAction.SKIP),
+            test_pytorch=JobGroupDecision(action=JobAction.SKIP),
+            build_jax=JobGroupDecision(action=JobAction.SKIP),
         )
 
     # Build ROCm.
@@ -2161,6 +2207,22 @@ def _expand_build_config_for_platform(
         build_only_families = []
     if test_only_families is None:
         test_only_families = []
+    # *_test_amdgpu_families narrows which families run tests.
+    test_families = (
+        ci_inputs.linux_test_amdgpu_families
+        if platform == "linux"
+        else ci_inputs.windows_test_amdgpu_families
+    )
+    if test_families:
+        # Families a ci:build:gfx* label (without ci:test:gfx*) made build-only.
+        label_build_only = [
+            f for f in build_only_families if f not in test_only_families
+        ]
+        # Test only the listed families, like ci:test:gfx*, unless a label above
+        # made them build-only.
+        test_only_families = [f for f in test_families if f not in label_build_only]
+        # All other families are build-only, even with ci:run-all-archs.
+        build_only_families = [f for f in families if f not in test_only_families]
     build_variant = variant_config["build_variant_label"]
 
     # Extract kernel type from test_runner:<kernel> PR label (e.g. "oem").
@@ -2282,6 +2344,7 @@ def _expand_build_config_for_platform(
         test_runs_on_cpu = (
             ""
             if jobs.test_rocm.action == JobAction.SKIP
+            or (test_families and family_name not in test_families)
             else get_cpu_test_runner(platform)
         )
 

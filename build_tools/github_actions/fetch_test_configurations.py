@@ -5,12 +5,13 @@
 This script determines what test configurations to run.
 
 Outputs (written to $GITHUB_OUTPUT):
-  - sanity_component: JSON object for sanity, or null when excluded. When
-    selected, sanity must pass before other components run. Its ``test_runner``
-    field is non-empty only on GPU runners.
-  - components: JSON array of component configs for the regular test matrix
-    (excludes sanity, which is output separately above).
-  - platform: lowercase OS name derived from RUNNER_OS.
+  - test_config: JSON object bundling the whole test matrix, with keys:
+      - sanity_component: JSON object for sanity, or null when excluded. When
+        selected, sanity must pass before other components run. Its
+        ``test_runner`` field is non-empty only on GPU runners.
+      - components: JSON array of component configs for the regular test matrix
+        (excludes sanity, which is nested separately above).
+      - platform: lowercase OS name derived from RUNNER_OS.
 
 Required environment variables:
   - RUNNER_OS (https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-what-your-workflow-does/store-information-in-variables#detecting-the-operating-system)
@@ -80,6 +81,7 @@ TEST_ONLY_TARGET_STAGES: dict[str, str] = {
     "rocgdb-cpu": "debug-tools",  # split job
     "rocgdb-gpu": "debug-tools",  # split job
     "hipthreads_examples": "math-libs",  # ctest target
+    "hipblaslt-rocjitsu-race": "math-libs",  # ships inside hipBLASLt
     "miopen-dbsync": "math-libs",  # ctest target
     "tensilelite": "math-libs",  # ships inside hipBLASLt
     "tensilelite-common": "math-libs",  # ships inside hipBLASLt
@@ -814,6 +816,33 @@ test_matrix = {
         "expect_failure": {"linux": ["gfx125X-dcgpu"]},
         "total_shards_dict": {"linux": 3},
     },
+    # The hipBLASLt clients ship the runner and define the supported emulated
+    # devices. The two small workloads fit in the quick tier. Keep the test
+    # advisory during rollout and exclude ASAN builds until their instrumented
+    # libraries have been validated under rocjitsu.
+    "hipblaslt-rocjitsu-race": {
+        "job_name": "hipblaslt-rocjitsu-race",
+        "base_project": "hipblaslt",
+        "skip_stages": ["emulation", "math-libs"],
+        "fetch_artifact_args": "--blas --rocjitsu --tests",
+        "additional_requirements_files": [
+            _get_artifact_path("share/hipblaslt/tensilelite/requirements-test.txt"),
+        ],
+        "timeout_minutes": 15,
+        "test_script": f"python {_get_artifact_path('share/hipblaslt/rocjitsu/rocjitsu_race_smoke.py')}",
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "include_family": {
+            "linux": ["gfx942", "gfx950"],
+        },
+        "expect_failure": {
+            "linux": ["gfx942", "gfx950"],
+        },
+        "total_shards_dict": {
+            "linux": 1,
+        },
+    },
     # SOLVER tests
     "hipsolver": {
         "job_name": "hipsolver",
@@ -1161,7 +1190,8 @@ test_matrix = {
         # or rocjitsu build is paid for on quick (the runner script also self-skips on
         # TEST_TYPE=quick as a backstop). Runs serially (MIOPEN_DBSYNC_MAX_THREADS=1)
         # under rocjitsu; full set (gfx942 304+228, gfx950 256) + artifact fetch + rocjitsu
-        # build measures ~15 min, so 30 gives margin and fails a hung interposer faster.
+        # build measures ~15 min, so 30 gives margin and fails a hung interposer faster. A
+        # gfx120X-all job runs two compute unit configs (gfx1200 and gfx1201).
         "timeout_minutes": 30,
         "test_script": "python ./build/share/miopen/bin/run_dbsync_rocjitsu.py",
         "platform": ["linux"],
@@ -1170,7 +1200,12 @@ test_matrix = {
         # StaticFDBSync skips itself at runtime under ASAN.
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
         "include_family": {
-            "linux": ["gfx942", "gfx950", "gfx90a"],
+            "linux": [
+                "gfx942",
+                "gfx950",
+                "gfx90a",
+                "gfx120X-all",
+            ],
         },
         "total_shards_dict": {
             "linux": 1,
@@ -1960,20 +1995,17 @@ def compute_test_configurations(
             )
             continue
 
-        # Key used for test-label / project selection. Split jobs (e.g. the
-        # multi-GPU variants) declare a "base_project" so that selecting the base
-        # component (via `test:hipfft` label or PROJECTS_TO_TEST=hipfft) also picks
-        # up the variant, which otherwise has no matching label of its own.
+        # Split jobs inherit project selection and test labels from their base
+        # component. They can also be selected by a label matching their key.
         selection_key = test_matrix[key].get("base_project", key)
+        label_matches = (
+            key in expanded_test_labels or selection_key in expanded_test_labels
+        )
 
         # When there is no projects_to_test scope, the labels are the whole
         # selection, so drop anything they do not name. Benchmarks never use
         # test_labels (always empty list).
-        if (
-            key != "sanity"
-            and labels_are_the_scope
-            and selection_key not in expanded_test_labels
-        ):
+        if key != "sanity" and labels_are_the_scope and not label_matches:
             logging.info(f"Excluding job {job_name} since it's not in the test labels")
             continue
 
@@ -2010,7 +2042,7 @@ def compute_test_configurations(
             key == "sanity"
             or selection_key in project_array
             or "*" in project_array
-            or selection_key in expanded_test_labels
+            or label_matches
         ):
             logging.info(f"Requesting job {job_name} with test_type {test_type}")
 
@@ -2288,13 +2320,7 @@ def run():
         event_name=os.getenv("GITHUB_EVENT_NAME"),
         actor=os.getenv("GITHUB_ACTOR"),
     )
-    gha_set_output(
-        {
-            "sanity_component": json.dumps(result["sanity_component"]),
-            "components": json.dumps(result["components"]),
-            "platform": result["platform"],
-        }
-    )
+    gha_set_output({"test_config": json.dumps(result)})
 
 
 if __name__ == "__main__":
