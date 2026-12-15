@@ -388,7 +388,7 @@ jobs:
     name: Build and validate Origami bindings
     needs: [build_python_packages]
     if: ${{ fromJSON(inputs.build_config).build_origami == true }}
-    uses: ./.github/workflows/build_origami_python_wheel.yml
+    uses: ./.github/workflows/build_python_origami_packages.yml
     with:
       sdk_version: ${{ inputs.rocm_package_version }}
       sdk_find_links: ${{ needs.build_python_packages.outputs.package_find_links_url }}

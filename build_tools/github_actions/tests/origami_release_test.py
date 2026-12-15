@@ -9,6 +9,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import zipfile
 import yaml
 
@@ -61,7 +62,7 @@ def reports(wheel, directory):
         "binding_version": "0.1.0+rocm10.1.0rc1",
         "sdk_version": "10.1.0rc1",
     }
-    for minor in ["3.12", "3.13", "3.14", "3.15"]:
+    for minor in set(PYTHON_VERSIONS) - {"3.11"}:
         (directory / f"{minor}.json").write_text(
             json.dumps(dict(base, python=minor + ".0", cpu_tests={"exit_code": 0}))
         )
@@ -111,7 +112,7 @@ def test_gpu_matrix_preserves_release_bypasses():
 
 
 def test_install_uses_requested_device_extra(wheel, monkeypatch):
-    import github_actions.origami_release as release
+    import origami_python_packages as release
 
     monkeypatch.setattr(release, "wheel_targets", lambda _: {"gfx90a", "gfx942"})
     commands = []
@@ -139,15 +140,29 @@ def test_external_flag_override_matches_native_cmake(tmp_path):
     )
 
 
-def test_workflow_orders_sdk_binding_publication_and_gpu_validation():
+def test_workflow_orders_sdk_binding_publication_and_gpu_validation(monkeypatch):
     workflows = TOOLS.parent / ".github/workflows"
-    build = yaml.safe_load((workflows / "build_origami_python_wheel.yml").read_text())[
-        "jobs"
-    ]
-    assert build["validate"]["strategy"]["matrix"]["python-version"] == list(
-        PYTHON_VERSIONS
+    build = yaml.safe_load(
+        (workflows / "build_python_origami_packages.yml").read_text()
+    )["jobs"]
+    import origami_python_packages as origami_release
+
+    outputs = {}
+    monkeypatch.setattr(sys, "argv", ["origami_release.py", "python-matrix"])
+    monkeypatch.setattr(origami_release, "gha_set_output", outputs.update)
+    origami_release.main()
+    assert json.loads(outputs["test_matrix"])["python-version"] == list(PYTHON_VERSIONS)
+    assert json.loads(outputs["build_matrix"])["python-version"] == ["3.11", "3.12"]
+    assert "needs.setup.outputs.test_matrix" in build["validate"]["strategy"]["matrix"]
+    assert "needs.setup.outputs.build_matrix" in build["build"]["strategy"]["matrix"]
+    assert set(build["validate"]["needs"]) == {"setup", "build"}
+    assert all(job["runs-on"] == "ubuntu-26.04" for job in build.values())
+    assert not any(
+        "actions/upload-artifact" in step.get("uses", "")
+        or "actions/download-artifact" in step.get("uses", "")
+        for job in build.values()
+        for step in job["steps"]
     )
-    assert build["build"]["strategy"]["matrix"]["python-version"] == ["3.11", "3.12"]
     assert "validate" in build["upload"]["needs"]
     release = yaml.safe_load((workflows / "multi_arch_release_linux.yml").read_text())[
         "jobs"
@@ -224,3 +239,63 @@ def test_real_binding_promotion_rewrites_extras_and_initializer(wheel, tmp_path)
         f.write(b"changed")
     with pytest.raises(RuntimeError, match="differs from its promotion record"):
         verify_promoted_binding(promoted)
+
+
+@pytest.mark.parametrize(
+    "case,exit_code,passed",
+    [
+        ("<testcase name='passed'/>", 0, 1),
+        ("<testcase name='skipped'><skipped/></testcase>", 0, 0),
+        ("<testcase name='failed'><failure/></testcase>", 1, 0),
+    ],
+)
+def test_gpu_receipt_records_run_and_requires_passing_tests(
+    wheel, tmp_path, monkeypatch, case, exit_code, passed
+):
+    # Exercise report generation on a CPU host; device access and the external
+    # test command supply controlled inputs to the real receipt writer.
+    from github_actions import origami_release
+    import validate_origami_wheel
+
+    report = tmp_path / "gpu.json"
+    build_report = tmp_path / "build.json"
+    build_report.write_text(json.dumps({"sdk_version": "10.1.0rc1"}))
+    family = gpu_families({"gfx942"})[0]["family"]
+
+    def validate(wheel, source, sdk_version, path, cpu_tests, provenance):
+        assert not cpu_tests
+        assert provenance == build_report
+        path.write_text(json.dumps({"sdk_version": sdk_version}))
+
+    def run(command, *, check):
+        assert not check
+        assert "integration" in command
+        report.with_suffix(".xml").write_text(f"<testsuite>{case}</testsuite>")
+        return SimpleNamespace(returncode=exit_code)
+
+    monkeypatch.setattr(validate_origami_wheel, "validate", validate)
+    monkeypatch.setattr(origami_release.subprocess, "run", run)
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        SimpleNamespace(
+            version=SimpleNamespace(hip="fixture"),
+            cuda=SimpleNamespace(
+                is_available=lambda: True,
+                get_device_properties=lambda index: SimpleNamespace(
+                    gcnArchName="gfx942:sramecc+:xnack-", name="fixture GPU"
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    if passed:
+        origami_release.gpu_test(wheel, tmp_path, report, family, build_report)
+    else:
+        with pytest.raises(RuntimeError, match="failed or ran no passing tests"):
+            origami_release.gpu_test(wheel, tmp_path, report, family, build_report)
+    evidence = json.loads(report.read_text())
+    assert evidence["run_id"] == "123"
+    assert evidence["gpu_family"] == family
+    assert evidence["gpu_target"] == "gfx942"
+    assert evidence["gpu_tests"] == {"exit_code": exit_code, "passed": passed}

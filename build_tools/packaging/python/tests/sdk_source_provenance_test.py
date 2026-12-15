@@ -13,14 +13,14 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from origami_wheel_provenance import (
+from sdk_source_provenance import (
     sdk_manifest,
     verify_build_report,
     verify_sdk_source,
 )
 
 
-class OrigamiWheelProvenanceTest(unittest.TestCase):
+class SDKSourceProvenanceTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -56,12 +56,12 @@ class OrigamiWheelProvenanceTest(unittest.TestCase):
             ],
         }
         self.version = patch(
-            "origami_wheel_provenance.importlib.metadata.version", return_value="0.0.0"
+            "sdk_source_provenance.importlib.metadata.version", return_value="0.0.0"
         )
         self.version.start()
         self.addCleanup(self.version.stop)
         self.sdk = patch(
-            "origami_wheel_provenance.sdk_manifest",
+            "sdk_source_provenance.sdk_manifest",
             return_value=(self.manifest, "digest"),
         )
         self.sdk.start()
@@ -69,14 +69,22 @@ class OrigamiWheelProvenanceTest(unittest.TestCase):
 
     def test_matching_source_records_native_manifest(self):
         evidence = verify_sdk_source(self.source, "0.0.0")
-        self.assertEqual(evidence["libraries_revision"], self.revision)
+        self.assertEqual(evidence["source_revision"], self.revision)
         self.assertEqual(evidence["sdk_manifest"], self.manifest)
+
+    def test_other_sdk_submodule_can_use_the_same_verification(self):
+        self.manifest["submodules"][0]["submodule_path"] = "rocm-systems"
+        evidence = verify_sdk_source(self.source, "0.0.0", "rocm-systems")
+        self.assertEqual(evidence["source_revision"], self.revision)
+        self.assertEqual(evidence["source_submodule"], "rocm-systems")
+        with self.assertRaises(RuntimeError):
+            verify_sdk_source(self.source, "0.0.0")
 
     def test_reads_manifest_shipped_by_sdk_core(self):
         manifest = self.root / "therock_manifest.json"
         manifest.write_text(json.dumps(self.manifest))
         with patch(
-            "origami_wheel_provenance.importlib.metadata.distribution"
+            "sdk_source_provenance.importlib.metadata.distribution"
         ) as distribution:
             distribution.return_value.files = [
                 Path("_rocm_sdk_core/share/therock/therock_manifest.json")
@@ -88,7 +96,7 @@ class OrigamiWheelProvenanceTest(unittest.TestCase):
 
     def test_missing_sdk_manifest_is_rejected(self):
         with patch(
-            "origami_wheel_provenance.importlib.metadata.distribution"
+            "sdk_source_provenance.importlib.metadata.distribution"
         ) as distribution:
             distribution.return_value.files = []
             with self.assertRaisesRegex(RuntimeError, "exactly one TheRock"):
@@ -100,12 +108,12 @@ class OrigamiWheelProvenanceTest(unittest.TestCase):
 
     def test_other_libraries_revision_is_rejected(self):
         self.manifest["submodules"][0]["pin_sha"] = "a" * 40
-        with self.assertRaisesRegex(RuntimeError, "Libraries revision"):
+        with self.assertRaisesRegex(RuntimeError, "source revision"):
             verify_sdk_source(self.source, "0.0.0")
 
     def test_unverified_native_patches_are_rejected(self):
         self.manifest["submodules"][0]["patches"] = ["native.patch"]
-        with self.assertRaisesRegex(RuntimeError, "unpatched Libraries"):
+        with self.assertRaisesRegex(RuntimeError, "unpatched source"):
             verify_sdk_source(self.source, "0.0.0")
 
     def test_untracked_source_is_rejected(self):

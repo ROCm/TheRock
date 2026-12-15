@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from origami_wheel_provenance import verify_sdk_source
+from sdk_source_provenance import verify_sdk_source
 
 
 def build_wheel(

@@ -143,7 +143,7 @@ class BuildOrigamiWheelTest(unittest.TestCase):
         self.assertFalse(list(self.output.glob("*.whl")))
 
     def test_build_provenance_records_emitted_wheel(self):
-        evidence = {"sdk_version": "0.0.0", "libraries_revision": "a" * 40}
+        evidence = {"sdk_version": "0.0.0", "source_revision": "a" * 40}
         report = self.root / "provenance.json"
         with patch("build_origami_wheel.verify_sdk_source", return_value=evidence):
             build_wheel(

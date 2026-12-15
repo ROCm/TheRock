@@ -5,40 +5,24 @@
 """Install and test the exact binding artifacts that publication and promotion use."""
 
 import argparse
-from email import message_from_bytes
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
-import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/python"))
 from github_actions.github_actions_api import gha_set_output
+from github_actions.origami_jobs import PYTHON_VERSIONS
 from github_actions.amdgpu_family_matrix import amdgpu_family_info_matrix
 from packaging.utils import parse_wheel_filename
 from packaging.requirements import Requirement
 
 
-def wheel_metadata(wheel: Path):
-    with zipfile.ZipFile(wheel) as archive:
-        return message_from_bytes(
-            archive.read(
-                next(n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
-            )
-        )
-
-
-def wheel_targets(wheel: Path) -> set[str]:
-    return {
-        extra.removeprefix("device-")
-        for extra in wheel_metadata(wheel).get_all("Provides-Extra", [])
-        if extra.startswith("device-gfx")
-    }
+from origami_python_packages import install, wheel_metadata, wheel_targets
 
 
 def gpu_families(targets: set[str]) -> list[dict]:
@@ -81,7 +65,7 @@ def verify_release_receipts(wheel: Path, report_dir: Path | None) -> list[dict]:
     required_python = (
         {"3.11"}
         if any(t.interpreter == "cp311" for t in parse_wheel_filename(wheel.name)[3])
-        else {"3.12", "3.13", "3.14", "3.15"}
+        else set(PYTHON_VERSIONS) - {"3.11"}
     )
     passed_python = {
         ".".join(r.get("python", "").split()[0].split(".")[:2])
@@ -115,7 +99,7 @@ def verify_promoted_binding(wheel: Path) -> dict:
     source_digest = record["validated_sha256"]
     source_reports = record["validation_reports"]
     required_python = (
-        {"3.11"} if "cp311-cp311" in wheel.name else {"3.12", "3.13", "3.14", "3.15"}
+        {"3.11"} if "cp311-cp311" in wheel.name else set(PYTHON_VERSIONS) - {"3.11"}
     )
     passed_python = {
         ".".join(r["python"].split()[0].split(".")[:2])
@@ -137,55 +121,6 @@ def verify_promoted_binding(wheel: Path) -> dict:
     ):
         raise RuntimeError("Promoted binding has incomplete validation evidence")
     return record
-
-
-def install(
-    wheel: Path, find_links: str, index_url: str, published: bool, sdk_target: str = ""
-) -> None:
-    targets = sorted(wheel_targets(wheel))
-    if not targets:
-        raise RuntimeError("SDK binding must declare device extras")
-    target = sdk_target or targets[0]
-    if target not in targets:
-        raise RuntimeError(f"Binding does not declare device-{target}")
-    index = ["--index-url", index_url] if index_url else ["--find-links", find_links]
-    with tempfile.TemporaryDirectory(prefix="origami-consumer-") as tmp:
-        selected = wheel
-        if published:
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "download",
-                    *index,
-                    "--no-deps",
-                    "--only-binary=:all:",
-                    "--dest",
-                    tmp,
-                    "rocm-origami==" + wheel_metadata(wheel)["Version"],
-                ],
-                check=True,
-            )
-            selected = next(Path(tmp).glob("*.whl"))
-            if (
-                hashlib.sha256(selected.read_bytes()).digest()
-                != hashlib.sha256(wheel.read_bytes()).digest()
-            ):
-                raise RuntimeError(
-                    "Published wheel differs from the validated artifact"
-                )
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                *index,
-                str(selected) + f"[test,device-{target}]",
-            ],
-            check=True,
-        )
 
 
 def gpu_test(
@@ -245,50 +180,16 @@ def gpu_test(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "command", choices=["version", "install", "upload", "gpu-matrix", "gpu-test"]
-    )
+    parser.add_argument("command", choices=["gpu-matrix", "gpu-test"])
     parser.add_argument("--wheel-dir", type=Path, required=True)
-    parser.add_argument("--find-links", default="")
-    parser.add_argument("--index-url", default="")
-    parser.add_argument("--published", action="store_true")
-    parser.add_argument("--run-id")
     parser.add_argument("--source-dir", type=Path)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--family")
-    parser.add_argument("--sdk-target", default="")
     args = parser.parse_args()
     wheels = sorted(args.wheel_dir.rglob("*.whl"))
     if not wheels:
         raise RuntimeError("No binding wheels found")
-    if args.command == "version":
-        versions = {wheel_metadata(w)["Version"] for w in wheels}
-        if len(versions) != 1:
-            raise RuntimeError("Binding ABI wheels have different versions")
-        gha_set_output({"binding_version": versions.pop()})
-    elif args.command == "install":
-        if len(wheels) != 1 or not (args.find_links or args.index_url):
-            raise RuntimeError("Consumer install requires one wheel and an SDK index")
-        install(
-            wheels[0], args.find_links, args.index_url, args.published, args.sdk_target
-        )
-    elif args.command == "upload":
-        with tempfile.TemporaryDirectory(prefix="origami-upload-") as tmp:
-            for wheel in wheels:
-                shutil.copy2(wheel, tmp)
-            # Use the shared uploader CLI, including its storage credentials.
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(Path(__file__).with_name("upload_python_packages.py")),
-                    "--input-packages-dir",
-                    tmp,
-                    "--run-id",
-                    args.run_id,
-                ],
-                check=True,
-            )
-    elif args.command == "gpu-matrix":
+    if args.command == "gpu-matrix":
         matrix = []
         for wheel in wheels:
             minor = (

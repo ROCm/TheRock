@@ -44,28 +44,31 @@ def source_revision(source_dir: Path) -> str:
     return revision
 
 
-def verify_sdk_source(source_dir: Path, sdk_version: str) -> dict:
+def verify_sdk_source(
+    source_dir: Path, sdk_version: str, submodule_path: str = "rocm-libraries"
+) -> dict:
     if importlib.metadata.version("rocm") != sdk_version:
         raise RuntimeError("Installed SDK differs from the requested build version")
     manifest, digest = sdk_manifest()
     rows = [
         row
         for row in manifest.get("submodules", [])
-        if row.get("submodule_path") == "rocm-libraries"
+        if row.get("submodule_path") == submodule_path
     ]
     if len(rows) != 1:
-        raise RuntimeError("SDK manifest must identify one Libraries source revision")
+        raise RuntimeError("SDK manifest must identify one matching source revision")
     revision = source_revision(source_dir)
     if rows[0].get("pin_sha") != revision:
-        raise RuntimeError("Binding checkout differs from the SDK's Libraries revision")
+        raise RuntimeError("Binding checkout differs from the SDK's source revision")
     if rows[0].get("patches"):
         raise RuntimeError(
-            "This pilot requires unpatched Libraries inputs; SDK patches need "
+            "This pilot requires unpatched source inputs; SDK patches need "
             "native input verification before reuse"
         )
     return {
         "sdk_version": sdk_version,
-        "libraries_revision": revision,
+        "source_revision": revision,
+        "source_submodule": submodule_path,
         "sdk_manifest_sha256": digest,
         "sdk_manifest": manifest,
     }
@@ -87,16 +90,18 @@ def verify_build_report(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk-source", action="store_true", required=True)
-    parser.parse_args()
+    parser.add_argument("--submodule", default="rocm-libraries")
+    args = parser.parse_args()
+    submodule_path = args.submodule
     manifest, _ = sdk_manifest()
     rows = [
         r
         for r in manifest.get("submodules", [])
-        if r.get("submodule_path") == "rocm-libraries"
+        if r.get("submodule_path") == submodule_path
     ]
     if len(rows) != 1 or rows[0].get("patches"):
-        raise RuntimeError("SDK must identify one unpatched Libraries source")
+        raise RuntimeError("SDK must identify one unpatched matching source")
     revision = rows[0]["pin_sha"]
     if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
-        raise RuntimeError("SDK Libraries source must be a full commit SHA")
+        raise RuntimeError("SDK source must be a full commit SHA")
     print(revision)

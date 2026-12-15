@@ -10,7 +10,9 @@ import shlex
 from _therock_utils.branch_config import load_branch_config
 
 FLAG = "ORIGAMI_PYTHON_BINDINGS"
-PYTHON_VERSIONS = ("3.11", "3.12", "3.13", "3.14", "3.15")
+BUILD_PYTHON_VERSIONS = ("3.11", "3.12")
+# Exercise the regular ABI, the stable ABI minimum, and the latest supported runtime.
+PYTHON_VERSIONS = ("3.11", "3.12", "3.15")
 
 
 def select_origami_jobs(

@@ -17,7 +17,7 @@ import subprocess
 import sys
 import zipfile
 
-from origami_wheel_provenance import verify_build_report
+from sdk_source_provenance import verify_build_report
 from packaging.utils import parse_wheel_filename
 from packaging.tags import sys_tags
 

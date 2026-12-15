@@ -190,124 +190,6 @@ pip install "rocm[libraries,devel,device-gfx942]" --pre \
 > `{run_id}-{platform}/python/` but does not generate an index. To create
 > `index.html`, run the indexer command above against the staged directory.
 
-## Building the Origami bindings wheel
-
-[`build_tools/build_origami_wheel.py`](/build_tools/build_origami_wheel.py) builds
-`bindings/python/rocm-origami` as a standalone Python project against an
-installed shared Origami CMake package. The binding builds a `cp311-cp311` wheel
-on Python 3.11 and a `cp312-abi3` wheel on Python 3.12 or later. The latter covers
-Python 3.12 through 3.15 using the Stable ABI. Python 3.11 support landed in
-[Libraries PR #17565](https://github.com/ROCm/rocm-libraries/pull/17565), which is
-included in TheRock's current Libraries pin.
-Older Libraries pins without the binding project cannot build this wheel.
-The binding project landed in [Libraries PR #10975](https://github.com/ROCm/rocm-libraries/pull/10975),
-merged as `d4f5ee851aa0a99b8c4fdd8f37de111021a8934b`. The automated workflow uses the exact Libraries revision recorded by its SDK,
-including the merged Python 3.11 support.
-
-After installing the intended ROCm SDK wheels, including development files:
-
-```bash
-python -m pip install build 'rocm[libraries,devel]==<SDK version>'
-python build_tools/build_origami_wheel.py \
-  --source-dir rocm-libraries/bindings/python/rocm-origami \
-  --rocm-dir "$(rocm-sdk path --root)" \
-  --sdk-version "$(rocm-sdk version)" \
-  --wheel-dir build/origami-wheels
-```
-
-The helper reads device extras from the installed `rocm` distribution; explicit
-`--sdk-target gfx942` options can select targets. The backend generates the SDK
-version label, exact dependency pin, matching device extras, and standard SDK
-initializer. Import requires the selected SDK version and preloads its HIP and
-Origami libraries. For a system-ROCm build, omit `--sdk-version` and point
-`--rocm-dir` at its installed prefix. That wheel has no SDK dependency or SDK
-initialization hook behavior.
-Inherited `ROCM_SDK_VERSION` and `ROCM_SDK_TARGETS` settings do not affect a
-system-ROCm build; SDK builds use the command's explicit version and targets.
-
-The helper passes the installed prefix through `CMAKE_PREFIX_PATH`. Temporary
-build files stay outside the source tree and are removed after success or
-failure. Build isolation is on by default; `--no-isolation` uses installed
-backend dependencies. The Python project never builds native Origami, and the
-wheel contains no native Origami runtime or tests. Linux extensions retain the
-versioned dependency on `liborigami.so.1`.
-
-[Build and validate Origami Python wheels](/.github/workflows/build_origami_python_wheel.yml)
-builds the Python 3.11 wheel and the Stable ABI wheel after this run's SDK
-packages are available. Separate consumer jobs validate Python 3.11 through 3.15.
-Only after all CPU jobs pass are the binding wheels uploaded to the run's shared
-Python artifact prefix, using the existing uploader. Build and validation reports
-remain in the run's GitHub artifacts. Manual dispatch can also select an exact
-SDK version, its find-links URL and a device target.
-
-The workflow reads `therock_manifest.json` from the installed SDK and checks out
-that immutable Libraries commit. A clean binding checkout must match the manifest.
-SDKs with Libraries patches remain rejected until their applied source inputs can
-be verified. Reports record the SDK manifest and digest, Libraries commit, device
-targets, binding version, wheel digest, environment, loaded libraries and tests.
-
-### Enabling the jobs
-
-`ORIGAMI_PYTHON_BINDINGS` is a BOOL flag in `FLAGS.cmake`, defaulting to OFF.
-Enable it for a branch through `BRANCH_CONFIG.json`:
-
-```json
-{"flags": {"ORIGAMI_PYTHON_BINDINGS": true}}
-```
-
-The native build records the same flag in its distribution manifest. An explicit
-`-DTHEROCK_FLAG_ORIGAMI_PYTHON_BINDINGS=ON` in an external CI source configuration
-also selects the jobs. Enabling the flag requires an SDK built from a Libraries
-revision containing Python 3.11 support. The current Libraries pin still has
-ranking baseline failures in the binding suite. The test input repair is reviewed
-separately; CPU validation remains required before publication.
-
-For Linux release builds, CI selects the jobs when Origami or its binding changes.
-Nightly and prerelease builds select them for every enabled SDK build. A selected
-binding job requires this run's SDK packages; partial builds cannot silently skip
-that dependency. Failures propagate to the calling CI workflow. The binding jobs
-are separate from the native CMake build. Windows and instrumented builds do not
-claim this wheel path.
-
-### Publishing and promotion
-
-The normal Linux publisher waits for binding CPU validation and artifact upload,
-then publishes the separate `rocm-origami` wheels beside the SDK. The ownership
-map assigns them to the existing `core/whl-next` index. Upload and promotion
-classify them as SDK binding consumers, while retaining the current core bucket
-and public aggregate index.
-
-[GPU validation](/.github/workflows/test_origami_python_wheels.yml) runs after
-publication, for both Python ABIs and the Linux families covered by
-`amdgpu_family_matrix.py`, honoring its release-test bypasses. It downloads the
-published wheel, verifies its digest against the validated artifact, checks SDK
-loading, requires a usable ROCm device and runs the binding's integration tests.
-Failure, or a run with no passing tests, cannot satisfy the promotion gate.
-When the release builds PyTorch, the enabled Origami path waits for its Python
-3.11 and 3.12 wheels to publish before GPU validation. If PyTorch builds are
-disabled, matching PyTorch wheels must already exist in the release index;
-consumer installation fails if their SDK dependency differs.
-
-Stable promotion requires the CPU and GPU JSON reports downloaded from that run:
-
-```bash
-python build_tools/packaging/promote_packages.py \
-  --input-dir release-candidates --match-files 'rocm_origami-*.whl' \
-  --binding-validation-dir validation-reports
-```
-
-The gate checks the original wheel digest, SDK version, binding version, every
-claimed Python runtime and every applicable release-tested GPU family. Promotion
-rewrites SDK dependencies and device extras to `~=X.Y.Z`, and the generated import
-check to `X.Y.*`. It writes a `.promotion.json` record beside each promoted wheel,
-with both wheel digests and the validation reports. Structured stable-staging
-upload verifies that record before uploading the wheel. Retain it beside the
-promoted wheel when preparing the release upload.
-
-The implementation follows [RFC0019](https://github.com/ROCm/TheRock/pull/6050).
-Release enablement still requires actual SDK consumer and GPU workflow evidence;
-local unit tests do not establish that a published release has passed those jobs.
-
 ## Mirroring Third-Party Python Dependencies
 
 [`mirror_python_dependencies.py`](/build_tools/packaging/python/mirror_python_dependencies.py)
@@ -440,6 +322,134 @@ Instead:
 > The `rocm` meta package requires a device wheel for the selected GFX ISA target
 > (for example, `rocm-sdk-device-gfx942`). If it is not available in the selected
 > package index, installation may be incomplete.
+
+## Building the Origami bindings wheel
+
+[`build_tools/packaging/python/build_origami_wheel.py`](/build_tools/packaging/python/build_origami_wheel.py) builds
+`bindings/python/rocm-origami` as a standalone Python project against an
+installed shared Origami CMake package. The binding builds a `cp311-cp311` wheel
+on Python 3.11 and a `cp312-abi3` wheel on Python 3.12 or later. The latter covers
+Python 3.12 through 3.15 using the Stable ABI. Python 3.11 support landed in
+[Libraries PR #17565](https://github.com/ROCm/rocm-libraries/pull/17565), which is
+included in TheRock's current Libraries pin.
+Older Libraries pins without the binding project cannot build this wheel.
+The binding project landed in [Libraries PR #10975](https://github.com/ROCm/rocm-libraries/pull/10975),
+merged as `d4f5ee851aa0a99b8c4fdd8f37de111021a8934b`. The automated workflow uses the exact Libraries revision recorded by its SDK,
+including the merged Python 3.11 support.
+
+After installing the intended ROCm SDK wheels, including development files:
+
+```bash
+python -m pip install build 'rocm[libraries,devel]==<SDK version>'
+python build_tools/packaging/python/build_origami_wheel.py \
+  --source-dir rocm-libraries/bindings/python/rocm-origami \
+  --rocm-dir "$(rocm-sdk path --root)" \
+  --sdk-version "$(rocm-sdk version)" \
+  --wheel-dir build/origami-wheels
+```
+
+The helper reads device extras from the installed `rocm` distribution; explicit
+`--sdk-target gfx942` options can select targets. The backend generates the SDK
+version label, exact dependency pin, matching device extras, and standard SDK
+initializer. Import requires the selected SDK version and preloads its HIP and
+Origami libraries. For a system-ROCm build, omit `--sdk-version` and point
+`--rocm-dir` at its installed prefix. That wheel has no SDK dependency or SDK
+initialization hook behavior.
+Inherited `ROCM_SDK_VERSION` and `ROCM_SDK_TARGETS` settings do not affect a
+system-ROCm build; SDK builds use the command's explicit version and targets.
+
+The helper passes the installed prefix through `CMAKE_PREFIX_PATH`. Temporary
+build files stay outside the source tree and are removed after success or
+failure. Build isolation is on by default; `--no-isolation` uses installed
+backend dependencies. The Python project never builds native Origami, and the
+wheel contains no native Origami runtime or tests. Linux extensions retain the
+versioned dependency on `liborigami.so.1`.
+
+[Build and validate Origami Python wheels](/.github/workflows/build_python_origami_packages.yml)
+builds the Python 3.11 wheel and the Stable ABI wheel after this run's SDK
+packages are available. Separate consumer jobs validate Python 3.11, 3.12 and 3.15: the regular ABI,
+the Stable ABI minimum, and the latest supported interpreter. The version lists
+live in `build_tools/github_actions/origami_jobs.py`.
+Only after all CPU jobs pass are the binding wheels uploaded to the run's shared
+Python artifact prefix, using the existing uploader. Build and validation reports
+remain under the run's S3 `logs/python-packages/origami-*` directories, using
+TheRock's [workflow output layout](../development/workflow_outputs.md) and
+[artifact bucket configuration](../development/s3_buckets.md). Manual dispatch can also select an exact
+SDK version, its find-links URL and a device target.
+
+The workflow reads `therock_manifest.json` from the installed SDK and checks out
+that immutable Libraries commit. A clean binding checkout must match the manifest.
+SDKs with Libraries patches remain rejected until their applied source inputs can
+be verified. Reports record the SDK manifest and digest, Libraries commit, device
+targets, binding version, wheel digest, environment, loaded libraries and tests.
+
+### Enabling the jobs
+
+`ORIGAMI_PYTHON_BINDINGS` is a BOOL flag in `FLAGS.cmake`, defaulting to OFF.
+Enable it for a branch through `BRANCH_CONFIG.json`:
+
+```json
+{"flags": {"ORIGAMI_PYTHON_BINDINGS": true}}
+```
+
+The native build records the same flag in its distribution manifest. An explicit
+`-DTHEROCK_FLAG_ORIGAMI_PYTHON_BINDINGS=ON` in an external CI source configuration
+also selects the jobs. Enabling the flag requires an SDK built from a Libraries
+revision containing Python 3.11 support. The current Libraries pin still has
+ranking baseline failures in the binding suite. The test input repair is reviewed
+separately; CPU validation remains required before publication.
+
+For Linux release builds, CI selects the jobs when Origami or its binding changes.
+Nightly and prerelease builds select them for every enabled SDK build. A selected
+binding job requires this run's SDK packages; partial builds cannot silently skip
+that dependency. Failures propagate to the calling CI workflow. The binding jobs
+are separate from the native CMake build. Windows and instrumented builds do not
+claim this wheel path.
+
+### Publishing and promotion
+
+The normal Linux publisher waits for binding CPU validation and artifact upload,
+then publishes the separate `rocm-origami` wheels beside the SDK. The ownership
+map assigns them to the existing `core/whl-next` index. Upload and promotion
+classify them as SDK binding consumers, while retaining the current core bucket
+and public aggregate index.
+
+[GPU validation](/.github/workflows/test_python_origami_packages.yml) runs after
+publication, for both Python ABIs and the Linux families covered by
+`amdgpu_family_matrix.py`, honoring its release-test bypasses. It downloads the
+published wheel, verifies its digest against the validated artifact, checks SDK
+loading, requires a usable ROCm device and runs the binding's integration tests.
+Failure, or a run with no passing tests, cannot satisfy the promotion gate.
+When the release builds PyTorch, the enabled Origami path waits for its Python
+3.11 and 3.12 wheels to publish before GPU validation. If PyTorch builds are
+disabled, matching PyTorch wheels must already exist in the release index;
+consumer installation fails if their SDK dependency differs.
+
+Stable promotion requires the CPU and GPU JSON reports downloaded from that run.
+The intermediate wheels and their provenance are stored under
+`logs/python-packages/origami-build-<Python version>`; CPU and GPU reports use
+`origami-cpu-<Python version>` and `origami-gpu-<family>-<Python version>` groups.
+Download the selected report groups with
+`build_tools/packaging/python/python_workflow_artifacts.py download --run-id <run> --group <group> --directory validation-reports`.
+Use the same `RELEASE_TYPE` as the source run to select its artifact bucket:
+
+```bash
+python build_tools/packaging/promote_packages.py \
+  --input-dir release-candidates --match-files 'rocm_origami-*.whl' \
+  --binding-validation-dir validation-reports
+```
+
+The gate checks the original wheel digest, SDK version, binding version, every
+selected CI Python runtime and every applicable release-tested GPU family. Promotion
+rewrites SDK dependencies and device extras to `~=X.Y.Z`, and the generated import
+check to `X.Y.*`. It writes a `.promotion.json` record beside each promoted wheel,
+with both wheel digests and the validation reports. Structured stable-staging
+upload verifies that record before uploading the wheel. Retain it beside the
+promoted wheel when preparing the release upload.
+
+The implementation follows [RFC0019](https://github.com/ROCm/TheRock/pull/6050).
+Release enablement still requires actual SDK consumer and GPU workflow evidence;
+local unit tests do not establish that a published release has passed those jobs.
 
 ## Using Packages from Frameworks
 
