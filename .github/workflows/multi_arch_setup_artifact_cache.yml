@@ -85,7 +85,7 @@ jobs:
     runs-on: >-
       ${{ inputs.runs_on || (inputs.platform == 'windows'
           && 'az-windows-scale-rocm-default-prod'
-          || 'az-linux-scale-rocm-default-prod') }}
+          || 'az-linux-scale-rocm-small-prod') }}
     timeout-minutes: 15
     permissions:
       contents: read
