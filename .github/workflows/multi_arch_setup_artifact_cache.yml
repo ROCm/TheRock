@@ -107,7 +107,6 @@ jobs:
       # Same build directories as the stage builds: paths end up in toolchain
       # files, so they affect fingerprints.
       BUILD_DIR: ${{ inputs.platform == 'windows' && 'B:\build' || 'build' }}
-      CMAKE_PRESET: ${{ inputs.cmake_preset }}
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
       CACHE_INCLUDE: ${{ inputs.include }}
     outputs:
@@ -176,29 +175,29 @@ jobs:
           gh auth setup-git --hostname github.com
           python build_tools/fetch_sources.py --stage compiler-runtime --jobs 12 --depth 1
 
-      # Keep the cmake arguments in sync with the Configure step of
-      # multi_arch_build_portable_linux_artifacts.yml and
-      # multi_arch_build_windows_artifacts.yml: the preset sets build flags and
-      # the compiler launchers end up in toolchain files, so both affect
-      # fingerprints. The stage build checks that its fingerprints match before
-      # restoring anything. configure_stage.py prints shell-quoted arguments,
-      # hence the eval.
-      - name: Configure compiler-runtime
+      - name: Get stage configuration
+        id: stage_config
         env:
           # The Linux stage build configures for manylinux.
           CONFIGURE_STAGE_ARGS: ${{ inputs.platform == 'linux' && '--manylinux' || '' }}
         run: |
-          cmake_args="$(python build_tools/configure_stage.py \
+          python build_tools/configure_stage.py \
             --stage=compiler-runtime \
             --platform="${CACHE_PLATFORM}" \
             --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
-            ${CONFIGURE_STAGE_ARGS} --oneline)"
-          eval cmake -B "\"\${BUILD_DIR}\"" -S . -GNinja \
-            ${CMAKE_PRESET:+"--preset=\"\${CMAKE_PRESET}\""} \
+            ${CONFIGURE_STAGE_ARGS} \
+            --gha-output
+
+      # Keep in sync with the stage builds' Configure step: these arguments
+      # affect fingerprints.
+      - name: Configure compiler-runtime
+        run: | # zizmor: ignore[template-injection]
+          cmake -B "${BUILD_DIR}" -S . -GNinja \
+            ${{ inputs.cmake_preset && format('--preset={0}', inputs.cmake_preset) }} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
-            "${cmake_args}"
+            ${{ steps.stage_config.outputs.cmake_args }}
 
       - name: Configure AWS credentials for artifact uploads
         uses: ./.github/actions/configure_aws_artifacts_credentials
