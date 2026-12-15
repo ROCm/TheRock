@@ -130,6 +130,11 @@ example OIDC to a scoped writer role) and are not available to `pull_request`
 jobs, which therefore can read but never write. Readers accept any existing entry
 because only trusted jobs can create one. CI identity and permissions must prevent
 untrusted jobs from modifying either the database or trusted artifact objects.
+Trusted cache objects reside in a location only the publisher identity can write;
+`pull_request` jobs read those objects but upload their own CI artifacts to a
+separate, isolated location. This write isolation is enforced at the IAM/storage
+layer through a dedicated publisher role scoped to approved producer workflows and
+protected refs, not by workflow conditions alone.
 An unrelated test failure does not by itself make a successfully produced artifact
 unusable; complete matching outputs and trusted provenance are required.
 
@@ -362,4 +367,6 @@ in end-to-end build time.
 - CI mode precedence, restore ownership, and fallback implementation.
 - Cost of deriving fingerprints (source acquisition and configure) before the
   reuse decision.
+- Isolation of trusted cache objects from untrusted (`pull_request`) workloads at
+  the IAM/storage layer, with a dedicated publisher role.
 - Quantitative rollout criteria and conditions for retiring baseline-run reuse.
