@@ -7,6 +7,12 @@ The steps for the release are:
 1. Upload the release packages to S3 release buckets
 1. Update index files for release bucket (for PyPI compatibility)
 
+> [!NOTE]
+> For ROCm 10.x and later, promote RC tarballs (`tarball/` and `tarball-asan/`) with the server-side S3 copy in
+> [Promoting RC tarballs with a server-side copy](#promoting-rc-tarballs-with-a-server-side-copy-10x-and-later).
+> Skip the tarball options in the download, promote, and upload steps below (e.g. `--include-tarballs`,
+> `--upload-tarballs`); those steps still apply to Python packages and to versions before 10.0.
+
 ## 1. Download prerelease candidate
 
 ### Python packages and Tarballs
@@ -374,12 +380,23 @@ For `X.Y.ZrcN` tarballs in the structured `rc` bucket, `promote_tarballs_s3.py` 
 download, promote and upload steps above: it copies `tarball/` and `tarball-asan/` from
 `therock-repo-amd-rc-core` to `therock-repo-amd-stable-staging-core` under the final version
 name (`therock-dist-linux-gfx110X-all-10.2.0rc2.tar.gz` -> `therock-dist-linux-gfx110X-all-10.2.0.tar.gz`)
-without downloading anything. The RC objects are left in place, and `unsigned/` is ignored.
+without downloading anything. The RC objects are left in place. `unsigned/` is ignored, and `index.html` is not copied (regenerate it in step 4).
 
 Need:
 
 - `build_tools/packaging/promote_tarballs_s3.py`
-- IAM role: read access to the RC bucket, write access to the stable-staging bucket
+- IAM role, by mode (RC = `therock-repo-amd-rc-core`, staging = `therock-repo-amd-stable-staging-core`):
+  - Dry run (read only):
+    - RC and staging: `s3:ListBucket`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:GetObjectTagging`, `s3:GetObjectVersionTagging`.
+    - Staging: `s3:GetBucketVersioning` (the preflight requires versioning Enabled, also on a dry run).
+    - `s3:ListBucket` on staging is required even though the dry run writes nothing. Without it S3 returns 403 instead of 404 for a key that does not exist yet, which is the normal case for a first promotion.
+  - `--execute` (everything above, plus):
+    - Staging: `s3:PutObject`, `s3:PutObjectTagging`, `s3:AbortMultipartUpload`.
+
+> [!IMPORTANT]
+> Run only one RC tarball promotion per final version at a time. Keep other
+> writers from modifying the destination keys while `--execute` runs.
+> The script applies `--overwrite` to the destination state it sees during planning.
 
 ```bash
 # 1. Dry run (default): shows what would be copied, skipped, or in conflict
@@ -387,6 +404,9 @@ python build_tools/packaging/promote_tarballs_s3.py --source-version=10.2.0rc2
 
 # 2. Perform the copy
 python build_tools/packaging/promote_tarballs_s3.py --source-version=10.2.0rc2 --execute
+
+# Only the normal tarballs (or --folder=tarball-asan for only the asan ones)
+python build_tools/packaging/promote_tarballs_s3.py --source-version=10.2.0rc2 --folder=tarball --execute
 ```
 
 ## 4. Update index files for the release bucket
