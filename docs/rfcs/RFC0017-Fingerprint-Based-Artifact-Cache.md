@@ -314,11 +314,14 @@ For **each milestone from 2 through 8**:
 1. Restore into fresh build directories, configure again, and require unchanged
    expected fingerprints, skipped compilation of restored projects, and successful
    downstream builds and selected tests.
-1. Exercise fallback, report useful diagnostics, and measure total reuse cost.
-   A milestone is "enabled" only when it clears a quantitative bar: a measured
-   cache hit-rate on representative PRs and a net end-to-end wall-time reduction
-   versus a source build, with fallback demonstrated — not merely a successful
-   restore.
+1. Exercise fallback, report useful diagnostics, and measure net reuse cost and
+   savings — CPU runner hours saved, queue-time reduction, fingerprint computation
+   overhead, S3 request/storage/transfer cost, and cache-database operating cost —
+   to quantify ROI per artifact and stage and flag cases where restoring costs more
+   than rebuilding. A milestone is "enabled" only when it clears a quantitative
+   bar: a measured cache hit-rate on representative PRs, a net end-to-end wall-time
+   reduction, and a net infrastructure-cost reduction versus a source build, with
+   fallback demonstrated — not merely a successful restore.
 
 | Milestone                                                        | Deliverable                                                                                                                                                                                                                                                                                                |
 | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
