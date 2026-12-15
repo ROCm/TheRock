@@ -16,7 +16,7 @@ on:
           build_native_linux, test_python_packages_matrix,
           build_rocm, rocm_package_find_links_url, rocm_package_index_url,
           pytorch_build_matrix, jax_build_matrix,
-          prebuilt_stages, baseline_run_id.
+          prebuilt_stages, baseline_run_id, extra_cmake_options.
       test_labels:
         type: string
       rocm_package_version:
@@ -122,6 +122,7 @@ jobs:
       build_variant_label: ${{ fromJSON(inputs.build_config).build_variant_label }}
       build_variant_cmake_preset: ${{ fromJSON(inputs.build_config).build_variant_cmake_preset }}
       build_variant_suffix: ${{ fromJSON(inputs.build_config).build_variant_suffix }}
+      extra_cmake_options: ${{ fromJSON(inputs.build_config).extra_cmake_options }}
       prebuilt_stages: ${{ fromJSON(inputs.build_config).prebuilt_stages }}
       rebuild_artifacts: ${{ fromJSON(inputs.build_config).rebuild_artifacts }}
       skip_stages: ${{ fromJSON(inputs.build_config).skip_stages }}
