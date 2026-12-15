@@ -129,7 +129,6 @@ jobs:
       run:
         shell: bash
     env:
-      JOB_DISPLAY_NAME: "Test ROCm wheels | ${{ inputs.amdgpu_family }} | py${{ inputs.python_version }} | ${{ inputs.container_image_name }}"
       AMDGPU_FAMILY: ${{ inputs.amdgpu_family }}
       ROCM_VERSION: ${{ inputs.rocm_version }}
       PACKAGE_INDEX_URL: ${{ inputs.package_index_url }}
@@ -144,7 +143,6 @@ jobs:
 
     steps:
       - name: Checkout
-        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -153,7 +151,6 @@ jobs:
 
       # actions/setup-python only has prebuilt binaries for Ubuntu
       - name: Set up Python
-        id: set_up_python
         if: ${{ inputs.container_image_url == '' || contains(inputs.container_image_name, 'ubuntu') }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -183,7 +180,6 @@ jobs:
             --activate-in-future-github-actions-steps
 
       - name: Show installed packages (libraries)
-        id: show_installed_packages_libraries
         if: ${{ !cancelled() && steps.install_libraries.outcome == 'success' }}
         run: |
           pip freeze
@@ -192,7 +188,6 @@ jobs:
       # before any `rocm-sdk test`, which needs ASAN_RUNTIME_PATH to preload.
       # No --artifacts-dir: ROCm is installed as Python packages here.
       - name: Enable sanitizer-specific test flags
-        id: enable_sanitizer_specific_test_flags
         if: ${{ !cancelled() && steps.install_libraries.outcome == 'success' && contains(inputs.artifact_group, 'asan') }}
         run: |
           python ./build_tools/github_actions/configure_asan_env.py
@@ -226,13 +221,11 @@ jobs:
             --find-links="${PACKAGE_FIND_LINKS_URL}"
 
       - name: Show installed packages (libraries,devel)
-        id: show_installed_packages_libraries_devel
         if: ${{ !cancelled() && steps.install_devel.outcome == 'success' }}
         run: |
           pip freeze
 
       - name: Test rocm[libraries,devel]
-        id: test_rocm_libraries_devel
         if: ${{ !cancelled() && steps.install_devel.outcome == 'success' }}
         timeout-minutes: 5
         env:
@@ -262,7 +255,6 @@ jobs:
             --activate-in-future-github-actions-steps
 
       - name: Show installed packages (profiler)
-        id: show_installed_packages_profiler
         if: ${{ !cancelled() && steps.install_profiler.outcome == 'success' }}
         run: |
           pip freeze
@@ -270,13 +262,11 @@ jobs:
       # rocm[profiler] installs into its own venv, so the runtime has to be
       # resolved again from that tree rather than reusing the value above.
       - name: Enable sanitizer-specific test flags (profiler)
-        id: enable_sanitizer_specific_test_flags_profiler
         if: ${{ !cancelled() && steps.install_profiler.outcome == 'success' && contains(inputs.artifact_group, 'asan') }}
         run: |
           python ./build_tools/github_actions/configure_asan_env.py
 
       - name: Test rocm[profiler]
-        id: test_rocm_profiler
         if: ${{ !cancelled() && steps.install_profiler.outcome == 'success' }}
         timeout-minutes: 5
         env:
@@ -300,7 +290,6 @@ jobs:
             --activate-in-future-github-actions-steps
 
       - name: Show installed packages (compute-analyze)
-        id: show_installed_packages_compute_analyze
         if: ${{ !cancelled() && steps.install_compute_analyze.outcome == 'success' }}
         run: |
           pip freeze
@@ -308,7 +297,6 @@ jobs:
       # Fails if any package pinned in rocprofiler-compute's requirements.txt is
       # missing or at the wrong version.
       - name: Test rocprof-compute analyze
-        id: test_rocprof_compute_analyze
         if: ${{ !cancelled() && steps.install_compute_analyze.outcome == 'success' }}
         timeout-minutes: 5
         run: |

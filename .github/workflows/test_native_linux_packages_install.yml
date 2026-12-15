@@ -160,14 +160,12 @@ jobs:
       # place and lets the install matrix grow without duplicating container blocks.
       container_gpu_options: ${{ steps.derive.outputs.container_gpu_options }}
     env:
-      JOB_DISPLAY_NAME: "Prepare install context (package type, GPU arch, container image, container_gpu_options)"
       ARTIFACT_GROUP: ${{ inputs.artifact_group }}
       TEST_RUNS_ON: ${{ inputs.test_runs_on || 'linux-gfx942-1gpu-ccs-csp-ossci-rocm' }}
       OS_PROFILE: ${{ inputs.os_profile }}
 
     steps:
       - name: Validate test_runs_on input
-        id: validate_test_runs_on_input
         if: ${{ github.repository_owner == 'ROCm' }}
         run: |
           RUNNER="${TEST_RUNS_ON}"
@@ -178,7 +176,6 @@ jobs:
           echo "Using runner label: ${RUNNER}"
 
       - name: "Quartz - started - test rpm/deb install"
-        id: quartz_started_test_rpm_deb_install
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
@@ -190,7 +187,6 @@ jobs:
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
       - name: Checkout
-        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -234,7 +230,6 @@ jobs:
       # is dynamic across os_profile (multi-OS install matrix, SLES /etc/group).
       options: ${{ needs.prepare_install_context.outputs.container_gpu_options }}
     env:
-      JOB_DISPLAY_NAME: "Test Native Linux Packages Installation - ${{ inputs.os_profile }}"
       REPO_URL: ${{ inputs.package_install_url }}
       GPG_KEY_URL: ${{ inputs.gpg_key_url || '' }}
       OS_PROFILE: ${{ inputs.os_profile }}
@@ -246,7 +241,6 @@ jobs:
       BUILD_VARIANT: ${{ inputs.build_variant }}
     steps:
       - name: Install System Prerequisites
-        id: install_system_prerequisites
         run: |
           echo "Installing prerequisites for ${PKG_TYPE} on container"
           # cmake, make, and a C++ compiler are for the downstream find_package
@@ -308,7 +302,6 @@ jobs:
           fi
 
       - name: Checkout
-        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -316,7 +309,6 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Setup Python and install runtime
-        id: setup_python_and_install_runtime
         run: |
           bash build_tools/packaging/linux/setup_python_cmd.sh \
             --os-profile "${OS_PROFILE}" \
@@ -324,7 +316,6 @@ jobs:
             --output-format github
 
       - name: Install Python Dependencies
-        id: install_python_dependencies
         run: |
           # Use venv for all distros for consistency and future-proofing (PEP 668)
           $PYTHON_CMD -m venv /tmp/test-venv
@@ -333,13 +324,11 @@ jobs:
           echo "PYTHON_CMD=/tmp/test-venv/bin/python" >> $GITHUB_ENV
 
       - name: Package Installation Test
-        id: package_installation_test
         run: |
           echo "TEST - OS:${OS_PROFILE} REPO:${REPO_URL} Arch:${GFX_ARCH} Type:${RELEASE_TYPE}"
           $PYTHON_CMD -m pytest build_tools/packaging/linux/native_linux_package_install_test.py -vv --tb=long -s
 
       - name: Downstream CMake smoke test
-        id: downstream_cmake_smoke_test
         # Confirms find_package(hip) and find_package(hipblaslt) succeed against the installed prefix.
         if: ${{ inputs.install_prefix != '' }}
         run: |
@@ -348,7 +337,6 @@ jobs:
             --install-prefix "${INSTALL_PREFIX}"
 
       - name: Package Uninstall Test
-        id: package_uninstall_test
         # Gated by workflow input only; no RUN_UNINSTALL env (reuses job env from install step).
         if: ${{ inputs.run_uninstall && inputs.test_type != 'install' }}
         run: |
@@ -362,11 +350,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: true
-    env:
-      JOB_DISPLAY_NAME: "Quartz - completed - test rpm/deb install"
     steps:
       - name: "Quartz - completed - test rpm/deb install"
-        id: quartz_completed_test_rpm_deb_install
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: completed

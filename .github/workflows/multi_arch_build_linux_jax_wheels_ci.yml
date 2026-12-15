@@ -195,7 +195,6 @@ jobs:
       jax_pjrt_version: ${{ steps.write_jax_versions.outputs.jax_pjrt_version }}
       jax_commit: ${{ steps.checkout_jax.outputs.commit }}
     env:
-      JOB_DISPLAY_NAME: "Build JAX | ${{ inputs.artifact_group }} | jax ${{ inputs.jax_ref }} | py ${{ inputs.python_version }}"
       ROCM_VERSION: ${{ inputs.rocm_version }}
       RELEASE_TYPE: ci
       BUILD_IMAGE: ${{ inputs.build_image }}
@@ -203,7 +202,6 @@ jobs:
 
     steps:
       - name: Checkout TheRock
-        id: checkout_therock
         timeout-minutes: 15
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -223,19 +221,16 @@ jobs:
 
 
       - name: Configure Git Identity
-        id: configure_git_identity
         run: |
           git config --global user.name "therockbot"
           git config --global user.email "therockbot@amd.com"
 
       - name: Set up Python
-        id: set_up_python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python_version }}
 
       - name: Install python deps for CI
-        id: install_python_deps_for_ci
         run: |
           pip install -r external-builds/jax/requirements-jax.txt
 
@@ -281,7 +276,6 @@ jobs:
           python build_tools/github_actions/write_jax_bazel_cache_credentials.py
 
       - name: Build JAX wheels
-        id: build_jax_wheels
         working-directory: jax-source
         env:
           PYTHON_VERSION: ${{ inputs.python_version }}
@@ -352,7 +346,6 @@ jobs:
             '
 
       - name: Remove Bazel remote cache credentials
-        id: remove_bazel_remote_cache_credentials
         if: ${{ always() && steps.cache_credentials.outputs.credentials_dir != '' }}
         env:
           CACHE_CREDENTIALS_DIR: ${{ steps.cache_credentials.outputs.credentials_dir }}
@@ -366,7 +359,6 @@ jobs:
             --dist-dir "${PACKAGE_DIST_DIR}"
 
       - name: Configure AWS Credentials
-        id: configure_aws_credentials
         uses: ./.github/actions/configure_aws_artifacts_credentials
         with:
           release_type: ci
@@ -387,13 +379,11 @@ jobs:
       enabled: ${{ steps.configure.outputs.enabled }}
       matrix: ${{ steps.configure.outputs.matrix }}
     env:
-      JOB_DISPLAY_NAME: "Configure JAX Tests"
       TEST_AMDGPU_FAMILY: ${{ inputs.test_amdgpu_family }}
       TEST_SIZE: ${{ inputs.test_size }}
 
     steps:
       - name: Checking out repository
-        id: checking_out_repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 15
         with:
@@ -404,7 +394,6 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Checkout CI config
-        id: checkout_ci_config
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 15
         with:

@@ -107,7 +107,6 @@ jobs:
     permissions:
       contents: read
     env:
-      JOB_DISPLAY_NAME: "Resolve amd-repo-setup parameters"
       NATIVE_PACKAGE_TYPE: ${{ inputs.native_package_type }}
       RELEASE_TYPE: ${{ inputs.release_type }}
       ARTIFACT_RUN_ID: "${{ inputs.artifact_run_id != '' && inputs.artifact_run_id || github.run_id }}"
@@ -124,7 +123,6 @@ jobs:
       tier: ${{ steps.derive.outputs.tier }}
     steps:
       - name: Checking out repository
-        id: checking_out_repository
         timeout-minutes: 15
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,13 +131,11 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Set up Python
-        id: set_up_python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Install Python requirements
-        id: install_python_requirements
         run: pip install jinja2==3.1.6
 
       # Source older than amd-repo-setup (an older `ref`) has no setup-package
@@ -172,7 +168,6 @@ jobs:
       package_repository_url: ${{ steps.upload-packages.outputs.package_repository_url }}
       summary: ${{ steps.summary.outputs.summary }}
     env:
-      JOB_DISPLAY_NAME: "Build ${{ inputs.native_package_type }} packages"
       ROCM_VERSION: ${{ inputs.rocm_version }}
       BUILD_VARIANT: ${{ inputs.build_variant }}
       NATIVE_PACKAGE_TYPE: ${{ inputs.native_package_type }}
@@ -188,7 +183,6 @@ jobs:
       RELEASE_TYPE: ${{ inputs.release_type }}
     steps:
       - name: "Quartz - started ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
-        id: quartz_started
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
@@ -200,7 +194,6 @@ jobs:
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
       - name: Checking out repository
-        id: checking_out_repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
@@ -209,18 +202,15 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Set up Python
-        id: set_up_python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Install Python requirements
-        id: install_python_requirements
         run: |
           pip install pyelftools==0.33 boto3==1.39.15 jinja2==3.1.6 pyzstd==0.19.1
 
       - name: Install System requirements
-        id: install_system_requirements
         run: |
           # Install the needed tools for creating rpm / deb packages
           # Also install tools for creating repo files
@@ -231,7 +221,6 @@ jobs:
           sudo apt-get install -y patchelf
 
       - name: Fetch Artifacts for all GPU families
-        id: fetch_artifacts_for_all_gpu_families
         run: |
           # Use artifact_manager.py for consistent multi-arch artifact fetching
           # NOTE: artifact_manager.py appends /artifacts to --output-dir in non-flatten mode,
@@ -277,7 +266,6 @@ jobs:
             --pkg-type "${NATIVE_PACKAGE_TYPE}"
 
       - name: Build Package repository
-        id: build_package_repository
         run: |
           python ./build_tools/packaging/linux/build_package_repo.py \
             --pkg-type "${NATIVE_PACKAGE_TYPE}" \
@@ -288,14 +276,12 @@ jobs:
       # Failure blocks upload. DEB requires MD5 and SHA256; RPM requires SHA256
       # or stronger.
       - name: Verify package repository checksums
-        id: verify_package_repository_checksums
         run: |
           python ./build_tools/packaging/linux/verify_package_repo_checksums.py \
             --pkg-type "${NATIVE_PACKAGE_TYPE}" \
             --package-dir "${{ env.PACKAGE_DIST_DIR }}"
 
       - name: Configure AWS credentials for artifact uploads
-        id: configure_aws_credentials_for_artifact_uploads
         uses: ./.github/actions/configure_aws_artifacts_credentials
         with:
           release_type: ${{ inputs.release_type }}
@@ -336,7 +322,6 @@ jobs:
       # zizmor cannot inspect the dynamically selected image.
       image: ${{ fromJSON(needs.resolve_repo_setup_params.outputs.images || '{}')[matrix.os_profile] }} # zizmor: ignore[unpinned-images]
     env:
-      JOB_DISPLAY_NAME: "Stage amd-repo-setup (${{ matrix.os_profile }})"
       ROCM_VERSION: ${{ inputs.rocm_version }}
       NATIVE_PACKAGE_TYPE: ${{ inputs.native_package_type }}
       RELEASE_TYPE: ${{ inputs.release_type }}
@@ -350,7 +335,6 @@ jobs:
       TIER: ${{ needs.resolve_repo_setup_params.outputs.tier }}
     steps:
       - name: Checkout
-        id: checkout
         timeout-minutes: 15
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -359,13 +343,11 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Install system prerequisites
-        id: install_system_prerequisites
         run: |
           bash build_tools/packaging/linux/setup_repo_build_deps.sh \
             --os-profile "${OS_PROFILE}"
 
       - name: Setup Python
-        id: setup_python
         run: |
           bash build_tools/packaging/linux/setup_python_cmd.sh \
             --os-profile "${OS_PROFILE}" \
@@ -373,7 +355,6 @@ jobs:
             --output-format github
 
       - name: Install Python dependencies
-        id: install_python_dependencies
         run: |
           $PYTHON_CMD -m venv /tmp/repo-venv
           /tmp/repo-venv/bin/python -m pip install --upgrade pip
@@ -386,7 +367,6 @@ jobs:
           echo "/tmp/repo-venv/bin" >> "$GITHUB_PATH"
 
       - name: Build amd-repo-setup
-        id: build_amd_repo_setup
         run: |
           # The build sub-folder is empty except on a per-build stream, which is
           # the only kind the builder accepts one for. The key URL is empty on an
@@ -407,7 +387,6 @@ jobs:
       # stream (and, on a signed stream, the key) at the expected paths, nothing
       # it must not ship, and everything owned by root.
       - name: Inspect amd-repo-setup
-        id: inspect_amd_repo_setup
         run: |
           $PYTHON_CMD build_tools/packaging/linux/inspect_repo_setup_package.py \
             --package-dir repo-setup-package-out \
@@ -417,7 +396,6 @@ jobs:
       # Configured after the build so the key fetch, the repository check and
       # the package build run without artifacts-bucket credentials.
       - name: Configure AWS credentials for artifact uploads
-        id: configure_aws_credentials_for_artifact_uploads
         uses: ./.github/actions/configure_aws_artifacts_credentials
         with:
           release_type: ${{ inputs.release_type }}
@@ -446,11 +424,8 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
-    env:
-      JOB_DISPLAY_NAME: "Quartz - completed - build rpm/deb packages"
     steps:
       - name: "Quartz - completed - build rpm/deb packages"
-        id: quartz_completed_build_rpm_deb_packages
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: completed

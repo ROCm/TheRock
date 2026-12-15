@@ -81,7 +81,6 @@ jobs:
       run:
         shell: bash
     env:
-      JOB_DISPLAY_NAME: "Test ${{ fromJSON(inputs.component).job_name }} (shard ${{ matrix.shard }}/${{ fromJSON(inputs.component).total_shards }}) (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || '' }}) ${{ fromJSON(inputs.component).expect_failure == true && '(xfail)' || '' }}"
       QUARTZ_REPORTING_WORKFLOW: test_component.yml
       QUARTZ_WORKFLOW_POSTFIX: "- test ROCm component"
       VENV_DIR: ${{ github.workspace }}/.venv
@@ -94,7 +93,6 @@ jobs:
       BUILD_VARIANT: ${{ inputs.build_variant }}
     steps:
       - name: "Quartz - started ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
-        id: quartz_started
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
@@ -106,7 +104,6 @@ jobs:
           gh_app_private_key: ${{ secrets.GH_APP_HAULY_PRIVATE_KEY }}
 
       - name: "Fetch 'build_tools' from repository"
-        id: fetch_build_tools_from_repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -116,20 +113,17 @@ jobs:
           path: "prejob"
 
       - name: Pre-job cleanup processes on Windows
-        id: pre_job_cleanup_processes_on_windows
         if: ${{ runner.os == 'Windows' }}
         timeout-minutes: 5
         shell: powershell
         run: . '${{ github.workspace }}\prejob\build_tools\github_actions\cleanup_processes.ps1'
 
       - name: Pre-job cleanup GPU processes on Linux
-        id: pre_job_cleanup_gpu_processes_on_linux
         if: ${{ runner.os == 'Linux' }}
         timeout-minutes: 5
         run: bash ./prejob/build_tools/github_actions/cleanup_processes.sh
 
       - name: Checking repository
-        id: checking_repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -137,7 +131,6 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Run setup test environment workflow
-        id: run_setup_test_environment_workflow
         timeout-minutes: ${{ inputs.build_variant == 'asan' && 60 || 15 }}
         env:
           RETRY_THIS_STEP: "true"
@@ -155,20 +148,17 @@ jobs:
 
       # safe.directory must be set before Runner Health Status
       - name: Adjust git config
-        id: adjust_git_config
         run: |
           git config --global --add safe.directory $PWD
           git config fetch.parallel 10
 
       - name: Runner health status
-        id: runner_health_status
         run: |
           python ./build_tools/health_status.py
 
         # TODO(#3755): Clean this up after final sanitizer environment variable flags are determined
         # Must run before sanity check so ASAN_RUNTIME_PATH is available for LD_PRELOAD
       - name: Enable sanitizer-specific test flags
-        id: enable_sanitizer_specific_test_flags
         if: ${{ contains(inputs.artifact_group, 'asan') }}
         env:
           # Host-only ASAN variants ("host-asan", "host-asan-debug") do not
@@ -184,7 +174,6 @@ jobs:
               --hsa-xnack "${HSA_XNACK}"
 
       - name: Driver / GPU sanity check
-        id: driver_gpu_sanity_check
         if: ${{ !fromJSON(inputs.component).linux_cpu_runner }}
         timeout-minutes: 3
         env:
@@ -201,7 +190,6 @@ jobs:
           python ./build_tools/print_driver_gpu_info.py
 
       - name: Setup Additional Requirements
-        id: setup_additional_requirements
         env:
           REQUIREMENTS_FILES: ${{ join(fromJSON(inputs.component).additional_requirements_files, ',') }}
         run: |
@@ -212,7 +200,6 @@ jobs:
       # Set thread limits from KUBE_CPU_REQUEST (Kubernetes-injected) to avoid oversubscription.
       # Must be done at runtime since container env vars aren't in GitHub's env context.
       - name: Set thread limits
-        id: set_thread_limits
         run: |
           if [[ -n "${KUBE_CPU_REQUEST:-}" ]]; then
             CPU_COUNT="${KUBE_CPU_REQUEST%.*}"
@@ -263,7 +250,6 @@ jobs:
           ${{ fromJSON(inputs.component).test_script }}
 
       - name: Print test reproduction command
-        id: print_test_reproduction_command
         if: ${{ failure() && steps.test.outcome == 'failure' }}
         env:
           MATRIX_SHARD: ${{ matrix.shard }}
@@ -287,13 +273,11 @@ jobs:
             --additional-requirements-files="${REQUIREMENTS_FILES}"
 
       - name: Post-job cleanup GPU processes on Linux
-        id: post_job_cleanup_gpu_processes_on_linux
         if: ${{ always() && runner.os == 'Linux' }}
         timeout-minutes: 5
         run: bash ./build_tools/github_actions/cleanup_processes.sh
 
       - name: Post-job cleanup processes on Windows
-        id: post_job_cleanup_processes_on_windows
         if: ${{ always() && runner.os == 'Windows' }}
         timeout-minutes: 5
         shell: powershell
@@ -305,7 +289,6 @@ jobs:
         run: python build_tools/github_actions/capture_job_summary.py
 
       - name: "Quartz - completed ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
-        id: quartz_completed
         continue-on-error: true
         if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
