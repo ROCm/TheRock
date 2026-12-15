@@ -1098,6 +1098,10 @@ test_matrix = {
         },
         "test_types": ["comprehensive", "full"],
         "multi_gpu": {"linux": ["gfx94X-dcgpu", "gfx950-dcgpu"]},
+        "exclude_family": {
+            # No multi-GPU MI455 runner pool.
+            "linux": ["gfx125X-dcgpu"],
+        },
     },
     # rocFFT multi-GPU subset: mirror of hipfft-multi-gpu for rocFFT. Selects only
     # the multigpu_* labelled tests from rocfft's test_categories.yaml on 8-GPU
@@ -1115,6 +1119,10 @@ test_matrix = {
         },
         "test_types": ["comprehensive", "full"],
         "multi_gpu": {"linux": ["gfx94X-dcgpu", "gfx950-dcgpu"]},
+        "exclude_family": {
+            # No multi-GPU MI455 runner pool.
+            "linux": ["gfx125X-dcgpu"],
+        },
     },
     # MIOpen tests
     "miopen": {
