@@ -332,7 +332,6 @@ jobs:
         # Configures, builds, and runs examples/cpp-sdk-user against the installed
         # prefix, so every find_package in that example is exercised.
         if: ${{ inputs.install_prefix != '' }}
-        # Set Timeout 10 mins to this cmake test step.
         timeout-minutes: 10
         env:
           ARTIFACT_GROUP: ${{ inputs.artifact_group }}

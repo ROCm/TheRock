@@ -9,14 +9,6 @@ install test. It configures, builds, and runs ``examples/cpp-sdk-user`` against
 the prefix the packages were installed into, so every ``find_package`` call in
 that example is exercised against the installed files.
 
-CI runs this file as a script from the ``find_package cmake test`` step of
-``.github/workflows/test_native_linux_packages_install.yml``, right after
-``native_linux_package_install_test.py``. ``--help`` shows the invocation.
-
-The script has its own pass or fail result: it exits with the exit code of the
-CMake driver, so the test is checked by running it. It has no separate unit
-tests.
-
 Steps (invoked one by one from main):
 
 1. Parse the arguments. ``--prefix`` is required. The project and driver
@@ -297,15 +289,6 @@ Examples:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse the command-line arguments.
 
-    ``--prefix`` is required. ``--artifact-group`` is the option the CI step
-    uses to pin the HIP architecture. The other options override the defaults
-    for local runs: the build directory (a temp dir), the project and driver
-    paths (``examples/`` in this checkout), the ``cmake`` executable, and the
-    host C++ compiler (the prefix Clang).
-
-    Args:
-        argv: Argument vector without the program name. None reads ``sys.argv``.
-
     Returns:
         The parsed namespace.
     """
@@ -359,9 +342,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point: parse the arguments, then run the cmake driver.
-
-    Args:
-        argv: Argument vector without the program name. None reads ``sys.argv``.
 
     Returns:
         Zero when the existing CMake driver passes. One when the prefix, the
