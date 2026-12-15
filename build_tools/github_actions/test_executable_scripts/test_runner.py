@@ -213,7 +213,7 @@ environ_vars["ROCM_PATH"] = str(ROCM_PATH)
 #
 # - env_from_env: Dict mapping component-owned environment variable names to
 #   inherited source environment variable names (e.g.
-#   {"HIPDNN_TEST_REPORT_DIR": "THEROCK_TEST_OUTPUT_DIR"}). Propagates the
+#   {"HIPDNN_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR"}). Propagates the
 #   source value when it is non-empty and the target variable is not already
 #   set, keeping component binaries decoupled from THEROCK_* CI variables.
 #
@@ -361,25 +361,26 @@ COMPONENT_OVERRIDES = {
     },
     # Forward the job's machine-readable test output directory under hipDNN's
     # component-owned variable name so hipdnn_integration_tests writes its
-    # per-invocation report.json files for S3 upload (#10152).
+    # per-invocation structured outputs (e.g. functional coverage JSON) for S3
+    # upload (#10152).
     "hipdnn-integration-tests": {
         "env_from_env": {
-            "HIPDNN_TEST_REPORT_DIR": "THEROCK_TEST_OUTPUT_DIR",
+            "HIPDNN_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR",
         },
     },
     "miopenprovider": {
         "env_from_env": {
-            "HIPDNN_TEST_REPORT_DIR": "THEROCK_TEST_OUTPUT_DIR",
+            "HIPDNN_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR",
         },
     },
     "hipblasltprovider": {
         "env_from_env": {
-            "HIPDNN_TEST_REPORT_DIR": "THEROCK_TEST_OUTPUT_DIR",
+            "HIPDNN_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR",
         },
     },
     "hipkernelprovider": {
         "env_from_env": {
-            "HIPDNN_TEST_REPORT_DIR": "THEROCK_TEST_OUTPUT_DIR",
+            "HIPDNN_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR",
         },
     },
 }

@@ -334,14 +334,14 @@ class ApplyComponentOverridesTest(unittest.TestCase):
                     1,
                 )
                 self.assertEqual(
-                    env.get("HIPDNN_TEST_REPORT_DIR"),
+                    env.get("HIPDNN_TEST_OUTPUT_DIR"),
                     "/tmp/therock-test-outputs",
                 )
 
     def test_env_from_env_preserves_explicit_component_var(self):
         env = {
             "THEROCK_TEST_OUTPUT_DIR": "/tmp/ci-dir",
-            "HIPDNN_TEST_REPORT_DIR": "/tmp/caller-override",
+            "HIPDNN_TEST_OUTPUT_DIR": "/tmp/caller-override",
         }
         test_runner.apply_component_overrides(
             "hipkernelprovider",
@@ -352,7 +352,7 @@ class ApplyComponentOverridesTest(unittest.TestCase):
             env,
             1,
         )
-        self.assertEqual(env["HIPDNN_TEST_REPORT_DIR"], "/tmp/caller-override")
+        self.assertEqual(env["HIPDNN_TEST_OUTPUT_DIR"], "/tmp/caller-override")
 
     def test_env_from_env_unset_when_source_missing_or_unrelated_component(self):
         empty_env = {}
@@ -365,7 +365,7 @@ class ApplyComponentOverridesTest(unittest.TestCase):
             empty_env,
             1,
         )
-        self.assertNotIn("HIPDNN_TEST_REPORT_DIR", empty_env)
+        self.assertNotIn("HIPDNN_TEST_OUTPUT_DIR", empty_env)
 
         unrelated_env = {"THEROCK_TEST_OUTPUT_DIR": "/tmp/ci-dir"}
         test_runner.apply_component_overrides(
@@ -377,7 +377,7 @@ class ApplyComponentOverridesTest(unittest.TestCase):
             unrelated_env,
             1,
         )
-        self.assertNotIn("HIPDNN_TEST_REPORT_DIR", unrelated_env)
+        self.assertNotIn("HIPDNN_TEST_OUTPUT_DIR", unrelated_env)
 
 
 class ValidTestCategoriesTest(unittest.TestCase):

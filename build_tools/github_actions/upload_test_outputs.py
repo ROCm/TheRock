@@ -10,7 +10,7 @@ Architecture
    - ``prepare`` creates an empty per-job directory (``$RUNNER_TEMP/therock-test-outputs``)
      and exports ``THEROCK_TEST_OUTPUT_DIR`` via ``$GITHUB_ENV``. Component test
      runners translate this into component-owned variables (e.g.
-     ``HIPDNN_TEST_REPORT_DIR``) so GPU test containers need no AWS/OIDC tokens.
+     ``HIPDNN_TEST_OUTPUT_DIR``) so GPU test containers need no AWS/OIDC tokens.
    - ``stage`` runs after the test step (pass or fail). If the test wrote at
      least one regular file, ``stage`` writes ``provenance.json`` and emits
      ``has_outputs=true`` plus a run-unique ``artifact_name`` to ``$GITHUB_OUTPUT``
