@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: MIT
 
 if(THEROCK_ENABLE_COMPILER)
+  option(MLIR_ENABLE_BINDINGS_PYTHON
+    "Build MLIR Python bindings in the SDK"
+    ${THEROCK_CONDITION_IS_NON_WINDOWS}
+  )
+
   if(NOT DEFINED THEROCK_BUILD_COMGR_TESTS)
     # Driver builds only need the comgr DLL and PDB
     if(WIN32 AND THEROCK_FLAG_WINDOWS_DRIVER_BUILD)
@@ -202,6 +207,7 @@ if(THEROCK_ENABLE_COMPILER)
       lib/llvm/bin
     CMAKE_ARGS
       ${_amd_llvm_cmake_args}
+      -DMLIR_ENABLE_BINDINGS_PYTHON=${MLIR_ENABLE_BINDINGS_PYTHON}
 
       # TheRock-only / not owned by the cache.
       # Note that if LLVM_SMREV_REPO and LLVM_FORCE_VC_REVISION are empty,
