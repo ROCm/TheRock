@@ -115,9 +115,6 @@ jobs:
 
     steps:
       - name: "Quartz - started ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: quartz_started
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
@@ -130,16 +127,10 @@ jobs:
 
       # Enable git longpaths before checkout (needed for external repos with long paths)
       - name: Enable git longpaths
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: enable_git_longpaths
         if: ${{ inputs.external_repo_config != '' }}
         run: git config --system core.longpaths true
 
       - name: Checkout TheRock
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: checkout_therock
         timeout-minutes: 10
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,22 +139,13 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: setup_python
         with:
           python-version: "3.12"
 
       - name: Install python deps
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: install_python_deps
         run: pip install -r requirements.txt
 
       - name: Install requirements
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: install_requirements
         run: |
           choco source disable -n=chocolatey
           choco source add -n=internal -s http://nexus-service.nexus-ns.svc.cluster.local:8081/repository/choco-group/ --priority=1
@@ -177,39 +159,24 @@ jobs:
           echo "$PATH;C:\Strawberry\c\bin" >> $GITHUB_PATH
 
       - uses: iterative/setup-dvc@6c05772f52d19792ed73aedb6c2bf65ec92adebb # v3.0.0
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: setup_dvc
         with:
           version: '3.62.0'
 
       # After other installs, so MSVC gets priority in the PATH.
       - name: Configure MSVC
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: configure_msvc
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
       - name: Adjust git config
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: adjust_git_config
         run: |
           git config --global core.symlinks true
           git config --global core.longpaths true
           git config fetch.parallel 10
 
       - name: Runner health status
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: runner_health_status
         run: |
           python build_tools/health_status.py
 
       - name: Setup ccache
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: setup_ccache
         run: |
           python ./build_tools/setup_ccache.py \
             --release-type "${RELEASE_TYPE}" \
@@ -220,9 +187,6 @@ jobs:
       # Note: no AWS credentials should be needed here since our CI buckets
       # all currently have public read access.
       - name: Fetch inbound artifacts
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: fetch_inbound_artifacts
         run: |
           python build_tools/artifact_manager.py fetch \
             --run-id="${{ github.run_id }}" \
@@ -232,18 +196,14 @@ jobs:
             --bootstrap
 
       - name: Fetch submodules with fetch_sources.py
-        id: fetch_submodules_with_fetch_sources_py
         timeout-minutes: 30
         env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
           GH_TOKEN: ${{ github.token }}
         run: |
           gh auth setup-git --hostname github.com
           python build_tools/fetch_sources.py --stage ${STAGE_NAME} --jobs 12 --depth 1
 
       - name: Get stage configuration
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
         id: stage_config
         run: |
           python build_tools/configure_stage.py \
@@ -254,9 +214,6 @@ jobs:
             --gha-output
 
       - name: Install stage python deps
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: install_stage_python_deps
         if: ${{ steps.stage_config.outputs.pip_install_cmd }}
         # configure_stage.py emits argument fragments from repository build configuration.
         # Trust that configuration as executable build input; multiple arguments are intentional.
@@ -264,12 +221,10 @@ jobs:
           pip install ${{ steps.stage_config.outputs.pip_install_cmd }}
 
       - name: Configure
-        id: configure
         # configure_stage.py emits argument fragments from repository build configuration.
         # Trust that configuration and the caller-provided preset/external repo options
         # as executable build inputs; their shell quoting and multiple arguments are intentional.
         env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
           # Reaches the script as data rather than as text substituted into it,
           # so a caller's options cannot run as shell commands. Split into an
           # array because the input carries several -D options in one string.
@@ -287,25 +242,20 @@ jobs:
             "${extra_cmake_options[@]}"
 
       - name: Build stage
+        id: build_stage
         env:
           GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: build_stage
         run: |
           cmake --build "${BUILD_DIR}" --target stage-${STAGE_NAME} therock-artifacts -- -k 0
 
       - name: Run build tests (Comgr, blocking)
-        id: run_build_tests_comgr_blocking
         if: ${{ !cancelled() && inputs.stage_name == 'compiler-runtime' }}
         env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
           TEATIME_FORCE_INTERACTIVE: 1
         run: |
           cmake --build "${BUILD_DIR}" --target therock-build-tests -- -k 0
 
       - name: Report
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: report
         if: ${{ !cancelled() }}
         run: |
           echo "CCache Stats:"
@@ -314,16 +264,10 @@ jobs:
           ls -lh "${BUILD_DIR}"/artifacts/*.tar.xz 2>/dev/null || echo "No artifacts found"
 
       - name: Test Packaging
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: test_packaging
         run: |
           ctest --test-dir ${BUILD_DIR} --output-on-failure
 
       - name: Configure AWS credentials for artifact uploads
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: configure_aws_credentials_for_artifact_uploads
         if: ${{ always() }}
         uses: ./.github/actions/configure_aws_artifacts_credentials
         with:
@@ -335,9 +279,6 @@ jobs:
       #     if the build succeeded but did not produce artifacts. That's _not_ useful
       #     if the workflow failed or was cancelled before the build even started though.
       - name: Push stage artifacts
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: push_stage_artifacts
         run: |
           python build_tools/artifact_manager.py push \
             --run-id ${{ github.run_id }} \
@@ -345,9 +286,6 @@ jobs:
             --build-dir="${BUILD_DIR}"
 
       - name: Upload stage logs
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: upload_stage_logs
         if: ${{ always() }}
         run: |
           python build_tools/github_actions/post_stage_upload.py \
@@ -357,16 +295,11 @@ jobs:
             --amdgpu-family="${AMDGPU_FAMILIES}"
 
       - name: Capture job summary
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
         id: summary
         if: always()
         run: python build_tools/github_actions/capture_job_summary.py
 
       - name: "Quartz - completed ${{ env.QUARTZ_WORKFLOW_POSTFIX }}"
-        env:
-          GITHUB_JOB_ID: ${{ job.check_run_id }}
-        id: quartz_completed
         continue-on-error: true
         if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
         uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
