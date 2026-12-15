@@ -5083,7 +5083,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
         self.assertIn("test-runs-on-multi-gpu", family_enabled)
 
     def test_test_type_for_family_override(self):
-        """test_type_for_family forces quick test type despite global full."""
+        """test_type_for_family pins the family's tier despite global full."""
         # gfx125x only tests on nightly, so use schedule event
         ci_inputs = cm.CIInputs(
             run_id="12345",
@@ -5100,7 +5100,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
 
         self.assertIsNotNone(family_info)
         self.assertNotEqual(family_info["test-runs-on"], "")
-        self.assertEqual(family_info.get("test_type"), "quick")
+        self.assertEqual(family_info.get("test_type"), "standard")
 
 
 # ---------------------------------------------------------------------------
