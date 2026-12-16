@@ -1040,26 +1040,25 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             TEST_TYPE="comprehensive",
             TEST_RUNS_ON="",
             TEST_RUNS_ON_CPU="linux-cpu-test-runner",
+            AMDGPU_FAMILIES="gfx950-dcgpu",
+            AMDGPU_TARGETS="gfx950",
         )
-        for families, gfx_target in (
-            ("gfx94X-dcgpu", "gfx942"),
-            ("gfx950-dcgpu", "gfx950"),
-        ):
-            with self.subTest(families=families):
-                os.environ.update(AMDGPU_FAMILIES=families, AMDGPU_TARGETS=gfx_target)
-                fetch_test_configurations.run()
-                self.assertEqual(self._get_test_config()["amdgpu_targets"], gfx_target)
-                jobs = [
-                    job
-                    for job in self._get_components()
-                    if job["job_name"] == "hipblaslt-solution-indices"
-                ]
-                self.assertEqual(len(jobs), 1)
-                job = jobs[0]
-                self.assertTrue(job["linux_cpu_runner"])
-                self.assertEqual(job["test_runner"], "linux-cpu-test-runner")
-                self.assertTrue(job["expect_failure"])
-                self.assertEqual(job["shard_arr"], [1, 2, 3, 4])
+        fetch_test_configurations.run()
+        self.assertEqual(self._get_test_config()["amdgpu_targets"], "gfx950")
+        jobs = [
+            job
+            for job in self._get_components()
+            if job["job_name"] == "hipblaslt-solution-indices"
+        ]
+        self.assertEqual(len(jobs), 1)
+        job = jobs[0]
+        self.assertTrue(job["linux_cpu_runner"])
+        self.assertEqual(job["test_runner"], "linux-cpu-test-runner")
+        self.assertTrue(job["expect_failure"])
+        self.assertEqual(job["shard_arr"], [1, 2, 3, 4])
+
+        os.environ.update(AMDGPU_FAMILIES="gfx94X-dcgpu", AMDGPU_TARGETS="gfx942")
+        self.assertNotIn("hipblaslt-solution-indices", self._selected_names())
 
     def test_hipblaslt_solution_indices_resolves_blank_amdgpu_targets(self):
         os.environ.update(
@@ -1068,9 +1067,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             TEST_RUNS_ON_CPU="linux-cpu-test-runner",
             AMDGPU_TARGETS="",
         )
-        for families, expected_target in (
-            ("gfx94X-dcgpu", "gfx942"),
-            ("gfx950-dcgpu", "gfx950"),
+        for families, expected_target, expected_scheduled in (
+            ("gfx950-dcgpu", "gfx950", True),
+            ("gfx94X-dcgpu", "gfx942", False),
         ):
             with self.subTest(families=families):
                 os.environ["AMDGPU_FAMILIES"] = families
@@ -1078,12 +1077,16 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 self.assertEqual(
                     self._get_test_config()["amdgpu_targets"], expected_target
                 )
-                self.assertIn("hipblaslt-solution-indices", self._selected_names())
+                if expected_scheduled:
+                    self.assertIn("hipblaslt-solution-indices", self._selected_names())
+                else:
+                    self.assertNotIn(
+                        "hipblaslt-solution-indices", self._selected_names()
+                    )
 
     def test_hipblaslt_solution_indices_skips_quick_and_standard(self):
-        # A full sweep takes several runner-hours, so default PR tiers never
-        # schedule it.
-        os.environ["AMDGPU_TARGETS"] = "gfx942"
+        # A full sweep is too slow for quick and standard PR tiers.
+        os.environ.update(AMDGPU_FAMILIES="gfx950-dcgpu", AMDGPU_TARGETS="gfx950")
         for test_type in ("quick", "standard"):
             with self.subTest(test_type=test_type):
                 os.environ["TEST_TYPE"] = test_type
@@ -1094,7 +1097,11 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 self.assertIn("hipblaslt-solution-indices", self._selected_names())
 
     def test_hipblaslt_solution_indices_requires_both_build_stages(self):
-        os.environ.update(TEST_TYPE="comprehensive", AMDGPU_TARGETS="gfx942")
+        os.environ.update(
+            TEST_TYPE="comprehensive",
+            AMDGPU_FAMILIES="gfx950-dcgpu",
+            AMDGPU_TARGETS="gfx950",
+        )
         self.assertIn("hipblaslt-solution-indices", self._selected_names())
         for stage in ("emulation", "math-libs"):
             with self.subTest(stage=stage), patch.dict(os.environ, SKIP_STAGES=stage):
@@ -1103,7 +1110,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     def test_hipblaslt_solution_indices_can_be_selected_in_a_partial_build(self):
         os.environ.update(
             TEST_TYPE="comprehensive",
-            AMDGPU_TARGETS="gfx942",
+            AMDGPU_FAMILIES="gfx950-dcgpu",
+            AMDGPU_TARGETS="gfx950",
             SKIP_STAGES="debug-tools",
         )
         with patch.dict(os.environ, PROJECTS_TO_TEST="hipblaslt"):

@@ -804,7 +804,7 @@ test_matrix = {
     },
     # Every solution index of the built hipBLASLt library, one GEMM each, under
     # the rocjitsu race detector on CPU runners. Comprehensive and full tiers
-    # only: a full sweep takes several CPU-runner hours per family. Advisory
+    # only: a full sweep is too slow for quick and standard PR tiers. Advisory
     # while known kernel failures are fixed. The driver ships with hipBLASLt
     # beside the race check above.
     "hipblaslt-solution-indices": {
@@ -819,10 +819,10 @@ test_matrix = {
         "test_types": ["comprehensive", "full"],
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
         "include_family": {
-            "linux": ["gfx942", "gfx950"],
+            "linux": ["gfx950"],
         },
         "expect_failure": {
-            "linux": ["gfx942", "gfx950"],
+            "linux": ["gfx950"],
         },
         "total_shards_dict": {
             "linux": 4,

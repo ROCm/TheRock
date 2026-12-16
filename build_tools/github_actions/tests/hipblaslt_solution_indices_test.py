@@ -69,87 +69,75 @@ class HipblasltSolutionIndicesTest(unittest.TestCase):
         )
 
     def test_blank_amdgpu_targets_passes_resolved_target_and_library_to_driver(self):
-        for families, expected_target in (
-            ("gfx950-dcgpu", "gfx950"),
-            ("gfx94X-dcgpu", "gfx942"),
-        ):
-            with self.subTest(families=families), tempfile.TemporaryDirectory() as tmp:
-                test_config = fetch_test_configurations.compute_test_configurations(
-                    platform="linux",
-                    amdgpu_families=families,
-                    amdgpu_targets=[],
-                    test_type="comprehensive",
-                    test_runs_on="",
-                    test_runs_on_cpu="linux-cpu-test-runner",
-                )
-                self.assertEqual(test_config["amdgpu_targets"], expected_target)
-                jobs = [
-                    job
-                    for job in test_config["components"]
-                    if job["job_name"] == "hipblaslt-solution-indices"
-                ]
-                self.assertEqual(len(jobs), 1)
-                self.assertEqual(jobs[0]["total_shards"], 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            test_config = fetch_test_configurations.compute_test_configurations(
+                platform="linux",
+                amdgpu_families="gfx950-dcgpu",
+                amdgpu_targets=[],
+                test_type="comprehensive",
+                test_runs_on="",
+                test_runs_on_cpu="linux-cpu-test-runner",
+            )
+            self.assertEqual(test_config["amdgpu_targets"], "gfx950")
+            jobs = [
+                job
+                for job in test_config["components"]
+                if job["job_name"] == "hipblaslt-solution-indices"
+            ]
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["total_shards"], 4)
 
-                prefix = Path(tmp).resolve()
-                bin_dir = prefix / "bin"
-                bin_dir.mkdir()
-                driver = (
-                    prefix
-                    / "share"
-                    / "hipblaslt"
-                    / "rocjitsu"
-                    / "run_solution_indices.py"
-                )
-                driver.parent.mkdir(parents=True)
-                driver.write_text(_STUB_DRIVER)
+            prefix = Path(tmp).resolve()
+            bin_dir = prefix / "bin"
+            bin_dir.mkdir()
+            driver = (
+                prefix / "share" / "hipblaslt" / "rocjitsu" / "run_solution_indices.py"
+            )
+            driver.parent.mkdir(parents=True)
+            driver.write_text(_STUB_DRIVER)
 
-                env = dict(
-                    os.environ,
-                    THEROCK_BIN_DIR=str(bin_dir),
-                    AMDGPU_FAMILIES=families,
-                    AMDGPU_TARGETS=test_config["amdgpu_targets"],
-                    SHARD_INDEX="2",
-                    TOTAL_SHARDS=str(jobs[0]["total_shards"]),
-                )
-                proc = subprocess.run(
-                    [sys.executable, str(WRAPPER_PATH)],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            env = dict(
+                os.environ,
+                THEROCK_BIN_DIR=str(bin_dir),
+                AMDGPU_FAMILIES="gfx950-dcgpu",
+                AMDGPU_TARGETS=test_config["amdgpu_targets"],
+                SHARD_INDEX="2",
+                TOTAL_SHARDS=str(jobs[0]["total_shards"]),
+            )
+            proc = subprocess.run(
+                [sys.executable, str(WRAPPER_PATH)],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
 
-                expected_out = (
-                    prefix / "solution-index-results" / f"{expected_target}-shard2of4"
-                )
-                argv = json.loads((expected_out / "argv.json").read_text())
-                self.assertEqual(_arg_value(argv, "--target"), expected_target)
-                self.assertEqual(
-                    Path(_arg_value(argv, "--library")),
-                    prefix / "lib" / "hipblaslt" / "library" / expected_target,
-                )
-                self.assertEqual(
-                    Path(_arg_value(argv, "--rocjitsu")), bin_dir / "rocjitsu"
-                )
-                self.assertEqual(
-                    Path(_arg_value(argv, "--client")), bin_dir / "hipblaslt-test"
-                )
-                self.assertEqual(_arg_value(argv, "--shard"), "1/4")
-                self.assertEqual(
-                    _arg_value(argv, "--max-multiply-adds"),
-                    str(test_hipblaslt_solution_indices.MAX_MULTIPLY_ADDS),
-                )
-                self.assertEqual(Path(_arg_value(argv, "--out")), expected_out)
+            expected_out = prefix / "solution-index-results" / "gfx950-shard2of4"
+            argv = json.loads((expected_out / "argv.json").read_text())
+            self.assertEqual(_arg_value(argv, "--target"), "gfx950")
+            self.assertEqual(
+                Path(_arg_value(argv, "--library")),
+                prefix / "lib" / "hipblaslt" / "library" / "gfx950",
+            )
+            self.assertEqual(Path(_arg_value(argv, "--rocjitsu")), bin_dir / "rocjitsu")
+            self.assertEqual(
+                Path(_arg_value(argv, "--client")), bin_dir / "hipblaslt-test"
+            )
+            self.assertEqual(_arg_value(argv, "--shard"), "1/4")
+            self.assertEqual(
+                _arg_value(argv, "--max-multiply-adds"),
+                str(test_hipblaslt_solution_indices.MAX_MULTIPLY_ADDS),
+            )
+            self.assertEqual(Path(_arg_value(argv, "--out")), expected_out)
 
-                # Non-passing indices are logged in numeric order; PASSED is omitted.
-                self.assertIn("index 2 EXCLUDED (size): k_big", proc.stderr)
-                self.assertIn("index 10 FAILED (race): k_race", proc.stderr)
-                self.assertLess(
-                    proc.stderr.index("index 2 EXCLUDED"),
-                    proc.stderr.index("index 10 FAILED"),
-                )
-                self.assertNotIn("index 5 PASSED", proc.stderr)
+            # Non-passing indices are logged in numeric order; PASSED is omitted.
+            self.assertIn("index 2 EXCLUDED (size): k_big", proc.stderr)
+            self.assertIn("index 10 FAILED (race): k_race", proc.stderr)
+            self.assertLess(
+                proc.stderr.index("index 2 EXCLUDED"),
+                proc.stderr.index("index 10 FAILED"),
+            )
+            self.assertNotIn("index 5 PASSED", proc.stderr)
 
     def test_wrapper_rejects_blank_or_multiple_amdgpu_targets(self):
         with tempfile.TemporaryDirectory() as tmp:
