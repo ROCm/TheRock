@@ -161,5 +161,162 @@ class ApplyGtestFilterTest(unittest.TestCase):
         )
 
 
+def _provider_entries(engine: str) -> str:
+    """CTest entries shaped like the ones HipdnnIntegrationTestHelpers.cmake installs.
+
+    Quoted positional names, relative paths, ``\\;`` escapes in ENVIRONMENT, and the
+    ``--benchmark-reference`` smoke entry whose pass or fail is a regular expression.
+    """
+    base = f"{engine}_integration"
+    smoke = f"{base}-benchmark-reference-smoke"
+    return (
+        f'add_test("{base}" "../hipdnn_integration_tests" "--test-article" '
+        f'"../plugins/lib{engine}_plugin.so" "--test-engine" "{engine}_ENGINE" '
+        '"--gtest_filter=quick_*:standard_*-*DISABLED*")\n'
+        f'set_tests_properties("{base}" PROPERTIES LABELS '
+        f'"integration_test;external_integration_test;{engine}" '
+        'ENVIRONMENT "HIP_VISIBLE_DEVICES=0\\;X=1")\n'
+        f'add_test("{smoke}" "../hipdnn_integration_tests" "--test-article" '
+        f'"../plugins/lib{engine}_plugin.so" "--test-engine" "{engine}_ENGINE" '
+        '"--gtest_filter=quick_Smoke*" "--benchmark-reference")\n'
+        f'set_tests_properties("{smoke}" PROPERTIES LABELS "integration_test" '
+        'PASS_REGULAR_EXPRESSION "[[] REFERENCE BENCHMARK SUMMARY []] '
+        'reference=[a-z]+ measured=[1-9]|No HIP devices available" '
+        'FAIL_REGULAR_EXPRESSION "[[]  FAILED  []]|FATAL:|Error: zero tests ran")\n'
+        f'add_test("{engine}-plugin-abi-check" "python3" "../abi_check.py")\n'
+        f'set_tests_properties("{engine}-plugin-abi-check" PROPERTIES LABELS "quick")\n'
+    )
+
+
+class ProviderEntriesTest(unittest.TestCase):
+    """The miopen and hip-kernel providers register tests the same way."""
+
+    PROVIDERS = ("miopenprovider", "hipkernelprovider")
+
+    def _apply(self, engine: str, gtest_filter: str):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        path = root / "CTestTestfile.cmake"
+        path.write_text(_provider_entries(engine), encoding="utf-8")
+        kept = apply_gtest_filter(root, gtest_filter)
+        return kept, path.read_text(encoding="utf-8")
+
+    def test_provider_integration_entry_is_filtered_for_both_providers(self) -> None:
+        for engine in self.PROVIDERS:
+            with self.subTest(engine=engine):
+                kept, text = self._apply(engine, "quick_BatchnormInference*")
+
+                self.assertEqual(kept, 1)
+                self.assertIn(
+                    '"--gtest_filter=quick_BatchnormInference*-*DISABLED*"', text
+                )
+                # The entry's own properties come through byte for byte.
+                self.assertIn(
+                    'ENVIRONMENT "HIP_VISIBLE_DEVICES=0\\;X=1")',
+                    text,
+                )
+                self.assertIn('"--test-engine" "%s_ENGINE"' % engine, text)
+
+    def test_benchmark_reference_smoke_entry_is_dropped(self) -> None:
+        for engine in self.PROVIDERS:
+            with self.subTest(engine=engine):
+                _, text = self._apply(engine, "quick_BatchnormInference*")
+
+                self.assertNotIn("benchmark-reference", text)
+                self.assertNotIn("PASS_REGULAR_EXPRESSION", text)
+                self.assertNotIn("FAIL_REGULAR_EXPRESSION", text)
+
+    def test_non_gtest_entry_is_dropped(self) -> None:
+        for engine in self.PROVIDERS:
+            with self.subTest(engine=engine):
+                _, text = self._apply(engine, "quick_BatchnormInference*")
+
+                self.assertNotIn("abi_check", text)
+
+    def test_pass_regex_entry_without_the_flag_is_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "CTestTestfile.cmake").write_text(
+                'add_test("a" "/bin/a" "--gtest_filter=A.*")\n'
+                'add_test("b" "/bin/b" "--gtest_filter=B.*")\n'
+                'set_tests_properties("b" PROPERTIES PASS_REGULAR_EXPRESSION "ok")\n',
+                encoding="utf-8",
+            )
+
+            self.assertEqual(apply_gtest_filter(root, "A.*"), 1)
+
+            text = (root / "CTestTestfile.cmake").read_text(encoding="utf-8")
+            self.assertIn('add_test("a"', text)
+            self.assertNotIn('"b"', text)
+
+
+class FailureLeavesTreeUntouchedTest(unittest.TestCase):
+    def test_no_gtest_entry_left_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = (
+                'add_test("py" "python3" "/t/py.py")\n'
+                'set_tests_properties("py" PROPERTIES LABELS "quick")\n'
+            )
+            (root / "CTestTestfile.cmake").write_text(original, encoding="utf-8")
+
+            with self.assertRaises(FilterError):
+                apply_gtest_filter(root, "Foo.*")
+
+            self.assertEqual(
+                (root / "CTestTestfile.cmake").read_text(encoding="utf-8"), original
+            )
+
+    def test_parse_error_in_a_later_file_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = 'add_test("a" "/bin/a" "--gtest_filter=A.*")\n'
+            (root / "CTestTestfile.cmake").write_text(good, encoding="utf-8")
+            (root / "sub").mkdir()
+            (root / "sub" / "CTestTestfile.cmake").write_text(
+                'add_test("b" "/bin/b "--gtest_filter=B.*")\n', encoding="utf-8"
+            )
+
+            with self.assertRaises(FilterError):
+                apply_gtest_filter(root, "A.*")
+
+            self.assertEqual(
+                (root / "CTestTestfile.cmake").read_text(encoding="utf-8"), good
+            )
+
+    def test_invalid_filter_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = 'add_test("a" "/bin/a" "--gtest_filter=A.*")\n'
+            (root / "CTestTestfile.cmake").write_text(original, encoding="utf-8")
+
+            with self.assertRaises(FilterError):
+                apply_gtest_filter(root, 'A.*"; evil()')
+
+            self.assertEqual(
+                (root / "CTestTestfile.cmake").read_text(encoding="utf-8"), original
+            )
+
+
+class NoImpactWithoutFilterTest(unittest.TestCase):
+    def test_test_runner_does_not_import_the_module_at_load(self) -> None:
+        """A run without a filter must not even load the new module."""
+        import ast
+
+        runner = (
+            Path(__file__).parent.parent / "test_executable_scripts" / "test_runner.py"
+        )
+        tree = ast.parse(runner.read_text(encoding="utf-8"))
+        module_level_imports = []
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                module_level_imports += [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                module_level_imports.append(node.module or "")
+
+        self.assertNotIn("ctest_gtest_filter", module_level_imports)
+
+
 if __name__ == "__main__":
     unittest.main()

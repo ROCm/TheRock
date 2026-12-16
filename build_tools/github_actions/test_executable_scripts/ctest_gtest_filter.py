@@ -13,6 +13,10 @@ given a filter from the environment. ``apply_gtest_filter`` rewrites the generat
   still apply;
 * every other ``add_test`` entry is removed, together with its ``set_tests_properties``.
   Those tests cannot be filtered, so they must not run as if they had been;
+* a gtest entry whose pass or fail depends on its own filter is removed as well: one
+  with ``--benchmark-reference``, or with a ``PASS_REGULAR_EXPRESSION`` property. Such
+  an entry decides pass or fail from the text it prints, so a different filter would
+  make it fail even though its tests pass;
 * commands inside a block (``foreach``, ``if``, ...) are removed, because they cannot be
   rewritten safely. Generated test files use top-level commands only;
 * other top-level commands, such as ``subdirs``, are kept.
@@ -40,6 +44,11 @@ BLOCK_CLOSE = frozenset(
 )
 NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 BRACKET_OPEN_RE = re.compile(r"\[(=*)\[")
+
+# An entry carrying one of these arguments or properties judges its result by its own
+# output and filter, so it cannot be given another filter. It is removed instead.
+UNFILTERABLE_ARGS = frozenset({"--benchmark-reference"})
+UNFILTERABLE_PROPERTIES = frozenset({"PASS_REGULAR_EXPRESSION"})
 
 
 class FilterError(Exception):
@@ -202,10 +211,30 @@ def _test_name(args: tuple[_Arg, ...]) -> str | None:
     return args[0].value
 
 
+def _unfilterable_names(commands: list[_Command], is_top: list[bool]) -> set[str]:
+    """Names of tests whose set_tests_properties tie them to their own filter."""
+    names: set[str] = set()
+    for index, command in enumerate(commands):
+        if not is_top[index] or command.name != "set_tests_properties":
+            continue
+        args = command.args
+        split = next(
+            (i for i, arg in enumerate(args) if arg.value.upper() == "PROPERTIES"),
+            None,
+        )
+        if split is None:
+            continue
+        if any(arg.value.upper() in UNFILTERABLE_PROPERTIES for arg in args[split:]):
+            names.update(arg.value for arg in args[:split])
+    return names
+
+
 def _rewrite_add_test(command: _Command, positive, negative) -> tuple[str, str] | None:
     """Return (test name, rewritten command) for a gtest entry, or None for other entries."""
     name = _test_name(command.args)
     if name is None:
+        return None
+    if any(arg.value in UNFILTERABLE_ARGS for arg in command.args):
         return None
     flag_index = next(
         (
@@ -245,11 +274,14 @@ def _restrict_properties(command: _Command, kept_names: set[str]) -> str | None:
     )
 
 
-def _rewrite_file(path: Path, positive: list[str], negative: list[str]) -> int:
-    """Rewrite one CTestTestfile.cmake in place. Returns the number of gtest entries kept."""
-    commands = _parse_commands(path.read_text(encoding="utf-8"))
+def _rewrite_text(
+    text: str, positive: list[str], negative: list[str]
+) -> tuple[int, str]:
+    """Return (number of gtest entries kept, rewritten file text) for one CTest file."""
+    commands = _parse_commands(text)
     # Block commands and everything inside a block are dropped as a whole.
     is_top = [c.depth == 0 and c.name not in BLOCK_OPEN | BLOCK_CLOSE for c in commands]
+    unfilterable = _unfilterable_names(commands, is_top)
 
     kept_names: set[str] = set()
     rewritten: dict[int, str] = {}
@@ -257,10 +289,10 @@ def _rewrite_file(path: Path, positive: list[str], negative: list[str]) -> int:
         if not is_top[index] or command.name != "add_test":
             continue
         result = _rewrite_add_test(command, positive, negative)
-        if result is not None:
-            name, text = result
+        if result is not None and result[0] not in unfilterable:
+            name, new_text = result
             kept_names.add(name)
-            rewritten[index] = text
+            rewritten[index] = new_text
 
     pieces: list[str] = []
     for index, command in enumerate(commands):
@@ -270,14 +302,13 @@ def _rewrite_file(path: Path, positive: list[str], negative: list[str]) -> int:
             if index in rewritten:
                 pieces.append(rewritten[index])
         elif command.name == "set_tests_properties":
-            text = _restrict_properties(command, kept_names)
-            if text is not None:
-                pieces.append(text)
+            restricted = _restrict_properties(command, kept_names)
+            if restricted is not None:
+                pieces.append(restricted)
         else:
             pieces.append(command.text)
 
-    path.write_text("\n".join(pieces) + "\n", encoding="utf-8")
-    return len(rewritten)
+    return len(rewritten), "\n".join(pieces) + "\n"
 
 
 def apply_gtest_filter(test_dir: Path, gtest_filter: str) -> int:
@@ -285,7 +316,9 @@ def apply_gtest_filter(test_dir: Path, gtest_filter: str) -> int:
 
     Returns the number of gtest entries kept. Raises ``FilterError`` if the filter is
     malformed, if there is nothing to rewrite, or if no gtest entry is left, since a run
-    with no tests would pass without testing anything.
+    with no tests would pass without testing anything. Every file is parsed and rewritten
+    in memory first, and none is written unless the whole run succeeds, so a failure
+    leaves the test directory exactly as it was.
     """
     if not FILTER_VALUE_RE.fullmatch(gtest_filter):
         raise FilterError(
@@ -299,9 +332,21 @@ def apply_gtest_filter(test_dir: Path, gtest_filter: str) -> int:
         raise FilterError(f"no {CTEST_FILE_NAME} under {test_dir}")
 
     positive, negative = split_filter(gtest_filter)
-    kept = sum(_rewrite_file(path, positive, negative) for path in files)
+    rewritten: dict[Path, str] = {}
+    kept = 0
+    for path in files:
+        try:
+            count, text = _rewrite_text(
+                path.read_text(encoding="utf-8"), positive, negative
+            )
+        except FilterError as error:
+            raise FilterError(f"{path}: {error}") from error
+        kept += count
+        rewritten[path] = text
     if kept == 0:
         raise FilterError(
             f"gtest filter {gtest_filter!r} left no gtest entries under {test_dir}"
         )
+    for path, text in rewritten.items():
+        path.write_text(text, encoding="utf-8")
     return kept
