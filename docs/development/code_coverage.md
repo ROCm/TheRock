@@ -23,7 +23,7 @@ that subproject's configure.
 Most rocm-libraries projects still use an older option name, such as
 `BUILD_CODE_COVERAGE`, and build uninstrumented until their CMake moves to
 `<PROJECT>_ENABLE_COVERAGE`. Of the projects in the group lists below, only
-hipDNN and hipCCL read the new name so far.
+hipBLASLt, hipDNN, and hipCCL read the new name so far.
 
 ### Enabling a whole group
 
