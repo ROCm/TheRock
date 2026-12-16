@@ -390,28 +390,28 @@ feature_group = "MEDIA_LIBS" # Controlled by THEROCK_ENABLE_MEDIA_LIBS
 artifact_group = "third-party-sysdeps"
 type = "target-neutral"
 artifact_deps = []
-feature_group = "CORE"
+feature_group = "ROCGDB_DEPS"  # Controlled by THEROCK_ENABLE_ROCGDB_DEPS (OFF by default); rocgdb requires it
 disable_platforms = ["windows"]
 
 [artifacts.sysdeps-gmp]
 artifact_group = "third-party-sysdeps"
 type = "target-neutral"
 artifact_deps = []
-feature_group = "CORE"
+feature_group = "ROCGDB_DEPS"  # Controlled by THEROCK_ENABLE_ROCGDB_DEPS (OFF by default); rocgdb requires it
 disable_platforms = ["windows"]
 
 [artifacts.sysdeps-mpfr]
 artifact_group = "third-party-sysdeps"
 type = "target-neutral"
 artifact_deps = ["sysdeps-gmp"]  # mpfr depends on gmp
-feature_group = "CORE"
+feature_group = "ROCGDB_DEPS"  # Controlled by THEROCK_ENABLE_ROCGDB_DEPS (OFF by default); rocgdb requires it
 disable_platforms = ["windows"]
 
 [artifacts.sysdeps-ncurses]
 artifact_group = "third-party-sysdeps"
 type = "target-neutral"
 artifact_deps = []
-feature_group = "CORE"
+feature_group = "ROCGDB_DEPS"  # Controlled by THEROCK_ENABLE_ROCGDB_DEPS (OFF by default); rocgdb requires it
 disable_platforms = ["windows"]
 
 [artifacts.sysdeps-libmnl]
