@@ -503,9 +503,8 @@ jobs:
       - name: Upload driver tarball
         run: |
           python build_tools/packaging/archives/build_windows_driver_tarball.py upload \
-            --input-dir="${TARBALL_DIR}" \
             --run-id="${{ github.run_id }}" \
-            --release-type=dev
+            --output-dir="${TARBALL_DIR}"
 
   build-windows-tarballs:
     permissions:
