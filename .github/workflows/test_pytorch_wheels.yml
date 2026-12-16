@@ -342,6 +342,8 @@ jobs:
       - name: Run PyTorch Inductor tests
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         timeout-minutes: 120
+        env:
+          TORCHINDUCTOR_WINDOWS_TESTS: "1"
         run: |
           if ! python -c "import triton" 2>/dev/null; then
             echo "This torch wheel does not ship Triton, skipping Inductor tests."

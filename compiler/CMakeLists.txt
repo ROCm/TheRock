@@ -386,7 +386,12 @@ if(THEROCK_ENABLE_HIPIFY)
 
   therock_cmake_subproject_declare(hipify
     USE_DIST_AMDGPU_TARGETS
-    EXTERNAL_SOURCE_DIR "hipify"
+    # HIPIFY lives inside the llvm-project monorepo checkout. BINARY_DIR must be
+    # set explicitly: it otherwise defaults to EXTERNAL_SOURCE_DIR, which would
+    # nest hipify's build/stage/dist trees inside amd-llvm's binary dir and
+    # invalidate the "compiler/hipify/stage" paths in artifact-hipify.toml.
+    EXTERNAL_SOURCE_DIR "amd-llvm/amd/hipify"
+    BINARY_DIR "hipify"
     BACKGROUND_BUILD
     INTERFACE_PROGRAM_DIRS
       bin

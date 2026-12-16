@@ -89,7 +89,7 @@ First, build TheRock as usual but requesting only a certain component. This is d
 
 ### Build directory layout
 
-The `hipify` sources are in the `compiler/hipify` directory and the outer build target and CMake flags are contained in the `compiler/CMakeLists.txt` file. Once the initial configure is done, you will see a corresponding directory in your build directory. At the time of writing, this directory looks something like this:
+The `hipify` sources are in the `compiler/amd-llvm/amd/hipify` directory (HIPIFY ships inside the `llvm-project` monorepo rather than as its own submodule) and the outer build target and CMake flags are contained in the `compiler/CMakeLists.txt` file. Once the initial configure is done, you will see a corresponding directory in your build directory — `build/compiler/hipify`, named for the sub-project rather than its source path. At the time of writing, this directory looks something like this:
 
 ```bash
 $ ls -lh
@@ -258,6 +258,25 @@ These CMake flags allow overriding the global options for individual sub-project
   > `{project}_GENERATE_DEBUG_INFO` / `{project}_DEBUG_INFO_LEVEL` / `{project}_SPLIT_DEBUG_INFO` mechanism.
   > Only the on/off switch described here is implemented today; the name may change once that RFC is
   > finalized and approved.
+
+- `{PROJECT}_ENABLE_COVERAGE`
+
+Builds a subproject with source based code coverage instrumentation, provided
+that the subproject itself implements the flag. Unlike the flags above, the
+project name must be upper case, matching the usual CMake convention for
+definitions: `HIPDNN_ENABLE_COVERAGE`, not `hipDNN_ENABLE_COVERAGE`.
+
+```bash
+  # Instrument a single project
+  -DHIPRAND_ENABLE_COVERAGE=ON
+
+  # Instrument several projects
+  -DHIPRAND_ENABLE_COVERAGE=ON -DROCBLAS_ENABLE_COVERAGE=ON
+```
+
+Instrumented device code additionally needs the ROCm profiling runtime, which
+comes from the compiler build rather than from a top level TheRock option. See
+[Code coverage](code_coverage.md) for the full workflow.
 
 ### Additional CMake developer ergonomic flags
 
