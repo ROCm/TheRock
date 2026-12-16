@@ -29,11 +29,11 @@ on:
         type: string
         default: ""
       linux_test_amdgpu_families:
-        description: 'Comma-separated Linux GPU families to test, plus any a ci:gfx* or ci:test:gfx* label names; others are build-only. Empty = no restriction.'
+        description: 'Comma-separated Linux GPU families to test, plus any ci:gfx* or ci:test:gfx* label names; others are build-only. Empty = no restriction.'
         type: string
         default: ""
       windows_test_amdgpu_families:
-        description: 'Comma-separated Windows GPU families to test, plus any a ci:gfx* or ci:test:gfx* label names; others are build-only. Empty = no restriction.'
+        description: 'Comma-separated Windows GPU families to test, plus any ci:gfx* or ci:test:gfx* label names; others are build-only. Empty = no restriction.'
         type: string
         default: ""
       pr_labels:
