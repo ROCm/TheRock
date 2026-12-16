@@ -1,0 +1,5 @@
+# tracelogging
+[components.dev."third-party/tracelogging/stage"]
+
+# The license text, in share/doc/tracelogging.
+[components.doc."third-party/tracelogging/stage"]

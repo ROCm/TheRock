@@ -187,6 +187,10 @@ to build system files, we generally look for
 - The build jobs should not significantly regress in duration.
 - The build artifacts should not unexpectedly grow in size.
 
+The [artifact structure workflow](/.github/workflows/test_artifacts_structure.yml)
+fetches generic, family, and per-target archives before checking for file
+overlaps. Kpack-split files may exist only in per-target archives.
+
 > [!IMPORTANT]
 > Certain types of changes benefit from additional validation, such as:
 >
@@ -347,12 +351,18 @@ test discovery and coverage configured in [`pyproject.toml`](/pyproject.toml).
 The explicit `testpaths` list selects unit tests and excludes suites that need
 build artifacts or other integration-test environments.
 
-To run the tests:
+To run the tests from the repository root:
 
 ```bash
 python -m pip install -r requirements-test.txt
 pytest
 ```
+
+> [!TIP]
+>
+> - Use `pytest -n auto` to run with parallel workers based on physical CPU cores
+>   using [pytest-xdist](https://pytest-xdist.readthedocs.io/).
+> - Add `--durations=20` to report the slowest tests.
 
 Note that simple unit tests do not fully replace integration testing using real
 build tools, packages, or remote APIs.

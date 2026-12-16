@@ -89,7 +89,7 @@ First, build TheRock as usual but requesting only a certain component. This is d
 
 ### Build directory layout
 
-The `hipify` sources are in the `compiler/hipify` directory and the outer build target and CMake flags are contained in the `compiler/CMakeLists.txt` file. Once the initial configure is done, you will see a corresponding directory in your build directory. At the time of writing, this directory looks something like this:
+The `hipify` sources are in the `compiler/amd-llvm/amd/hipify` directory (HIPIFY ships inside the `llvm-project` monorepo rather than as its own submodule) and the outer build target and CMake flags are contained in the `compiler/CMakeLists.txt` file. Once the initial configure is done, you will see a corresponding directory in your build directory — `build/compiler/hipify`, named for the sub-project rather than its source path. At the time of writing, this directory looks something like this:
 
 ```bash
 $ ls -lh
@@ -139,6 +139,26 @@ ninja hipify+expunge && ninja hipify
 
 If only changing source files and not wanting to blow away the configured build directory, the expunge step is not needed: that basically deletes all intermediates and forces a reconfigure/rebuild and is the most effective way to "start over" at a component level.
 
+### Building rocddi runtimes
+
+Follow the [rocddi runtime prerequisites](../environment_setup_guide.md#rocddi-runtime-prerequisites) to prepare the Cargo cache. Run these commands from the TheRock source directory with `<gpu-family>` set to a [supported GPU family](../../cmake/therock_amdgpu_targets.cmake).
+
+```bash
+cmake -S . -B build-runtimes -G Ninja \
+  -DTHEROCK_ENABLE_ALL=OFF \
+  -DTHEROCK_ENABLE_ROCDDI_RUNTIMES=ON \
+  -DTHEROCK_AMDGPU_FAMILIES="<gpu-family>" \
+  -Drocm-runtimes_CMAKE_ARGS="-DROCM_RUNTIMES_CARGO_HOME:PATH=${CARGO_HOME:-$HOME/.cargo}"
+cmake --build build-runtimes --target rocm-runtimes+build
+```
+
+To run the runtime host tests, configure TheRock with `-DTHEROCK_BUILD_TESTING=ON`. After building, run CTest in the runtime build tree.
+
+```bash
+ctest --test-dir build-runtimes/core/rocm-runtimes/build \
+  -L host --output-on-failure --no-tests=error
+```
+
 ### Source Management
 
 Every component is a submodule (not strictly true: there are some small compatibility components that are directly included in TheRock repo). Use normal `git` tools for adding remotes, switching branches, applying patches, etc.
@@ -146,6 +166,10 @@ Every component is a submodule (not strictly true: there are some small compatib
 An outer level execution of `./build_tools/fetch_sources.py` will reset all submodule state and re-apply any local patches. If this results in loss of local commits, they can typically be found in the component's `git reflog`. It should not be possibly to truly lose uncommitted work, but re-fetching sources will effectively `git reset --hard`.
 
 ## Developer CMake flags
+
+### rocddi runtime flag
+
+`THEROCK_ENABLE_ROCDDI_RUNTIMES` is a Linux-only option that defaults to `OFF`. Enabling it selects the `BASE` and `COMPILER` features and exposes the `rocm-runtimes+build` target. Build that target explicitly to produce libraries in the runtime build tree. See [Building rocddi runtimes](#building-rocddi-runtimes).
 
 ### CMake system flags
 

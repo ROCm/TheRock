@@ -50,13 +50,14 @@ mainline, in open source, using MSVC, etc.).
 |                     |                                                                                                                          |                |           |                                                            |
 | core                | [amdsmi](https://github.com/ROCm/rocm-systems/tree/develop/projects/amdsmi)                                              | rocm-systems   | ❌        | Unsupported                                                |
 | core                | [ROCR-Runtime](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocr-runtime)                                  | rocm-systems   | ❌        | Unsupported                                                |
+| core                | [rocddi runtimes](https://github.com/ROCm/rocm-systems/tree/develop/runtimes)                                            | rocm-systems   | ❌        | Linux only                                                 |
 | core                | [rocminfo](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocminfo)                                          | rocm-systems   | ❌        | Unsupported                                                |
 | core                | [hipInfo (hip-tests)](https://github.com/ROCm/rocm-systems/tree/develop/projects/hip-tests)                              | rocm-systems   | ✅        |                                                            |
 | core                | [clr](https://github.com/ROCm/rocm-systems/tree/develop/projects/clr)                                                    | rocm-systems   | 🟡        | Needs a folder with prebuilt static libraries              |
 |                     |                                                                                                                          |                |           |                                                            |
 | debug-tools         | [amd-dbgapi](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocdbgapi)                                       | rocm-systems   | ✅        |                                                            |
 | debug-tools         | [rocr-debug-agent](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocr-debug-agent)                          | rocm-systems   | ❌        | Unsupported                                                |
-| debug-tools         | [rocgdb](https://github.com/ROCm/rocgdb)                                                                                 | standalone     | ❌        | Unsupported                                                |
+| debug-tools         | [rocgdb](https://github.com/ROCm/rocgdb)                                                                                 | standalone     | ✅        | Opt-in, needs MSYS2, see [Install tools](#install-tools)   |
 |                     |                                                                                                                          |                |           |                                                            |
 | profiler            | [aqlprofile](https://github.com/ROCm/rocm-systems/tree/develop/projects/aqlprofile)                                      | rocm-systems   | ❌        | Unsupported                                                |
 | profiler            | [rocprofiler-sdk](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-sdk)                            | rocm-systems   | ❌        | Unsupported                                                |
@@ -127,7 +128,9 @@ powershell.exe .\build_tools\validate_windows_install.ps1
 
 The script checks RAM, disk space, long path support, symlink capability, MSVC,
 CMake, Ninja, Git, Python, DVC, Strawberry Perl/gfortran, ccache, and git
-configuration. It is safe to re-run at any time.
+configuration. It is safe to re-run at any time. It does not check MSYS2, which
+building rocgdb needs: run `build_tools\setup_msys2.ps1` with no arguments for
+that (see [Install tools](#install-tools)).
 
 ### Prerequisites
 
@@ -173,7 +176,10 @@ configuration. It is safe to re-run at any time.
 - A Dev Drive is recommended, due to how many source and build files are used.
   See the
   [Set up a Dev Drive on Windows 11](https://learn.microsoft.com/en-us/windows/dev-drive/)
-  article for setup instructions.
+  article for setup instructions. A Dev Drive still has its files scanned, so
+  also exclude the build directory from real-time antivirus scanning, as
+  [Antivirus real-time scanning](../environment_setup_guide.md#antivirus-real-time-scanning-windows)
+  describes.
 
 - Symlink support is recommended. If symlink support is not enabled, enable
   developer mode and/or grant your
@@ -240,6 +246,39 @@ If you prefer to install tools manually, you will need:
   `choco install winflexbison3` — provides the `flex` and `bison` tools that
   Meson uses when building Mesa's gallium/D3D12 driver. Not needed if
   `THEROCK_ENABLE_SYSDEPS_AMD_MESA` is `OFF`.
+
+- MSYS2 (**required to build rocgdb**): https://www.msys2.org/.
+  rocgdb and the autotools sysdeps it links (gmp, mpfr, expat, ncurses and
+  libiconv) are built by MSYS2's UCRT64 gcc. They are built on Windows only
+  when configured with `-DTHEROCK_FLAG_ROCGDB_WINDOWS=ON`, so a build without
+  that flag needs no MSYS2. `build_tools/setup_msys2.ps1`
+  installs MSYS2 with the packages the build uses, in `C:\msys64` by
+  default:
+
+  ```bash
+  powershell.exe .\build_tools\setup_msys2.ps1 -Install
+  ```
+
+  To put it elsewhere, name the directory with `-InstallDir`, as `-Install`
+  takes no value, and configure TheRock with `-DTHEROCK_MSYS2_ROOT=<dir>`:
+
+  ```bash
+  powershell.exe .\build_tools\setup_msys2.ps1 -Install -InstallDir D:\msys64
+  ```
+
+  Without `-Install`, the script only reports whether the installation is
+  ready for the build. An MSYS2 installation of your own works too, such as
+  one from the installer at https://www.msys2.org/, as long as it has the
+  packages the build uses. Run the script without `-Install` (with
+  `-InstallDir <dir>` if it is not in `C:\msys64`): it lists the packages
+  that are missing, and the `pacman` command to run in an MSYS2 shell to
+  install them. `-Install` leaves such an installation alone unless given
+  `-Force`. Run the script with `-Help` for the details.
+
+  With the flag, rocgdb and those sysdeps follow the usual feature switches,
+  as on Linux: `THEROCK_ENABLE_DEBUG_TOOLS`, on by default, turns them all on.
+  `-DTHEROCK_ENABLE_ROCGDB=OFF` alone keeps the sysdeps, and so still needs
+  MSYS2.
 
 - Python: https://www.python.org/downloads/ (3.11+ recommended)
 
@@ -412,22 +451,6 @@ Several developers have reported link errors in rocBLAS and rocSPARSE like
 
 These have been worked around by disabling ccache.
 
-#### `lld-link: error: undefined symbol` on AMD Turin (Zen 5) hosts
-
-On AMD EPYC Turin hosts (e.g. Azure `F*ads_v7`, AWS `m8a`/`r8a`), `lld-link`
-occasionally drops one input object without reporting an error. The link then
-fails with `undefined symbol` for something defined in an object that is present
-and intact, or produces a DLL with missing exports. A re-link succeeds. The drop
-only happens when `lld-link`'s threads run on more than one core (see
-[#9469](https://github.com/ROCm/TheRock/issues/9469)).
-
-Configure with `-DTHEROCK_WINDOWS_LINK_CPU_AFFINITY=ON` to pin every link step to
-one randomly chosen CPU, through `build_tools/affinity_launch.py`. This applies
-to sub-projects built with the `amd-llvm` or `amd-hip` toolchains. The option is
-enabled in Windows CI. Total build time is unchanged in CI, since concurrent
-links land on different CPUs. `lld-link`'s `/threads:1` flag does not help,
-because it does not stop inputs from being loaded on background threads.
-
 ### `pyYAML cannot be found by cmake`
 
 It is recommended to build TheRock using the `.venv` python3 virtual environment.
@@ -588,3 +611,36 @@ features should be turned off:
 -DTHEROCK_ENABLE_MATH_LIBS=OFF \
 -DTHEROCK_ENABLE_ML_LIBS=OFF \
 ```
+
+### Windows driver Comgr and runtimes
+
+The `windows-release-driver` preset builds Comgr and the HIP/OpenCL runtimes
+with `THEROCK_FLAG_WINDOWS_DRIVER_BUILD=ON`. It names the Comgr DLL
+`amd_comgr_3.dll`, the name Windows drivers load, through
+`THEROCK_COMGR_DLL_NAME`. It also builds kpack and the OpenCL loader that
+those runtimes need. From a configured Windows build environment:
+
+```bash
+python build_tools/fetch_sources.py --stage compiler-runtime --depth 1
+cmake -B build-driver -S . --preset windows-release-driver \
+  -DTHEROCK_DIST_AMDGPU_FAMILIES=gfx110X-all
+cmake --build build-driver
+ctest --test-dir build-driver --output-on-failure
+```
+
+The `therock-validate-windows-driver` CTest test checks that the runtime DLLs
+and the Comgr DLL and PDB were staged. It is registered even when
+`THEROCK_BUILD_TESTING=OFF`.
+
+Add `ci:windows-driver` to a pull request to run
+[`multi_arch_ci_windows_driver.yml`](../../.github/workflows/multi_arch_ci_windows_driver.yml).
+It calls the main Multi-Arch CI workflow with `build_variant: windows-driver`,
+which builds the compiler-runtime stage with the driver preset. Other stages,
+artifact reuse, GPU tests, packages, and frameworks are disabled even if other
+PR labels request them. Architecture labels select the Windows GPU families as usual.
+
+The workflow can also be dispatched manually or called from another workflow
+with `windows_amdgpu_families` and a source `ref`, for example a branch with
+updated compiler submodules. Artifacts and logs are uploaded to the CI bucket
+like any other CI stage. Comgr is part of the `amd-llvm` artifact, and the HIP and OpenCL
+runtimes are in the `core-hip` and `core-ocl` artifacts.

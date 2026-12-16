@@ -6,6 +6,7 @@ Produces human-readable markdown explaining what CI will do and why.
 from configure_multi_arch_ci import (
     CIInputs,
     CIOutputs,
+    RUN_ON_DRAFT_LABEL,
 )
 import json
 from pathlib import Path
@@ -35,7 +36,7 @@ def format_summary(
     lines.append("")
 
     if not outputs.is_ci_enabled:
-        return _format_skipped_ci(lines, ci_inputs)
+        return _format_skipped_ci(lines, ci_inputs, outputs)
 
     if not outputs.jobs:
         return "\n".join(lines)
@@ -96,14 +97,30 @@ def format_summary(
     return "\n".join(lines)
 
 
-def _format_skipped_ci(lines: list[str], ci_inputs: CIInputs) -> str:
-    # Determine skip reason (same priority order as should_skip_ci).
+def _format_skipped_ci(
+    lines: list[str], ci_inputs: CIInputs, outputs: CIOutputs
+) -> str:
+    # Determine skip reason. Only configure()'s draft check sets
+    # summary_failure_reason, and it runs after every other skip check passed.
     if "ci:skip" in ci_inputs.pr_labels:
         reason = "`ci:skip` PR label"
+    elif outputs.summary_failure_reason:
+        reason = (
+            "this pull request is a draft. Add the "
+            f"`{RUN_ON_DRAFT_LABEL}` label or mark the pull request ready for "
+            "review to run builds and tests"
+        )
     else:
         reason = "no CI-relevant files changed"
 
     lines.append(f"CI was **skipped**: {reason}. See logs for details.")
+    if outputs.summary_failure_reason:
+        lines.append("")
+        lines.append(
+            "The workflow's summary check **fails** on purpose, so a run that "
+            "built and tested nothing never passes a required check. It clears "
+            "once a run builds and tests."
+        )
     return "\n".join(lines)
 
 
@@ -124,6 +141,9 @@ def _non_default_highlights(ci_inputs: CIInputs) -> list[str]:
             parts.append(f"Windows: `[{families}]`")
         if parts:
             highlights.append(f"Explicit family selection — {', '.join(parts)}")
+
+    if not ci_inputs.run_rocm_tests:
+        highlights.append("ROCm tests disabled by the `run_rocm_tests` input")
 
     # PR labels that affect behavior
     for label in ci_inputs.pr_labels:
