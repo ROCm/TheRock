@@ -25,9 +25,6 @@ import logging
 import shlex
 from pathlib import Path
 
-# Imported from the same directory as this script.
-from ctest_gtest_filter import FilterError, apply_gtest_filter
-
 THEROCK_BIN_DIR = os.getenv("THEROCK_BIN_DIR")
 SCRIPT_DIR = Path(__file__).resolve().parent
 THEROCK_DIR = SCRIPT_DIR.parent.parent.parent
@@ -724,6 +721,10 @@ def main():
     # Narrow the gtest entries before ctest reads them. Done here, not by the
     # workflow, because the test directory is only known to this script.
     if TEST_GTEST_FILTER:
+        # Imported here, from this script's directory, so a run without a filter
+        # never loads the module and behaves exactly as it did before.
+        from ctest_gtest_filter import FilterError, apply_gtest_filter
+
         try:
             kept = apply_gtest_filter(Path(TEST_DIR), TEST_GTEST_FILTER)
         except FilterError as error:
@@ -759,6 +760,11 @@ def main():
         resource_spec_file,
         AMDGPU_FAMILIES,
     )
+
+    if TEST_GTEST_FILTER:
+        # ctest exits 0 when its labels select nothing. With a filter that means the
+        # filter and the tier do not overlap, which must not look like a pass.
+        cmd.append("--no-tests=error")
 
     print(f"# Running: {' '.join(cmd)}")
     print()
