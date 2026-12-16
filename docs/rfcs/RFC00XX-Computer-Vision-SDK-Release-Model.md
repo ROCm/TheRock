@@ -1,7 +1,7 @@
 ---
 author: Marco Grond (marco-grond)
 created: 2026-06-04
-modified: 2026-12-03
+modified: 2026-12-16
 status: draft
 ---
 
@@ -9,28 +9,11 @@ status: draft
 
 ## Related RFCs
 
-- **RFC0008** — multi-arch packaging (kpack per-target split), which CV
-  does not adopt yet (section 6).
-- **RFC0009** — OS packaging requirements: `amdrocm-<package>` naming,
-  the `standard`/`asan` package types, and supported distros.
 - **RFC0012** — repository structure: stream subdomains, the per-stream
   `rocm/` tree, retention, and the artifact set each expansion
   publishes. Names `computer-vision-sdk/` as a top-level peer of
   `core/` and leaves cadence and pinning to the per-expansion RFC; this
   is that RFC.
-- **RFC0016** — independent release lifecycle for end-user projects
-  (`extras/`). It defers expansion SDKs to a parallel RFC; this is that
-  RFC. Unlike RFC0016 projects, CV carries the Core version, installs
-  into `core-<X.Y>`, and uses the `<X.Y>` package suffix.
-- **RFC00XX (Repository Package)** — not yet landed. The repo-setup
-  packages and the repo configuration they install (today
-  `amd-repo-setup`).
-- **RFC00XX (ROCm SDK archive packaging)** — not yet landed. CV tarball
-  names follow the currently published Core tarball pattern and will be
-  realigned if that RFC lands with a different scheme.
-- **RFC00XX (HPC SDK)** — not yet landed. CV follows the HPC
-  meta-package naming (`-sdk`/`-tests`) already in
-  `build_tools/packaging/linux/package.json`.
 
 ## Overview
 
@@ -54,8 +37,8 @@ is inherited from the Core SDK via RFC0009 and RFC0012.
   `X.Y.0` and every patch `X.Y.N`, with the same version; CV-only fixes
   use `<pkgrel>`/`.postN`. CV does not share Core's schedule or GA date
   for `X.Y.0`; it promotes its own `rc` to `stable` at or after Core GA
-  (below). Patch releases ship with their Core patch (Core patches,
-  below). New features and components ship with the next Core `<X.Y>`.
+  (below). Patch releases ship with their Core patch. New features and
+  components ship with the next Core `<X.Y>`.
 
 - **Streams.** The same streams as Core (`dev`, `nightly`, `rc`, `stable`)
   with Core's retention rules. `weekly` is deferred until Core publishes
@@ -66,13 +49,6 @@ is inherited from the Core SDK via RFC0009 and RFC0012.
   (`docs/packaging/versioning.md`) except `dev` (below), e.g. stable
   `10.3.0`, nightly `10.3.0a20261203` (wheel, tarball) and
   `10.3.0~20261203` (deb, rpm). There is no separate CV version.
-  `<pkgrel>` and `.dev<N>` are the CV CI run ID. On `stable` and `rc`,
-  CV-only fixes bump `<pkgrel>` natively and `.postN` for wheels and
-  tarballs. `dev` uses the Core nightly version it builds against:
-  deb/rpm as-is (`<pkgrel>` keeps builds unique), and wheels and
-  tarballs append `.dev<N>`, e.g. `10.3.0a20261203.dev42`; wheels also
-  add `+<rocm-vision sha>`. CV publishes at most one `nightly` per Core
-  nightly.
 
 - **Core build per stream.**
 
@@ -82,29 +58,6 @@ is inherited from the Core SDK via RFC0009 and RFC0012.
   | `nightly` | Core `nightly`                            | That Core `nightly`                       | Exact Core build        |
   | `rc`      | Each Core `rc`                            | That Core `rc`                            | Exact Core build        |
   | `stable`  | CV promotion, at or after Core GA `X.Y.N` | Final Core `rc` of `X.Y.N` (the GA build) | `>= X.Y.N, < X.Y.(N+1)` |
-
-  Each build records the exact Core version it used in its package and
-  wheel metadata and in the overlay metadata (section 4). Stable CV is
-  the CV `rc` built against Core's final `rc`, promoted without a
-  rebuild, so the shipped binaries are the ones validated in RC.
-  Promotion rewrites the version, as Core's does, and relaxes the exact
-  Core `rc` pin to that patch's range, so Core `<pkgrel>`/`.postN`
-  re-spins of the patch still match; Core's promotion tooling
-  (`build_tools/packaging/promote_packages.py`) already rewrites PyTorch
-  wheel pins this way. Pinned CV builds are pruned no later than the
-  Core build they pin. `dev` CV pins a Core `nightly`, so installing it
-  requires that Core nightly build's repo or index alongside `dev`;
-  natively, that replaces any other Core build of the same line already
-  installed.
-
-- **Core patches.** `docs/packaging/versioning.md` treats Core patch
-  versions as incompatible, so CV assumes no ABI compatibility across
-  patches and rebuilds for every one: the CV `rc` built against the
-  final Core `rc` of `X.Y.N` is promoted to CV `X.Y.N`, pinned to that
-  patch. Because CV shares Core's prefix and pins one patch, a native
-  Core patch upgrade waits for the matching CV packages, so CV publishes
-  each patch release together with its Core patch. A Core patch that
-  adds a target needs no special handling.
 
 ## 2. Deliverables
 
@@ -127,37 +80,16 @@ Core's. Only the `standard` package type (RFC0009) is produced.
 
 ## 3. Contents and dependencies
 
-**Components** (first release, ROCm 10.3): MIVisionX (without its
-neural-network extensions), rocAL, rocCV, rocPyDecode. The CV SDK team
-owns this list.
+**Components**: MIVisionX, rocAL, & rocCV.
 
-**Optional plugins.** OpenCV and FFmpeg are not build or package
-dependencies; they are target-machine requirements for optional
-features. MIVisionX's OpenCV support, rocAL's video decode, and
-rocPyDecode's demuxer and host decoder ship as plugin source, which
-users build against their own OpenCV or FFmpeg and install in a
-location of their choice on the dynamic loader search path (e.g.
-`LD_LIBRARY_PATH` or an `ldconfig` path). CV loads a plugin at runtime
-if it is found and otherwise reports the feature as unavailable. Built
-plugins are not owned by any CV or Core package, so they are outside
-the file-ownership check below, and CV redistributes no OpenCV or
-FFmpeg binaries.
-
-**Meta-packages**, mirroring the HPC SDK meta-packages (`amdrocm-hpc`,
-`amdrocm-hpc-sdk`, `amdrocm-hpc-tests`):
-`amdrocm-vision<X.Y>`, `amdrocm-vision-sdk<X.Y>`,
+**Meta-packages**: `amdrocm-vision<X.Y>`, `amdrocm-vision-sdk<X.Y>`,
 `amdrocm-vision-tests<X.Y>`, each with an unversioned alias (e.g.
-`amdrocm-vision`) that, like Core's aliases, follows the newest line
-and pulls that line's Core dependencies, side by side with any older
-Core line. To add CV to an existing Core install, use the
-version-qualified name matching it (section 4). None is a dependency of
-the default `amdrocm` meta-package.
+`amdrocm-vision`) that, like Core's aliases.
 
-**Component packages**: `amdrocm-mivisionx`, `amdrocm-rocal`,
-`amdrocm-roccv` (rocPyDecode is wheel-only), with Core's
-runtime/`-devel`/`-test` split (where applicable), the ROCm `<X.Y>`
-suffix, and an unversioned alias each, as Core (`<pkgrel>` shown as
-`1`):
+**Component packages**: `amdrocm-mivisionx`, `amdrocm-rocal`, &
+`amdrocm-roccv`, with Core's runtime/`-devel`/`-test` split 
+(where applicable), the ROCm `<X.Y>` suffix, and an unversioned 
+alias each, as Core (`<pkgrel>` shown as `1`):
 
 ```
 amdrocm-<component>[-devel|-test]<X.Y>   # package name
@@ -165,28 +97,8 @@ amdrocm-rocal10.3_10.3.0-1_amd64.deb     # deb file
 amdrocm-rocal10.3-10.3.0-1.x86_64.rpm    # rpm file
 ```
 
-They are fat binaries for every supported gfx target (section 6).
-Native packages contain no Python modules; CV Python modules ship only
-as wheels.
-
 **Core dependencies.** CV links only against the HIP runtime, RPP,
-rocDecode, rocJPEG, and hipFile (rocAL), all target-neutral.
-
-- Native: `amdrocm-runtime<X.Y>`, `amdrocm-rpp<X.Y>`,
-  `amdrocm-decode<X.Y>`, `amdrocm-jpeg<X.Y>`,
-  `amdrocm-hipfile<X.Y>`; `>= X.Y.N, < X.Y.(N+1)` on `stable` (section
-  1), exact build otherwise. CV `-devel` packages depend on the matching
-  Core `-devel` packages.
-- Wheels: `rocm[libraries]`, which provides `rocm_sdk` (used for
-  preloading, below) and pulls `rocm-sdk-core` (which includes hipFile)
-  and `rocm-sdk-libraries`; `==X.Y.N.*` on `stable`, exact build
-  otherwise. No `rocm-sdk-device-<target>` wheel is needed. The `rocm`
-  selector pins the Core wheels; CV does not rely on `.postN` releases
-  of individual Core wheels that the selector does not pin.
-- Wheel names: `rocm-mivisionx`, `rocm-rocal`, `rocm-roccv`,
-  `rocm-rocpydecode`, each with a `-tests` companion, plus
-  `rocm-vision-sysdeps` (below). All are reserved on PyPI before the
-  first release.
+rocDecode, rocJPEG, and hipFile.
 
 **Bundled system dependencies** (e.g. protobuf, libjpeg-turbo, lmdb,
 libsndfile, libtar) ship in `amdrocm-vision-sysdeps<X.Y>`, built like
@@ -196,15 +108,7 @@ prefix `rocm_vision_sysdeps_` and symbol version
 `AMDROCM_SYSDEPS_1.0`), installed under
 `lib/rocm_sysdeps/vision/lib/`. A distinct SONAME is required, not just
 a distinct path, so a library later bundled by Core cannot be confused
-with CV's copy at load time. The `rocm-vision-sysdeps` wheel ships the
-same builds once, and every CV wheel that needs them depends on it at
-the exact same version. Each goes through license review, and its
-notices ship with the CV artifacts.
-
-**File ownership.** CV shares Core's prefix (section 4) and must never
-ship a path Core ships. CV CI compares CV package and overlay file
-lists against the Core build they target, including every Core patch,
-and fails on any overlap.
+with CV's copy at load time.
 
 **RPATH.**
 
@@ -226,49 +130,30 @@ and fails on any overlap.
 
 ## 4. Installation
 
+The vision SDK is responsible for providing a mechanism to verify compatibility with the
+corresponding ROCm core SDK before extracting the overlay. This mechanism should rely on
+information available in existing core SDK artifacts. Any additional metadata requirements must
+be discussed and agreed upon separately with the core SDK maintainers.
+
 - **Native packages.** CV installs into Core's
   `/opt/rocm/core-<X.Y>` prefix, reusing Core's `/opt/rocm`
   compatibility symlinks. Install the version-qualified name matching
   the installed Core, e.g. `apt install amdrocm-vision10.3`.
 
 - **Overlay tarball.** Contains only CV content, laid out like the Core
-  SDK; extract it into an extracted Core SDK. The `-tests` overlay
-  contains the overlay plus CV tests, as Core's `-tests` tarballs do.
-  Each overlay matches exactly one Core build and a set of targets,
-  recorded in metadata published with it. Before extracting, users must
-  be able to check that the extracted Core SDK is that build and has no
-  target outside the set. The check identifies Core by its build, not
-  its promoted version, because promotion renames Core tarballs without
-  changing their contents (a Core `10.3.0` promoted from `10.3.0rc1`
-  still records `rc1`). The checker, metadata format, and version
-  lookup are specified with the implementation (Core commitments,
-  section 6).
+  SDK; extract it into an extracted Core SDK. The vision SDK is responsible for providing a
+  mechanism to verify compatibility with the corresponding ROCm core SDK before extracting
+  the overlay. This mechanism should rely on information available in existing core SDK artifacts.
+  Any additional metadata requirements must be discussed and agreed upon separately with the core SDK maintainers.
 
-- **Python.** CV wheels come from `computer-vision-sdk/whl/` and Core
-  wheels from the stream's `whl-next/`; for `dev`, Core comes from
-  `nightly`'s `whl-next/`, which holds the exact build CV pins.
-  Third-party dependencies (e.g. NumPy) come from the ROCm mirror
-  (#8955), not PyPI, and CV identifies any further packages to mirror
-  before its first release. Non-stable installs pin the exact CV
-  version instead of using a global `--pre`. Exact commands, including
-  a tested `dev` example, are in the installation documentation.
+- **Python.** CV wheels come from `computer-vision-sdk/whl/`
 
-## 5. Publication
+## 5. Publication  
 
-- **Location.** Under each stream's `rocm/computer-vision-sdk/`
-  (RFC0012), a peer of `core/`: `packages/` (deb, rpm), `tarball/`
-  (overlays, their metadata, and the checker), and `whl/` (wheels).
-- **Wheel index.** `computer-vision-sdk/whl/` is served as a PEP 503
-  index for CV wheels (exception, section 6).
-- **Repo access.** Installing the standard repo-setup package must be
-  enough to install `amdrocm-vision<X.Y>` and its Core dependencies
-  (Repository Package RFC; Core commitments, section 6).
-- **Tarball naming.** One overlay per CV version, covering all targets.
-  CV uses Core's `multiarch` name (in Core, KPACK-split builds only)
-  for its all-target fat overlay:
-  `therock-dist-vision-linux-multiarch-<version>.tar.gz` and
-  `therock-dist-vision-linux-multiarch-tests-<version>.tar.gz`.
-  `<version>` never includes a `+local` segment.
+- **Location.** vision SDK packages are published under the corresponding stream's
+  rocm/computer-visionsdk/packages/ repository. The vision SDK team provides
+  installation instructions for configuring the required vision and core repositories.
+  Integration with the standard ROCm repository setup package may be considered separately.
 
 ## 6. Exceptions and deferred support
 
@@ -293,8 +178,6 @@ and fails on any overlap.
   rolled out, so CV exposes `computer-vision-sdk/whl/` as its own index.
   CV wheels move to the central `whl/` index once it is available, and
   to `whl-next/` if CV adopts the per-target split.
-- **Fat binaries.** No per-target (kpack, RFC0008) split for now; if
-  adopted later, CV follows Core's naming.
 - **Windows.** Deferred; artifacts and target matrix to be specified
   when Windows support lands.
 - **Linux installers.** No `.run` installer in the first release.
