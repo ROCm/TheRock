@@ -739,11 +739,19 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self._inject_job("exc-static", exclude_family={"linux": ["gfx942"]})
         os.environ["AMDGPU_TARGETS"] = "gfx950"
         self.assertIn("exc-static", self._selected_names())
+        self.assertEqual(self._get_test_config()["amdgpu_targets"], "gfx950")
 
     def test_empty_amdgpu_targets_falls_back_to_static_targets(self):
         self._inject_job("exc-blank", exclude_family={"linux": ["gfx942"]})
         os.environ["AMDGPU_TARGETS"] = ""
         self.assertNotIn("exc-blank", self._selected_names())
+        self.assertEqual(self._get_test_config()["amdgpu_targets"], "gfx942")
+
+    def test_empty_amdgpu_targets_emits_empty_when_family_has_no_static_targets(self):
+        os.environ["AMDGPU_FAMILIES"] = "gfx1150"
+        os.environ["AMDGPU_TARGETS"] = ""
+        fetch_test_configurations.run()
+        self.assertEqual(self._get_test_config()["amdgpu_targets"], "")
 
     # setUp's AMDGPU_FAMILIES is gfx94X-dcgpu; CI passes its one target.
     def test_gfx94x_dcgpu_target_matches_exclude(self):
@@ -1040,6 +1048,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             with self.subTest(families=families):
                 os.environ.update(AMDGPU_FAMILIES=families, AMDGPU_TARGETS=gfx_target)
                 fetch_test_configurations.run()
+                self.assertEqual(self._get_test_config()["amdgpu_targets"], gfx_target)
                 jobs = [
                     job
                     for job in self._get_components()
@@ -1051,6 +1060,25 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 self.assertEqual(job["test_runner"], "linux-cpu-test-runner")
                 self.assertTrue(job["expect_failure"])
                 self.assertEqual(job["shard_arr"], [1, 2, 3, 4])
+
+    def test_hipblaslt_solution_indices_resolves_blank_amdgpu_targets(self):
+        os.environ.update(
+            TEST_TYPE="comprehensive",
+            TEST_RUNS_ON="",
+            TEST_RUNS_ON_CPU="linux-cpu-test-runner",
+            AMDGPU_TARGETS="",
+        )
+        for families, expected_target in (
+            ("gfx94X-dcgpu", "gfx942"),
+            ("gfx950-dcgpu", "gfx950"),
+        ):
+            with self.subTest(families=families):
+                os.environ["AMDGPU_FAMILIES"] = families
+                fetch_test_configurations.run()
+                self.assertEqual(
+                    self._get_test_config()["amdgpu_targets"], expected_target
+                )
+                self.assertIn("hipblaslt-solution-indices", self._selected_names())
 
     def test_hipblaslt_solution_indices_skips_quick_and_standard(self):
         # A full sweep takes several runner-hours, so default PR tiers never
