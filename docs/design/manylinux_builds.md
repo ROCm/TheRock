@@ -76,6 +76,13 @@ at runtime; pass `-DTHEROCK_MIOPEN_PACK_RELATIVE_RELOCS=OFF` for builds that mus
 run on the glibc 2.28 manylinux baseline. These options are currently
 Linux-only.
 
+`THEROCK_SLIM_RUNTIME_ONLY` defaults to ON when `THEROCK_SLIM_ARTIFACTS` is ON
+(an explicit `-D` overrides it) and leaves the development headers out of the
+`dev` components, except those of `core-hip` and `core-ocl`, which HIPRTC reads
+on the target. Code can then no longer be compiled against the libraries from
+the distribution, and sharded builds whose later stages fetch these artifacts
+break; pass `-DTHEROCK_SLIM_RUNTIME_ONLY=OFF` for those.
+
 Compatibility issues can come from a couple of places:
 
 1. Due to a build or configuration error, ROCm accidentally depends on a system library outside of the compatible set. This can easily be checked by either: a) inspecting each DSO with `ldd` or b) Loading each DSO on a minimal docker image of the distribution-under-test (without any of the used libraries) and verifying that it loads without error.

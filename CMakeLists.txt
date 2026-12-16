@@ -328,9 +328,9 @@ therock_validate_amdgpu_targets()
 # -D<OPTION>=ON|OFF on the command line wins. Edit the defaults below to change
 # them. All options are OFF for every GPU target, except that these follow
 # THEROCK_SLIM_ARTIFACTS: ICF and THEROCK_MIOPEN_PACK_RELATIVE_RELOCS are ON on
-# Linux, THEROCK_ENABLE_FLANG and THEROCK_ENABLE_CLANG_TOOLS_EXTRA are OFF (ON
-# otherwise), and THEROCK_RELEASE_OPT_LEVEL is 2 (empty, i.e. CMake's -O3,
-# otherwise).
+# Linux, THEROCK_SLIM_RUNTIME_ONLY is ON, THEROCK_ENABLE_FLANG and
+# THEROCK_ENABLE_CLANG_TOOLS_EXTRA are OFF (ON otherwise), and
+# THEROCK_RELEASE_OPT_LEVEL is 2 (empty, i.e. CMake's -O3, otherwise).
 ################################################################################
 
 # Link without .symtab (only .dynsym) and leave THEROCK_SLIM_EXCLUDES out of artifacts.
@@ -381,6 +381,12 @@ if(NOT DEFINED THEROCK_RELEASE_OPT_LEVEL)
     set(THEROCK_RELEASE_OPT_LEVEL "")
   endif()
 endif()
+# Leave the development headers out of every dev component except those listed below.
+if(NOT DEFINED THEROCK_SLIM_RUNTIME_ONLY)
+  set(THEROCK_SLIM_RUNTIME_ONLY ${THEROCK_SLIM_ARTIFACTS})
+endif()
+# HIPRTC reads the HIP and OpenCL headers on the target (see build_python_packages.py).
+set(THEROCK_RUNTIME_HEADER_ARTIFACTS core-hip core-ocl)
 # LLVM C++ API headers only; lib/llvm/include/c++ (libc++) is shipped on purpose by artifact-amd-llvm.toml.
 set(THEROCK_SLIM_EXCLUDES "lib/llvm/lib/*.a;lib/libdevice_*_operations.a;lib/librocshmem.a;lib/rdc/grpc/lib/*.a;lib/llvm/include/llvm/**;lib/llvm/include/clang/**;lib/llvm/include/mlir/**;lib/llvm/include/flang/**" CACHE STRING "Patterns relative to each stage dir that THEROCK_SLIM_ARTIFACTS leaves out of artifacts")
 # Fuzzing, profiling, hardening and non-asan sanitizer runtimes; not needed to compile or link normal programs.
@@ -398,10 +404,13 @@ list(APPEND THEROCK_SLIM_EXCLUDES "lib/rocm_sysdeps/share/doc/**")
 if((THEROCK_ENABLE_ICF OR THEROCK_HIP_HIDE_INLINE_SYMBOLS OR THEROCK_MIOPEN_PACK_RELATIVE_RELOCS) AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "THEROCK_ENABLE_ICF, THEROCK_HIP_HIDE_INLINE_SYMBOLS, and THEROCK_MIOPEN_PACK_RELATIVE_RELOCS are supported only on Linux")
 endif()
+if(THEROCK_SLIM_RUNTIME_ONLY AND NOT THEROCK_SLIM_ARTIFACTS)
+  message(FATAL_ERROR "THEROCK_SLIM_RUNTIME_ONLY needs THEROCK_SLIM_ARTIFACTS=ON")
+endif()
 if(THEROCK_SLIM_ARTIFACTS AND THEROCK_SPLIT_DEBUG_INFO)
   message(FATAL_ERROR "THEROCK_SLIM_ARTIFACTS drops debug info at link time; THEROCK_SPLIT_DEBUG_INFO would produce empty dbg artifacts")
 endif()
-message(STATUS "Size options: ICF=${THEROCK_ENABLE_ICF} SLIM_ARTIFACTS=${THEROCK_SLIM_ARTIFACTS} HIP_HIDE_INLINE_SYMBOLS=${THEROCK_HIP_HIDE_INLINE_SYMBOLS} MIOPEN_PACK_RELATIVE_RELOCS=${THEROCK_MIOPEN_PACK_RELATIVE_RELOCS} RELEASE_OPT_LEVEL=${THEROCK_RELEASE_OPT_LEVEL}")
+message(STATUS "Size options: ICF=${THEROCK_ENABLE_ICF} SLIM_ARTIFACTS=${THEROCK_SLIM_ARTIFACTS} HIP_HIDE_INLINE_SYMBOLS=${THEROCK_HIP_HIDE_INLINE_SYMBOLS} MIOPEN_PACK_RELATIVE_RELOCS=${THEROCK_MIOPEN_PACK_RELATIVE_RELOCS} RELEASE_OPT_LEVEL=${THEROCK_RELEASE_OPT_LEVEL} SLIM_RUNTIME_ONLY=${THEROCK_SLIM_RUNTIME_ONLY}")
 
 ################################################################################
 # Global setup

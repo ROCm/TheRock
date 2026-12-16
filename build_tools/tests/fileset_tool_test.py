@@ -29,6 +29,11 @@ include = [
 [components.lib."example/stage"]
 """
 
+ARTIFACT_DESCRIPTOR_2 = r"""
+[components.dev."example/stage"]
+[components.lib."example/stage"]
+"""
+
 
 def capture(args: list[str | Path], cwd: Path = FILESET_TOOL.parent) -> str:
     args = [str(arg) for arg in args]
@@ -216,6 +221,84 @@ class FilesetToolTest(unittest.TestCase):
             self.assertTrue(is_executable(flat2_dir / "share" / "doc" / "executable"))
 
     @unittest.skipIf(is_windows(), "Hardlinks not supported the same way on Windows")
+    def testExcludeInComponent(self):
+        input_dir = self.temp_dir / "input"
+        descriptor_file = self.temp_dir / "artifact.toml"
+        dev_dir = self.temp_dir / "dev"
+        lib_dir = self.temp_dir / "lib"
+        write_text(descriptor_file, ARTIFACT_DESCRIPTOR_2)
+        stage = input_dir / "example" / "stage"
+        write_text(stage / "include" / "foobar.h", "foobar")
+        write_text(stage / "lib" / "libkeep.so.1", "keep")
+        write_text(stage / "lib" / "libdrop.so.1", "drop")
+        write_text(stage / "lib" / "libscoped.so.1", "scoped")
+
+        run_command(
+            [
+                sys.executable,
+                FILESET_TOOL,
+                "artifact",
+                "--descriptor",
+                descriptor_file,
+                "--artifact-name",
+                "test",
+                "--root-dir",
+                input_dir,
+                "--exclude",
+                "lib/libdrop*",
+                "--exclude-in",
+                "dev",
+                "include/**",
+                "--exclude-in",
+                "dev",
+                "lib/libscoped*",
+                "dev",
+                dev_dir,
+                "lib",
+                lib_dir,
+            ]
+        )
+
+        lib_files = {p.name for p in (lib_dir / "example" / "stage" / "lib").iterdir()}
+        # --exclude applies to every component.
+        self.assertNotIn("libdrop.so.1", lib_files)
+        # --exclude-in applies to the named component only: libscoped.so.1 is
+        # matched by a dev pattern but belongs to lib.
+        self.assertFalse(
+            (dev_dir / "example" / "stage" / "include" / "foobar.h").exists()
+        )
+        self.assertEqual(lib_files, {"libkeep.so.1", "libscoped.so.1"})
+
+    def testExcludeInUnknownComponent(self):
+        input_dir = self.temp_dir / "input"
+        descriptor_file = self.temp_dir / "artifact.toml"
+        write_text(descriptor_file, ARTIFACT_DESCRIPTOR_2)
+        write_text(input_dir / "example" / "stage" / "include" / "foobar.h", "foobar")
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(FILESET_TOOL),
+                "artifact",
+                "--descriptor",
+                str(descriptor_file),
+                "--artifact-name",
+                "test",
+                "--root-dir",
+                str(input_dir),
+                "--exclude-in",
+                "dve",
+                "include/**",
+                "dev",
+                str(self.temp_dir / "dev"),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown component 'dve'", result.stderr)
+
     def testHardlinkPreservation(self):
         """Test that hardlinks are preserved through archive/flatten cycle."""
         input_dir = self.temp_dir / "input"
