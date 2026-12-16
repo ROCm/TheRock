@@ -27,6 +27,7 @@ cross-stage regression case and the finding-#8 (no build/ dir) case.
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,7 @@ from determine_rocm_test_dependencies import (  # noqa: E402
     get_subprojects_to_test,
     get_superrepo_subprojects_to_test,
     list_subprojects,
+    load_superrepo_map,
     validate_policies,
 )
 
@@ -1086,6 +1088,51 @@ class TestRealCommittedPolicies(unittest.TestCase):
         ok, messages = validate_policies(THEROCK_DIR)
         self.assertTrue(ok, "\n".join(messages))
 
+    def test_enable_external_source_subprojects_are_attributed(self) -> None:
+        """Every therock_enable_external_source() subproject must be attributed.
+
+        These are named by variable rather than written literally, which is what
+        the analyzer used to fail to resolve -- leaving the key absent, and
+        absent fails open into every monorepo bump. That is how a rocm-libraries
+        bump ended up running the debugger. Derive the expected owner from the
+        CMake itself so a newly added call cannot regress it silently.
+        """
+        calls = re.findall(
+            r'therock_enable_external_source\(\s*"([^"]+)"\s+"([^"]+)"',
+            (THEROCK_DIR / "CMakeLists.txt").read_text(),
+        )
+        self.assertTrue(calls, "no therock_enable_external_source() calls parsed")
+        superrepo_map = load_superrepo_map(THEROCK_DIR)
+        for name, default_source_dir in calls:
+            with self.subTest(name=name):
+                self.assertIn(
+                    name,
+                    superrepo_map,
+                    f"{name}'s source did not resolve, so every monorepo bump "
+                    "will test it",
+                )
+                # Owner must be the monorepo the default source dir points into,
+                # or none at all when it points outside both.
+                expected = [
+                    repo
+                    for repo in ("rocm-libraries", "rocm-systems")
+                    if repo.upper().replace("-", "_") in default_source_dir.upper()
+                ]
+                self.assertEqual(
+                    superrepo_map[name],
+                    expected,
+                    f"{name} resolves to {default_source_dir!r}",
+                )
+
+    def test_rocgdb_is_owned_by_no_monorepo(self) -> None:
+        # rocgdb is its own submodule under debug-tools/, so no monorepo owns it
+        # and a rocm-libraries bump can drop it. An empty list is a positive
+        # "nobody owns this"; being absent would instead mean "unknown" and keep
+        # it in every bump.
+        superrepo_map = load_superrepo_map(THEROCK_DIR)
+        self.assertIn("rocgdb", superrepo_map)
+        self.assertEqual(superrepo_map["rocgdb"], [])
+
     def test_rocdbgapi_selects_all_runnable_debugger_tests(self) -> None:
         selected = self._select_for_external_project("projects/rocdbgapi")
         self.assertTrue(self._DEBUGGER_TESTS.issubset(selected))
@@ -1102,10 +1149,13 @@ class TestRealCommittedPolicies(unittest.TestCase):
         selected = self._select_for_external_project("rocm-libraries")
         self.assertIn("rocblas", selected)
         self.assertIn("miopen", selected)
-        # Unattributed keys stay in: tensilelite is synthetic,
-        # libhipcxx_amdclang separately submoduled.
+        # tensilelite is synthetic, so it has no source to attribute and stays.
         self.assertIn("tensilelite", selected)
+        # libhipcxx is owned by no monorepo and drops, but libhipcxx_tests is
+        # genuinely reachable from rocm-libraries; its alias is what keeps the
+        # real jobs in the run.
         self.assertIn("libhipcxx_amdclang", selected)
+        self.assertNotIn("libhipcxx_tests", selected)
         for component in ("hip-tests", "rccl", "rocprofiler-sdk", "amdsmi"):
             self.assertNotIn(component, selected)
 
