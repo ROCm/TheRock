@@ -3175,6 +3175,33 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertIn("release", config.artifact_group)
         self.assertIsInstance(config.build_pytorch, bool)
 
+    def test_per_family_info_by_dict_matches_per_family_info(self):
+        """per_family_info_by_dict is a 1:1, same-size keyed view of per_family_info.
+
+        Callers that only need one family's info (e.g. XLA testing) index
+        per_family_info_by_dict directly instead of searching the list, so
+        every entry must round-trip through the dict unchanged.
+        """
+        targets = cm.TargetSelection(
+            linux_families=["gfx94x", "gfx110x"],
+            windows_families=["gfx110x"],
+        )
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(),
+        )
+
+        for config in [result.linux, result.windows]:
+            self.assertIsNotNone(config)
+            per_family = config.per_family_info
+            by_dict = config.per_family_info_by_dict
+            self.assertEqual(len(by_dict), len(per_family))
+            for entry in per_family:
+                self.assertIn(entry["amdgpu_family"], by_dict)
+                self.assertEqual(by_dict[entry["amdgpu_family"]], entry)
+
     def test_build_config_includes_python_package_test_matrix(self):
         targets = cm.TargetSelection(
             linux_families=["gfx94x"],
