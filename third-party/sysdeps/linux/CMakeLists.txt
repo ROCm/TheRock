@@ -22,6 +22,11 @@ if(THEROCK_ENABLE_SYSDEPS)
   add_subdirectory(elfutils)
   add_subdirectory(libiberty)
 
+  set(_core_sysdeps
+    bzip2 elfutils libbacktrace libcap libdrm libiberty liblzma libmnl libnl numactl
+    sqlite3 zlib zstd)
+  list(TRANSFORM _core_sysdeps PREPEND therock- OUTPUT_VARIABLE _core_sysdep_targets)
+
   therock_provide_artifact(sysdeps
     TARGET_NEUTRAL
     DESCRIPTOR artifact.toml
@@ -31,19 +36,33 @@ if(THEROCK_ENABLE_SYSDEPS)
       lib
       run
     SUBPROJECT_DEPS
-      therock-bzip2
-      therock-elfutils
-      therock-libbacktrace
-      therock-libcap
-      therock-libdrm
-      therock-libiberty
-      therock-liblzma
-      therock-libmnl
-      therock-libnl
-      therock-numactl
-      therock-sqlite3
-      therock-zlib
-      therock-zstd
+      ${_core_sysdep_targets}
+  )
+
+  # zlib is a static archive with hidden symbols, so each library that uses it
+  # links a private copy (see common/zlib). Check that, and that no core sysdep
+  # exports, imports or loads a zlib that another library in the process could
+  # bind to (https://github.com/ROCm/TheRock/issues/10488). The check covers
+  # every global symbol of the zlib archive; --symbols is the minimum set.
+  set(_zlib_check_dirs)
+  foreach(_target IN LISTS _core_sysdep_targets)
+    therock_cmake_subproject_dist_dir(_dist_dir "${_target}")
+    list(APPEND _zlib_check_dirs "${_dist_dir}/lib/rocm_sysdeps/lib")
+  endforeach()
+  set(_readelf "${CMAKE_READELF}")
+  if(NOT _readelf)
+    set(_readelf readelf)
+  endif()
+  add_test(
+    NAME sysdeps-zlib-private
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../common/zlib/check_hidden_symbols.py"
+      ${_zlib_check_dirs}
+      --readelf "${_readelf}"
+      --library z
+      --symbols
+        adler32 compress2 crc32 deflate inflate uncompress zlibVersion
+        gzclose gzdopen gzerror gzgets gzopen gzopen64 gzread gzwrite
   )
 endif()
 
