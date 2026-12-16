@@ -28,8 +28,8 @@ rebuilds or re-publishes Core content. It is opt-in: the default
 This RFC is the source of truth for CV SDK artifact names, versions,
 contents, and publication; `rocm-vision` build and publish tooling must
 conform to it. Anything not specified here (stream definitions, install
-prefixes, package naming, repo layout, retention, checksums and signing)
-is inherited from the Core SDK via RFC0009 and RFC0012.
+prefixes, package naming, repo layout, retention, checksums, and
+signing) is inherited from the Core SDK via RFC0009 and RFC0012.
 
 ## 1. Release policy
 
@@ -80,16 +80,16 @@ Core's. Only the `standard` package type (RFC0009) is produced.
 
 ## 3. Contents and dependencies
 
-**Components**: MIVisionX, rocAL, & rocCV.
+**Components**: MIVisionX, rocAL, and rocCV.
 
 **Meta-packages**: `amdrocm-vision<X.Y>`, `amdrocm-vision-sdk<X.Y>`,
 `amdrocm-vision-tests<X.Y>`, each with an unversioned alias (e.g.
-`amdrocm-vision`) that, like Core's aliases.
+`amdrocm-vision`), like Core's.
 
-**Component packages**: `amdrocm-mivisionx`, `amdrocm-rocal`, &
-`amdrocm-roccv`, with Core's runtime/`-devel`/`-test` split 
-(where applicable), the ROCm `<X.Y>` suffix, and an unversioned 
-alias each, as Core (`<pkgrel>` shown as `1`):
+**Component packages**: `amdrocm-mivisionx`, `amdrocm-rocal`, and
+`amdrocm-roccv`, with Core's runtime/`-devel`/`-test` split
+(where applicable), the ROCm `<X.Y>` suffix, and an unversioned
+alias each, as in Core (`<pkgrel>` shown as `1`):
 
 ```
 amdrocm-<component>[-devel|-test]<X.Y>   # package name
@@ -130,30 +130,28 @@ with CV's copy at load time.
 
 ## 4. Installation
 
-The vision SDK is responsible for providing a mechanism to verify compatibility with the
-corresponding ROCm core SDK before extracting the overlay. This mechanism should rely on
-information available in existing core SDK artifacts. Any additional metadata requirements must
-be discussed and agreed upon separately with the core SDK maintainers.
-
 - **Native packages.** CV installs into Core's
   `/opt/rocm/core-<X.Y>` prefix, reusing Core's `/opt/rocm`
   compatibility symlinks. Install the version-qualified name matching
   the installed Core, e.g. `apt install amdrocm-vision10.3`.
 
 - **Overlay tarball.** Contains only CV content, laid out like the Core
-  SDK; extract it into an extracted Core SDK. The vision SDK is responsible for providing a
-  mechanism to verify compatibility with the corresponding ROCm core SDK before extracting
-  the overlay. This mechanism should rely on information available in existing core SDK artifacts.
-  Any additional metadata requirements must be discussed and agreed upon separately with the core SDK maintainers.
+  SDK; extract it over an unpacked Core SDK. The CV SDK is responsible
+  for providing a mechanism to verify compatibility with the
+  corresponding ROCm Core SDK before extracting the overlay. This
+  mechanism should rely on information available in existing Core SDK
+  artifacts. Any additional metadata requirements must be discussed and
+  agreed upon separately with the Core SDK maintainers.
 
-- **Python.** CV wheels come from `computer-vision-sdk/whl/`
+- **Python.** CV wheels come from `computer-vision-sdk/whl/`.
 
-## 5. Publication  
+## 5. Publication
 
-- **Location.** vision SDK packages are published under the corresponding stream's
-  rocm/computer-visionsdk/packages/ repository. The vision SDK team provides
-  installation instructions for configuring the required vision and core repositories.
-  Integration with the standard ROCm repository setup package may be considered separately.
+- **Location.** CV SDK packages are published under the corresponding
+  stream's `rocm/computer-vision-sdk/packages/` repository. The CV SDK
+  team provides installation instructions for configuring the required
+  CV and Core repositories. Integration with the standard ROCm
+  repository setup package may be considered separately.
 
 ## 6. Exceptions and deferred support
 
@@ -161,8 +159,9 @@ be discussed and agreed upon separately with the core SDK maintainers.
   `/opt/rocm/<expansion>-<version>` tree (e.g. `/opt/rocm/hpc-25.12.0`).
   CV instead uses Core's prefix so native packages and the overlay share
   one layout and one set of RPATHs, and CV reuses Core's `/opt/rocm`
-  compatibility symlinks. Collisions are prevented by the sysdeps,
-  ownership, and overlap-check rules in section 3.
+  compatibility symlinks. Collisions with Core's bundled libraries are
+  prevented by the distinct sysdeps SONAME prefix and install path in
+  section 3.
 - **Overlay instead of a self-contained tarball.** RFC0012 gives each
   expansion a complete tarball like `core/`; the CV overlay does not
   match that. A self-contained Core+CV tarball needs no Core rebuild
