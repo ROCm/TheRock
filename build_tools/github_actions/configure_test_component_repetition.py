@@ -91,6 +91,8 @@ def resolve_workflow_inputs(environment: dict[str, str]) -> RepetitionInputs:
         raise ValueError(f"Unsupported repetition trigger: {event}")
     inputs = {name: value.strip() for name, value in inputs.items()}
     inputs["dry_run"] = inputs["dry_run"].lower() or "false"
+    if inputs["dry_run"] not in ("true", "false"):
+        raise ValueError("dry_run must be true or false")
     test_type = TestTier(inputs["test_type"])
     platforms = tuple(Platform(value) for value in _csv_values(inputs["platform"]))
 
