@@ -55,6 +55,25 @@ python build_tools/packaging/archives/build_tarballs.py \
   --output-dir="$OUTPUT_DIR"
 ```
 
+### Windows driver archives
+
+[`build_windows_driver_tarball.py`](./build_windows_driver_tarball.py) packages
+the Comgr and HIP/OpenCL runtime artifacts that
+[`multi_arch_ci_windows_driver.yml`](/.github/workflows/multi_arch_ci_windows_driver.yml)
+builds with the `windows-release-driver` preset. It keeps their library and
+debug components, checks that the driver DLLs and the Comgr PDB are present,
+and writes `therock-dist-windows-driver-{version}.tar.gz`:
+
+```bash
+python build_tools/packaging/archives/build_windows_driver_tarball.py build \
+  --run-id=49472752996 \
+  --package-version=10.4.0.dev0+3c72428d9ba8cd65e46ebb4227ce396c059f4305 \
+  --output-dir=build/driver-tarball
+```
+
+The compiler bump workflow uploads this tarball with the `upload` command, and
+publishes it with its other Windows tarballs.
+
 ### Creating an archive directly from workflow run artifacts
 
 For manual packaging, `artifact_manager.py fetch --flatten` can download and

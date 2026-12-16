@@ -644,3 +644,8 @@ with `windows_amdgpu_families` and a source `ref`, for example a branch with
 updated compiler submodules. Artifacts and logs are uploaded to the CI bucket
 like any other CI stage. Comgr is part of the `amd-llvm` artifact, and the HIP and OpenCL
 runtimes are in the `core-hip` and `core-ocl` artifacts.
+
+The [compiler bump workflow](../../.github/workflows/compiler_bump.yml) also
+publishes these artifacts as `therock-dist-windows-driver-{version}.tar.gz`,
+alongside its other Windows tarballs. See
+[the archives README](../../build_tools/packaging/archives/README.md#windows-driver-archives).
