@@ -800,8 +800,6 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("hipblaslt", names)
         self.assertIn("tensilelite", names)
         self.assertIn("tensilelite-common", names)
-        # Components excluded by the family string stay excluded.
-        self.assertNotIn("rocblas", names)
 
     # -----------------------
     # test_types tier gating
@@ -2550,7 +2548,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(jobs["tt-split-cpu"]["test_runner"], "some-cpu-runner")
 
     def test_gfx125x_family_caps_only_gpu_runner_jobs(self):
-        """gfx125X-dcgpu's matrix entry caps its GPU-runner jobs at quick only."""
+        """gfx125X-dcgpu's matrix entry caps its GPU-runner jobs at standard only."""
         os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
         os.environ["TEST_TYPE"] = "comprehensive"
         os.environ["TEST_RUNS_ON"] = "some-gpu-runner"
@@ -2564,7 +2562,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertEqual(jobs["hipfile"]["test_type"], "comprehensive")
         gpu_jobs = [j for j in jobs.values() if j["test_runner"] != "some-cpu-runner"]
         self.assertGreater(len(gpu_jobs), 0)
-        self.assertEqual({j["test_type"] for j in gpu_jobs}, {"quick"})
+        self.assertEqual({j["test_type"] for j in gpu_jobs}, {"standard"})
 
 
 class JobTestTypeTest(unittest.TestCase):

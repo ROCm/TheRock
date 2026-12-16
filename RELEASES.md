@@ -267,7 +267,11 @@ $ rocm-sdk path --cmake
 ```
 
 ```bash
--DCMAKE_PREFIX_PATH=$(rocm-sdk path --cmake)
+# Default
+-DCMAKE_PREFIX_PATH="$(rocm-sdk path --cmake)"
+# Or include bundled sysdeps when compatible system development dependencies are unavailable
+-DCMAKE_PREFIX_PATH="$(rocm-sdk path --cmake --sysdeps)"
+
 -DROCM_HOME=$(rocm-sdk path --root)
 export PATH="$(rocm-sdk path --bin):$PATH"
 ```

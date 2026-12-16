@@ -515,8 +515,8 @@ amdgpu_family_info_matrix = {
             ],
             # Tests only on nightly due to limited hardware
             "tests_on_trigger": ["nightly"],
-            # Force quick tests for MI455 hardware
-            "test_type_for_family": "quick",
+            # Force standard tests for MI455 hardware
+            "test_type_for_family": "standard",
             # PyTorch tests have known failures on MI455 - skip until resolved
             "disabled_framework_tests": ["pytorch"],
         },

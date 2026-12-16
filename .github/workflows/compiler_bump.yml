@@ -5,7 +5,7 @@
 #
 # It replaces the Jenkins pipeline that:
 # 1. Creates a branch `amd-compiler-YYYY-MM-DD[-suffix]` in TheRock
-# 2. Updates compiler submodules (amd-llvm, hipify, spirv-llvm-translator) to amd-staging HEAD
+# 2. Updates compiler submodules (amd-llvm, spirv-llvm-translator) to amd-staging HEAD
 # 3. Builds for ALL architectures and tests on gfx90a, gfx94x, gfx950, gfx1151 (Linux) and gfx110x (Windows)
 # 4. Publishes artifacts to release buckets for downstream teams
 #
@@ -34,10 +34,6 @@ on:
         default: "COT"
       llvm_ref:
         description: 'llvm-project ref (branch/tag/SHA). Default: amd-staging HEAD'
-        type: string
-        default: "amd-staging"
-      hipify_ref:
-        description: 'HIPIFY ref (branch/tag/SHA). Default: amd-staging HEAD'
         type: string
         default: "amd-staging"
       spirv_ref:
@@ -116,14 +112,13 @@ jobs:
 
       - name: Initialize compiler submodules
         run: |
-          git submodule init compiler/amd-llvm compiler/hipify compiler/spirv-llvm-translator
-          git submodule update --depth=1 compiler/amd-llvm compiler/hipify compiler/spirv-llvm-translator
+          git submodule init compiler/amd-llvm compiler/spirv-llvm-translator
+          git submodule update --depth=1 compiler/amd-llvm compiler/spirv-llvm-translator
 
       - name: Update submodules to specified refs
         id: update-submodules
         env:
           LLVM_REF: ${{ inputs.llvm_ref || 'amd-staging' }}
-          HIPIFY_REF: ${{ inputs.hipify_ref || 'amd-staging' }}
           SPIRV_REF: ${{ inputs.spirv_ref || 'amd-staging' }}
         run: |
           set -e
@@ -141,14 +136,6 @@ jobs:
           echo "| llvm-project | ${LLVM_REF} | \`${LLVM_SHA:0:12}\` |" >> "$GITHUB_STEP_SUMMARY"
           cd ../..
 
-          # Update HIPIFY
-          cd compiler/hipify
-          git fetch origin "${HIPIFY_REF}"
-          git checkout FETCH_HEAD
-          HIPIFY_SHA=$(git rev-parse HEAD)
-          echo "| HIPIFY | ${HIPIFY_REF} | \`${HIPIFY_SHA:0:12}\` |" >> "$GITHUB_STEP_SUMMARY"
-          cd ../..
-
           # Update SPIRV-LLVM-Translator
           cd compiler/spirv-llvm-translator
           git fetch origin "${SPIRV_REF}"
@@ -162,7 +149,6 @@ jobs:
         id: create-branch
         env:
           LLVM_REF: ${{ inputs.llvm_ref || 'amd-staging' }}
-          HIPIFY_REF: ${{ inputs.hipify_ref || 'amd-staging' }}
           SPIRV_REF: ${{ inputs.spirv_ref || 'amd-staging' }}
           BRANCH_NAME: ${{ steps.branch-name.outputs.branch_name }}
         run: |
@@ -172,7 +158,7 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
           git checkout -b "${BRANCH_NAME}"
-          git add compiler/amd-llvm compiler/hipify compiler/spirv-llvm-translator
+          git add compiler/amd-llvm compiler/spirv-llvm-translator
 
           if git diff --cached --quiet; then
             echo "No submodule changes detected"
@@ -182,7 +168,6 @@ jobs:
 
           Compiler submodule bump:
           - llvm-project: ${LLVM_REF}
-          - HIPIFY: ${HIPIFY_REF}
           - SPIRV-LLVM-Translator: ${SPIRV_REF}"
           fi
 
@@ -880,7 +865,6 @@ jobs:
     runs-on: ubuntu-26.04
     env:
       LLVM_REF: ${{ inputs.llvm_ref || 'amd-staging' }}
-      HIPIFY_REF: ${{ inputs.hipify_ref || 'amd-staging' }}
       SPIRV_REF: ${{ inputs.spirv_ref || 'amd-staging' }}
 
     steps:
@@ -1169,5 +1153,4 @@ jobs:
           echo "| Linux Test Family | \`gfx94X-dcgpu\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| Windows Test Family | \`gfx110X-all\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| llvm-project | \`${LLVM_REF}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| HIPIFY | \`${HIPIFY_REF}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| SPIRV-LLVM-Translator | \`${SPIRV_REF}\` |" >> "$GITHUB_STEP_SUMMARY"
