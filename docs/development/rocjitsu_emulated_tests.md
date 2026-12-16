@@ -15,8 +15,13 @@ using the emulator from the `rocjitsu` artifact:
 
 ```mermaid
 flowchart LR
-    A["1. Sanity check<br/>emulated GPU is the job's target"] --> B["2. Run the tests<br/>batches, each a fresh emulator<br/>and test process, several at once"]
-    B --> C["3. Report results<br/>count passed tests from<br/>gtest's JSON reports"]
+    A["1. Sanity check<br/>emulated GPU is the job's target"] --> Q["2. Run the tests<br/>the shard's N batches<br/>(--batches N) wait in a queue"]
+    Q --> S1["slot 1<br/>fresh emulator per batch"]
+    Q --> S2["slot 2<br/>fresh emulator per batch"]
+    Q --> SP["slot P<br/>fresh emulator per batch"]
+    S1 --> C["3. Report results<br/>count passed tests from<br/>gtest's JSON reports"]
+    S2 --> C
+    SP --> C
 ```
 
 1. **Sanity check.** It checks that the emulator presents a GPU of the job's target
@@ -27,9 +32,10 @@ flowchart LR
      test process keeps it until it exits; hipBLASLt's tests hold about 1 to
      1.5 GB each. The job's shard runs as N sub-shards, each with a fresh emulator
      and test process, which bounds memory per process.
-   - **Parallel** (`--parallel N`). One emulator keeps only a few host cores busy,
-     so up to N batches run at once, each with its own emulator, capped at one per
-     12 host cores.
+   - **Parallel** (`--parallel P`). One emulator keeps only a few host cores busy,
+     so P slots run batches at once, each with its own emulator. When a slot's
+     batch ends, it takes the next waiting batch. P is capped at one slot per 12
+     host cores.
    - **Time budget** (`--time-budget-minutes`). It bounds all batches together, a
      few minutes under the step timeout. A batch that runs out of time is stopped
      with its emulator and reported, and the rest still run.
