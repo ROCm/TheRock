@@ -386,7 +386,10 @@ class TestCliInputParsing(_FixtureTestCase):
             "rocblas": {"consumers": []},
             "rocroller": {"consumers": []},
         }
-        policies = "[synthetic.tensilelite]\nconsumers = []\n"
+        policies = (
+            '[synthetic.stinkytofu]\nconsumers = ["tensilelite"]\n'
+            "[synthetic.tensilelite]\nconsumers = []\n"
+        )
         root = _make_fixture(graph=graph, policies=policies)
         try:
             cases = {
@@ -406,7 +409,11 @@ class TestCliInputParsing(_FixtureTestCase):
                 # only exercises alias expansion, so it sees just the literal
                 # alias contents plus the CI selector fan-out of tensilelite.
                 "shared/origami": {"origami", "tensilelite", "tensilelite-common"},
-                "shared/stinkytofu": {"tensilelite", "tensilelite-common"},
+                "shared/stinkytofu": {
+                    "stinkytofu",
+                    "tensilelite",
+                    "tensilelite-common",
+                },
                 "shared/tensile": {"hipblas", "rocblas"},
             }
             for changed_project, expected in cases.items():

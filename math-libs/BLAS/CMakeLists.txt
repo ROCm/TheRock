@@ -173,6 +173,7 @@ if(NOT _stinkytofu_test_families)
 endif()
 set(_stinkytofu_build_testing OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND THEROCK_BUILD_TESTING
+    AND NOT THEROCK_SANITIZER MATCHES "^(ASAN|HOST_ASAN)$"
     AND "gfx94X-dcgpu" IN_LIST _stinkytofu_test_families)
   set(_stinkytofu_build_testing ON)
 endif()
