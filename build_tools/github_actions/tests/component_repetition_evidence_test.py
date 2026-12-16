@@ -285,21 +285,8 @@ class RepetitionEvidenceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             jobs = []
-            expected = []
             for iteration, text in ((1, self.failed()), (2, self.passed())):
                 name = f"repeat-linux-gfx120x-{iteration}-hip-tests"
-                expected.append(
-                    dict(
-                        sample_id=name,
-                        iteration=iteration,
-                        platform="linux",
-                        family="gfx120X-all",
-                        component="hip-tests",
-                        shard=1,
-                        total_shards=1,
-                        runner_label="triage",
-                    )
-                )
                 jobs.append(
                     dict(
                         id=iteration,
@@ -315,14 +302,12 @@ class RepetitionEvidenceTest(unittest.TestCase):
                     )
                 )
                 self.write_log(output, iteration, text)
-            manifest = output / "manifest.json"
-            manifest.write_text(
-                json.dumps(dict(expected=expected, test_type="quick", repetitions=2))
-            )
+            manifest = output / "configuration.json"
+            manifest.write_text(json.dumps(dict(test_type="quick", repetitions=2)))
             report_output = output / "output"
             argv = [
                 "summary",
-                "--manifest",
+                "--configuration",
                 str(manifest),
                 "--run-id",
                 "123",
@@ -342,7 +327,7 @@ class RepetitionEvidenceTest(unittest.TestCase):
             ):
                 self.assertEqual(summary.main(), 0)
             report = json.loads((report_output / "report.json").read_text())
-            self.assertEqual(report["schema_version"], 2)
+            self.assertEqual(report["schema_version"], 3)
             item = report["triage"][0]
             self.assertEqual(
                 (item["failures"], item["passes"], item["observed"]), (1, 1, 2)

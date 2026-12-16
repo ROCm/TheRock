@@ -1,7 +1,6 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-from base64 import b64decode
 from io import StringIO
 import json
 import os
@@ -9,7 +8,6 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-import zlib
 from unittest.mock import patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
@@ -104,7 +102,7 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
 
     def write_outputs(self, **overrides):
         outputs = self.mock(config, "gha_set_output", None)
-        path = self.path / "manifest.json"
+        path = self.path / "configuration.json"
         environment = self.env | overrides
         config.write_repetition_outputs(
             config.resolve_workflow_inputs(environment), environment, path
@@ -137,22 +135,20 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
         runs = self.mock(
             baseline_runs, "query_successful_workflow_runs", [self.baseline]
         )
-        path = self.path / "manifest.json"
+        path = self.path / "configuration.json"
         with patch.object(
             config.os, "environ", self.env | {"dry_run": "false"}
         ), patch.object(
-            sys, "argv", ["configure", "--manifest", str(path)]
+            sys, "argv", ["configure", "--output", str(path)]
         ), patch.object(
             config, "gha_set_output"
         ) as output:
             config.main()
         manifest = json.loads(path.read_text())
         self.assertEqual(manifest["baseline"]["run_id"], "123")
-        self.assertEqual(len(manifest["expected"]), 4)
+        self.assertNotIn("expected", manifest)
         self.assertEqual(output.call_args_list[0].args[0], manifest["inputs"])
-        transferred = json.loads(
-            zlib.decompress(b64decode(output.call_args.args[0]["expected_manifest"]))
-        )
+        transferred = json.loads(output.call_args.args[0]["repetition_config"])
         self.assertEqual(transferred, manifest)
         self.assertEqual(output.call_args.args[0]["artifact_run_id"], "123")
         runs.assert_called_once()
@@ -161,12 +157,13 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
         runs = self.mock(
             baseline_runs, "query_successful_workflow_runs", [self.baseline]
         )
+        self.external_mock.return_value = None
         with patch.object(
             config.os, "environ", self.env | {"CI_CONFIG_PATH": ""}
         ), patch.object(sys, "argv", ["configure"]), patch.object(
             config, "gha_set_output"
         ):
-            self.assertRaisesRegex(ValueError, "CI_CONFIG_PATH", config.main)
+            self.assertRaisesRegex(ValueError, "could not be loaded", config.main)
         runs.assert_not_called()
 
     def test_scheduled_main_passes_effective_settings_to_plan(self):
@@ -208,9 +205,8 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             "| linux | gfx120X-all | rocblas | triage-linux-gfx120x | 2 |", preview
         )
         self.assertIn(preview, console.getvalue())
-        self.assertIn(
-            '"sample_id": "repeat-linux-gfx120x-1-rocblas"', console.getvalue()
-        )
+        self.assertIn('"iteration": [', console.getvalue())
+        self.assertNotIn("expected", manifest)
         self.assertEqual(manifest["inputs"]["dry_run"], "true")
         self.assertEqual(outputs["artifact_run_id"], "123")
 
@@ -222,12 +218,9 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
         self.assertEqual(
             repetition, {"iteration": [1, 2], "component": [expected_component]}
         )
-        rows = manifest["expected"]
-        self.assertEqual(
-            [(e["iteration"], e["shard"]) for e in rows],
-            [(1, 1), (1, 2), (2, 1), (2, 2)],
-        )
-        self.assertEqual(len({e["sample_id"] for e in rows}), 2)
+        self.assertEqual(repetition["iteration"], [1, 2])
+        self.assertEqual(repetition["component"][0]["shard_arr"], [1, 2])
+        self.assertNotIn("expected", manifest)
         self.assertEqual(manifest["ci_config_sha"], "a" * 40)
         self.assertTrue(
             all(entry["platform"] == "linux" for entry in matrix["include"])
@@ -242,8 +235,12 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             )
             for i in range(129)
         ]
-        _, manifest = self.plan(repetitions="100")
-        self.assertEqual(len(manifest["expected"]), 25800)
+        matrix, manifest = self.plan(repetitions="100")
+        self.assertEqual(len(matrix["include"]), 129)
+        self.assertEqual(
+            len(matrix["include"][0]["repetition_matrix"]["iteration"]), 100
+        )
+        self.assertNotIn("expected", manifest)
         self.assert_plan_error(
             "combinations exceed 256", platform="", repetitions="100"
         )
@@ -258,8 +255,12 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
                 self.assert_plan_error("not explicitly mapped")
                 self.external["cpu_test_runners"] = {"linux": runner}
                 self.runners["gfx120x"]["linux"]["test-runs-on-multi-gpu"] = runner
-                _, manifest = self.plan()
-                self.assert_column(manifest["expected"], "runner_label", {runner})
+                matrix, _ = self.plan()
+                component = matrix["include"][0]["repetition_matrix"]["component"][0]
+                self.assertEqual(
+                    component.get("multi_gpu_runner") or component["test_runner"],
+                    runner,
+                )
         for external, components, error in (
             (None, [self.component], "refusing local runner fallback"),
             ({"runner_labels": {}}, [self.component], "No explicit custom GPU runner"),
@@ -293,7 +294,7 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             config.write_repetition_outputs,
             config.resolve_workflow_inputs(self.env),
             self.env,
-            self.path / "manifest.json",
+            self.path / "configuration.json",
         )
 
     def test_explicit_platforms_skip_unsupported_tests(self):
@@ -305,15 +306,15 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             test_type="standard",
         )
         self.assertEqual(len(matrix["include"]), 6)
-        self.assertEqual(len(manifest["expected"]), 12)
-        for rows in (matrix["include"], manifest["targets"], manifest["expected"]):
-            self.assert_column(rows, "platform", {"linux"})
-        self.assertEqual(manifest["omitted_platforms"], ["windows"])
+        self.assert_column(matrix["include"], "platform", {"linux"})
+        self.assertNotIn("omitted_platforms", manifest)
+        self.assertNotIn("omitted_targets", manifest)
+        self.assertNotIn("expected", manifest)
         self.components.reset_mock()
         self.assert_plan_error(
-            "no configured tests", test_labels="test:amdsmi", platform="windows"
+            "No selected components", test_labels="test:amdsmi", platform="windows"
         )
-        self.components.assert_not_called()
+        self.components.assert_called_once()
 
 
 if __name__ == "__main__":

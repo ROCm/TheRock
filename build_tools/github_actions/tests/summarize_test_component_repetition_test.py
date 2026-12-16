@@ -1,14 +1,12 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-from base64 import b64encode
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-import zlib
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -18,20 +16,7 @@ import summarize_test_component_repetition as summary
 class ComponentRepetitionSummaryTest(unittest.TestCase):
     def setUp(self):
         self.sample = "repeat-linux-gfx120x-1-rocblas"
-        self.execution = dict(
-            sample_id=self.sample,
-            platform="linux",
-            family="gfx120X-all",
-            component="rocblas",
-            iteration=1,
-            shard=1,
-            total_shards=2,
-            runner_label="triage-runner",
-            expect_failure=False,
-        )
-        self.manifest = dict(
-            expected=[self.execution], test_type="comprehensive", repetitions=1
-        )
+        self.configuration = dict(test_type="comprehensive", repetitions=1)
 
     def job(self, test="success", conclusion="success", total=2, **overrides):
         return (
@@ -48,17 +33,17 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
         )
 
     def report(self, jobs):
-        return summary.summarize_jobs(self.manifest, jobs)
+        return summary.summarize_jobs(self.configuration, jobs)
 
-    def run_cli(self, *, manifest=None, jobs=(), error=None, **environment):
+    def run_cli(self, *, configuration=None, jobs=(), error=None, **environment):
         output = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        manifest_path = output / "manifest.json"
-        if manifest is not None:
-            manifest_path.write_text(json.dumps(manifest))
+        configuration_path = output / "configuration.json"
+        if configuration is not None:
+            configuration_path.write_text(json.dumps(configuration))
         argv = [
             "summary",
-            "--manifest",
-            str(manifest_path),
+            "--configuration",
+            str(configuration_path),
             "--output-dir",
             str(output),
             "--run-id",
@@ -85,7 +70,6 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
         return status, json.loads((output / "report.json").read_text()), output
 
     def test_final_outcomes_include_advisory_failures_and_nonexecution(self):
-        self.execution["expect_failure"] = True
         for test, conclusion, outcome in (
             ("success", "success", "passed"),
             ("failure", "success", "test_failure"),
@@ -98,7 +82,9 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
             ("timed_out", "failure", "test_failure"),
         ):
             with self.subTest(test=test, conclusion=conclusion):
-                report = self.report([self.job(test, conclusion)])
+                job = self.job(test, conclusion)
+                job["name"] += " (xfail)"
+                report = self.report([job])
                 self.assertEqual(report["counts"], {outcome: 1})
                 self.assertTrue(report["results"][0]["expect_failure"])
         report = self.report([self.job()])
@@ -107,78 +93,53 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
             report["results"][0]["jobs"][0]["runner_name"], "physical-triage-host"
         )
 
-    def test_missing_duplicate_and_mismatched_jobs_make_report_incomplete(self):
-        for jobs, outcome in (
-            ([], "missing"),
-            ([self.job(), self.job(id=456)], "duplicate"),
-            ([self.job(total=3)], "shard_mismatch"),
-            ([self.job(labels=["production-runner"])], "runner_mismatch"),
+    def test_observed_jobs_use_actual_shards_runners_and_iterations(self):
+        report = self.report([])
+        self.assertEqual(report["counts"], {})
+        self.assertFalse(report["incomplete"])
+        jobs = [self.job(), self.job(id=456)]
+        report = self.report(jobs)
+        self.assertEqual(report["counts"], {"passed": 2})
+        self.assertFalse(report["incomplete"])
+        for job in (
+            self.job(total=3),
+            self.job(labels=["production-runner"]),
+            self.job(name=self.job()["name"].replace("gfx120x-1", "gfx120x-2")),
         ):
-            with self.subTest(outcome=outcome):
-                report = self.report(jobs)
-                self.assertEqual(report["counts"], {outcome: 1})
-                self.assertTrue(report["incomplete"])
-        for name in (
-            self.job()["name"].replace("gfx120x-1", "gfx120x-2"),
-            f"{self.sample} / unexpected child",
-        ):
-            with self.subTest(name=name):
-                report = self.report([self.job(), self.job(id=456, name=name)])
-                self.assertEqual(len(report["unexpected_jobs"]), 1)
-                self.assertTrue(report["incomplete"])
+            with self.subTest(job=job):
+                report = self.report([job])
+                self.assertEqual(report["counts"], {"passed": 1})
+                self.assertFalse(report["incomplete"])
+        report = self.report([self.job(total=3)])
+        self.assertEqual(report["results"][0]["total_shards"], 3)
+        report = self.report([self.job(id=456, name=f"{self.sample} / Test malformed")])
+        self.assertEqual(len(report["unexpected_jobs"]), 1)
+        self.assertTrue(report["incomplete"])
 
-    def test_placeholder_filter_ignores_disabled_targets_and_preserves_executions(self):
+    def test_placeholder_filter_ignores_caller_jobs_and_preserves_executions(self):
         placeholder = self.job(
             test=None,
             conclusion="skipped",
             id=456,
-            name="repeat-windows-gfx120x-${{ matrix.iteration }}"
-            "-${{ matrix.component.job_name }}",
+            name="repeat-windows-gfx120x-${{ matrix.iteration }}-${{ matrix.component.job_name }}",
         )
         report = self.report([self.job(), placeholder])
         self.assertEqual(report["counts"], {"passed": 1})
         self.assertEqual(report["unexpected_jobs"], [])
-        self.assertFalse(report["incomplete"])
         report = self.report([placeholder])
-        self.assertEqual(report["counts"], {"missing": 1})
-        self.assertTrue(report["incomplete"])
-        for overrides in (
-            {"conclusion": "cancelled"},
-            {"conclusion": "failure"},
-            {"steps": [dict(name="Setup", conclusion="success")]},
-            {"name": placeholder["name"].replace("windows", "linux")},
-            {"name": "repeat-windows-gfx120x-1-rocblas"},
-            {"name": placeholder["name"].replace("gfx120x", "bad family")},
-            {"name": placeholder["name"] + " / unexpected child"},
-        ):
-            with self.subTest(overrides=overrides):
-                unexpected = placeholder | overrides
-                report = self.report([self.job(), unexpected])
-                self.assertEqual(report["unexpected_jobs"], [unexpected])
-                self.assertTrue(report["incomplete"])
-
+        self.assertEqual(report["counts"], {})
+        self.assertFalse(report["incomplete"])
         report = self.report([self.job(test="skipped", conclusion="skipped")])
         self.assertEqual(report["counts"], {"test_not_run": 1})
         self.assertTrue(report["incomplete"])
 
     def test_windows_hip_variants_are_reported_separately(self):
-        expected = []
         jobs = []
         for backend in ("PAL", "ROCR"):
             component = f"hip-tests ({backend})"
             for iteration in (1, 2):
                 sample = f"repeat-windows-gfx120x-{iteration}-{component}"
                 for shard in (1, 2):
-                    expected.append(
-                        dict(
-                            self.execution,
-                            sample_id=sample,
-                            platform="windows",
-                            component=component,
-                            iteration=iteration,
-                            shard=shard,
-                        )
-                    )
                     jobs.append(
                         self.job(
                             test="failure" if backend == "ROCR" else "success",
@@ -187,7 +148,6 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
                             f" / Test {component} (shard {shard}/2) (gfx120X-all)",
                         )
                     )
-        self.manifest["expected"] = expected
         report = self.report(jobs)
         self.assertEqual(report["counts"], {"passed": 4, "test_failure": 4})
         self.assertEqual(report["unexpected_jobs"], [])
@@ -201,22 +161,20 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
         self.assertEqual((len(jobs), api.call_count), (1101, 12))
         self.assertIn("/attempts/2/jobs?per_page=100&page=12", api.call_args.args[0])
 
-    def test_summary_reads_json_job_output_without_manifest_download(self):
-        manifest = dict(
-            self.manifest, expected=[self.execution, dict(self.execution, shard=2)]
-        )
-        raw = json.dumps(manifest)
-        for payload in (raw, b64encode(zlib.compress(raw.encode())).decode(), "", " "):
-            with self.subTest(compressed=payload != raw):
+    def test_summary_reads_json_job_output_without_configuration_download(self):
+        for payload in (json.dumps(self.configuration), "", " "):
+            with self.subTest(payload=payload):
                 status, report, _ = self.run_cli(
-                    jobs=[self.job()], EXPECTED_MANIFEST=payload
+                    jobs=[self.job()], REPETITION_CONFIG=payload
                 )
-                self.assertEqual(status, 1)
                 if not payload.strip():
+                    self.assertEqual(status, 1)
                     self.assertTrue(report["incomplete"])
-                    self.assertIn("manifest is empty", report["errors"][0])
+                    self.assertIn("run configuration", report["errors"][0])
                     continue
-                self.assertEqual(report["counts"], {"passed": 1, "missing": 1})
+                self.assertEqual(status, 0)
+                self.assertEqual(report["counts"], {"passed": 1})
+                self.assertEqual(report["test_type"], "comprehensive")
                 self.assertEqual(report["errors"], [])
 
     def test_cli_errors_write_incomplete_reports_and_step_summary(self):
@@ -224,7 +182,7 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
             with self.subTest(missing=missing):
                 error = None if missing else RuntimeError("API unavailable")
                 status, report, output = self.run_cli(
-                    manifest=None if missing else self.manifest,
+                    configuration=None if missing else self.configuration,
                     error=error,
                     CONFIGURATION_RESULT="failure" if missing else "success",
                 )
@@ -233,7 +191,7 @@ class ComponentRepetitionSummaryTest(unittest.TestCase):
                 self.assertTrue(report["errors"])
                 self.assertTrue((output / "step.md").is_file())
                 if error:
-                    self.assertEqual(report["counts"], {"missing": 1})
+                    self.assertEqual(report["counts"], {})
                     self.assertIn("API unavailable", report["errors"][0])
 
 

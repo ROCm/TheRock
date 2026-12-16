@@ -67,7 +67,7 @@ jobs:
       dry_run: ${{ steps.configure.outputs.dry_run }}
       artifact_run_id: ${{ steps.configure.outputs.artifact_run_id }}
       target_matrix: ${{ steps.configure.outputs.target_matrix }}
-      expected_manifest: ${{ steps.configure.outputs.expected_manifest }}
+      repetition_config: ${{ steps.configure.outputs.repetition_config }}
     steps:
       - name: Checkout TheRock
         timeout-minutes: 5
@@ -149,5 +149,5 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CONFIGURATION_RESULT: ${{ needs.configure.result }}
-          EXPECTED_MANIFEST: ${{ needs.configure.outputs.expected_manifest }}
+          REPETITION_CONFIG: ${{ needs.configure.outputs.repetition_config }}
         run: python build_tools/github_actions/summarize_test_component_repetition.py

@@ -1,24 +1,22 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Compare component/shard repetition jobs with the expected manifest.
+"""Summarize observed component/shard repetition jobs.
 
 Only the requested workflow attempt is read. Job and Test-step outcomes are
-reported separately: setup failures, advisory failures, and missing executions
+reported separately: setup failures, advisory failures, and unexecuted Test steps
 must not be counted as passing tests. Internal ProLense attempts are not exposed
 by the jobs API, so a successful Test step is not proof of an initially clean pass.
 Scoped logs supplement those statuses with named test and diagnostic evidence.
 """
 
 import argparse
-from base64 import b64decode
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 import json
 import os
 from pathlib import Path
 import re
-import zlib
 
 from github_actions_api import gha_send_request
 from component_repetition_evidence import INCOMPLETE_OUTCOMES, collect_evidence
@@ -59,9 +57,9 @@ def classify_job(job: dict) -> str:
     return "passed"
 
 
-def summarize_jobs(manifest: dict, jobs: list[dict]) -> dict:
-    expected = manifest["expected"]
-    observed = defaultdict(list)
+def summarize_jobs(configuration: dict, jobs: list[dict]) -> dict:
+    """Report observed shard jobs without comparing against a planned job list."""
+    results = []
     unexpected = []
     errors = []
     for index, job in enumerate(jobs, 1):
@@ -89,81 +87,63 @@ def summarize_jobs(manifest: dict, jobs: list[dict]) -> dict:
                 f"Job {job['id']} has invalid steps, step names, or runner labels"
             )
             continue
-        job = job | {"steps": steps, "labels": labels}
-        # GitHub may list an unused platform/family caller as skipped, with no
-        # steps and literal matrix expressions in its name. Ignore it only if
-        # its target was not requested in the manifest: "skipped" alone could
-        # also describe a requested execution that must appear in the summary.
-        placeholder = re.fullmatch(
-            r"(repeat-(?:linux|windows)-[A-Za-z0-9_-]+)"
-            r"-\$\{\{ matrix\.iteration \}\}-\$\{\{ matrix\.component\.job_name \}\}",
-            job["name"],
-        )
-        if (
-            placeholder
-            and job.get("conclusion") == "skipped"
-            and job.get("steps") == []
-            and not any(
-                execution["sample_id"].startswith(placeholder[1] + "-")
-                for execution in expected
-            )
-        ):
-            continue
-        # Reusable-workflow jobs are named "<caller name> / <child job name>".
-        # The caller name contains the target, iteration, and component identity.
-        # Component names can include spaces and parentheses (Windows HIP
-        # backends); the workflow separator delimits the complete sample ID.
+        # Only leaf component test jobs carry a shard identity. Caller and
+        # unused matrix placeholder jobs have no component results to report.
         match = re.search(
-            r"(?:^| / )(repeat-(?:linux|windows)-[A-Za-z0-9_-]+"
-            r"-\d+-[^/\r\n]+) / Test .*?\(shard (\d+)/(\d+)\)",
+            r"(?:^| / )(repeat-(?:linux|windows)-[A-Za-z0-9_-]+-\d+-[^/\r\n]+)"
+            r" / Test (.*?)\s+\(shard (\d+)/(\d+)\)(?:\s+\(([^()]*)\))?",
             job["name"],
         )
-        if match:
-            observed[(match[1], int(match[2]))].append((job, int(match[3])))
-        elif "repeat-" in job["name"]:
+        if not match:
+            if "repeat-" in job["name"] and " / Test " in job["name"]:
+                unexpected.append(job)
+            continue
+        sample, component, shard, total, family = match.groups()
+        component = component.strip()
+        prefix = sample.removesuffix("-" + component)
+        identity = re.fullmatch(
+            r"repeat-(linux|windows)-([A-Za-z0-9_-]+)-(\d+)", prefix
+        )
+        if not identity or not 1 <= int(shard) <= int(total):
             unexpected.append(job)
-    results = []
-    for execution in expected:
-        matches = observed.pop((execution["sample_id"], execution["shard"]), [])
-        result = dict(execution)
-        result["jobs"] = [
-            {
-                "id": job["id"],
-                "url": job.get("html_url") or "",
-                "name": job["name"],
-                "conclusion": job.get("conclusion"),
-                "runner_name": job.get("runner_name") or "",
-                "runner_id": job.get("runner_id"),
-                "labels": job.get("labels", []),
-                "steps": job.get("steps", []),
-                "started_at": job.get("started_at"),
-                "completed_at": job.get("completed_at"),
-            }
-            for job, _ in matches
-        ]
-        if not matches:
-            result["outcome"] = "missing"
-        elif len(matches) > 1:
-            result["outcome"] = "duplicate"
-        elif matches[0][1] != execution["total_shards"]:
-            result["outcome"] = "shard_mismatch"
-        elif execution["runner_label"] not in matches[0][0].get("labels", []):
-            result["outcome"] = "runner_mismatch"
-        else:
-            result["outcome"] = classify_job(matches[0][0])
-        results.append(result)
-    unexpected.extend(job for matches in observed.values() for job, _ in matches)
+            continue
+        platform, family_key, iteration = identity.groups()
+        metadata = {
+            "id": job["id"],
+            "url": job.get("html_url") or "",
+            "name": job["name"],
+            "conclusion": job.get("conclusion"),
+            "runner_name": job.get("runner_name") or "",
+            "runner_id": job.get("runner_id"),
+            "labels": labels,
+            "steps": steps,
+            "started_at": job.get("started_at"),
+            "completed_at": job.get("completed_at"),
+        }
+        results.append(
+            dict(
+                sample_id=sample,
+                platform=platform,
+                family=family or family_key,
+                family_key=family_key,
+                component=component,
+                iteration=int(iteration),
+                shard=int(shard),
+                total_shards=int(total),
+                expect_failure="(xfail)" in job["name"],
+                jobs=[metadata],
+                outcome=classify_job(metadata),
+            )
+        )
     return {
-        "schema_version": 2,
-        "baseline": manifest.get("baseline"),
-        "therock_sha": manifest.get("therock_sha"),
-        "ci_config_sha": manifest.get("ci_config_sha"),
-        "test_type": manifest.get("test_type"),
-        "settings_source": manifest.get("settings_source"),
-        "inputs": manifest.get("inputs", {}),
-        "omitted_platforms": manifest.get("omitted_platforms", []),
-        "omitted_targets": manifest.get("omitted_targets", []),
-        "repetitions": manifest.get("repetitions"),
+        "schema_version": 3,
+        "baseline": configuration.get("baseline"),
+        "therock_sha": configuration.get("therock_sha"),
+        "ci_config_sha": configuration.get("ci_config_sha"),
+        "test_type": configuration.get("test_type"),
+        "settings_source": configuration.get("settings_source"),
+        "inputs": configuration.get("inputs", {}),
+        "repetitions": configuration.get("repetitions"),
         "counts": dict(Counter(result["outcome"] for result in results)),
         "results": results,
         "unexpected_jobs": unexpected,
@@ -192,7 +172,7 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
     lines.append(
         "Report incomplete."
         if report["incomplete"]
-        else "All expected shard jobs accounted for."
+        else "Observed shard jobs summarized."
     )
     lines.extend(
         ["", f"Workflow attempt: {report.get('run_attempt', 'unavailable')}", ""]
@@ -226,28 +206,6 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
                 "",
             ]
         )
-    if report.get("omitted_platforms"):
-        lines.extend(
-            [
-                "Platforms omitted because the selected tests have no configured tests there: "
-                + ", ".join(report["omitted_platforms"])
-                + ".",
-                "",
-            ]
-        )
-    if report.get("omitted_targets"):
-        lines.extend(
-            [
-                "Omitted family/platform combinations: "
-                + ", ".join(
-                    f"{target['family_key']}/{target['platform']} "
-                    f"({target.get('reason', 'GPU family is not configured there')})"
-                    for target in report["omitted_targets"]
-                )
-                + ".",
-                "",
-            ]
-        )
     lines.extend(
         [
             f"Tier: {report.get('test_type') or 'unavailable'}. Each sample is one component/shard job execution.",
@@ -257,7 +215,7 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
             "",
             "## Outcomes",
             "",
-            "| Platform | Family | Component | Expected shards | Passed | Test failures | Infrastructure failures | Other outcomes |",
+            "| Platform | Family | Component | Observed shard jobs | Passed | Test failures | Infrastructure failures | Other outcomes |",
             "|---|---|---|---:|---:|---:|---:|---|",
         ]
     )
@@ -287,7 +245,7 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
                 "",
                 "Classification uses explicit test outcomes and diagnostics within the Test or failed setup step. "
                 "Missing test names are not passes. Internal retries count within one execution. "
-                "Consistent means every planned repetition has the same observed test failure and error, with at least two executions. "
+                "Consistent means every observed repetition has the same observed test failure and error, with at least two executions. "
                 "Infrastructure diagnostics are evidence, not proof of root cause. Pre-test infrastructure counts without diagnostics remain status-based inferences.",
                 "",
             ]
@@ -365,7 +323,9 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--manifest", type=Path, default=Path("component-repetition/manifest.json")
+        "--configuration",
+        type=Path,
+        default=Path("component-repetition/configuration.json"),
     )
     parser.add_argument("--output-dir", type=Path, default=Path("component-repetition"))
     parser.add_argument(
@@ -388,42 +348,19 @@ def main() -> int:
     )
     options = parser.parse_args()
     errors = []
-    manifest = {"expected": []}
+    configuration = {}
     try:
-        if "EXPECTED_MANIFEST" in os.environ:
-            raw = os.environ["EXPECTED_MANIFEST"]
-            if not raw.strip():
-                raise ValueError("Expected execution manifest is empty")
-            candidate = json.loads(
-                raw
-                if raw.lstrip().startswith(("{", "["))
-                else zlib.decompress(b64decode(raw))
-            )
+        if "REPETITION_CONFIG" in os.environ:
+            candidate = json.loads(os.environ["REPETITION_CONFIG"])
+        elif options.configuration.is_file():
+            candidate = json.loads(options.configuration.read_text())
         else:
-            candidate = json.loads(options.manifest.read_text())
-        if not isinstance(candidate, dict) or not isinstance(
-            candidate.get("expected"), list
-        ):
-            raise ValueError("Invalid expected execution manifest")
-        if not candidate["expected"]:
-            raise ValueError("Expected execution manifest is empty")
-        required_fields = {
-            "sample_id",
-            "shard",
-            "total_shards",
-            "runner_label",
-            "platform",
-            "family",
-            "component",
-        }
-        if any(
-            not isinstance(row, dict) or not required_fields.issubset(row)
-            for row in candidate["expected"]
-        ):
-            raise ValueError("Expected execution manifest contains invalid rows")
-        manifest = candidate
-    except (OSError, ValueError, KeyError, zlib.error) as error:
-        errors.append(f"Cannot read expected execution manifest: {error}")
+            candidate = {}
+        if not isinstance(candidate, dict):
+            raise ValueError("Run configuration must be a JSON object")
+        configuration = candidate
+    except (OSError, ValueError) as error:
+        errors.append(f"Cannot read run configuration: {error}")
     if os.environ.get("CONFIGURATION_RESULT", "success") != "success":
         errors.append(f"Configuration job result: {os.environ['CONFIGURATION_RESULT']}")
     jobs = []
@@ -433,7 +370,7 @@ def main() -> int:
         )
     except Exception as error:
         errors.append(f"Cannot collect workflow jobs: {error}")
-    report = summarize_jobs(manifest, jobs)
+    report = summarize_jobs(configuration, jobs)
     report.update(
         repository=options.repository,
         run_id=options.run_id,
