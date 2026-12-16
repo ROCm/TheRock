@@ -33,9 +33,9 @@ if(THEROCK_ENABLE_RAND)
       -DROCM_DIR=
       -DBUILD_TEST=${THEROCK_BUILD_TESTING}
       -DBUILD_BENCHMARK=${_primlibs_benchmark_enable}
+    OFFLOAD_COMPRESS
     CMAKE_INCLUDES
       ${_primlibs_benchmark_includes}
-      therock_offload_compress.cmake
     COMPILER_TOOLCHAIN
       amd-hip
     BUILD_DEPS
