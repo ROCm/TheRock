@@ -42,6 +42,10 @@ on:
         type: string
         description: "Test type to run against the instrumented build."
         default: "standard"
+      rocm_libraries_sha:
+        type: string
+        description: "Full rocm-libraries commit SHA to test. Empty uses TheRock's submodule pin."
+        default: ""
       quartz_tracking_id:
         type: string
         description: "Leave empty. Reserved for release tracking."
@@ -82,6 +86,10 @@ on:
         type: string
         description: "Test type to run against the instrumented build."
         default: "standard"
+      rocm_libraries_sha:
+        type: string
+        description: "Full rocm-libraries commit SHA to test. Empty uses TheRock's submodule pin."
+        default: ""
       quartz_tracking_id:
         type: string
         description: "Leave empty. Reserved for release tracking."
@@ -115,6 +123,7 @@ jobs:
       dist_amdgpu_families: ${{ steps.matrix.outputs.dist_amdgpu_families }}
       families_matrix_json: ${{ steps.matrix.outputs.families_matrix_json }}
       coverage_cmake_options: ${{ steps.matrix.outputs.coverage_cmake_options }}
+      external_repo_config: ${{ steps.matrix.outputs.external_repo_config }}
       rocm_package_version: ${{ steps.rocm_package_version.outputs.rocm_package_version }}
     steps:
       - name: Checking out repository
@@ -140,6 +149,7 @@ jobs:
           COVERAGE_ROCM_LIBRARIES_ALL: ${{ inputs.coverage_rocm_libraries_all }}
           COVERAGE_ROCM_SYSTEMS_ALL: ${{ inputs.coverage_rocm_systems_all }}
           COVERAGE_ALL: ${{ inputs.coverage_all }}
+          ROCM_LIBRARIES_SHA: ${{ inputs.rocm_libraries_sha }}
         run: python ./build_tools/github_actions/configure_coverage_ci.py
 
       - name: Compute package version
@@ -198,6 +208,7 @@ jobs:
       amdgpu_family: ${{ matrix.family_info.amdgpu_family }}
       dist_amdgpu_families: ${{ needs.setup_coverage_matrix.outputs.dist_amdgpu_families }}
       extra_cmake_options: ${{ needs.setup_coverage_matrix.outputs.coverage_cmake_options }}
+      external_repo_config: ${{ needs.setup_coverage_matrix.outputs.external_repo_config }}
       rocm_package_version: ${{ needs.setup_coverage_matrix.outputs.rocm_package_version }}
       release_type: ci
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
