@@ -9,6 +9,7 @@ No environment variables or filesystem access needed (except from_environ tests)
 """
 
 import json
+import io
 import os
 import re
 import sys
@@ -5474,8 +5475,8 @@ class TestCpuTestOnlyLabel(unittest.TestCase):
         self.assertNotEqual(entry["test-runs-on-4gpu"], entry["test-runs-on-multi-gpu"])
 
 
-class TestRocjitsuLabels(unittest.TestCase):
-    """ci:rocjitsu:gfx* labels: opt in to a family's emulated tests, like ci:gfx*."""
+class TestRunRocjitsuLabel(unittest.TestCase):
+    """ci:run-rocjitsu: emulated tests for the default and arch-labeled families."""
 
     def _inputs(self, labels, event_name="pull_request", **kwargs):
         return cm.CIInputs(
@@ -5489,48 +5490,49 @@ class TestRocjitsuLabels(unittest.TestCase):
             **kwargs,
         )
 
-    def test_adds_the_linux_build_only(self):
+    def test_adds_the_default_family_linux_build_only(self):
         """Emulated tests use the Linux build; real-hardware tests are unchanged."""
-        result = cm.select_targets(self._inputs(["ci:exactly", "ci:rocjitsu:gfx125x"]))
+        result = cm.select_targets(self._inputs(["ci:exactly", "ci:run-rocjitsu"]))
         self.assertEqual(result.linux_families, ["gfx125x"])
         self.assertEqual(result.windows_families, [])
         self.assertEqual(result.linux_test_only_families, [])
-        self.assertEqual(result.linux_build_only_families, [])
 
     def test_combines_with_real_hardware_labels(self):
         result = cm.select_targets(
-            self._inputs(["ci:exactly", "ci:gfx950", "ci:rocjitsu:gfx125x"])
+            self._inputs(["ci:exactly", "ci:gfx950", "ci:run-rocjitsu"])
         )
         self.assertEqual(sorted(result.linux_families), ["gfx125x", "gfx950"])
         self.assertEqual(result.linux_test_only_families, ["gfx950"])
 
-    def test_suffix_is_trimmed_like_other_arch_labels(self):
+    def test_emulated_only_with_a_build_label(self):
         result = cm.select_targets(
-            self._inputs(["ci:exactly", "ci:rocjitsu:gfx125X-dcgpu"])
+            self._inputs(["ci:exactly", "ci:build:gfx125x", "ci:run-rocjitsu"])
         )
         self.assertEqual(result.linux_families, ["gfx125x"])
+        self.assertEqual(result.linux_build_only_families, ["gfx125x"])
 
     def test_exactly_accepts_it_as_an_arch_label(self):
-        self._inputs(["ci:exactly", "ci:rocjitsu:gfx125x"]).validate()
+        self._inputs(["ci:exactly", "ci:run-rocjitsu"]).validate()
 
-    def test_family_without_rocjitsu_raises(self):
-        with self.assertRaisesRegex(ValueError, "gfx950 has no rocjitsu emulation"):
-            cm.select_targets(self._inputs(["ci:rocjitsu:gfx950"]))
+    def test_notes_a_named_family_that_is_not_emulatable(self):
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            cm.select_targets(self._inputs(["ci:build:gfx950", "ci:run-rocjitsu"]))
+        self.assertIn("gfx950 isn't emulatable yet", out.getvalue())
 
     def test_ignored_on_push(self):
         result = cm.select_targets(
-            self._inputs(["ci:exactly", "ci:rocjitsu:gfx125x"], event_name="push")
+            self._inputs(["ci:exactly", "ci:run-rocjitsu"], event_name="push")
         )
-        self.assertNotIn("ci:rocjitsu:gfx125x", result.linux_families)
+        self.assertNotEqual(result.linux_families, ["gfx125x"])
 
     def test_windows_only_platform_drops_it(self):
         result = cm.select_targets(
-            self._inputs(["ci:rocjitsu:gfx125x", "ci:platform:windows"])
+            self._inputs(["ci:run-rocjitsu", "ci:platform:windows"])
         )
         self.assertEqual(result.linux_families, [])
 
     def test_partial_build_adds_the_emulator_stage(self):
-        for labels, expect_emulation in ((["ci:rocjitsu:gfx125x"], True), ([], False)):
+        for labels, expect_emulation in ((["ci:run-rocjitsu"], True), ([], False)):
             with self.subTest(labels=labels):
                 inputs = self._inputs(
                     labels, build_stages=["compiler-runtime", "math-libs"]

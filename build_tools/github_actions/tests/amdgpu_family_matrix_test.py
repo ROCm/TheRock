@@ -776,7 +776,7 @@ class TestDisabledFrameworkTests(unittest.TestCase):
 
 
 class TestRocjitsu(unittest.TestCase):
-    """Families the rocjitsu GPU emulator can emulate (ci:rocjitsu:<family>)."""
+    """Families the rocjitsu GPU emulator can emulate (ci:run-rocjitsu)."""
 
     def test_rocjitsu_enabled_is_linux_only_and_not_explicit_only(self):
         for name, family in _get_all_families_local_only().items():
@@ -790,16 +790,44 @@ class TestRocjitsu(unittest.TestCase):
             for platform, info in family.items():
                 self.assertNotIn("rocjitsu_enabled", info, f"{name}/{platform}")
 
-    def test_every_rocjitsu_label_installs_the_emulator(self):
+    def test_rocjitsu_default_needs_rocjitsu_enabled(self):
         for name, family in _get_all_families_local_only().items():
-            if family.get("linux", {}).get("rocjitsu_enabled"):
+            linux = family.get("linux", {})
+            if linux.get("rocjitsu_default"):
                 with self.subTest(family=name):
-                    self.assertEqual(
-                        amdgpu_family_matrix.CI_LABEL_REQUIRED_ARTIFACTS.get(
-                            f"ci:rocjitsu:{name}"
-                        ),
-                        ["rocjitsu"],
-                    )
+                    self.assertTrue(linux.get("rocjitsu_enabled"))
+
+    def test_run_rocjitsu_installs_the_emulator(self):
+        self.assertEqual(
+            amdgpu_family_matrix.CI_LABEL_REQUIRED_ARTIFACTS["ci:run-rocjitsu"],
+            ["rocjitsu"],
+        )
+
+    def test_get_rocjitsu_families(self):
+        families = {
+            "gfxdef": {"linux": {"rocjitsu_enabled": True, "rocjitsu_default": True}},
+            "gfxopt": {"linux": {"rocjitsu_enabled": True}},
+            "gfxreal": {"linux": {}},
+        }
+        pick = amdgpu_family_matrix.get_rocjitsu_families
+        with self.subTest("needs the label"):
+            self.assertEqual(pick(["ci:gfxopt"], families), [])
+        with self.subTest("the default family"):
+            self.assertEqual(pick(["ci:run-rocjitsu"], families), ["gfxdef"])
+        with self.subTest("plus families named by any arch label"):
+            for label in (
+                "ci:gfxopt",
+                "ci:build:gfxopt",
+                "ci:test:gfxopt",
+                "ci:gfxOPT-all",
+            ):
+                self.assertEqual(
+                    pick(["ci:run-rocjitsu", label], families), ["gfxdef", "gfxopt"]
+                )
+        with self.subTest("but never a family rocjitsu cannot emulate"):
+            self.assertEqual(
+                pick(["ci:run-rocjitsu", "ci:gfxreal"], families), ["gfxdef"]
+            )
 
     def test_cpu_runner_pool(self):
         runner = amdgpu_family_matrix.get_cpu_test_runner

@@ -39,6 +39,7 @@ from amdgpu_family_matrix import (
     MULTI_GPU_RUNNER_KEYS,
     get_all_families_for_trigger_types,
     get_cpu_test_runner,
+    get_rocjitsu_families,
     pool_with_apptainer,
     select_weighted_label,
 )
@@ -459,8 +460,9 @@ _rocgdb_common = {
 # "cpu_runner_pool" (e.g. "default").
 #
 # "rocjitsu": True marks an emulated test entry: it runs on a CPU runner against a
-# GPU emulated by rocjitsu, only for families with a ci:rocjitsu:<family> label,
-# the way ci:gfx<family> opts in real hardware. Its shards run on every tier,
+# GPU emulated by rocjitsu, only with the ci:run-rocjitsu label, for the families
+# get_rocjitsu_families picks (the default emulated families and those named by
+# an arch label). Its shards run on every tier,
 # including quick, since they use CPU runners. See
 # docs/development/rocjitsu_emulated_tests.md.
 #
@@ -790,7 +792,7 @@ test_matrix = {
         },
     },
     # hipBLASLt's quick tests on emulated gfx1250 (rocjitsu), on CPU runners. Runs
-    # only with the ci:rocjitsu:gfx125x label, and is advisory for now.
+    # only with the ci:run-rocjitsu label, and is advisory for now.
     "hipblaslt-rocjitsu": {
         "job_name": "hipblaslt-rocjitsu",
         # Selected by test:hipblaslt and hipBLASLt changes, like hipblaslt.
@@ -1733,14 +1735,12 @@ test_matrix = {
 
 
 def _rocjitsu_requested(test_labels: list[str], amdgpu_families: str | None) -> bool:
-    """True if a ci:rocjitsu:<family> label asks for this family's emulated tests."""
+    """True if ci:run-rocjitsu asks for this family's emulated tests."""
     family = (amdgpu_families or "").split("-")[0].lower()
-    requested = {
-        label.lower().removeprefix("ci:rocjitsu:").split("-")[0]
-        for label in test_labels
-        if label.lower().startswith("ci:rocjitsu:")
-    }
-    return family in requested
+    all_families = get_all_families_for_trigger_types(
+        ["presubmit", "postsubmit", "nightly"]
+    )
+    return family in get_rocjitsu_families(test_labels, all_families)
 
 
 def compute_test_configurations(
@@ -1972,7 +1972,7 @@ def compute_test_configurations(
             test_labels, amdgpu_families
         ):
             logging.info(
-                f"Excluding job {job_name}: no ci:rocjitsu label for this family"
+                f"Excluding job {job_name}: ci:run-rocjitsu does not emulate this family"
             )
             continue
 

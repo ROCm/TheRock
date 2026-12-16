@@ -41,7 +41,6 @@ COLOR_CI_GENERAL = "FFFF00"  # Yellow - general CI behavior labels
 COLOR_CI_GFX = "5A4D41"  # Brown - GPU architecture opt-in labels (build + test)
 COLOR_CI_BUILD_GFX = "8B4513"  # Saddle brown - GPU architecture build-only labels
 COLOR_CI_TEST_GFX = "2E8B57"  # Sea green - GPU architecture test-only labels
-COLOR_CI_ROCJITSU_GFX = "6A5ACD"  # Slate blue - GPU architecture emulated test labels
 COLOR_CI_PACKAGING = "F28D35"  # Orange - packaging/build opt-in labels
 COLOR_CI_PLATFORM = "FF6B35"  # Orange - Platform selection labels
 COLOR_TEST = "3FA7D6"  # Blue - project-specific test labels
@@ -68,6 +67,7 @@ CI_LABELS: list[Label] = [
     Label("ci:windows-driver", COLOR_CI_GENERAL, "Opt-in to building Windows driver Comgr and runtimes"),
     Label("ci:run-multi-gpu", COLOR_CI_GENERAL, "Opt-in to running multi-GPU tests"),
     Label("ci:run-wsl", COLOR_CI_GENERAL, "Opt-in to also running WSL-capable Linux tests on WSL GPU runners (non-blocking)"),
+    Label("ci:run-rocjitsu", COLOR_CI_GENERAL, "Opt-in to also running emulated (rocjitsu) tests on CPU runners, for gfx125x and the families named by arch labels (non-blocking)"),
     Label("ci:cpu-test-only", COLOR_CI_GENERAL, "Run only CPU tests (skip GPU tests)"),
     Label("ci:no-downstream-test", COLOR_CI_GENERAL, "Test only changed components, skip downstream consumer tests"),
     # ci:platform: labels (platform selection)
@@ -129,11 +129,6 @@ CI_LABELS: list[Label] = [
     Label("ci:test:gfx103x", COLOR_CI_TEST_GFX, "Opt-in to gfx103x tests only (requires build)"),
     Label("ci:test:gfx1150", COLOR_CI_TEST_GFX, "Opt-in to gfx1150 tests only (requires build)"),
     Label("ci:test:gfx1153", COLOR_CI_TEST_GFX, "Opt-in to gfx1153 tests only (requires build)"),
-    # ci:rocjitsu:gfx labels (GPU architecture emulated test opt-in)
-    # Adds the family's Linux build and runs its emulated tests on CPU runners,
-    # independently of its real-hardware tests. The family needs rocjitsu_enabled
-    # in amdgpu_family_matrix.py.
-    Label("ci:rocjitsu:gfx125x", COLOR_CI_ROCJITSU_GFX, "Opt-in to gfx125x tests on the rocjitsu GPU emulator (CPU runners, adds build)"),
     # test: labels (project-specific test opt-in)
     Label("test:hipblaslt", COLOR_TEST, "Run full tests for hipblaslt"),
     Label("test:hipblaslt-rocjitsu-race", COLOR_TEST, "Run the hipBLASLt rocjitsu race check (gfx942 and gfx950)"),

@@ -84,19 +84,30 @@ Add these where the diff needs them, even on a narrowed run:
   release). A fix for one of these is the strongest signal: it should be tested under ASAN.
 - Opt-in features such as `ci:run-wsl` or `ci:run-multi-gpu`: only when the diff touches that
   feature (its code or the workflow that runs it), and say which file needs it.
-- Emulated tests: `ci:rocjitsu:<family>` (an architecture label; the family's emulated test
-  entries run on CPU runners, advisory) when the diff touches emulated testing
-  (`rocjitsu_runner.py`, `-rocjitsu` entries in
-  `fetch_test_configurations.py`), or as a supplement for a family without free GPU runners. It
-  is not a substitute for real-GPU tests.
+- Emulated tests: `ci:run-rocjitsu` runs the touched projects' emulated test entries on CPU
+  runners, under the rocjitsu GPU emulator, for the default emulated families and any emulatable
+  family named by an arch label (`pr_facts.py` reports which; do not hardcode them). Suggest it
+  when the diff targets a family whose GPUs are scarce or absent in CI and a touched project has an
+  emulated entry for it (pair it with `ci:build:<family>`, not `ci:gfx...`, when real-hardware tests
+  are not wanted), or when the diff touches emulated testing itself (`rocjitsu_runner.py`,
+  `-rocjitsu` entries, `get_rocjitsu_families`). Weigh the cost: it adds the default families'
+  Linux builds when they are not already in the run, and each emulated entry runs several shards on
+  large CPU runners. It is advisory and never a substitute for real-GPU tests the change needs. If
+  no touched project has an emulated entry, it only adds builds: do not suggest it.
 
 ## Combination hazards
 
 - `test:` labels intersect with the changed-project selection, so they can only narrow it. With
   `ci:no-downstream-test` the intersection can be empty: on a nested project such as TensileLite,
   "changed project only" may not include the project named by the `test:` label.
-- `ci:exactly` needs at least one `ci:gfx...`, `ci:build:gfx...` or `ci:rocjitsu:gfx...` label; a
+- `ci:exactly` needs at least one `ci:gfx...` or `ci:build:gfx...` label, or `ci:run-rocjitsu`; a
   `ci:test:gfx...` label alone is an error.
+- `ci:run-rocjitsu` also emulates any emulatable family named by an arch label, so
+  `ci:gfx<family>` + `ci:run-rocjitsu` runs that family's real and emulated tests. It never emulates
+  a family that is only in the default build. A family named but not emulatable is noted in the
+  configure log, and gets no emulated jobs.
+- In rocm-libraries, `ci:rocjitsu` is a different, repository-specific label; TheRock's CI reads
+  `ci:run-rocjitsu`.
 - `ci:skip` wins over `ci:run-on-draft`.
 - Draft PRs skip CI, and the Multi-Arch summary check fails on a draft skip so it never passes a
   required check without a build. Iterate in draft, and add `ci:run-on-draft` only when a run is

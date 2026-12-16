@@ -313,8 +313,11 @@ amdgpu_family_info_matrix dictionary fields:
 - test-runs-on-wsl: (optional, linux only) GitHub runner label for WSL-hosted GPU runners. With the
     ci:run-wsl label, the Linux build is also tested there, for components listing "wsl" in their platform.
 - rocjitsu_enabled: (optional, linux only) True if the rocjitsu GPU emulator can emulate this family.
-    With the ci:rocjitsu:<family> label, test entries marked "rocjitsu" run on CPU runners against the
-    family's Linux build. See docs/development/rocjitsu_emulated_tests.md.
+    With the ci:run-rocjitsu label, test entries marked "rocjitsu" run on CPU runners against the
+    family's Linux build, for the rocjitsu_default families and families named by an arch label.
+    See docs/development/rocjitsu_emulated_tests.md.
+- rocjitsu_default: (optional, linux only) True to emulate this family whenever ci:run-rocjitsu is
+    set, adding its Linux build if needed. Needs rocjitsu_enabled.
 - family: (required) AMD GPU family name, used for test selection and artifact fetching
 - fetch-gfx-targets: (required) list of gfx targets to fetch split test artifacts for (e.g. ["gfx942", "gfx942:xnack+"])
 - build_variants: (optional) list of build variants to build for this architecture (e.g. ["release", "asan"])
@@ -500,8 +503,8 @@ amdgpu_family_info_matrix = {
         "linux": {
             # NOTE: MI455 runner supply is very limited.
             "test-runs-on": "linux-mi455-gpu-rocm",
-            # ci:rocjitsu:gfx125x runs emulated tests on CPU runners.
             "rocjitsu_enabled": True,
+            "rocjitsu_default": True,
             "family": "gfx125X-dcgpu",
             "fetch-gfx-targets": ["gfx1250"],
             # gfx1250 has xnack enabled by default and is not in the
@@ -1057,13 +1060,17 @@ VALID_DISABLED_FRAMEWORK_TESTS = frozenset(["pytorch", "jax"])
 # Opt-in label for also testing a family's Linux build on its test-runs-on-wsl runner.
 WSL_RUN_LABEL = "ci:run-wsl"
 
+# Opt-in label for also running emulated (rocjitsu) tests on CPU runners, for the
+# families get_rocjitsu_families selects.
+ROCJITSU_RUN_LABEL = "ci:run-rocjitsu"
+
 # Artifacts that CI control labels need beyond the components' own artifacts.
 # Tests on WSL also install the WSL libhsakmt (see install_rocm_from_artifacts),
 # so a narrowed build adds the stage that produces it. Emulated tests likewise
 # install the rocjitsu emulator.
 CI_LABEL_REQUIRED_ARTIFACTS: dict[str, list[str]] = {
     WSL_RUN_LABEL: ["wsl-rocdxg"],
-    "ci:rocjitsu:gfx125x": ["rocjitsu"],
+    ROCJITSU_RUN_LABEL: ["rocjitsu"],
 }
 
 
@@ -1087,6 +1094,31 @@ def get_wsl_test_runner(
     if not requested or not test_runs_on or "asan" in build_variant:
         return ""
     return platform_info.get("test-runs-on-wsl", "")
+
+
+def get_rocjitsu_families(labels: list[str], all_families: dict) -> list[str]:
+    """Families whose emulated (rocjitsu) tests the labels ask for.
+
+    With ci:run-rocjitsu: the rocjitsu_default families, plus the rocjitsu_enabled
+    families named by an arch label (ci:gfx*, ci:build:gfx*, ci:test:gfx*). Families
+    that are only in the default build are not emulated, so the label adds no cost
+    for them. all_families maps family keys to their matrix entries.
+    """
+    if ROCJITSU_RUN_LABEL not in labels:
+        return []
+    named = {
+        label.lower().split(":")[-1].split("-")[0]
+        for label in labels
+        if label.lower().startswith(("ci:gfx", "ci:build:gfx", "ci:test:gfx"))
+    }
+    families = []
+    for name, family in all_families.items():
+        linux = family.get("linux", {})
+        if linux.get("rocjitsu_enabled") and (
+            linux.get("rocjitsu_default") or name in named
+        ):
+            families.append(name)
+    return families
 
 
 def is_framework_test_disabled_for_family(

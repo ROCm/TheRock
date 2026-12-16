@@ -9,11 +9,11 @@ that family. Emulated tests supplement real-GPU testing; they do not replace it.
 
 ## Requesting emulated tests
 
-An emulated architecture is requested just like a real one, with an architecture
-label: `ci:rocjitsu:gfx125x` builds gfx125x for Linux and runs its emulated test
-entries on CPU runners. It combines with the other architecture labels, and it
-does not change the family's real-hardware tests. See
-[Build/Test-specific labels](ci_behavior_manipulation.md#buildtest-specific-architecture-labels).
+Add `ci:run-rocjitsu` to a PR. It emulates the default emulated families (gfx125x
+today) and any emulatable family the PR names with an architecture label, such as
+`ci:build:gfx103x`, alongside the usual CI. It does not change the real-hardware
+tests. See
+[Emulated tests (rocjitsu)](ci_behavior_manipulation.md#emulated-tests-rocjitsu).
 
 Emulated jobs are on request only, and advisory: a failing emulated test does not
 fail the run.
@@ -67,8 +67,8 @@ Add an entry to `test_matrix` in
 [`fetch_test_configurations.py`](../../build_tools/github_actions/fetch_test_configurations.py),
 named `<component>-rocjitsu`. `hipblaslt-rocjitsu` is the example:
 
-- `"rocjitsu": True`, so the entry runs only for families with a
-  `ci:rocjitsu:<family>` label, and keeps its shards on the quick tier.
+- `"rocjitsu": True`, so the entry runs only for the families `ci:run-rocjitsu`
+  emulates, and keeps its shards on the quick tier.
 - `"linux_cpu_runner": True`, and a `"cpu_runner_pool"` with enough cores and
   memory (`"default"` for hipBLASLt).
 - `"base_project"`: the component, so its `test:` label and its changes select
@@ -87,15 +87,33 @@ named `<component>-rocjitsu`. `hipblaslt-rocjitsu` is the example:
    `emulation/rocjitsu/configs/` in rocm-systems. Check it locally (see
    [Running locally](#running-locally)) and time a component's tests.
 1. Set `"rocjitsu_enabled": True` in the family's `linux` entry in
-   [`amdgpu_family_matrix.py`](../../build_tools/github_actions/amdgpu_family_matrix.py),
-   and add its `ci:rocjitsu:<family>` label to `CI_LABEL_REQUIRED_ARTIFACTS`
-   there and to
-   [`configure_ci_labels.py`](../../build_tools/github_actions/configure_ci_labels.py).
-   After the change merges, a maintainer runs
-   `configure_ci_labels.py --repo <OWNER/REPO> --create` to create the label.
+   [`amdgpu_family_matrix.py`](../../build_tools/github_actions/amdgpu_family_matrix.py).
+   `ci:run-rocjitsu` then emulates it whenever a PR names it with an
+   architecture label. Add `"rocjitsu_default": True` too to emulate it
+   whenever the label is set. No new labels are needed.
 1. If only some revisions of the target ship, add it to
    `SHIPPING_REVISION_TARGETS`.
 1. Add or extend test entries for the family, as above.
+
+### A GPU with no hardware in CI
+
+rocjitsu can emulate GPUs that CI has no runners for, including ones that may
+never exist as hardware. Such a GPU still needs everything a CI family needs
+except runners:
+
+1. TheRock builds for it: a `therock_add_amdgpu_target(...)` line in
+   [`cmake/therock_amdgpu_targets.cmake`](../../cmake/therock_amdgpu_targets.cmake),
+   with compiler and library support for the target.
+1. A family entry in `amdgpu_family_matrix.py` with its family name,
+   `fetch-gfx-targets`, build variants and build triggers, `rocjitsu_enabled`,
+   and no `test-runs-on`.
+1. Its architecture labels in `configure_ci_labels.py` (`ci:gfx...`,
+   `ci:build:gfx...`), like any family. `ci:build:<family>` + `ci:run-rocjitsu`
+   then builds it and runs its emulated tests.
+1. A rocjitsu config for it, in `emulation/rocjitsu/configs/` in rocm-systems.
+1. Test entries that use that config. Each emulated entry names its emulator
+   config and families (`hipblaslt-rocjitsu` is gfx1250 only), so a new GPU
+   needs its own entries for now.
 
 ## Running locally
 

@@ -2122,7 +2122,7 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             self.assertFalse(job["expect_failure"], job["job_name"])
 
     # -----------------------
-    # Emulated (rocjitsu) entries: opted in per family by ci:rocjitsu:<family>
+    # Emulated (rocjitsu) entries: opted in by ci:run-rocjitsu
     # -----------------------
 
     def _run_gfx1250(self, labels, build_variant=None):
@@ -2136,15 +2136,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         fetch_test_configurations.run()
         return {job["job_name"]: job for job in self._get_components()}
 
-    def test_rocjitsu_entry_runs_only_with_its_family_label(self):
+    def test_rocjitsu_entry_runs_only_with_the_label(self):
         self.assertNotIn("hipblaslt-rocjitsu", self._run_gfx1250([]))
-        self.assertNotIn(
-            "hipblaslt-rocjitsu", self._run_gfx1250(["ci:rocjitsu:gfx950"])
-        )
-        self.assertIn("hipblaslt-rocjitsu", self._run_gfx1250(["ci:rocjitsu:gfx125x"]))
+        self.assertNotIn("hipblaslt-rocjitsu", self._run_gfx1250(["ci:run-wsl"]))
+        self.assertIn("hipblaslt-rocjitsu", self._run_gfx1250(["ci:run-rocjitsu"]))
 
     def test_rocjitsu_entry_is_an_advisory_cpu_job_with_shards_on_quick(self):
-        job = self._run_gfx1250(["ci:rocjitsu:gfx125x"])["hipblaslt-rocjitsu"]
+        job = self._run_gfx1250(["ci:run-rocjitsu"])["hipblaslt-rocjitsu"]
         self.assertTrue(job["linux_cpu_runner"])
         self.assertTrue(job["test_runner"])
         self.assertEqual(job["shard_arr"], [1, 2, 3])
@@ -2152,13 +2150,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertNotIn("/dev/kfd", job["container_options"])
 
     def test_rocjitsu_entry_follows_hipblaslt_test_labels(self):
-        jobs = self._run_gfx1250(["ci:rocjitsu:gfx125x", "test:hipblaslt"])
+        jobs = self._run_gfx1250(["ci:run-rocjitsu", "test:hipblaslt"])
         self.assertIn("hipblaslt-rocjitsu", jobs)
-        jobs = self._run_gfx1250(["ci:rocjitsu:gfx125x", "test:rocblas"])
+        jobs = self._run_gfx1250(["ci:run-rocjitsu", "test:rocblas"])
         self.assertNotIn("hipblaslt-rocjitsu", jobs)
 
     def test_rocjitsu_entry_skips_asan(self):
-        jobs = self._run_gfx1250(["ci:rocjitsu:gfx125x"], build_variant="host-asan")
+        jobs = self._run_gfx1250(["ci:run-rocjitsu"], build_variant="host-asan")
         self.assertNotIn("hipblaslt-rocjitsu", jobs)
 
     def test_rocjitsu_configs_emulate_the_shipping_revision(self):

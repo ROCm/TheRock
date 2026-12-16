@@ -127,6 +127,40 @@ class PresubmitFamiliesTest(unittest.TestCase):
         self.assertIn("gfx94x (linux)", families["build_and_test"])
 
 
+class EmulationFactsTest(unittest.TestCase):
+    def test_reads_this_therock_checkouts_emulation_config(self):
+        emulation = pf.emulation_facts()
+        self.assertIn("gfx125x", emulation["families"])
+        self.assertIn("gfx125x", emulation["default_families"])
+        self.assertEqual(emulation["entries"].get("hipblaslt-rocjitsu"), "hipblaslt")
+
+    def test_touched_projects_pick_their_emulated_entries(self):
+        emulation = {
+            "families": ["gfx125x"],
+            "default_families": ["gfx125x"],
+            "entries": {"hipblaslt-rocjitsu": "hipblaslt"},
+        }
+        with mock.patch.object(
+            pf, "default_test_selection", return_value=(["hipblaslt"], "stub")
+        ):
+            touched = pf.build_facts(
+                "ROCm/rocm-libraries",
+                ["projects/hipblaslt/library/src/x.cpp"],
+                SKIP_PATTERNS,
+                "skip-ci patterns",
+                emulation=emulation,
+            )
+            other = pf.build_facts(
+                "ROCm/rocm-libraries",
+                ["projects/rocprim/x.cpp"],
+                SKIP_PATTERNS,
+                "skip-ci patterns",
+                emulation=emulation,
+            )
+        self.assertEqual(touched["emulated_entries_touched"], ["hipblaslt-rocjitsu"])
+        self.assertEqual(other["emulated_entries_touched"], [])
+
+
 class GroupRepoLabelsTest(unittest.TestCase):
     def test_groups_drop_implied_prefixes(self):
         groups = pf.group_repo_labels(
