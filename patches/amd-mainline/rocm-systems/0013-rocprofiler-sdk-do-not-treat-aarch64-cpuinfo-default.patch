@@ -1,0 +1,47 @@
+From 355acb27b0f1340a9c580c29876d597deebae4fc Mon Sep 17 00:00:00 2001
+From: benrichard-amd <ben.richard@amd.com>
+Date: Mon, 14 Dec 2026 16:21:36 -0600
+Subject: [PATCH] rocprofiler-sdk: do not treat aarch64 cpuinfo defaults as
+ CI-fatal
+
+On aarch64, /proc/cpuinfo exposes none of the x86 fields parsed by
+parse_cpu_info() (vendor_id, model name, cpu family, physical id, ...),
+so every CPU block falls through to the default-fill path and emits the
+"Some /proc/cpuinfo fields could not be parsed ... using defaults"
+message. That message uses ROCP_CI_LOG(WARNING), which is promoted to a
+fatal error when the library is built with ROCPROFILER_CI defined
+(ROCPROFILER_BUILD_CI=ON). As a result, any CPU-agent enumeration on
+aarch64 (e.g. hipGetDeviceCount) aborts the process.
+
+ppc64le is already excluded from this warning for the same reason.
+Extend the guard to also exclude aarch64, matching the existing
+precedent, so CI builds no longer abort during agent enumeration on
+aarch64. The field-defaulting logic itself is unchanged.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ .../source/lib/rocprofiler-sdk/platform/gnulinux/agent.cpp    | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/projects/rocprofiler-sdk/source/lib/rocprofiler-sdk/platform/gnulinux/agent.cpp b/projects/rocprofiler-sdk/source/lib/rocprofiler-sdk/platform/gnulinux/agent.cpp
+index 3075dcb48c4..4331433a305 100644
+--- a/projects/rocprofiler-sdk/source/lib/rocprofiler-sdk/platform/gnulinux/agent.cpp
++++ b/projects/rocprofiler-sdk/source/lib/rocprofiler-sdk/platform/gnulinux/agent.cpp
+@@ -232,12 +232,12 @@ parse_cpu_info()
+         if(info_v.apicid < 0) info_v.apicid = info_v.processor;
+         if(info_v.vendor_id.empty()) info_v.vendor_id = "Unknown";
+         if(info_v.model_name.empty()) info_v.model_name = "Unknown";
+-#    if !defined(__powerpc64__) && !defined(__PPC64__)
++#    if !defined(__powerpc64__) && !defined(__PPC64__) && !defined(__aarch64__)
+         ROCP_CI_LOG(WARNING) << fmt::format(
+             "Some /proc/cpuinfo fields could not be parsed for processor {} on this "
+             "architecture; using defaults",
+             info_v.processor);
+-#    endif  // !ppc64le
++#    endif  // !ppc64le && !aarch64
+ #endif
+ 
+         if(info_v.is_valid())
+-- 
+2.43.0
+

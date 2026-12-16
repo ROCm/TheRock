@@ -4,7 +4,7 @@ Date: Tue, 6 Oct 2026 17:30:26 -0400
 Subject: [PATCH] kpack: add aarch64 ELF machine type support
 
 Add EM_AARCH64 (183) and R_AARCH64_RELATIVE (1027) constants, and
-register an ArchConfig with 4KB page size. This follows the same
+register an ArchConfig with 64KB page size. This follows the same
 pattern used for ppc64le and riscv64 support.
 ---
  shared/kpack/python/rocm_kpack/elf/types.py |  5 +++++
@@ -37,7 +37,7 @@ index 0703237dcd..922540cf29 100644
      EM_X86_64: ArchConfig(page_size=0x1000, r_relative=R_X86_64_RELATIVE),
      EM_PPC64: ArchConfig(page_size=0x10000, r_relative=R_PPC64_RELATIVE),
      EM_RISCV: ArchConfig(page_size=0x1000, r_relative=R_RISCV_RELATIVE),
-+    EM_AARCH64: ArchConfig(page_size=0x1000, r_relative=R_AARCH64_RELATIVE),
++    EM_AARCH64: ArchConfig(page_size=0x10000, r_relative=R_AARCH64_RELATIVE),
  }
  
  
@@ -65,7 +65,7 @@ index f9cc138ebb..c9510e9fca 100644
 +        assert R_AARCH64_RELATIVE == 1027
 +        config = get_arch_config(EM_AARCH64)
 +        assert isinstance(config, ArchConfig)
-+        assert config.page_size == 0x1000
++        assert config.page_size == 0x10000
 +        assert config.r_relative == R_AARCH64_RELATIVE
 +
 +    def test_aarch64_relative_relocation_target(self):
