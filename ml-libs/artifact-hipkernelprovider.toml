@@ -5,6 +5,10 @@
 include = [
   # Per-arch content.
   "**/engines/arch_content/**",
+  # jitkc out-of-process compile worker, installed beside the plugin library
+  # (libhip_kernel_provider.so / hip_kernel_provider.dll).
+  "**/engines/jitkc-worker",
+  "**/engines/jitkc-worker.exe",
 ]
 exclude = [
   "lib/*.a",

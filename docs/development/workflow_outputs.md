@@ -79,6 +79,9 @@ families in parallel, producing identically-named log files (e.g.,
         {subproject}_install.log
         ninja_logs.tar.gz
 
+    logs/packaging/wheels/                      (ROCm Python package builds)
+        {package}.log                           (one per package, including success)
+
     packages/deb/                               (APT repository)
         pool/main/
             *.deb
@@ -97,7 +100,7 @@ families in parallel, producing identically-named log files (e.g.,
                 ...
 
     packages/msi/                               (Windows MSI installers)
-        *.msi                                   (one per package, e.g. amdrocm-runtime.msi)
+        *.msi                                   (one per package, e.g. amdrocm-runtime-10.3.0.msi)
 
     amd-repo-setup/{os_profile}/                (repo setup packages)
         amd-repo-setup*.deb or *.rpm            (the builder's file names, one per build)
