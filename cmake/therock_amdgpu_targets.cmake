@@ -256,12 +256,10 @@ therock_add_amdgpu_target(gfx1171 "AMD gfx1171 iGPU" FAMILY igpu-all gfx117X-all
 therock_add_amdgpu_target(gfx1200 "AMD RX 9060 / XT" FAMILY dgpu-all gfx120X-all
   EXCLUDE_TARGET_PROJECTS
     hipSPARSELt # https://github.com/ROCm/TheRock/issues/2042
-    rocprofiler-compute # https://github.com/ROCm/TheRock/issues/2892
 )
 therock_add_amdgpu_target(gfx1201 "AMD RX 9070 / XT" FAMILY dgpu-all gfx120X-all
   EXCLUDE_TARGET_PROJECTS
     hipSPARSELt # https://github.com/ROCm/TheRock/issues/2042
-    rocprofiler-compute # https://github.com/ROCm/TheRock/issues/2892
 )
 
 # gfx125X family

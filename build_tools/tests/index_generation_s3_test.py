@@ -19,6 +19,9 @@ class IndexGenerationS3Test(unittest.TestCase):
     bucket_name = "tarball-index-test-bucket"
     prefix = "v5/rocm/extras/rvs/tarball"
     index_key = f"{prefix}/index.html"
+    linux_native_package_prefix = "v5/amd-repo-setup/ubuntu2404"
+    deb_name = "amd-repo-setup_10.3.0~20261112-123~ubuntu2404_all.deb"
+    rpm_name = "amd-repo-setup-10.3.0~20261112-123.nightly.el10.noarch.rpm"
 
     def setUp(self) -> None:
         self.s3_client = mock.MagicMock()
@@ -168,6 +171,73 @@ class IndexGenerationS3Test(unittest.TestCase):
         self.assertNotIn("ignored.tar.gz", html)
         self.assertNotIn('id="filter"', html)
         self.assertNotIn("Combined (all GFX)", html)
+
+    def _set_linux_native_package_contents(self) -> None:
+        """Lists one .deb and one .rpm alongside files that must not be indexed."""
+        self._set_contents(
+            [
+                {
+                    "Key": f"{self.linux_native_package_prefix}/{name}",
+                    "LastModified": datetime(2026, 11, 12, tzinfo=timezone.utc),
+                }
+                for name in (self.deb_name, self.rpm_name, "index.html", "notes.txt")
+            ]
+        )
+
+    def _assert_linux_native_package_index(self, html: str) -> None:
+        self.assertIn(
+            f"<title>Package index: {self.linux_native_package_prefix}/</title>", html
+        )
+        self.assertIn(f'"name": "{self.deb_name}"', html)
+        self.assertIn(f'"name": "{self.rpm_name}"', html)
+        self.assertNotIn('"name": "index.html"', html)
+        self.assertNotIn("notes.txt", html)
+        self.assertNotIn('id="filter"', html)
+
+    def test_linux_native_package_index_lists_debs_and_rpms(self) -> None:
+        """The native Linux package helper lists both .deb and .rpm files, with no filter."""
+        self._set_linux_native_package_contents()
+
+        index_generation_s3.generate_linux_native_package_index_s3(
+            s3_client=self.s3_client,
+            bucket_name=self.bucket_name,
+            prefix=self.linux_native_package_prefix,
+            upload=True,
+        )
+
+        self._assert_linux_native_package_index(self._uploaded_html())
+
+    def test_cli_linux_native_package_index(self) -> None:
+        """--linux-native-package-index lists .deb and .rpm files under --directory."""
+        self._set_linux_native_package_contents()
+
+        with mock.patch.object(
+            index_generation_s3.boto3, "client", return_value=self.s3_client
+        ):
+            index_generation_s3.main(
+                [
+                    "--bucket",
+                    self.bucket_name,
+                    "--directory",
+                    self.linux_native_package_prefix,
+                    "--linux-native-package-index",
+                    "--upload",
+                ]
+            )
+
+        self._assert_linux_native_package_index(self._uploaded_html())
+
+    def test_linux_native_package_index_empty_prefix_names_all_suffixes(self) -> None:
+        """The empty-prefix error names every suffix that would have matched."""
+        with self.assertRaises(FileNotFoundError) as raised:
+            index_generation_s3.generate_linux_native_package_index_s3(
+                s3_client=self.s3_client,
+                bucket_name=self.bucket_name,
+                prefix=self.prefix,
+                upload=True,
+            )
+        self.assertIn("No .deb/.rpm files found", str(raised.exception))
+        self.s3_client.put_object.assert_not_called()
 
     def test_index_supports_custom_empty_message(self) -> None:
         """The Windows installer helper accepts a caller-supplied empty_message."""

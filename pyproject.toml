@@ -1,6 +1,7 @@
 [tool.pytest.ini_options]
 testpaths = [
     "build_tools/tests",
+    "build_tools/artifact_cache/tests",
     "build_tools/github_actions/tests",
     "build_tools/packaging/tests",
     "build_tools/packaging/archives/tests",
@@ -15,7 +16,9 @@ testpaths = [
     "skills",
 ]
 python_files = ["*_test.py"]
+pythonpath = ["build_tools"]
 addopts = [
+    "-p", "_therock_utils.pytest_git_config_plugin",
     "-ra",
     "-m", "not manual",
 ]

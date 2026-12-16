@@ -8,9 +8,13 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     therock_subproject_fetch(therock-libdrm-sources
       SOURCE_DIR "${_source_dir}"
-      # Originally mirrored from: "https://gitlab.freedesktop.org/mesa/libdrm/-/archive/libdrm-2.4.134/libdrm-libdrm-2.4.134.tar.bz2"
-      URL "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/libdrm-libdrm-2.4.134.tar.bz2"
-      URL_HASH "SHA256=D77E5AF336B6491F9E2427378244912EF5295C3C034AF76846C0FCFFE2EB869C"
+      # Pinned to a snapshot of libdrm's main branch (commit 92e145ce, fetched
+      # 2026-12-08) instead of the 2.4.134 release, to pick up upstream's
+      # subsystem (4-ID) marketing-name support in amdgpu_asic_id.c.
+      # Originally mirrored from: "https://gitlab.freedesktop.org/mesa/libdrm/-/archive/main/libdrm-main.tar.gz?ref_type=heads"
+      URL "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/libdrm-92e145ce.tar.gz"
+      URL_HASH "SHA256=d35aa21c3cb2939e85499716bbe155a0f95c9c0ebe9568bd6f90bdc542147b63"
+      PATCH_COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/build_tools/patch_third_party_source.py ${CMAKE_SOURCE_DIR}/patches/third-party/libdrm
       TOUCH "${_download_stamp}"
     )
 
@@ -126,8 +130,6 @@ add_custom_target(
   COMMAND
     # We have to patch the sources so make a fresh copy.
     "${CMAKE_COMMAND}" -E copy_directory "${SOURCE_DIR}" "${PATCH_SOURCE_DIR}"
-  COMMAND
-    bash "${CMAKE_CURRENT_SOURCE_DIR}/patch_source.sh" "${PATCH_SOURCE_DIR}"
   COMMAND
     # Inline the amdgpu device table.
     "${CMAKE_CURRENT_SOURCE_DIR}/inline_amdgpu_ids.sh" "${PATCH_SOURCE_DIR}"

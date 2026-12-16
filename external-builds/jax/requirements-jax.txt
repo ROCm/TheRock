@@ -17,4 +17,4 @@ matplotlib==3.10.7
 absl-py==2.3.1
 flatbuffers==25.9.23
 hypothesis==6.148.2
-ml_dtypes==0.5.4
+ml_dtypes==0.7.0
