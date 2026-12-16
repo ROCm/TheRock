@@ -178,7 +178,7 @@ jobs:
       - name: "Quartz - started - test rpm/deb install"
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-        uses: ROCm/Quartz/.github/actions/notify_quartz@f386a9756620938616af0b4d5d04b24ae6e0353f # notify_quartz/v1.1.1
+        uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: started
           reporting_workflow: test_native_linux_packages_install.yml
@@ -243,6 +243,11 @@ jobs:
       - name: Install System Prerequisites
         run: |
           echo "Installing prerequisites for ${PKG_TYPE} on container"
+          # cmake, make, and a C++ compiler are for examples/cpp-sdk-user.
+          # The step uses the Unix Makefiles generator, so make is required.
+          # The installed ROCm prefix supplies the HIP compiler and the Clang
+          # used to compile hip-host-test. The distro g++ / gcc-c++ installed
+          # below is not that host compiler.
 
           if [ "${PKG_TYPE}" = "deb" ]; then
             sudo apt update
@@ -252,7 +257,10 @@ jobs:
               ca-certificates \
               gpg \
               lsb-release \
-              binutils
+              binutils \
+              cmake \
+              make \
+              g++
             if [ "$TEST_TYPE" = "full" ] || [ "$TEST_TYPE" = "comprehensive" ]; then
               echo "Extra OS packages for --test-type full/comprehensive (e.g. rdhc): pciutils, kmod, apt-utils"
               sudo apt install -y pciutils kmod apt-utils
@@ -267,7 +275,10 @@ jobs:
               gpg2 \
               lsb-release \
               update-alternatives \
-              binutils
+              binutils \
+              cmake \
+              make \
+              gcc-c++
             if [ "$TEST_TYPE" = "full" ] || [ "$TEST_TYPE" = "comprehensive" ]; then
               echo "Extra OS packages for --test-type full/comprehensive on SLES (e.g. rdhc): pciutils, kmod"
               zypper install -y pciutils kmod
@@ -280,7 +291,10 @@ jobs:
               ca-certificates \
               gnupg2 \
               dnf-plugins-core \
-              binutils
+              binutils \
+              cmake \
+              make \
+              gcc-c++
             if [ "$TEST_TYPE" = "full" ] || [ "$TEST_TYPE" = "comprehensive" ]; then
               echo "Extra OS packages for --test-type full/comprehensive (e.g. rdhc): pciutils, kmod"
               dnf install -y --allowerasing pciutils kmod
@@ -314,6 +328,19 @@ jobs:
           echo "TEST - OS:${OS_PROFILE} REPO:${REPO_URL} Arch:${GFX_ARCH} Type:${RELEASE_TYPE}"
           $PYTHON_CMD -m pytest build_tools/packaging/linux/native_linux_package_install_test.py -vv --tb=long -s
 
+      - name: find_package cmake test
+        # Configures, builds, and runs examples/cpp-sdk-user against the installed
+        # prefix, so every find_package in that example is exercised.
+        if: ${{ inputs.install_prefix != '' }}
+        timeout-minutes: 10
+        env:
+          ARTIFACT_GROUP: ${{ inputs.artifact_group }}
+        run: |
+          $PYTHON_CMD build_tools/packaging/linux/native_linux_cpp_sdk_user_test.py \
+            --prefix "${INSTALL_PREFIX}" \
+            --binary-dir "${RUNNER_TEMP}/cpp-sdk-user" \
+            --artifact-group "${ARTIFACT_GROUP}"
+
       - name: Package Uninstall Test
         # Gated by workflow input only; no RUN_UNINSTALL env (reuses job env from install step).
         if: ${{ inputs.run_uninstall && inputs.test_type != 'install' }}
@@ -330,7 +357,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: "Quartz - completed - test rpm/deb install"
-        uses: ROCm/Quartz/.github/actions/notify_quartz@f386a9756620938616af0b4d5d04b24ae6e0353f # notify_quartz/v1.1.1
+        uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: completed
           reporting_workflow: test_native_linux_packages_install.yml

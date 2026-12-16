@@ -93,6 +93,9 @@ Sub-project directories:
   [rocDecode](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocdecode)
   and [rocJPEG](https://github.com/ROCm/rocm-systems/tree/develop/projects/rocjpeg).
 - [`profiler/`](/profiler/) : Profiler sub-projects
+- [`bindings/fortran/`](/bindings/fortran/) : Fortran bindings for the ROCm
+  libraries, built after the libraries they wrap. They are off by default;
+  enable them with the build flag `-DTHEROCK_FLAG_FORTRAN_BINDINGS=ON`.
 
 Note that there is nothing in the build system which ensures naming consistency,
 however, we try to name leaf directories after their global sub-project
@@ -161,6 +164,51 @@ Each sub-project, by default, uses a standard directory layout for its build:
 Subprojects that opt in to source file globbing even when otherwise skipped
 (e.g. `-DTHEROCK_DEV_PROJECTS=amd-llvm`).
 
+### `THEROCK_ENABLE_COMPILER_*_DISTRIBUTION`
+
+When `THEROCK_ENABLE_COMPILER` is on, TheRock stages `amd-llvm` via LLVM multi-distributions.
+[`clang/cmake/caches/ROCm.cmake`](../../compiler/amd-llvm/clang/cmake/caches/ROCm.cmake)
+defines the distributions and what each one installs. The superbuild passes
+[`clang/cmake/caches/TheRock.cmake`](../../compiler/amd-llvm/clang/cmake/caches/TheRock.cmake)
+to `-C`. That file includes `ROCm.cmake`, then adds the TheRock projects
+(device-libs, SPIR-V, sqtt) to those distributions. It also includes settings that come from
+TheRock\_ options or specific changes tailored for TheRock build/packaging.
+Per-distribution toggles compose the semicolon list
+`THEROCK_AMD_LLVM_DISTRIBUTION`, which is passed to `amd-llvm` as
+`INSTALL_DISTRIBUTION`. Reconfigure after flipping a toggle: the aggregate is
+`FORCE`d from the options.
+
+| Option                                           | LLVM distribution | Default                    | Ships (summary)                                                  |
+| ------------------------------------------------ | ----------------- | -------------------------- | ---------------------------------------------------------------- |
+| `THEROCK_ENABLE_COMPILER_DISTRIBUTION`           | `compiler`        | ON                         | clang, lld, offload driver tools, host builtins                  |
+| `THEROCK_ENABLE_COMPILER_RUNTIMES_DISTRIBUTION`  | `runtimes`        | ON                         | host/GPU runtimes (compiler-rt, OpenMP, offload, libc family, …) |
+| `THEROCK_ENABLE_COMPILER_DEV_DISTRIBUTION`       | `dev`             | ON                         | LLVM/Clang/LLD headers, libs, CMake packages, tablegens, …       |
+| `THEROCK_ENABLE_COMPILER_TOOLS_DISTRIBUTION`     | `tools`           | ON                         | llvm-objdump, opt, clang-tidy, …                                 |
+| `THEROCK_ENABLE_COMPILER_FORTRAN_DISTRIBUTION`   | `fortran`         | ON (Linux); OFF (Windows)  | Flang, flang-rt, Fortran OpenMP modules, Flang/MLIR packages     |
+| `THEROCK_ENABLE_COMPILER_UTILS_DISTRIBUTION`     | `utils`           | ON                         | FileCheck, not, other test utilities                             |
+| `THEROCK_ENABLE_COMPILER_MULTILIBS_DISTRIBUTION` | `multilibs`       | OFF (Linux); OFF (Windows) | Debug/ASan OpenMP and offload runtime variants                   |
+
+Behavior notes:
+
+- Distributions are **independent** install umbrellas. Staging `runtimes` does
+  not pull in `compiler`; stage every slice you need.
+- If every toggle is OFF, `THEROCK_AMD_LLVM_DISTRIBUTION` is empty and TheRock
+  falls back to a full `cmake --build` + `cmake --install` of `amd-llvm`.
+- Non-empty lists build/stage with
+  `install-<name>-distribution` (or `…-stripped` when split debug info is on).
+- Override the composed list for one project with
+  `-Damd-llvm_INSTALL_DISTRIBUTION=compiler;runtimes` (bypasses the toggles for
+  that activate only).
+
+Example — stage tools without Flang or multilibs:
+
+```bash
+cmake -B build -S . -GNinja \
+  -DTHEROCK_ENABLE_COMPILER=ON \
+  -DTHEROCK_ENABLE_COMPILER_FORTRAN_DISTRIBUTION=OFF \
+  -DTHEROCK_ENABLE_COMPILER_MULTILIBS_DISTRIBUTION=OFF
+```
+
 ### `THEROCK_ENABLE_HIPCCL`
 
 Selects how the prim libraries are built (default `ON`, requires
@@ -171,6 +219,150 @@ together as the unified hipCCL superbuild (`projects/hipccl/hipccl3`). When
 rocm-libraries; this flag controls which one TheRock builds and ships, allowing
 the migration to be rolled out or reverted without a code change
 (e.g. `-DTHEROCK_FLAG_BUILD_HIPCCL=OFF`).
+
+### `THEROCK_HARDENING_POLICY`
+
+`THEROCK_HARDENING_POLICY` controls host compiler and linker options that
+detect some unsafe code at compile time and enable runtime mitigations in
+generated binaries. These options include stack protection, source
+fortification, position-independent executables, read-only relocations, and
+non-executable stacks. See the
+[OpenSSF Compiler Options Hardening Guide for C and C++](https://best.openssf.org/Compiler-Hardening-Guides/Compiler-Options-Hardening-Guide-for-C-and-C%2B%2B)
+for the security goals and performance tradeoffs of these mechanisms.
+
+Its accepted values are:
+
+- `OFF` (the default): TheRock adds no hardening-policy options. Project,
+  toolchain, and distribution defaults still apply.
+- `BASELINE`: enables the policy described below. It supports Linux x86-64,
+  using GNU or Clang for C and C++ and Clang for HIP.
+  Configuration fails for unsupported platforms, architectures, or compilers,
+  and required options rejected by the toolchain are build errors.
+- `STRICT`: reserved. Selecting it is an error because its protections and
+  validation criteria are not defined.
+
+Enable the baseline with:
+
+```bash
+cmake -B build -GNinja -DTHEROCK_HARDENING_POLICY=BASELINE
+```
+
+#### Baseline protections
+
+The baseline applies the following options. Clang receives host options through
+`-Xarch_host`, including during HIP compilation, so they do not reach AMDGPU
+device compilation.
+
+| Scope                                                                                               | Options                                                                                             |
+| --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| C, C++, and HIP host compilation for executable, shared, module, static, and object-library targets | `-fstack-protector-strong -fstack-clash-protection -fcf-protection=full -Wformat -Wformat-security` |
+| All hardened host compilation                                                                       | `-U_FORTIFY_SOURCE -Wp,-U_FORTIFY_SOURCE`                                                           |
+| Optimized, non-sanitizer host compilation                                                           | Additionally `-Wp,-D_FORTIFY_SOURCE=3`, grouped with the resets                                     |
+| Static- and object-library host compilation                                                         | `-fPIC`                                                                                             |
+| Executable compilation                                                                              | `-fPIE`                                                                                             |
+| Executable, shared-library, and module linking                                                      | `-Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack`                                                        |
+| Executable linking                                                                                  | `-pie`                                                                                              |
+
+#### Build configurations and fortification
+
+The baseline adds `_FORTIFY_SOURCE=3` to `Release`, `RelWithDebInfo`, and
+`MinSizeRel` configurations when the subproject's effective
+`THEROCK_SANITIZER` is empty. TheRock preserves each project's optimization
+level rather than increasing optimization to enable fortification.
+
+When a native project generates a configuration that enables fortification,
+configuration verifies that the compiler and C library produce effective
+fortify level 3. Selecting `BASELINE` fails rather than falling back to a lower
+level. A Debug-only project does not require level-3 support. An independent
+inner build still validates level 3 when its bridge explicitly requests
+fortification, even if the outer wrapper uses Debug.
+
+Because distributions may backport fortification support, TheRock checks the
+selected compiler and headers for effective fortify level 3 instead of
+requiring a particular glibc version.
+
+#### Sanitizers and target exceptions
+
+Setting `THEROCK_SANITIZER` suppresses only `_FORTIFY_SOURCE=3`; the other
+baseline protections remain enabled.
+
+Targets that add `-O0`, `-fsanitize=...`, or a conflicting `_FORTIFY_SOURCE`
+definition must set the `THEROCK_DISABLE_FORTIFY` target property to true. This
+suppresses the policy-owned `_FORTIFY_SOURCE=3` definition.
+
+Setting the `THEROCK_DISABLE_HARDENING` target property to true disables all
+policy options for that target. Use this exception only for a target that
+cannot follow the baseline, and document the reason. The policy sets
+`POSITION_INDEPENDENT_CODE` on executable, static-library, and object-library
+targets so CMake validates dependency compatibility in addition to the
+explicit policy flags. A hardened executable cannot set this property to false
+because CMake may then append `-no-pie` after the policy's `-pie`; use the
+explicit target exception if PIE is not supported.
+
+#### Project flags and compiler defaults
+
+`OFF` does not remove hardening supplied by a project, toolchain, compiler, or
+distribution. With `BASELINE`, `-U_FORTIFY_SOURCE` suppresses compiler-driver
+defaults, while `-Wp,-U_FORTIFY_SOURCE` resets inherited preprocessor settings
+before the policy selects its fortification state. Both forms are needed to
+keep fortification consistent across supported compilers.
+
+The policy does not inspect target, source, or transitive usage-requirement
+flags to infer whether fortification is safe. A project using a fortification
+exception remains responsible for removing conflicting definitions that its
+own target, source, or dependency flags add after the policy options.
+
+#### Subproject propagation and coverage
+
+Ordinary CMake subprojects receive the policy through their generated
+`_init.cmake`. A deferred pass applies the language- and target-specific
+options after the project has defined its targets. The selected policy,
+generated initialization file, and hardening module participate in configure
+dependencies and subproject fingerprints, so changes reconfigure affected
+builds.
+
+Independent builds launched by CMake wrappers do not inherit target options.
+An inner CMake build can load `therock_compiler_hardening.cmake`; wrappers for
+other build systems can obtain compiler and linker flags from
+`therock_get_hardening_command_flags()`. A bridge must recompute these settings
+when it configures the inner build and must demonstrate that
+`OFF -> BASELINE -> OFF` updates a retained build directory.
+
+Until a bridge is implemented, the subproject declaration lists the affected
+inner builds in `HARDENING_DEFERRED`, for example:
+
+```cmake
+therock_cmake_subproject_declare(therock-example
+  HARDENING_DEFERRED "example (Meson)"
+  # Other subproject arguments...
+)
+```
+
+TheRock stores this list in the `THEROCK_HARDENING_DEFERRED` property on the
+subproject target.
+
+When `BASELINE` is selected, top-level configuration reports each
+`HARDENING_DEFERRED` entry as `deferred (no TheRock policy injection)`. Each
+entry identifies an independently configured build that does not receive the
+options selected by `THEROCK_HARDENING_POLICY`. The inner project, compiler
+defaults, or inherited build flags may still enable some of the same
+protections. The report describes policy propagation; it does not inspect or
+classify the resulting artifacts. `HARDENING_DEFERRED` affects reporting only
+and does not disable the policy for ordinary CMake targets in the same
+subproject.
+
+#### Excluded and prebuilt projects
+
+`BASELINE` does not apply policy options to the compiler-producing subprojects:
+`amd-llvm` (including its nested runtimes and device libraries), `amd-comgr`,
+`hipcc`, and `hipify`. Exclusion is based on the subproject being built, not the
+compiler it uses. ROCR, CLR/HIP, and other consumers built with the AMD compiler
+remain in scope. Top-level configuration reports the excluded compiler-group
+coverage as deferred.
+
+Imported prebuilt subprojects are reported as unverified because the selected
+policy did not build those artifacts. `OFF` emits no hardening coverage
+diagnostics.
 
 ## Developer Cookbook
 
@@ -345,3 +537,78 @@ therock_cmake_subproject_provide_package(ROCR-Runtime hsa-runtime64 lib/cmake/hs
 # to `FetchContent_MakeAvailable()` for that facility.
 therock_cmake_subproject_activate(ROCR-Runtime)
 ```
+
+### Sources outside the sub-project directory
+
+Each sub-project has a fingerprint, computed at configure time, that build
+caching uses to decide whether the sub-project's outputs can be reused. Its
+source part is the Git tree of the sub-project's source directory
+(`EXTERNAL_SOURCE_DIR`, or `FPRINT_SOURCE_DIR` if given). Commits elsewhere in
+the same checkout, for example to another project in rocm-systems, do not change
+it. Uncommitted changes to tracked files in the directory make the fingerprint
+invalid. A sibling `.<dirname>.smrev` file, written by some source fetch steps,
+takes priority over Git.
+
+Because only that directory is fingerprinted, a sub-project that reads files
+outside it must declare those directories in `ADDITIONAL_SOURCE_INPUTS`.
+Otherwise a change there does not change the fingerprint, and a cached build
+made from the old files can be reused. Typical reads are:
+
+- CMake code that reaches outside the directory, for example `../` paths,
+  `include()` or `add_subdirectory()`.
+- Paths passed in `CMAKE_ARGS`, for example `-DHIP_COMMON_DIR=...`.
+- Sources or headers compiled from a shared directory, for example
+  `rocm-systems/shared/sha256`, including relative `#include "../..."` lines.
+
+```cmake
+therock_cmake_subproject_declare(therock-example
+  EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/example"
+  ADDITIONAL_SOURCE_INPUTS
+    # Test category helpers (TestCategories.cmake).
+    "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/shared/ctest"
+    # Builds the shared sha256 sources.
+    "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/shared/sha256"
+  # Other subproject arguments...
+)
+```
+
+List one entry per line. Put a comment above each directory saying why the
+sub-project reads it.
+
+Each entry is a directory. Relative paths are resolved against the directory of
+the `CMakeLists.txt` that declares the sub-project; prefer the
+`THEROCK_*_SOURCE_DIR` variables. Each directory gets its own source identity
+from Git or a `.smrev` file, so a directory outside Git needs a `.smrev` file.
+The path is hashed with the identity, so pointing at a different directory
+changes the fingerprint.
+
+If an input is missing or has no valid identity, the sub-project has no
+fingerprint, and neither do sub-projects that depend on it. Configure continues;
+with `-DTHEROCK_VERBOSE=ON` it prints
+`FPRINT invalid: cannot resolve additional source input '...'`.
+
+Declare a directory under the same condition as the read. For example, hip-clr
+declares `shared/amdgpu-windows-interop` inside `if(WIN32)`. The exception is
+the rocm-systems and rocm-libraries test helpers in `shared/ctest`: declare them
+without a condition, even if the project only includes them when tests are
+built. CI builds with tests, and in a build without tests the extra input at
+most causes an unneeded rebuild.
+
+Some reads need no declaration:
+
+- The staged or installed output of a `BUILD_DEPS` or `RUNTIME_DEPS`
+  sub-project. That sub-project's fingerprint is already part of this one.
+  Reading the other sub-project's source tree still needs a declaration.
+- `pre_hook_*.cmake` and `post_hook_*.cmake` files next to the declaration.
+  They are already fingerprinted.
+
+`ADDITIONAL_SOURCE_INPUTS` only affects the fingerprint. It does not add a
+dependency or change the build order.
+
+To check a declaration, configure with `-DTHEROCK_VERBOSE=ON` and note the
+`FPRINT` line printed after `Including subproject <name>`. Commit a change to a
+file inside the declared directory, reconfigure, and check that the `FPRINT`
+line changed. The artifact fingerprints in `build/artifacts/*.fprint` change in
+the same way, but they are not written for target-specific artifacts when the
+`KPACK_SPLIT_ARTIFACTS` flag is on, which is the default. Fingerprints are
+computed when CMake configures, so a change to an input needs a reconfigure.

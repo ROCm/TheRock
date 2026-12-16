@@ -435,9 +435,11 @@ class ComponentScannerTest(TmpDirTestCase):
             # yet.
             "bin/def.exe",
         ]
+        [components.sys."a/stage"]
         [components.dev."a/stage"]
         [components.dbg."a/stage"]
         [components.lib."a/stage"]
+        exclude = "etc/**"
         [components.run."a/stage"]
         include = "bin/*.exe"
         exclude = [
@@ -457,7 +459,29 @@ class ComponentScannerTest(TmpDirTestCase):
         self.touch("src/a/stage/bin/xyz.exe")
         self.touch("src/a/stage/.build-id/999999999/88888.debug")
         self.touch("src/a/stage/share/doc/README.md")
+        self.touch("src/a/stage/etc/ld.so.conf.d/10-rocm-opencl.conf")
+        self.touch("src/a/stage/usr/lib/systemd/system/amdcuid_daemon.service")
+        self.touch("src/a/stage/usr/share/doc/foo/README")
         self.touch("src/b/stage/lib/libbar.so.1")
+
+        # System config files (and their parent dirs) go to 'sys'; documentation
+        # under usr/ stays with 'doc'.
+        sys_relpaths = {
+            "etc",
+            "etc/ld.so.conf.d",
+            "etc/ld.so.conf.d/10-rocm-opencl.conf",
+            "usr",
+            "usr/lib",
+            "usr/lib/systemd",
+            "usr/lib/systemd/system",
+            "usr/lib/systemd/system/amdcuid_daemon.service",
+            "usr/share",
+        }
+        usr_doc_relpaths = {
+            "usr/share/doc",
+            "usr/share/doc/foo",
+            "usr/share/doc/foo/README",
+        }
 
         scanner = builder.ComponentScanner(self.temp_dir / "src", ad)
         scanner.verify()
@@ -466,16 +490,17 @@ class ComponentScannerTest(TmpDirTestCase):
             scanner.matched_relpaths,
             set(
                 [
-                    "bin/abc.exe",
-                    "bin/def.exe",
-                    "lib/libbar.so.1",
-                    "lib/libfoo.a",
-                    "lib/libfoo.so.1",
-                    "share/doc/README.md",
-                    "share/doc",
-                    ".build-id/999999999/88888.debug",
+                    ("a/stage", "bin/abc.exe"),
+                    ("a/stage", "bin/def.exe"),
+                    ("a/stage", "lib/libfoo.a"),
+                    ("a/stage", "lib/libfoo.so.1"),
+                    ("a/stage", "share/doc"),
+                    ("a/stage", "share/doc/README.md"),
+                    ("a/stage", ".build-id/999999999/88888.debug"),
+                    ("b/stage", "lib/libbar.so.1"),
                 ]
-            ),
+            )
+            | {("a/stage", relpath) for relpath in sys_relpaths | usr_doc_relpaths},
         )
         self.assertSetEqual(
             set(relpath for relpath, _ in scanner.unmatched_files),
@@ -492,6 +517,14 @@ class ComponentScannerTest(TmpDirTestCase):
         pm_b = lib_comp.basedir_contents["b/stage"]
         self.assertSetEqual(set(pm_a.all.keys()), set(["lib/libfoo.so.1"]))
         self.assertSetEqual(set(pm_b.all.keys()), set(["lib/libbar.so.1"]))
+        self.assertSetEqual(
+            set(scanner.components["sys"].basedir_contents["a/stage"].all.keys()),
+            sys_relpaths,
+        )
+        self.assertSetEqual(
+            set(scanner.components["doc"].basedir_contents["a/stage"].all.keys()),
+            {"bin/def.exe", "share/doc", "share/doc/README.md"} | usr_doc_relpaths,
+        )
 
         # Write the artifact and verify.
         lib_comp.write_artifact(self.temp_dir / "out")
@@ -513,6 +546,140 @@ class ComponentScannerTest(TmpDirTestCase):
             ),
             "artifact should be a copy, not a hardlink",
         )
+
+    def testSameRelpathKeptInEachStage(self):
+        # Identical files at the same relative path are kept in both stages.
+        # A file claimed by lib stays out of that stage's dev output.
+        self.write_indented(
+            "descriptor.toml",
+            # Note: in reverse extends order, this ensures that the worklist traverses
+            # properly.
+            r"""
+        [components.dev."a/stage"]
+        [components.dev."b/stage"]
+        [components.lib."a/stage"]
+        [components.lib."b/stage"]
+        """,
+        )
+        ad = builder.ArtifactDescriptor.load_toml_file(
+            self.temp_dir / "descriptor.toml", artifact_name="test"
+        )
+        self.touch("src/a/stage/include/header.h")
+        self.touch("src/b/stage/include/header.h")
+        (self.temp_dir / "src/a/stage/include/header.h").write_text("shared")
+        (self.temp_dir / "src/b/stage/include/header.h").write_text("shared")
+        self.touch("src/a/stage/lib/libfoo.so")
+        self.touch("src/b/stage/lib/libbar.so")
+
+        scanner = builder.ComponentScanner(self.temp_dir / "src", ad)
+        scanner.verify()
+
+        lib_comp = scanner.components["lib"]
+        pm_a = lib_comp.basedir_contents["a/stage"]
+        pm_b = lib_comp.basedir_contents["b/stage"]
+        self.assertSetEqual(set(pm_a.all.keys()), set(["lib/libfoo.so"]))
+        self.assertSetEqual(set(pm_b.all.keys()), set(["lib/libbar.so"]))
+
+        dev_comp = scanner.components["dev"]
+        dev_a = dev_comp.basedir_contents["a/stage"]
+        dev_b = dev_comp.basedir_contents["b/stage"]
+        self.assertSetEqual(set(dev_a.all.keys()), set(["include", "include/header.h"]))
+        self.assertSetEqual(set(dev_b.all.keys()), set(["include", "include/header.h"]))
+
+        dev_comp.write_artifact(self.temp_dir / "out")
+        out_a = self.temp_dir / "out" / "a" / "stage" / "include" / "header.h"
+        out_b = self.temp_dir / "out" / "b" / "stage" / "include" / "header.h"
+        self.assertEqual(out_a.read_text(), "shared")
+        self.assertEqual(out_b.read_text(), "shared")
+        self.assertFalse(
+            (self.temp_dir / "out" / "a" / "stage" / "lib" / "libfoo.so").exists()
+        )
+        self.assertFalse(
+            (self.temp_dir / "out" / "b" / "stage" / "lib" / "libbar.so").exists()
+        )
+
+    def testUnmatchedSharedRelpathDetectedPerStage(self):
+        self.write_indented(
+            "descriptor.toml",
+            # The header is matched in one stage but not the other. Both stages
+            # must still be checked independently for unmatched files.
+            r"""
+        [components.dev."a/stage"]
+        include = "include/**"
+        [components.lib."b/stage"]
+        include = "lib/**"
+        """,
+        )
+        ad = builder.ArtifactDescriptor.load_toml_file(
+            self.temp_dir / "descriptor.toml", artifact_name="test"
+        )
+        self.touch("src/a/stage/include/header.h")
+        self.touch("src/b/stage/include/header.h")
+
+        scanner = builder.ComponentScanner(self.temp_dir / "src", ad)
+        with self.assertRaisesRegex(ValueError, "Unmatched artifact files"):
+            scanner.verify()
+
+    def testSharedRelpathOwnedByOneComponent(self):
+        self.write_indented(
+            "descriptor.toml",
+            """
+            [components.lib."a/stage"]
+            include = "include/**"
+            [components.dev."a/stage"]
+            [components.dev."b/stage"]
+            """,
+        )
+        for stage in ("a", "b"):
+            self.write_indented(f"src/{stage}/stage/include/header.h", "shared")
+        ad = builder.ArtifactDescriptor.load_toml_file(
+            self.temp_dir / "descriptor.toml", artifact_name="test"
+        )
+        scanner = builder.ComponentScanner(self.temp_dir / "src", ad)
+        scanner.verify()
+        self.assertIn(
+            "include/header.h",
+            scanner.components["lib"].basedir_contents["a/stage"].all,
+        )
+        for matcher in scanner.components["dev"].basedir_contents.values():
+            self.assertNotIn("include/header.h", matcher.all)
+
+    def testConflictingSharedRelpathRejected(self):
+        self.write_indented(
+            "descriptor.toml",
+            """
+            [components.dev."a/stage"]
+            [components.dev."b/stage"]
+            """,
+        )
+        ad = builder.ArtifactDescriptor.load_toml_file(
+            self.temp_dir / "descriptor.toml", artifact_name="test"
+        )
+        self.write_indented("src/a/stage/include/header.h", "a")
+        other = "src/b/stage/include/header.h"
+        for kind in ("file", "directory", "symlink"):
+            with self.subTest(kind=kind):
+                path = self.temp_dir / other
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if kind == "file":
+                    path.write_text("b")
+                elif kind == "directory":
+                    path.mkdir()
+                else:
+                    path.symlink_to("../../../a/stage/include/header.h")
+                with self.assertRaisesRegex(
+                    ValueError, "Conflicting artifact path include/header.h"
+                ) as error:
+                    builder.ComponentScanner(self.temp_dir / "src", ad)
+                self.assertIn(
+                    str(self.temp_dir / "src/a/stage/include/header.h"),
+                    str(error.exception),
+                )
+                self.assertIn(str(path), str(error.exception))
+                if kind == "directory":
+                    path.rmdir()
+                else:
+                    path.unlink()
 
     def testNonOptionalNotExists(self):
         self.write_indented(
@@ -716,6 +883,112 @@ class PrebuiltMarkerRelpathTest(unittest.TestCase):
         self.assertEqual(
             prebuilt_marker_relpath("a/stage/b/stage/c/d"),
             "a/stage/b/stage.prebuilt",
+        )
+
+
+class HipKernelProviderArtifactDescriptorTest(TmpDirTestCase):
+    """Regression tests for ml-libs/artifact-hipkernelprovider.toml."""
+
+    DESCRIPTOR_PATH = (
+        Path(__file__).resolve().parents[2]
+        / "ml-libs"
+        / "artifact-hipkernelprovider.toml"
+    )
+    STAGE_REL = Path("ml-libs/hipkernelprovider/stage")
+
+    def _scan_components(self, stage_files: list[str]) -> dict[str, set[str]]:
+        for relpath in stage_files:
+            self.touch(self.STAGE_REL / relpath)
+        descriptor = builder.ArtifactDescriptor.load_toml_file(
+            self.DESCRIPTOR_PATH, artifact_name="hipkernelprovider"
+        )
+        scanner = builder.ComponentScanner(self.temp_dir, descriptor)
+        result: dict[str, set[str]] = {}
+        for comp_name, contents in scanner.components.items():
+            files: set[str] = set()
+            for pm in contents.basedir_contents.values():
+                for relpath, direntry in pm.matches():
+                    if not direntry.is_dir():
+                        files.add(relpath)
+            result[comp_name] = files
+        return result
+
+    def testLinuxJitkcWorkerPackagedOnceInLib(self):
+        components = self._scan_components(
+            [
+                "lib/libjitkc.so",
+                "lib/jitkc-worker",
+                "bin/jitkc",
+                "lib/hipdnn_plugins/engines/libhip_kernel_provider.so",
+                "lib/hipdnn_plugins/engines/jitkc-worker",
+                "lib/hipdnn_plugins/engines/arch_content/jitkc/gfx942/rmsnorm.kpack",
+                ".build-id/ab/cdef0123456789.debug",
+                "share/doc/jitkc/THIRD_PARTY_LICENSES.md",
+                "bin/hip_kernel_provider_tests",
+            ]
+        )
+        self.assertEqual(
+            components["lib"],
+            {
+                "lib/libjitkc.so",
+                "lib/hipdnn_plugins/engines/libhip_kernel_provider.so",
+                "lib/hipdnn_plugins/engines/jitkc-worker",
+                "lib/hipdnn_plugins/engines/arch_content/jitkc/gfx942/rmsnorm.kpack",
+            },
+        )
+        self.assertEqual(components["dbg"], {".build-id/ab/cdef0123456789.debug"})
+        self.assertEqual(components["doc"], {"share/doc/jitkc/THIRD_PARTY_LICENSES.md"})
+        self.assertEqual(components["test"], {"bin/hip_kernel_provider_tests"})
+
+    def testWindowsJitkcWorkerPackagedOnceInLib(self):
+        components = self._scan_components(
+            [
+                "bin/jitkc.dll",
+                "bin/jitkc-worker.exe",
+                "bin/jitkc.exe",
+                "bin/hipdnn_plugins/engines/hip_kernel_provider.dll",
+                "bin/hipdnn_plugins/engines/jitkc-worker.exe",
+                "bin/hipdnn_plugins/engines/arch_content/jitkc/gfx1100/rmsnorm.kpack",
+                "share/doc/jitkc/THIRD_PARTY_LICENSES.md",
+                "bin/hip_kernel_provider_tests.exe",
+            ]
+        )
+        self.assertEqual(
+            components["lib"],
+            {
+                "bin/jitkc.dll",
+                "bin/hipdnn_plugins/engines/hip_kernel_provider.dll",
+                "bin/hipdnn_plugins/engines/jitkc-worker.exe",
+                "bin/hipdnn_plugins/engines/arch_content/jitkc/gfx1100/rmsnorm.kpack",
+            },
+        )
+        self.assertEqual(components["doc"], {"share/doc/jitkc/THIRD_PARTY_LICENSES.md"})
+        self.assertEqual(components["test"], {"bin/hip_kernel_provider_tests.exe"})
+
+    def testFlagOffStageTreeUnchanged(self):
+        # With jitkc off, the worker patterns must not pull any other engines/
+        # content into lib; per-arch test content stays in the test component.
+        components = self._scan_components(
+            [
+                "lib/hipdnn_plugins/engines/libhip_kernel_provider.so",
+                "lib/hipdnn_plugins/engines/arch_content/rocke/gfx942/rocke.kpack",
+                "lib/hipdnn_plugins/engines/test_arch_content/rocke/gfx942/rocke_test.kpack",
+                "bin/hip_kernel_provider_tests",
+            ]
+        )
+        self.assertEqual(
+            components["lib"],
+            {
+                "lib/hipdnn_plugins/engines/libhip_kernel_provider.so",
+                "lib/hipdnn_plugins/engines/arch_content/rocke/gfx942/rocke.kpack",
+            },
+        )
+        self.assertEqual(
+            components["test"],
+            {
+                "lib/hipdnn_plugins/engines/test_arch_content/rocke/gfx942/rocke_test.kpack",
+                "bin/hip_kernel_provider_tests",
+            },
         )
 
 

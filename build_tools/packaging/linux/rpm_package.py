@@ -21,6 +21,31 @@ logger = TheRockLogger(__name__)
 # Setup paths
 SCRIPT_DIR = Path(__file__).resolve().parent
 
+# Directories under /etc owned by the OS (filesystem, glibc). Packages install
+# files into them but must not own the directories themselves.
+SYSTEM_ETC_DIRS = frozenset({"/etc", "/etc/ld.so.conf.d"})
+
+
+def list_etc_entries(staging_dir):
+    """List the %files entries for the /etc files staged in staging_dir.
+
+    Parameters:
+    staging_dir : Directory staged by stage_etc_files
+
+    Returns: %dir lines for package-specific directories (never
+    SYSTEM_ETC_DIRS) followed by the files. The files are plain package
+    files, not %config: they are generated and not meant to be edited.
+    """
+    staging_dir = Path(staging_dir)
+    dirs, files = set(), []
+    for path in staging_dir.rglob("*"):
+        system_path = "/etc/" + path.relative_to(staging_dir).as_posix()
+        if path.is_dir() and not path.is_symlink():
+            dirs.add(system_path)
+        else:
+            files.append(system_path)
+    return [f"%dir {d}" for d in sorted(dirs - SYSTEM_ETC_DIRS)] + sorted(files)
+
 
 def create_nonversioned_rpm_package(pkg_name, config: PackageConfig) -> list[str]:
     """Create a non-versioned RPM meta package (.rpm).
@@ -125,7 +150,6 @@ def generate_spec_file(pkg_name, specfile, config: PackageConfig):
             pkg_name,
             config.artifacts_dir,
             config.gfx_arch,
-            config.enable_kpack,
             target_members=package_target_members(config),
         )
         sourcedir_list.extend(dir_list)
@@ -138,19 +162,14 @@ def generate_spec_file(pkg_name, specfile, config: PackageConfig):
         sourcedir_list = [path for path in sourcedir_list if path.is_dir()]
 
         # GFX_META is a versioned meta package (empty content, just dependencies)
-        is_gfx_meta = config.enable_kpack and config.gfx_arch == GFX_META
+        is_gfx_meta = config.gfx_arch == GFX_META
 
         # Skip if we have no artifacts for non-meta packages
         if not sourcedir_list and not is_meta and not is_gfx_meta:
-            if config.enable_kpack:
-                logger.info(
-                    f"{pkg_name}: Empty sourcedir_list and not a meta package, skipping"
-                )
-                return False
-            else:
-                sys.exit(
-                    f"{pkg_name}: Empty sourcedir_list and not a meta package, exiting"
-                )
+            logger.info(
+                f"{pkg_name}: Empty sourcedir_list and not a meta package, skipping"
+            )
+            return False
 
         if is_postinstallscripts_available(pkg_info):
             rpm_scripts = generate_rpm_postscripts(pkg_info, config)
@@ -164,6 +183,16 @@ def generate_spec_file(pkg_name, specfile, config: PackageConfig):
         requires = process_nonversioned_dependencies(pkg_info, config)
 
     pkg_name = update_package_name(pkg_name, config)
+
+    # For opted-in packages, etc/ files install at the system /etc rather than
+    # the prefix. They are staged next to the specfile and listed individually
+    # so the package never owns OS directories.
+    etc_staging_dir = Path(specfile).parent / "etc_staging"
+    etc_files = []
+    if is_etc_install_enabled(pkg_info) and stage_etc_files(
+        sourcedir_list, etc_staging_dir, version, config.version_suffix
+    ):
+        etc_files = list_etc_entries(etc_staging_dir)
 
     env = Environment(
         loader=FileSystemLoader(str(SCRIPT_DIR)),
@@ -192,10 +221,11 @@ def generate_spec_file(pkg_name, specfile, config: PackageConfig):
         "rpmrecommends": rpmrecommends,
         "rpmsuggests": rpmsuggests,
         "disable_rpm_strip": True,
-        "disable_debug_package": is_debug_package_disabled(pkg_info),
         "sourcedir_list": sourcedir_list,
         "rpm_scripts": rpm_scripts,
         "exclude_libpython_requires": exclude_libpython_requires,
+        "etc_staging_dir": etc_staging_dir,
+        "etc_files": etc_files,
     }
 
     with open(specfile, "w", encoding="utf-8") as f:
@@ -267,6 +297,7 @@ def generate_rpm_postscripts(pkg_info, config: PackageConfig):
     binaries = json_pkg_config["binaries"]
     core_symlinks = is_key_defined(json_pkg_config, "core_symlinks")
     llvm_symlinks = is_key_defined(json_pkg_config, "llvm_symlinks")
+    enable_ldconfig = is_key_defined(json_pkg_config, "enable_ldconfig")
 
     unsupported_scripts = set(scripts) - set(rpm_sections)
     if unsupported_scripts:
@@ -285,6 +316,7 @@ def generate_rpm_postscripts(pkg_info, config: PackageConfig):
         "binaries": binaries,
         "core_symlinks": core_symlinks,
         "llvm_symlinks": llvm_symlinks,
+        "enable_ldconfig": enable_ldconfig,
     }
 
     rpm_script_sections = {}

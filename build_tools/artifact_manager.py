@@ -77,7 +77,7 @@ from _therock_utils.hash_util import calculate_hash
 from _therock_utils.workflow_outputs import WorkflowOutputRoot
 
 # Component types that artifacts are split into
-ARTIFACT_COMPONENTS = ["lib", "run", "dev", "dbg", "doc", "test"]
+ARTIFACT_COMPONENTS = ["lib", "run", "dev", "dbg", "sys", "doc", "test"]
 
 
 def _get_base_arch(target: str) -> str:
@@ -447,7 +447,26 @@ def do_fetch(args: argparse.Namespace):
     topology = get_topology(args.topology)
 
     # Determine which artifacts to fetch
-    if args.stage == "all":
+    if args.artifacts_file is not None:
+        # Named artifacts, e.g. a stage's own artifacts restored from the
+        # artifact cache, instead of a stage's inbound artifacts. They come
+        # from a file because a long list may not fit on a command line.
+        if args.stage != "all":
+            raise ValueError(
+                f"--artifacts-file and --stage {args.stage} both choose which "
+                "artifacts to fetch; pass only one of them"
+            )
+        # One name per line; validated like --exclude-artifacts.
+        names = args.artifacts_file.read_text(encoding="utf-8").splitlines()
+        inbound = parse_excluded_artifacts(
+            ",".join(names), set(topology.artifacts.keys())
+        )
+        if not inbound:
+            # An empty file is a caller mistake; say so instead of failing
+            # later with "No matching artifacts found".
+            raise ValueError(f"No artifact names in {args.artifacts_file}")
+        log(f"Fetching {len(inbound)} named artifacts: {', '.join(sorted(inbound))}")
+    elif args.stage == "all":
         # Fetch all artifacts in the topology
         inbound = set(topology.artifacts.keys())
         log(f"Fetching all {len(inbound)} artifacts")
@@ -776,7 +795,7 @@ def upload_artifact(request: UploadRequest) -> bool:
                     sha_path, f"{request.artifact_key}.sha256sum"
                 )
 
-            return True
+            break
         except Exception as e:
             if attempt < MAX_RETRIES - 1:
                 delay = BASE_DELAY_SECONDS * (2**attempt)
@@ -787,7 +806,49 @@ def upload_artifact(request: UploadRequest) -> bool:
             else:
                 log(f"  !! Failed to upload {request.artifact_key}: {e}")
                 return False
-    return False
+    else:
+        return False
+
+    # Missing fingerprints are skipped; unexpected local filesystem errors
+    # and exhausted fingerprint upload retries propagate.
+    fingerprint_name = (
+        request.source_path.name.removesuffix(".tar.zst").removesuffix(".tar.xz")
+        + ".fprint"
+    )
+    # Archives come from build/artifacts or build/.upload_cache.
+    # Fingerprints remain in build/artifacts in both cases.
+    fingerprint_path = (
+        request.source_path.parent.parent / "artifacts" / fingerprint_name
+    )
+    if not fingerprint_path.is_file():
+        log(
+            f"  == Skipping fingerprint: missing or not a regular file: "
+            f"{fingerprint_path}"
+        )
+        return True
+
+    # Existing fingerprints upload with independent retries;
+    # exhausted retries propagate as an error.
+    for attempt in range(MAX_RETRIES):
+        try:
+            log(f"  ++ Uploading {fingerprint_name}")
+            request.backend.upload_artifact(fingerprint_path, fingerprint_name)
+            break
+        except Exception as e:
+            if attempt < MAX_RETRIES - 1:
+                delay = BASE_DELAY_SECONDS * (2**attempt)
+                log(
+                    f"  ++ Retry {attempt + 1}/{MAX_RETRIES} "
+                    f"for {fingerprint_name}: {e}"
+                )
+                _delay_for_retry(delay)
+            else:
+                raise RuntimeError(
+                    f"Failed to upload {fingerprint_name} "
+                    f"after {MAX_RETRIES} attempts"
+                ) from e
+
+    return True
 
 
 def do_push(args: argparse.Namespace):
@@ -1340,6 +1401,13 @@ def main(argv: Optional[List[str]] = None):
         default="",
         help="Comma- or semicolon-separated artifact components to exclude "
         f"when fetching. Valid components: {', '.join(ARTIFACT_COMPONENTS)}",
+    )
+    fetch_parser.add_argument(
+        "--artifacts-file",
+        type=Path,
+        default=None,
+        help="File with the artifact names to fetch, one per line. Fetches "
+        "exactly these instead of the artifacts chosen by --stage",
     )
     fetch_parser.add_argument(
         "--exclude-artifacts",

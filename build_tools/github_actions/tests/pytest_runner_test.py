@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -29,11 +30,69 @@ class ExtractGpuArchTest(unittest.TestCase):
         # First gfx token is returned, suffixes/families included in the token.
         self.assertEqual(pytest_runner.extract_gpu_arch("gfx94X-dcgpu"), "gfx94X")
 
+    def test_strict_stepping_kept(self):
+        self.assertEqual(
+            pytest_runner.extract_gpu_arch("gfx1250-strict"), "gfx1250-strict"
+        )
+
     def test_first_of_multiple(self):
         self.assertEqual(pytest_runner.extract_gpu_arch("gfx1250,gfx942"), "gfx1250")
 
     def test_unparseable(self):
         self.assertIsNone(pytest_runner.extract_gpu_arch("no-arch-here"))
+
+
+class ResolveSkipArchTest(unittest.TestCase):
+    def test_single_target_keeps_stepping(self):
+        # Strict configs carry skip-gfx1250.
+        self.assertEqual(
+            pytest_runner.resolve_skip_arch("gfx1250", "gfx1250-strict"),
+            "gfx1250-strict",
+        )
+
+    def test_single_target_over_family(self):
+        self.assertEqual(
+            pytest_runner.resolve_skip_arch("gfx125X", "gfx1250"), "gfx1250"
+        )
+
+    def test_multiple_targets_keep_family(self):
+        # The runner may be any listed target.
+        self.assertEqual(
+            pytest_runner.resolve_skip_arch("gfx120X", "gfx1200,gfx1201"), "gfx120X"
+        )
+
+    def test_no_targets_keeps_family(self):
+        self.assertEqual(pytest_runner.resolve_skip_arch("gfx942", None), "gfx942")
+        self.assertEqual(pytest_runner.resolve_skip_arch("gfx942", ""), "gfx942")
+
+    def test_no_family_emits_nothing(self):
+        self.assertIsNone(pytest_runner.resolve_skip_arch(None, "gfx1250"))
+
+
+class FamilyToSkipArchTest(unittest.TestCase):
+    """AMDGPU_FAMILIES and AMDGPU_TARGETS as CI sets them -> the skip-<arch> arch."""
+
+    def _skip_arch(self, families, targets):
+        return pytest_runner.resolve_skip_arch(
+            pytest_runner.extract_gpu_arch(families), targets
+        )
+
+    def test_gfx94x_dcgpu(self):
+        self.assertEqual(self._skip_arch("gfx94X-dcgpu", "gfx942"), "gfx942")
+
+    def test_gfx1151(self):
+        self.assertEqual(self._skip_arch("gfx1151", "gfx1151"), "gfx1151")
+
+    def test_gfx120x_all_keeps_family(self):
+        self.assertEqual(self._skip_arch("gfx120X-all", "gfx1200,gfx1201"), "gfx120X")
+
+    def test_gfx125x_dcgpu(self):
+        self.assertEqual(self._skip_arch("gfx125X-dcgpu", "gfx1250"), "gfx1250")
+
+    def test_gfx1250_strict(self):
+        self.assertEqual(
+            self._skip_arch("gfx125X-dcgpu", "gfx1250-strict"), "gfx1250-strict"
+        )
 
 
 class BuildMarkerExpressionTest(unittest.TestCase):
@@ -401,6 +460,166 @@ class RunPytestTest(unittest.TestCase):
         _, cmd = self._run(timeout=300, num_workers=16)
         self.assertNotIn("--timeout=300", cmd)
         self.assertNotIn("--numprocesses=16", cmd)
+
+
+class MinExecutedTestsTest(unittest.TestCase):
+    """`min_executed_tests`, per GPU family, checked on a real pytest JUnit report."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._dir = Path(self._tmp.name)
+
+    def _junit_for(self, test_source):
+        """Run pytest on `test_source` and return the JUnit report it wrote."""
+        (self._dir / "test_sample.py").write_text(test_source)
+        junit_xml = self._dir / "report.xml"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                f"--junit-xml={junit_xml}",
+                str(self._dir / "test_sample.py"),
+            ],
+            cwd=self._dir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        # 0: no test failed; 1: some failed, as the mixed sample intends. Anything
+        # else (usage error, internal error) means the sample itself did not run.
+        self.assertIn(result.returncode, (0, 1), result.stdout + result.stderr)
+        return junit_xml
+
+    def test_skips_and_xfails_do_not_count(self):
+        junit_xml = self._junit_for(
+            "import pytest\n"
+            "def test_passes(): pass\n"
+            "def test_fails(): assert False\n"
+            "@pytest.mark.skip(reason='not this GPU')\n"
+            "def test_skipped(): pass\n"
+            "@pytest.mark.xfail(reason='known bug')\n"
+            "def test_expected_failure(): assert False\n"
+        )
+        self.assertEqual(pytest_runner.count_executed_tests(junit_xml), 2)
+
+    def test_all_skipped_run_is_below_the_floor(self):
+        # The case the floor exists for: pytest exits 0 with every test skipped.
+        junit_xml = self._junit_for(
+            "import pytest\n"
+            "pytestmark = pytest.mark.skip(reason='needs gfx950')\n"
+            "def test_a(): pass\n"
+            "def test_b(): pass\n"
+        )
+        with self.assertRaises(SystemExit):
+            pytest_runner.check_min_executed_tests(
+                junit_xml, 1, "standard", "gfx94X-dcgpu"
+            )
+
+    def test_floor_met(self):
+        junit_xml = self._junit_for("def test_a(): pass\ndef test_b(): pass\n")
+        self.assertIsNone(
+            pytest_runner.check_min_executed_tests(
+                junit_xml, 2, "standard", "gfx94X-dcgpu"
+            )
+        )
+
+    def test_missing_report_is_an_error(self):
+        with self.assertRaises(SystemExit):
+            pytest_runner.check_min_executed_tests(
+                self._dir / "absent.xml", 1, "standard", "gfx94X-dcgpu"
+            )
+
+    def _floor(self, value, amdgpu_families):
+        """The floor for `amdgpu_families` (None: AMDGPU_FAMILIES is unset)."""
+        config = {} if value is None else {"min_executed_tests": value}
+        return pytest_runner.read_min_executed_tests(
+            config, "standard", amdgpu_families
+        )
+
+    def test_floor_is_optional(self):
+        self.assertIsNone(self._floor(None, "gfx94X-dcgpu"))
+
+    def test_integer_applies_to_every_family(self):
+        self.assertEqual(self._floor(3, "gfx110X-all"), 3)
+        self.assertEqual(self._floor(3, None), 3)
+
+    def test_family_table(self):
+        # gfx1151 is both a target and the name of its own family.
+        table = {
+            "gfx94X-dcgpu": 1,
+            "gfx950-dcgpu": 250,
+            "gfx1151": 2,
+            "gfx1250-strict": 50,
+        }
+        self.assertEqual(self._floor(table, "gfx950-dcgpu"), 250)
+        self.assertEqual(self._floor(table, "gfx1151"), 2)
+        self.assertEqual(self._floor(table, "gfx1250-strict"), 50)
+        # Without `default`, a family the table does not list gets no floor.
+        self.assertIsNone(self._floor(table, "gfx110X-all"))
+        self.assertIsNone(self._floor(table, "gfx120X-all"))
+
+    def test_default_covers_unlisted_families(self):
+        table = {"gfx950-dcgpu": 250, "default": 1}
+        self.assertEqual(self._floor(table, "gfx110X-all"), 1)
+        self.assertEqual(self._floor(table, "gfx950-dcgpu"), 250)
+
+    def test_bad_values_and_keys_are_rejected(self):
+        bad_values = [True, -1, "3", 1.5, {"gfx950-dcgpu": True}]
+        # A misspelled family, and a target (gfx942, whose family is gfx94X-dcgpu)
+        # where a family belongs.
+        bad_keys = [{"gfx94x-dcgpu": 1}, {"gfx942": 1}]
+        for value in bad_values + bad_keys:
+            # Rejected on every runner, not only on the family it names.
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                self._floor(value, "gfx110X-all")
+        # `min_executed_tests:` with nothing after it, as when its table is
+        # indented one level too little.
+        with self.assertRaises(SystemExit):
+            pytest_runner.read_min_executed_tests(
+                {"min_executed_tests": None}, "standard", "gfx110X-all"
+            )
+
+    def test_every_category_is_validated(self):
+        categories = {
+            "quick": None,
+            "standard": {"min_executed_tests": {"gfx950-dcgpu": 250}},
+            "full": {"min_executed_tests": {"gfx950-dgpu": 250}},
+        }
+        # The misspelled family is in `full`, which a PR run does not run.
+        with self.assertRaises(SystemExit):
+            pytest_runner.validate_min_executed_tests(categories)
+        del categories["full"]
+        self.assertIsNone(pytest_runner.validate_min_executed_tests(categories))
+
+    def test_unlisted_family_is_logged(self):
+        # A bare target in AMDGPU_FAMILIES never equals a family key either.
+        with self.assertLogs(level="INFO") as logs:
+            self.assertIsNone(self._floor({"gfx950-dcgpu": 250}, "gfx1250"))
+        self.assertIn(
+            "no min_executed_tests floor for AMDGPU_FAMILIES=gfx1250", logs.output[-1]
+        )
+
+    def test_env_override_replaces_the_floor(self):
+        table = {"gfx950-dcgpu": 250}
+        override = "PYTEST_MIN_EXECUTED_TESTS"
+        with mock.patch.dict(os.environ, {override: "3"}, clear=True):
+            self.assertEqual(self._floor(table, "gfx950-dcgpu"), 3)
+            self.assertEqual(self._floor(None, "gfx950-dcgpu"), 3)
+        # 0 turns the floor off, as for a local run narrowed with PYTEST_ADDOPTS=-k.
+        with mock.patch.dict(os.environ, {override: "0"}, clear=True):
+            self.assertIsNone(self._floor(table, "gfx950-dcgpu"))
+        with mock.patch.dict(os.environ, {override: ""}, clear=True):
+            self.assertEqual(self._floor(table, "gfx950-dcgpu"), 250)
+        for bad in ["-1", "1.5", "off"]:
+            with self.subTest(bad=bad), mock.patch.dict(
+                os.environ, {override: bad}, clear=True
+            ), self.assertRaises(SystemExit):
+                self._floor(table, "gfx950-dcgpu")
 
 
 if __name__ == "__main__":

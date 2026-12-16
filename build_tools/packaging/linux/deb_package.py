@@ -25,6 +25,40 @@ logger = TheRockLogger(__name__)
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
+def get_deb_compression_args(choice: str, auto_max_cpus: int = 4) -> str:
+    """Return the dpkg-deb compression arguments passed through dh_builddeb.
+
+    xz gives the smallest packages but is CPU-heavy; zstd -9 is ~4x faster on
+    low-core machines at the cost of ~16% larger packages.
+
+    Parameters:
+    choice: "xz", "zstd", or "auto". Any other value logs a warning and
+        falls back to "auto".
+    auto_max_cpus: "auto" selects zstd at or below this many usable CPUs
+        (e.g. small CI runners, where xz dominates packaging time), xz above it
+
+    Returns: dpkg-deb compression arguments ("-Zxz" or "-Zzstd -z9")
+    """
+    compression_args = {"xz": "-Zxz", "zstd": "-Zzstd -z9"}
+    if choice in compression_args:
+        logger.info(f"DEB compression: {choice} (requested)")
+        return compression_args[choice]
+    if choice != "auto":
+        logger.warning(
+            f"Invalid DEB compression '{choice}' (expected auto, xz or zstd); "
+            "using auto"
+        )
+
+    # sched_getaffinity honors CPU pinning; fall back where it is unavailable.
+    if hasattr(os, "sched_getaffinity"):
+        cpus = len(os.sched_getaffinity(0))
+    else:
+        cpus = os.cpu_count() or 1
+    resolved = "zstd" if cpus <= auto_max_cpus else "xz"
+    logger.info(f"DEB compression: {resolved} (auto: {cpus} usable CPUs)")
+    return compression_args[resolved]
+
+
 def create_nonversioned_deb_package(pkg_name, config: PackageConfig):
     """Create a non-versioned Debian meta package (.deb).
 
@@ -103,7 +137,6 @@ def create_versioned_deb_package(pkg_name, config: PackageConfig):
         pkg_name,
         build_config.artifacts_dir,
         build_config.gfx_arch,
-        build_config.enable_kpack,
         target_members=package_target_members(build_config),
     )
     sourcedir_list.extend(dir_list)
@@ -117,17 +150,12 @@ def create_versioned_deb_package(pkg_name, config: PackageConfig):
     logger.debug(f"sourcedir_list: {sourcedir_list}")
 
     # GFX_META is a versioned meta package (empty content, just dependencies)
-    is_gfx_meta = build_config.enable_kpack and build_config.gfx_arch == GFX_META
+    is_gfx_meta = build_config.gfx_arch == GFX_META
     if not sourcedir_list and not is_meta and not is_gfx_meta:
-        if build_config.enable_kpack:
-            logger.info(
-                f"{pkg_name}: Empty sourcedir_list and not a meta package, skipping"
-            )
-            return []
-        else:
-            sys.exit(
-                f"{pkg_name}: Empty sourcedir_list and not a meta package, exiting"
-            )
+        logger.info(
+            f"{pkg_name}: Empty sourcedir_list and not a meta package, skipping"
+        )
+        return []
 
     if not sourcedir_list:
         logger.debug(f"{pkg_name} is a Meta package")
@@ -136,6 +164,16 @@ def create_versioned_deb_package(pkg_name, config: PackageConfig):
         dest_dir = package_dir / Path(build_config.install_prefix).relative_to("/")
         for source_path in sourcedir_list:
             copy_package_contents(source_path, dest_dir)
+
+        # For opted-in packages, etc/ files install at the system /etc rather
+        # than the prefix.
+        if is_etc_install_enabled(pkg_info) and stage_etc_files(
+            sourcedir_list,
+            package_dir / "etc",
+            build_config.rocm_version,
+            build_config.version_suffix,
+        ):
+            remove_dir(dest_dir / "etc")
 
         # Generate install file after copying, so we can check for hidden files
         generate_install_file(pkg_info, deb_dir, build_config, dest_dir)
@@ -231,6 +269,10 @@ def generate_install_file(pkg_info, deb_dir, config: PackageConfig, dest_dir=Non
             else:
                 has_regular_files = True
 
+    # etc/ files staged at the package root for the system /etc (stage_etc_files)
+    package_dir = Path(deb_dir).parent
+    has_etc_files = (package_dir / "etc").exists()
+
     env = Environment(
         loader=FileSystemLoader(str(SCRIPT_DIR)),
         autoescape=select_autoescape(
@@ -245,6 +287,7 @@ def generate_install_file(pkg_info, deb_dir, config: PackageConfig, dest_dir=Non
         "path": config.install_prefix,
         "has_hidden_files": has_hidden_files,
         "has_regular_files": has_regular_files,
+        "has_etc_files": has_etc_files,
     }
 
     with install_file.open("w", encoding="utf-8") as f:
@@ -263,18 +306,16 @@ def generate_rules_file(pkg_info, deb_dir, config: PackageConfig):
     """
     logger.debug("generate_rules_file")
     rules_file = Path(deb_dir) / "rules"
-    disable_dh_strip = is_key_defined(pkg_info, "Disable_DEB_STRIP")
     disable_dwz = is_key_defined(pkg_info, "Disable_DWZ")
     # Get package name for changelog installation
     pkg_name = update_package_name(pkg_info.get("Package"), config)
 
-    # Disable debian dh_strip for multi-arch builds
+    # Disable debian dh_strip
     # WORKAROUND: dh_strip's debugedit incorrectly truncates ELF files with
     # unconventional layouts (e.g., program headers at end of file).
     # This causes "program header goes past the end of the file" errors.
     # See: https://github.com/ROCm/TheRock/issues/4047
-    if config.enable_kpack:
-        disable_dh_strip = True
+    disable_dh_strip = True
 
     env = Environment(
         loader=FileSystemLoader(str(SCRIPT_DIR)),
@@ -289,6 +330,7 @@ def generate_rules_file(pkg_info, deb_dir, config: PackageConfig):
     context = {
         "disable_dwz": disable_dwz,
         "disable_dh_strip": disable_dh_strip,
+        "deb_compression_args": config.deb_compression_args,
         "install_prefix": config.install_prefix,
         "pkg_name": pkg_name,
     }
@@ -416,6 +458,7 @@ def generate_debian_postscripts(pkg_info, deb_dir, config: PackageConfig):
     binaries = json_pkg_config["binaries"]
     core_symlinks = is_key_defined(json_pkg_config, "core_symlinks")
     llvm_symlinks = is_key_defined(json_pkg_config, "llvm_symlinks")
+    enable_ldconfig = is_key_defined(json_pkg_config, "enable_ldconfig")
 
     unsupported_scripts = set(scripts) - EXEC_SCRIPTS
     if unsupported_scripts:
@@ -443,6 +486,7 @@ def generate_debian_postscripts(pkg_info, deb_dir, config: PackageConfig):
         "binaries": binaries,
         "core_symlinks": core_symlinks,
         "llvm_symlinks": llvm_symlinks,
+        "enable_ldconfig": enable_ldconfig,
     }
 
     deb_dir = Path(deb_dir)

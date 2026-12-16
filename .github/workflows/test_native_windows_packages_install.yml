@@ -46,6 +46,13 @@ on:
         description: "Branch, tag, or SHA to checkout. Defaults to the triggering ref."
         type: string
         default: ""
+      quartz_tracking_id:
+        description: >-
+          Leave empty. Internal Quartz tracking id, set automatically by the
+          top-level orchestrator to link this run to its release lineage. Do not
+          set it manually.
+        type: string
+        default: ""
   workflow_call:
     inputs:
       artifact_run_id:
@@ -74,6 +81,9 @@ on:
       ref:
         type: string
         default: ""
+      quartz_tracking_id:
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -82,8 +92,15 @@ run-name: Test Windows MSI install (${{ inputs.packages }}, ${{ inputs.rocm_vers
 
 jobs:
   test:
-    name: Test MSI install
+    name: Test MSI install (${{ matrix.legacy_system32 && 'legacy System32' || 'default' }})
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both install modes, each on its own fresh runner: a default install
+        # (System32 scrubbed) and LEGACY_SYSTEM32_INSTALL=1 (System32 populated,
+        # then removed again together with the product on uninstall).
+        legacy_system32: [false, true]
     defaults:
       run:
         shell: bash
@@ -93,6 +110,8 @@ jobs:
       RELEASE_TYPE: ${{ inputs.release_type }}
       PACKAGES: ${{ inputs.packages }}
       ROCM_VERSION: ${{ inputs.rocm_version }}
+      # "true"/"false": switches both tests into legacy System32 mode.
+      LEGACY_SYSTEM32_INSTALL: ${{ matrix.legacy_system32 }}
       # Download target; the install/uninstall tests consume these files via
       # MSI_DIR and never touch the network themselves.
       MSI_DIR: ${{ github.workspace }}/msi-packages
@@ -106,7 +125,7 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -120,6 +139,7 @@ jobs:
             --artifact-run-id "${ARTIFACT_RUN_ID}" \
             --artifact-github-repo "${ARTIFACT_GITHUB_REPO}" \
             --release-type "${RELEASE_TYPE}" \
+            --rocm-version "${ROCM_VERSION}" \
             --packages "${PACKAGES}" \
             --dest-dir "${MSI_DIR}"
 

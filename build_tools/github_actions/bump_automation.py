@@ -2,12 +2,25 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
+"""Create submodule bump PRs and update upstream references to TheRock.
+
+Bump PRs use a filtered, no-checkout clone of the target TheRock branch. See
+_commit_gitlink_bump for how the gitlink commit is built and verified.
+
+Upstream reference updates use a filtered sparse checkout of develop,
+including .github and configured-file parent directories. This preserves
+recursive workflow discovery while limiting the files checked out.
+
+See .github/workflows/bump_submodules.yml for the workflow definition.
+"""
+
 import argparse
 import os
 import re
 import subprocess
 import tempfile
 import time
+from contextlib import chdir
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -22,6 +35,8 @@ BOT_NAME = "therockbot"
 BOT_EMAIL = "therockbot@amd.com"
 
 COMMON_CI_LABELS = ["ci:run-all-archs"]
+# BKC bumps only need Linux gfx125X coverage, without ASAN or JAX.
+BKC_CI_LABELS = ["ci:platform:linux", "ci:exactly", "ci:gfx125X", "ci:skip-jax"]
 
 ROCM_LIBRARIES_CI_ENV_FILE = ".github/actions/ci-env/action.yml"
 
@@ -47,10 +62,10 @@ SUBMODULE_CONFIG = {
         "bot_author": "systems-assistant[bot]",
         # Changes to rocm-systems should run the full matrix of CI jobs:
         #   * Build for all gfx archs
-        #   * Build for all variants (asan)
+        #   * Build for all variants (host-asan)
         #   * All builds and tests (including downstream rocm-libraries jobs)
         #   * gfx950-dcgpu/gfx125X-dcgpu tests (limited hardware, label-gated)
-        "labels": [*COMMON_CI_LABELS, "ci:asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
+        "labels": [*COMMON_CI_LABELS, "ci:host-asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
     },
     "rocm-libraries": {
         "repo": "ROCm/rocm-libraries",
@@ -66,10 +81,10 @@ SUBMODULE_CONFIG = {
         "bot_author": "assistant-librarian[bot]",
         # Changes to rocm-libraries should run the full matrix of CI jobs:
         #   * Build for all gfx archs
-        #   * Build for all variants (asan)
+        #   * Build for all variants (host-asan)
         #   * All rocm-libraries tests
         #   * gfx950-dcgpu/gfx125X-dcgpu tests (limited hardware, label-gated)
-        "labels": [*COMMON_CI_LABELS, "ci:asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
+        "labels": [*COMMON_CI_LABELS, "ci:host-asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
     },
     "debug-tools/rocgdb/source": {
         "repo": "ROCm/rocgdb",
@@ -98,13 +113,6 @@ SUBMODULE_CONFIG = {
     },
 }
 
-# Maps the short --only-submodule CLI values that aren't SUBMODULE_CONFIG keys
-# (their real paths are nested) to their SUBMODULE_CONFIG key.
-ONLY_SUBMODULE_ALIASES = {
-    "rocgdb": "debug-tools/rocgdb/source",
-    "mesa-fork": "third-party/sysdeps/common/mesa-fork",
-}
-
 
 def _clone_url(repo: str, token: str) -> str:
     return f"https://x-access-token:{token}@github.com/{repo}.git"
@@ -122,8 +130,15 @@ def run(cmd: list[str]) -> str:
 
 def get_submodule_sha(commit: str, path: str) -> str:
     """Return SHA of submodule at path in given commit."""
-    out = run(["git", "ls-tree", commit, path])
-    return out.split()[2]
+    out = run(["git", "ls-tree", "-z", commit, "--", path])
+    entries = out.split("\0")
+    if len(entries) != 2 or entries[1]:
+        raise RuntimeError(f"Expected one gitlink at {path} in {commit}")
+    metadata, _, entry_path = entries[0].partition("\t")
+    fields = metadata.split()
+    if len(fields) != 3 or fields[:2] != ["160000", "commit"] or entry_path != path:
+        raise RuntimeError(f"Expected a mode 160000 gitlink at {path} in {commit}")
+    return fields[2]
 
 
 def submodule_changed(before: str, after: str, path: str) -> bool:
@@ -339,8 +354,12 @@ def latest_commit(repo: str, token: str, branch: str | None = None) -> str:
     """Return the SHA of the latest commit on the given branch, or the default branch."""
     url = f"repos/{repo}/commits"
     if branch:
-        url += f"?sha={branch}"
-    data = gh_api(token, url)
+        url += f"?sha={quote(branch, safe='')}"
+    try:
+        data = gh_api(token, url)
+    except (RuntimeError, requests.RequestException) as error:
+        source = f"branch {branch!r}" if branch else "the default branch"
+        raise RuntimeError(f"Could not resolve {source} in {repo}: {error}") from error
     return data[0]["sha"]
 
 
@@ -438,7 +457,11 @@ def _find_therock_workflow_refs(content: str) -> set[str]:
         if re.fullmatch(r"""repository:\s*["']?ROCm/TheRock["']?""", stripped):
             therock_checkout_indent = indent
 
-        if "ROCm/TheRock" in line or "therock_ref_override" in line:
+        # Match ROCm/TheRock only when neither neighbor is a name character:
+        # \w (letters, digits, underscore), dot, or hyphen. This allows workflow
+        # paths after '/' while excluding repositories such as TheRock-PR-Bot.
+        therock_repo_match = re.search(r"(?<![\w.-])ROCm/TheRock(?![\w.-])", line)
+        if therock_repo_match or "therock_ref_override" in line:
             refs.update(FULL_COMMIT_SHA_PATTERN.findall(line))
 
     return refs
@@ -578,7 +601,10 @@ def close_stale_prs(
     """
     errors: list[str] = []
     old_short = old_sha[:7]
-    prs = gh_api_paginate(token, f"repos/{THEROCK_REPO}/pulls?state=open&per_page=100")
+    prs = gh_api_paginate(
+        token,
+        f"repos/{THEROCK_REPO}/pulls?state=open&base={THEROCK_MAIN_BRANCH}&per_page=100",
+    )
     for pr in prs:
         title = pr["title"].lower()
         if f"bump {submodule}" in title and f"from {old_short}" in title:
@@ -739,24 +765,100 @@ def _git_commit(title: str) -> None:
     )
 
 
-def create_therock_bump(submodule: str, token: str) -> None:
+def _tree_entries(revision: str) -> list[bytes]:
+    """Read NUL-delimited tree records while preserving arbitrary path bytes."""
+    return subprocess.check_output(["git", "ls-tree", "-r", "-z", revision]).split(
+        b"\0"
+    )
+
+
+def _commit_gitlink_bump(
+    *, submodule: str, old_sha: str, new_sha: str, branch: str, title: str
+) -> None:
+    """Commit the gitlink update without fetching blobs or submodule commits.
+
+    A gitlink is a mode 160000 tree entry that stores a submodule commit SHA.
+    Updating it requires neither the submodule's files nor its commit object.
+
+    Run inside the filtered, no-checkout clone prepared by create_therock_bump.
+    HEAD is the base commit; the caller has checked that submodule is a gitlink
+    at old_sha and that new_sha differs. The upstream API supplies new_sha, so
+    the target commit need not exist in this clone's object store.
+
+    read-tree populates the complete index from HEAD before update-index
+    replaces the one mode 160000 entry. Starting with the full index is
+    essential: building a tree from just the replacement would delete every
+    unrelated entry.
+
+    write-tree --missing-ok permits blobs deliberately omitted by the partial
+    clone to remain absent. Since this disables object-existence checks, retain
+    all base entries and verify the resulting tree below. commit-tree creates
+    the commit with the bot identity and HEAD as its sole parent. Ordinary
+    git commit can trigger lazy blob downloads even without a checkout.
+
+    update-ref attaches the commit to branch without checking it out or moving
+    HEAD. Verify that branch has exactly the expected parent and that its full
+    recursive tree listing differs only in the selected gitlink SHA. Use
+    rev-parse and ls-tree for this: even patch-free show or diff-tree commands
+    can fetch .gitmodules. A mismatch raises before the caller pushes branch.
+    """
+    parent = run(["git", "rev-parse", "HEAD"])
+    run(["git", "read-tree", "HEAD"])
+    run(["git", "update-index", "--cacheinfo", f"160000,{new_sha},{submodule}"])
+    tree = run(["git", "write-tree", "--missing-ok"])
+    commit = run(
+        [
+            "git",
+            "-c",
+            f"user.name={BOT_NAME}",
+            "-c",
+            f"user.email={BOT_EMAIL}",
+            "commit-tree",
+            tree,
+            "-p",
+            parent,
+            "-m",
+            title,
+        ]
+    )
+    ref = f"refs/heads/{branch}"
+    run(["git", "update-ref", ref, commit])
+    parents = run(["git", "rev-parse", f"{ref}^@"])
+    expected = _tree_entries(parent)
+    old_entry = os.fsencode(f"160000 commit {old_sha}\t{submodule}")
+    if old_entry not in expected:
+        raise RuntimeError(f"Expected {submodule} at {old_sha} in {parent}")
+    expected[expected.index(old_entry)] = os.fsencode(
+        f"160000 commit {new_sha}\t{submodule}"
+    )
+    if parents != parent or _tree_entries(ref) != expected:
+        raise RuntimeError(f"Bump commit must change only the {submodule} gitlink")
+
+
+def create_therock_bump(
+    submodule: str, token: str, target_branch: str = THEROCK_MAIN_BRANCH
+) -> None:
     """Create a bump PR for the given submodule in TheRock."""
     config = SUBMODULE_CONFIG[submodule]
     repo = config["repo"]
     branch = config.get("branch")
+    if target_branch != THEROCK_MAIN_BRANCH:
+        branch = target_branch
 
-    original_cwd = os.getcwd()
     # Get latest SHA from upstream submodule repo
     latest = latest_commit(repo, token, branch)
 
-    # The submodule path may contain slashes (e.g. debug-tools/rocgdb/source);
-    # flatten it so the bump branch name is a single ref component.
+    # Flatten the submodule path in the bump branch name.
     branch_name = f"bump-{submodule.replace('/', '-')}-{latest[:7]}"
+    if target_branch != THEROCK_MAIN_BRANCH:
+        # Preserve target-branch slashes to keep distinct release names distinct.
+        branch_name = f"bump-{submodule.replace('/', '-')}-{target_branch}-{latest[:7]}"
 
     # Skip if a PR for this exact commit is already open.
     open_prs = gh_api(
         token,
-        f"repos/{THEROCK_REPO}/pulls?state=open&head=ROCm:{branch_name}",
+        f"repos/{THEROCK_REPO}/pulls?state=open&head=ROCm:{quote(branch_name, safe='')}"
+        f"&base={quote(target_branch, safe='')}",
     )
     if open_prs:
         print(
@@ -770,78 +872,97 @@ def create_therock_bump(submodule: str, token: str) -> None:
         clone_dir = os.path.join(tmpdir, "TheRock")
         print(f"[INFO] Cloning TheRock into {clone_dir}")
         run(
-            ["git", "clone", "--depth", "1", _clone_url(THEROCK_REPO, token), clone_dir]
+            [
+                "git",
+                "clone",
+                "--branch",
+                target_branch,
+                "--depth",
+                "1",
+                "--filter=blob:none",
+                "--no-checkout",
+                _clone_url(THEROCK_REPO, token),
+                clone_dir,
+            ]
         )
-        os.chdir(clone_dir)
+        with chdir(clone_dir):
+            current_sha = get_submodule_sha("HEAD", submodule)
 
-        run(["git", "checkout", "-b", branch_name])
+            if current_sha == latest:
+                print(f"[INFO] {submodule} is already at {latest[:7]}, nothing to bump")
+                return
 
-        # Initialize the submodule if needed
-        if not os.path.exists(os.path.join(submodule, ".git")):
-            run(["git", "submodule", "update", "--init", "--depth", "1", submodule])
-        else:
-            print(f"[INFO] Submodule {submodule} already initialized")
-
-        current_sha = get_submodule_sha("HEAD", submodule)
-
-        if current_sha == latest:
-            print(f"[INFO] {submodule} is already at {latest[:7]}, nothing to bump")
-            os.chdir(original_cwd)
-            return
-
-        # Fetch the exact target commit in the submodule. A plain depth-1 fetch
-        # only retrieves the default branch tip, which misses commits that live
-        # on a non-default branch (e.g. rocgdb's amd-staging-rocgdb-18).
-        print(f"[INFO] Fetching {latest[:7]} for {submodule}")
-        run(["git", "-C", submodule, "fetch", "--depth=1", "origin", latest])
-        run(["git", "-C", submodule, "checkout", latest])
-
-        # Stage the submodule change
-        run(["git", "add", submodule])
-
-        # Commit and push
-        title = f"Bump {submodule} from {current_sha[:7]} to {latest[:7]}"
-        body = generate_pr_body(repo, current_sha, latest)
-        _git_commit(title)
-        run(["git", "push", "origin", branch_name])
-
-        # Create PR
-        pr = gh_api(
-            token,
-            f"repos/{THEROCK_REPO}/pulls",
-            method="POST",
-            data={
-                "title": title,
-                "head": branch_name,
-                "base": THEROCK_MAIN_BRANCH,
-                "body": body,
-            },
-        )
-
-        try:
-            # Add CI labels to the PR (run-all-archs + asan for full coverage)
-            gh_api(
-                token,
-                f"repos/{THEROCK_REPO}/issues/{pr['number']}/labels",
-                method="POST",
-                data={"labels": config["labels"]},
+            # Commit and push
+            title = f"Bump {submodule} from {current_sha[:7]} to {latest[:7]}"
+            body = generate_pr_body(repo, current_sha, latest)
+            _commit_gitlink_bump(
+                submodule=submodule,
+                old_sha=current_sha,
+                new_sha=latest,
+                branch=branch_name,
+                title=title,
             )
-        except RuntimeError as e:
-            print(f"[WARN] Failed to apply CI labels to PR #{pr['number']}: {e}")
-        print(f"[INFO] Created bump PR for {submodule}")
-        os.chdir(original_cwd)
+            run(["git", "-c", "push.negotiate=true", "push", "origin", branch_name])
+
+            # Create PR
+            pr = gh_api(
+                token,
+                f"repos/{THEROCK_REPO}/pulls",
+                method="POST",
+                data={
+                    "title": title,
+                    "head": branch_name,
+                    "base": target_branch,
+                    "body": body,
+                },
+            )
+
+            labels = list(config["labels"])
+            if target_branch.startswith("release/bkc/"):
+                labels = [*BKC_CI_LABELS, "bump-pr:bkc"]
+            elif target_branch.startswith("release/"):
+                labels.append("bump-pr:release")
+
+            try:
+                # Add CI labels and identify release bumps in the PR overview.
+                print(
+                    f"[INFO] Applying labels to PR #{pr['number']} "
+                    f"targeting {target_branch}: {', '.join(labels)}"
+                )
+                gh_api(
+                    token,
+                    f"repos/{THEROCK_REPO}/issues/{pr['number']}/labels",
+                    method="POST",
+                    data={"labels": labels},
+                )
+            except RuntimeError as e:
+                print(f"[WARN] Failed to apply labels to PR #{pr['number']}: {e}")
+            print(f"[INFO] Created bump PR for {submodule}")
 
 
-def handle_schedule(tokens: dict[str, str], submodule: str = "all") -> None:
+def handle_schedule(
+    tokens: dict[str, str],
+    submodule: str = "all",
+    target_branch: str = THEROCK_MAIN_BRANCH,
+) -> None:
     """Create bump PRs for the specified submodule(s)."""
-    if submodule in ("all", "rocm-systems"):
-        create_therock_bump("rocm-systems", tokens["systems"])
-    if submodule in ("all", "rocm-libraries"):
-        create_therock_bump("rocm-libraries", tokens["libraries"])
-    if submodule in ("all", "rocgdb"):
-        create_therock_bump("debug-tools/rocgdb/source", tokens["rocgdb"])
-    if submodule in ("all", "mesa-fork"):
-        create_therock_bump("third-party/sysdeps/common/mesa-fork", tokens["mesa-fork"])
+    paths = {
+        "rocm-systems": "rocm-systems",
+        "rocm-libraries": "rocm-libraries",
+        "rocgdb": "debug-tools/rocgdb/source",
+        "mesa-fork": "third-party/sysdeps/common/mesa-fork",
+    }
+    token_keys = {"rocm-systems": "systems", "rocm-libraries": "libraries"}
+    if submodule != "all":
+        selected = [submodule]
+    elif target_branch != THEROCK_MAIN_BRANCH:
+        selected = ["rocm-systems", "rocm-libraries"]
+    else:
+        selected = list(paths)
+    for name in selected:
+        create_therock_bump(
+            paths[name], tokens[token_keys.get(name, name)], target_branch
+        )
 
 
 def handle_push(
@@ -849,23 +970,13 @@ def handle_push(
     after: str,
     tokens: dict[str, str],
     actions_token: str | None = None,
-    only_submodule: str | None = None,
-    skip_next_bump: bool = False,
 ) -> None:
-    """Push event: update TheRock refs, close stale PRs, create next bump PR.
-
-    `only_submodule` and `skip_next_bump` exist for the manual
-    `workflow_dispatch` replay path in bump_submodules.yml (operator-supplied
-    `pin_before`/`pin_after`), which re-runs the ref/pin-update half of this
-    function for one specific submodule without also opening a new "Bump
-    <submodule>" PR in TheRock. Real push events never set either.
-    """
-    changed = ONLY_SUBMODULE_ALIASES.get(only_submodule, only_submodule)
-    if changed is None:
-        for path in SUBMODULE_CONFIG:
-            if submodule_changed(before, after, path):
-                changed = path
-                break
+    """Push event: update TheRock refs, close stale PRs, create next bump PR."""
+    changed = None
+    for path in SUBMODULE_CONFIG:
+        if submodule_changed(before, after, path):
+            changed = path
+            break
     if not changed:
         print("[INFO] No monitored submodule changed")
         return
@@ -906,72 +1017,86 @@ def handle_push(
     repo_name = config["repo"]
     branch = f"update-therock-{changed}-{after[:7]}"
 
-    original_cwd = os.getcwd()
     with tempfile.TemporaryDirectory() as tmp:
-        run(["git", "clone", "--depth", "1", _clone_url(repo_name, token), tmp])
-        os.chdir(tmp)  # Change working directory to the cloned repo
-
-        # Verify that the file exists before accessing
-        for f in config["files"]:
-            if not os.path.exists(f):
-                print(f"[ERROR] File not found: {f}")
-                os.chdir(original_cwd)
-                _fail_if_cancel_errors(cancel_errors)
-                return
-
-        run(["git", "checkout", "-b", branch])
-
-        updater = config.get("updater")
-        files_to_update = list(config["files"])
-        if updater == "ci-env":
-            update_ci_env_file(ROCM_LIBRARIES_CI_ENV_FILE, after, baseline_run_id)
-        workflow_files = find_therock_workflow_files()
-        for f in workflow_files:
-            update_therock_workflow_file(f, after)
-        files_to_update.extend(workflow_files)
-
-        run(["git", "add"] + files_to_update)
-
-        commit_msg = f"Update TheRock ref to {after[:7]}"
-        if baseline_run_id:
-            commit_msg += f" (baseline: {baseline_run_id})"
-        _git_commit(commit_msg)
-
-        run(["git", "push", "origin", branch])
-
-        pr_body = (
-            f"Updated all pinned TheRock workflow and source refs to "
-            f"`{after[:7]}` due to submodule bump"
+        run(
+            [
+                "git",
+                "clone",
+                "--branch",
+                "develop",
+                "--depth",
+                "1",
+                "--filter=blob:none",
+                "--sparse",
+                _clone_url(repo_name, token),
+                tmp,
+            ]
         )
-        if baseline_run_id:
-            pr_body += f"\n\nBaseline run ID: [{baseline_run_id}](https://github.com/{THEROCK_REPO}/actions/runs/{baseline_run_id})"
-        else:
-            pr_body += (
-                "\n\n**Note:** No successful baseline run was found for the "
-                "merged PR. The existing `baseline-run-id` in ci-env was "
-                "preserved (not cleared)."
+
+        with chdir(tmp):
+            # Cone mode includes root files and files in each parent directory.
+            directories = {".github"}
+            directories.update(
+                Path(f).parent.as_posix()
+                for f in config["files"]
+                if Path(f).parent != Path(".")
             )
+            run(["git", "sparse-checkout", "set", *sorted(directories)])
 
-        pr = gh_api(
-            token,
-            f"repos/{repo_name}/pulls",
-            method="POST",
-            data={
-                "title": f"Update TheRock reference to ({after[:7]})",
-                "head": branch,
-                "base": "develop",
-                "body": pr_body,
-            },
-        )
-        close_stale_therock_ref_prs(
-            repo_name, pr["number"], token, config["bot_author"]
-        )
+            # Verify that the file exists before accessing
+            for f in config["files"]:
+                if not os.path.exists(f):
+                    print(f"[ERROR] File not found: {f}")
+                    _fail_if_cancel_errors(cancel_errors)
+                    return
 
-    os.chdir(original_cwd)
+            run(["git", "checkout", "-b", branch])
 
-    if skip_next_bump:
-        print(f"[INFO] skip_next_bump set, not opening a new Bump {changed} PR")
-        return
+            updater = config.get("updater")
+            files_to_update = list(config["files"])
+            if updater == "ci-env":
+                update_ci_env_file(ROCM_LIBRARIES_CI_ENV_FILE, after, baseline_run_id)
+            workflow_files = find_therock_workflow_files()
+            for f in workflow_files:
+                update_therock_workflow_file(f, after)
+            files_to_update.extend(workflow_files)
+
+            run(["git", "add"] + files_to_update)
+
+            commit_msg = f"Update TheRock ref to {after[:7]}"
+            if baseline_run_id:
+                commit_msg += f" (baseline: {baseline_run_id})"
+            _git_commit(commit_msg)
+
+            run(["git", "-c", "push.negotiate=true", "push", "origin", branch])
+
+            pr_body = (
+                f"Updated all pinned TheRock workflow and source refs to "
+                f"`{after[:7]}` due to submodule bump"
+            )
+            if baseline_run_id:
+                pr_body += f"\n\nBaseline run ID: [{baseline_run_id}](https://github.com/{THEROCK_REPO}/actions/runs/{baseline_run_id})"
+            else:
+                pr_body += (
+                    "\n\n**Note:** No successful baseline run was found for the "
+                    "merged PR. The existing `baseline-run-id` in ci-env was "
+                    "preserved (not cleared)."
+                )
+
+            pr = gh_api(
+                token,
+                f"repos/{repo_name}/pulls",
+                method="POST",
+                data={
+                    "title": f"Update TheRock reference to ({after[:7]})",
+                    "head": branch,
+                    "base": "develop",
+                    "body": pr_body,
+                },
+            )
+            close_stale_therock_ref_prs(
+                repo_name, pr["number"], token, config["bot_author"]
+            )
 
     # Immediately queue the next bump PR so the cycle continues without
     # waiting for the next scheduled run.
@@ -984,9 +1109,43 @@ def handle_push(
     _fail_if_cancel_errors(cancel_errors)
 
 
+def parse_target_branch(value: str) -> str:
+    """Accept supported targets that are also valid Git branch names."""
+    if value == THEROCK_MAIN_BRANCH:
+        return value
+    if not (
+        value.startswith("release/therock-") or value.startswith("release/bkc/therock-")
+    ):
+        raise argparse.ArgumentTypeError(
+            "target branch must be main, release/therock-*, or release/bkc/therock-*"
+        )
+    if (
+        value in ("release/therock-", "release/bkc/therock-")
+        or subprocess.run(
+            ["git", "check-ref-format", "--branch", value],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode
+    ):
+        raise argparse.ArgumentTypeError(f"Invalid target branch: {value!r}")
+    return value
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--event_type", required=True, choices=["schedule", "push"])
+    parser.add_argument(
+        "--event_type", required=True, choices=["schedule", "workflow_dispatch", "push"]
+    )
+    parser.add_argument(
+        "--target_branch",
+        default=THEROCK_MAIN_BRANCH,
+        type=parse_target_branch,
+        help=(
+            "TheRock PR base: main (default), release/therock-*, or "
+            "release/bkc/therock-*; main keeps its existing upstream branch "
+            "selection, while release targets use the matching upstream branch."
+        ),
+    )
     parser.add_argument(
         "--submodule",
         default="all",
@@ -994,27 +1153,6 @@ def main() -> None:
     )
     parser.add_argument("--before")
     parser.add_argument("--after")
-    parser.add_argument(
-        "--only-submodule",
-        default=None,
-        choices=["rocm-systems", "rocm-libraries", "rocgdb", "mesa-fork"],
-        help=(
-            "Manual workflow_dispatch replay only: treat this submodule as "
-            "the one that changed between --before/--after, instead of "
-            "auto-detecting it. Lets an operator re-run the ref/pin-update "
-            "half of a push event (e.g. to pick up a bump_automation.py fix) "
-            "without a real submodule-bump commit landing on main."
-        ),
-    )
-    parser.add_argument(
-        "--skip-next-bump",
-        action="store_true",
-        help=(
-            "Manual workflow_dispatch replay only: don't open a new "
-            "Bump <submodule> PR in TheRock after updating the downstream "
-            "ref/pins. Real push events always open the next bump PR."
-        ),
-    )
     parser.add_argument("--systems_token", required=True)
     parser.add_argument("--libraries_token", required=True)
     parser.add_argument("--rocgdb_token", required=True)
@@ -1025,6 +1163,11 @@ def main() -> None:
         help="TheRock GITHUB_TOKEN used to cancel runs on stale bump PRs.",
     )
     args = parser.parse_args()
+    if args.target_branch != THEROCK_MAIN_BRANCH:
+        if args.event_type != "workflow_dispatch":
+            parser.error("release targets require --event_type workflow_dispatch")
+    if args.event_type == "push" and not args.actions_token:
+        parser.error("--actions_token is required when --event_type is push")
 
     run(["git", "config", "--global", "user.name", BOT_NAME])
     run(["git", "config", "--global", "user.email", BOT_EMAIL])
@@ -1038,17 +1181,10 @@ def main() -> None:
 
     if args.event_type == "schedule":
         handle_schedule(tokens, args.submodule)
+    elif args.event_type == "workflow_dispatch":
+        handle_schedule(tokens, args.submodule, args.target_branch)
     elif args.event_type == "push":
-        if not args.actions_token:
-            parser.error("--actions_token is required when --event_type is push")
-        handle_push(
-            args.before,
-            args.after,
-            tokens,
-            actions_token=args.actions_token,
-            only_submodule=args.only_submodule,
-            skip_next_bump=args.skip_next_bump,
-        )
+        handle_push(args.before, args.after, tokens, actions_token=args.actions_token)
 
 
 if __name__ == "__main__":

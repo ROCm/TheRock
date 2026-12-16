@@ -268,19 +268,54 @@ class WorkflowOutputRoot:
             self.bucket, f"{self.prefix}/logs/packaging/{pkg_type}/index.html"
         )
 
-    # -- Python packages --------------------------------------------------------
+    def repo_setup_packages(self) -> StorageLocation:
+        """Location for the `amd-repo-setup` bootstrap packages directory.
 
-    def python_packages(self, artifact_group: str = "") -> StorageLocation:
-        """Location for the Python packages directory.
+        Returns `StorageLocation` at `{run_id}-linux/amd-repo-setup`, which
+        holds one folder per distro (see `repo_setup_package()`).
+        `publish_rocm_to_release_buckets.py` publishes it as is to
+        `v5/amd-repo-setup/` in the release bucket.
+        """
+        return StorageLocation(self.bucket, f"{self.prefix}/amd-repo-setup")
+
+    def repo_setup_package(self, os_profile: str, filename: str) -> StorageLocation:
+        """Location for an `amd-repo-setup` bootstrap package.
+
+        `{run_id}-linux/amd-repo-setup/{os_profile}/{filename}`, under the
+        builder's file name (e.g. `amd-repo-setup-10.1.0~rc3-1.rc.el10.noarch.rpm`).
 
         Args:
-            artifact_group: Build variant (e.g., 'gfx110X-all'). If empty,
-                packages are stored directly under python/ (used for
-                multi-arch builds where run_id already uniquely identifies
-                the build).
+            os_profile: Target distro profile (e.g. 'ubuntu2404', 'rhel10').
+            filename: The built package's file name.
         """
-        suffix = f"/{artifact_group}" if artifact_group else ""
-        return StorageLocation(self.bucket, f"{self.prefix}/python{suffix}")
+        return StorageLocation(
+            self.bucket,
+            f"{self.repo_setup_packages().relative_path}/{os_profile}/{filename}",
+        )
+
+    # -- Python packages --------------------------------------------------------
+
+    def python_packages(self) -> StorageLocation:
+        """Location for the shared Python packages directory."""
+        return StorageLocation(self.bucket, f"{self.prefix}/python")
+
+    def python_package_logs_dir(self) -> StorageLocation:
+        """Location for ROCm Python package (wheel) build logs.
+
+        Returns ``StorageLocation`` at ``{run_id}-{platform}/logs/packaging/wheels``,
+        next to the native package logs under ``logs/packaging/{pkg_type}``.
+
+        ``build_packages()`` writes one ``<package>.log`` per package. A
+        successful CI upload places those files here, outside ``python/``.
+        """
+        return StorageLocation(self.bucket, f"{self.prefix}/logs/packaging/wheels")
+
+    def python_package_logs_index(self) -> StorageLocation:
+        """Location for the Python package log index (server-side generated)."""
+        return StorageLocation(
+            self.bucket,
+            f"{self.python_package_logs_dir().relative_path}/index.html",
+        )
 
     # -- Tarballs ---------------------------------------------------------------
 

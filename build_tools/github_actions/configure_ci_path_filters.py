@@ -8,6 +8,8 @@ This module provides utilities to:
 - Filter paths based on skippable patterns (docs, markdown, etc.)
 - Identify CI-related workflow files
 - Decide whether CI should run based on the modified paths
+- Identify diffs confined to an external repo's TheRock CI plumbing
+- Attribute an external repo's diff to the projects it changed
 
 Skip-CI patterns are loaded from TOML config files:
 - skip-ci-base.toml: Universal patterns that apply to all repos
@@ -19,11 +21,15 @@ Public API:
     get_git_submodule_paths() - Get list of git submodule paths in the repository
     get_changed_files_for_external_repo() - Get changed files for external repos via API/git
     is_ci_run_required() - Check if CI run is required based on modified paths
+    get_jobs_for_changes() - Identify job groups directly affected by changed paths
+    is_external_repo_ci_only_change() - Check if an external repo diff is confined to TheRock CI plumbing
+    determine_changed_projects() - Scope an external repo run to the projects its diff changed
     load_skip_ci_config() - Load skip-CI patterns from TOML config files
     load_skip_ci_patterns_for_external_repo() - Load skip-CI patterns for external repos
 """
 
 import fnmatch
+from functools import cache
 import os
 from pathlib import Path
 import re
@@ -187,21 +193,21 @@ def load_skip_ci_config(
     return patterns, ci_filenames
 
 
-# Cached config loaded at module import time for TheRock
-_cached_skip_patterns: Optional[list[str]] = None
-_cached_ci_workflow_filenames: Optional[set[str]] = None
-
-
+@cache
 def _get_therock_config() -> tuple[list[str], set[str]]:
-    """Get TheRock's skip-CI config, loading and caching on first access."""
-    global _cached_skip_patterns, _cached_ci_workflow_filenames
-    if _cached_skip_patterns is None:
-        _cached_skip_patterns, _cached_ci_workflow_filenames = load_skip_ci_config()
-    return _cached_skip_patterns, _cached_ci_workflow_filenames or set()
+    """Get TheRock's skip-CI config, cached on first access."""
+    return load_skip_ci_config()
+
+
+@cache
+def _get_job_paths() -> dict[str, list[str]]:
+    """Get TheRock's job ownership patterns, cached on first access."""
+    config = _load_toml_file(_THEROCK_CONFIG_PATH)
+    return config.get("job_paths", {}) if config else {}
 
 
 # Default path where external repo config is checked out in setup_multi_arch.yml
-_EXTERNAL_REPO_CONFIG_DIR = "external-repo-config"
+EXTERNAL_REPO_CONFIG_DIR = "external-repo-config"
 
 
 def load_skip_ci_patterns_for_external_repo(config_path: str) -> list[str] | None:
@@ -227,7 +233,7 @@ def load_skip_ci_patterns_for_external_repo(config_path: str) -> list[str] | Non
         could be loaded.
     """
     # The external repo config is checked out to external-repo-config/
-    full_path = Path(_EXTERNAL_REPO_CONFIG_DIR) / config_path
+    full_path = Path(EXTERNAL_REPO_CONFIG_DIR) / config_path
     if not full_path.exists():
         print(f"  Skip CI config not found: {full_path}")
         # Still load base patterns even if extension config is missing
@@ -387,51 +393,65 @@ def is_ci_run_required(
         # TheRock: load from TOML configs
         effective_patterns, ci_workflow_filenames = _get_therock_config()
 
-    def is_skippable(path: str) -> bool:
-        return _is_path_skippable_for_patterns(path, effective_patterns)
-
-    # For TheRock, also check CI workflow files
-    if ci_workflow_filenames:
-        github_workflows_paths = [
-            p for p in paths_list if p.startswith(".github/workflows")
-        ]
-        other_paths = [p for p in paths_list if not p.startswith(".github/workflows")]
-
-        related_to_ci = _check_for_workflow_file_related_to_ci(
-            github_workflows_paths, ci_workflow_filenames
+    def is_relevant(path: str) -> bool:
+        return not _is_path_unrelated_to_ci(
+            path, effective_patterns, ci_workflow_filenames
         )
-        contains_non_skippable = any(not is_skippable(p) for p in other_paths)
 
-        print(f"{label}is_ci_run_required findings:")
-        print(f"  related_to_ci: {related_to_ci}")
-        print(f"  contains_non_skippable: {contains_non_skippable}")
-
-        if related_to_ci:
-            print(f"{label}CI required: CI-related workflow file modified")
-            return True
-        elif contains_non_skippable:
-            print(f"{label}CI required: non-skippable file modified")
-            return True
-        else:
-            print(f"{label}All files skippable, CI can be skipped")
-            return False
-
-    # External repo case (or TheRock without ci_workflows): just check against skip_patterns
-    non_skippable = [f for f in paths_list if not is_skippable(f)]
+    relevant_paths = [path for path in paths_list if is_relevant(path)]
 
     print(f"{label}Evaluating {len(paths_list)} changed file(s):")
     for f in paths_list[:10]:
-        skippable = is_skippable(f)
-        print(f"  {'[skip]' if skippable else '[ci]  '} {f}")
+        print(f"  {'[ci]  ' if is_relevant(f) else '[skip]'} {f}")
     if len(paths_list) > 10:
         print(f"  ... and {len(paths_list) - 10} more")
 
-    if non_skippable:
-        print(f"{label}CI required: {len(non_skippable)} non-skippable file(s)")
+    if relevant_paths:
+        print(f"{label}CI required: {len(relevant_paths)} CI-relevant file(s)")
         return True
     else:
         print(f"{label}All files skippable, CI can be skipped")
         return False
+
+
+def get_jobs_for_changes(paths: Iterable[str] | None) -> set[str]:
+    """Return job groups directly affected by CI-relevant changes.
+
+    Job names come from [job_paths] in skip-ci-config.toml: pytorch, jax,
+    rocm_python, rocm_native_linux, and rocm_native_windows. Unmapped,
+    CI-relevant paths add rocm. Matches accumulate across paths, for example:
+
+    * {"pytorch"}: only PyTorch-owned paths are relevant to CI.
+    * {"pytorch", "jax"}: both frameworks are directly affected.
+    * {"pytorch", "rocm"}: PyTorch and shared ROCm paths changed.
+    * {"rocm_python"}: only ROCm Python packaging paths changed.
+    * set(): no paths changed, or all changed paths are unrelated to this CI.
+
+    If paths is None (diff unavailable), return all configured groups plus rocm
+    conservatively. These are direct impacts, not the full set of jobs to run;
+    dependency requirements, downstream coverage, and overrides are handled by
+    job selection.
+    """
+    job_paths = _get_job_paths()
+    if paths is None:
+        return {"rocm", *job_paths}
+
+    skip_patterns, ci_workflow_filenames = _get_therock_config()
+    jobs: set[str] = set()
+    for path in paths:
+        if _is_path_unrelated_to_ci(path, skip_patterns, ci_workflow_filenames):
+            continue
+
+        affected = {
+            job
+            for job, patterns in job_paths.items()
+            if any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
+        }
+        if affected:
+            jobs.update(affected)
+        else:
+            jobs.add("rocm")
+    return jobs
 
 
 def get_ci_workflow_filenames() -> set[str]:
@@ -623,21 +643,24 @@ def _get_pr_files_via_api(
 # ============================================================================
 
 
-def _is_path_skippable_for_patterns(path: str, patterns: list[str]) -> bool:
-    """Checks if a file path matches any of the provided skippable patterns."""
+def _matches_pattern(path: str, patterns: Iterable[str]) -> bool:
+    """Whether a path matches any of the given glob patterns."""
     return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
 
 
-def _check_for_workflow_file_related_to_ci(
-    paths: Optional[Iterable[str]], ci_workflow_filenames: set[str]
+def _is_path_unrelated_to_ci(
+    path: str, skip_patterns: list[str], ci_workflow_filenames: set[str]
 ) -> bool:
-    """Checks if any path in the collection is a CI-related workflow file.
+    """Check skip patterns and exclude workflows outside the CI allowlist.
 
-    Returns True if at least one path matches a CI workflow pattern.
+    An empty allowlist disables this exclusion, as used by external repositories
+    or when the allowlist is unavailable.
     """
-    if paths is None:
-        return False
-    return any(Path(p).name in ci_workflow_filenames for p in paths)
+    return any(fnmatch.fnmatch(path, pattern) for pattern in skip_patterns) or (
+        bool(ci_workflow_filenames)
+        and path.startswith(".github/workflows/")
+        and Path(path).name not in ci_workflow_filenames
+    )
 
 
 def get_changed_files_for_external_repo(
@@ -703,7 +726,7 @@ def get_changed_files_for_external_repo(
         return changed_files
 
     # Fallback to git diff if SHAs not provided (legacy path)
-    external_repo_path = Path(_EXTERNAL_REPO_CONFIG_DIR)
+    external_repo_path = Path(EXTERNAL_REPO_CONFIG_DIR)
     base_ref = external_repo.get("base_ref")
     if external_repo_path.exists() and external_repo_path.is_dir():
         if not base_ref:
@@ -717,3 +740,183 @@ def get_changed_files_for_external_repo(
 
     print(f"  External repo {repo_name}: no SHAs provided and checkout not found")
     return None
+
+
+# ============================================================================
+# External repo CI-plumbing detection
+# ============================================================================
+
+# How a calling repository (rocm-libraries, rocm-systems) invokes TheRock: the
+# workflow that calls the reusable workflows, and the action pinning the
+# TheRock ref, Docker image and runner labels. They configure *how* a run
+# happens rather than changing any library source, and they belong to no single
+# project, so a diff confined to them covers every project.
+EXTERNAL_REPO_CALLER_WORKFLOW_PATTERNS = [
+    ".github/workflows/therock*",
+    ".github/actions/ci-env/*",
+]
+
+# CI plumbing that decides *which* tests run: project discovery, the subtree
+# registry, and the CTest categorization every project's tests consume. A change
+# here can alter test selection for every project at once, so unlike a caller
+# workflow it keeps full coverage even alongside component changes -- the
+# component scope it would narrow to is itself what the change rewrites.
+EXTERNAL_REPO_TEST_SELECTION_PATTERNS = [
+    ".github/scripts/therock*",
+    ".github/scripts/get_changed_projects.py",
+    ".github/scripts/ci_utils.py",
+    ".github/scripts/config_loader.py",
+    ".github/scripts/repo_config_model.py",
+    ".github/scripts/pr_detect_changed_subtrees.py",
+    ".github/repos-config.json",
+    "shared/ctest/*",
+]
+
+# Every path that is TheRock CI plumbing rather than library source. Test
+# *depth* reads this whole set via is_external_repo_ci_only_change(); test
+# *breadth* distinguishes the two halves in determine_changed_projects().
+EXTERNAL_REPO_CI_PATTERNS = (
+    EXTERNAL_REPO_CALLER_WORKFLOW_PATTERNS + EXTERNAL_REPO_TEST_SELECTION_PATTERNS
+)
+
+
+def is_external_repo_ci_only_change(
+    changed_files: Optional[Iterable[str]],
+    skip_patterns: Optional[list[str]] = None,
+) -> bool:
+    """Whether an external repo's diff touches *only* TheRock CI plumbing.
+
+    CI-plumbing changes build no new library code, so a diff confined to them
+    can be tested at quick depth, mirroring TheRock's own CI-workflow changes.
+    The test is deliberately strict: a diff that also edits library source
+    returns False, so that source keeps its normal (standard) depth. Such a
+    change is CI-*affecting* but not CI-*only* -- it still widens the run to
+    every project, but widening breadth is not a reason to shrink depth.
+
+    Args:
+        changed_files: Paths changed in the calling repository, or None when
+            the diff could not be determined.
+        skip_patterns: Skip-CI patterns from the calling repo's TOML config.
+            Paths matching these (docs, markdown) are ignored, so a workflow
+            edit that also touches a README still qualifies as CI-only.
+
+    Returns:
+        True only when at least one CI-relevant path changed and every such
+        path matches EXTERNAL_REPO_CI_PATTERNS.
+    """
+    if not changed_files:
+        return False
+    # An empty workflow allowlist disables the TheRock-only workflow exclusion,
+    # matching how is_ci_run_required() treats external repositories.
+    relevant_paths = [
+        path
+        for path in changed_files
+        if not _is_path_unrelated_to_ci(path, skip_patterns or [], set())
+    ]
+    if not relevant_paths:
+        return False
+    return all(
+        _matches_pattern(path, EXTERNAL_REPO_CI_PATTERNS) for path in relevant_paths
+    )
+
+
+# ============================================================================
+# External repo project scoping
+# ============================================================================
+
+
+def find_matched_subtrees(paths: Iterable[str], prefixes: set[str]) -> list[str]:
+    """Attribute each path to the longest registered prefix containing it.
+
+    Longest-prefix-first, rather than a fixed 2-segment truncation, so a nested
+    subtree in repos-config.json (`hipblaslt/tensilelite`) stays distinct from
+    its parent (`hipblaslt`) instead of both collapsing to the same prefix.
+    """
+    # Longest prefixes first, so a nested subtree wins over its parent.
+    by_specificity = sorted(prefixes, key=lambda p: p.count("/"), reverse=True)
+    matched: set[str] = set()
+    for path in paths:
+        segments = path.split("/")
+        for prefix in by_specificity:
+            prefix_segments = prefix.split("/")
+            if segments[: len(prefix_segments)] == prefix_segments:
+                matched.add(prefix)
+                break
+    return sorted(matched)
+
+
+def determine_changed_projects(
+    changed_files: Optional[Iterable[str]],
+    subtree_prefixes: set[str],
+    skip_patterns: Optional[list[str]] = None,
+) -> list[str]:
+    """Projects an external repo's diff changed, scoping which tests run.
+
+    Decides test *breadth*, the companion to is_external_repo_ci_only_change()'s
+    *depth*; both read the same diff and skip patterns, so they agree on which
+    paths are docs-only noise. Breadth also defers to depth: a caller workflow
+    buys full coverage only while it is the whole diff and the run is therefore
+    quick, so the two compose into "every project, quick" or "the changed
+    projects, standard" rather than the prohibitive "every project, standard".
+    subtree_prefixes comes from the caller's repos-config.json via
+    external_repo_config.subtree_prefixes().
+
+    Returns the prefixes to scope the run to. Empty means the diff could not be
+    narrowed safely, which downstream means "test every project".
+    """
+    if not changed_files:
+        print("  Project scope: no diff available, testing every project")
+        return []
+
+    relevant_paths = [
+        path
+        for path in changed_files
+        if not _is_path_unrelated_to_ci(path, skip_patterns or [], set())
+    ]
+    if not relevant_paths:
+        print("  Project scope: no CI-relevant paths changed")
+        return []
+
+    # A change to test-selection plumbing rewrites the project scope itself, so
+    # the scope it would narrow to cannot be trusted.
+    if any(
+        _matches_pattern(path, EXTERNAL_REPO_TEST_SELECTION_PATTERNS)
+        for path in relevant_paths
+    ):
+        print("  Project scope: test-selection plumbing changed, testing every project")
+        return []
+
+    # A caller workflow belongs to no single project, so on its own it covers
+    # every one of them -- affordably, since is_external_repo_ci_only_change()
+    # drops such a run to quick depth. Riding along with component changes it
+    # does not: those changes restore standard depth, and paying standard depth
+    # across every project to cover a workflow edit costs far more than the edit
+    # is worth. The component scope wins, and a workflow-only PR still gets the
+    # broad run.
+    component_paths = [
+        path
+        for path in relevant_paths
+        if not _matches_pattern(path, EXTERNAL_REPO_CALLER_WORKFLOW_PATTERNS)
+    ]
+    if not component_paths:
+        print("  Project scope: caller workflow changed, testing every project")
+        return []
+
+    if not subtree_prefixes:
+        print("  Project scope: no configured subtrees, testing every project")
+        return []
+
+    # find_matched_subtrees() silently drops paths it cannot attribute, so
+    # narrowing on the rest would miss their impact. Run everything instead.
+    unclassified = [
+        path
+        for path in component_paths
+        if "/".join(path.split("/", 2)[:2]) not in subtree_prefixes
+    ]
+    if unclassified:
+        print(f"  Project scope: unclassified {sorted(unclassified)[:5]}, testing all")
+        return []
+
+    matched = find_matched_subtrees(component_paths, subtree_prefixes)
+    print(f"  Project scope: {matched}")
+    return matched

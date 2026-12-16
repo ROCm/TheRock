@@ -255,7 +255,7 @@ PyTorch packages versions are handled via scripts:
 - [`build_tools/github_actions/determine_version.py`](/build_tools/github_actions/determine_version.py) (this generates e.g. `--version-suffix +rocm7.10.0`)
   - [`build_tools/github_actions/tests/determine_version_test.py`](/build_tools/github_actions/tests/determine_version_test.py)
 - [`external-builds/pytorch/build_prod_wheels.py`](/external-builds/pytorch/build_prod_wheels.py) (this appends the version suffix to each build version)
-- [`build_tools/github_actions/write_torch_versions.py`](/build_tools/github_actions/write_torch_versions.py)
+- [`build_tools/github_actions/write_pytorch_versions.py`](/build_tools/github_actions/write_pytorch_versions.py)
   (this finds the versions in built packages)
 - [`build_tools/github_actions/generate_pytorch_source_manifest.py`](/build_tools/github_actions/generate_pytorch_source_manifest.py)
   (this computes expected PyTorch ecosystem package versions and records them
@@ -336,7 +336,7 @@ When working with versions please use these tools and avoid custom parsing
 
   - [`build_tools/compute_rocm_package_version.py`](/build_tools/compute_rocm_package_version.py)
   - [`build_tools/github_actions/determine_version.py`](/build_tools/github_actions/determine_version.py)
-  - [`build_tools/github_actions/write_torch_versions.py`](/build_tools/github_actions/write_torch_versions.py)
+  - [`build_tools/github_actions/write_pytorch_versions.py`](/build_tools/github_actions/write_pytorch_versions.py)
   - [`build_tools/github_actions/generate_pytorch_source_manifest.py`](/build_tools/github_actions/generate_pytorch_source_manifest.py)
   - [`external-builds/pytorch/checkout_from_manifest.py`](/external-builds/pytorch/checkout_from_manifest.py)
 
@@ -482,11 +482,23 @@ increases by one per day, so a later build always outranks an earlier one. A
 `release` is simply the highest build in its line because it is built last; no
 further nightlies are produced for a `major.minor` once it releases.
 
-The human-facing ROCm version (e.g. `10.2.0.dev0+<sha>` or `10.2.0`) is preserved
-separately as the MSI `ARPDISPLAYVERSION` property (shown in Add/Remove Programs)
-and in the shared `HKLM\Software\AMD\ROCm\{X.Y}` discovery key, so the dated
-`ProductVersion` is an installer-ordering detail rather than the version users
-see.
+The human-facing ROCm version (e.g. `10.2.0rc1` or `10.2.0.dev0+<sha>`) names the
+MSI file (`amdrocm-runtime-10.2.0rc1.msi`; a dev build's `+<sha>` becomes
+`-<short-sha>`) but is not written inside the package. Inside, only two
+flavour-free values appear: the numeric `ProductVersion` and the release segment
+`X.Y.Z` (`10.2.0` for every flavour of that release), which is used for the
+summary Subject, the Add/Remove Programs `Comments`
+(`ROCm 10.2.0 (build 10.2.3850.0)`), and the `Version` value of the shared
+`HKLM\Software\AMD\ROCm\{X.Y}` discovery key. A release candidate and the release
+promoted from it are therefore byte-identical, and promotion is a filename
+rename.
+
+Add/Remove Programs shows `ProductVersion` as the version. Windows Installer has
+no property that overrides that field, so users and inventory tools (Intune,
+SCCM, winget, vulnerability scanners) reading the Uninstall key's
+`DisplayVersion` see the dated form, `10.2.3850.0`. The value orders correctly,
+but a rule written in ROCm release terms ("older than 10.2.1") must be expressed
+in the dated form instead.
 
 ### Coexistence of multiple major.minor versions
 

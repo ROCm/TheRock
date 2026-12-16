@@ -12,6 +12,7 @@ from pathlib import Path
 import platform
 
 from _therock_utils.pattern_match import PatternMatcher, MatchPredicate
+from _therock_utils.artifacts import _identical_entries
 
 
 class ComponentDefaults:
@@ -35,7 +36,7 @@ class ComponentDefaults:
 
 # Component extends chain (each component skips files claimed by predecessors):
 #
-#   lib → run → dbg → dev → doc → test
+#   lib → run → dbg → dev → sys → doc → test
 #
 # Artifact TOML descriptors should list components in this order so that
 # the file layout mirrors the processing priority.
@@ -63,7 +64,7 @@ ComponentDefaults(
 # WARNING: 'run' has no default includes, so a bare entry like
 #   [components.run."some/stage"]
 # acts as a catch-all that claims ALL files not matched by 'lib'. This prevents
-# later components (dbg, dev, doc, test) from claiming files in that stage dir.
+# later components (dbg, dev, sys, doc, test) from claiming files in that stage dir.
 # Always use explicit includes on run, or omit it for stage dirs where dev/test
 # content is expected.
 ComponentDefaults("run", extends=["lib"])
@@ -96,8 +97,23 @@ ComponentDefaults(
     extends=["dbg"],
 )
 
+# Sys components collect system-level configuration files that must be
+# installed into OS-managed directories outside the ROCm prefix (ldconfig
+# drop-ins, OpenCL ICD registrations, systemd units). Installers copy these
+# into the corresponding system paths. Documentation under usr/ is left for
+# 'doc', which follows 'sys' in the extends chain.
+ComponentDefaults(
+    "sys",
+    includes=[
+        "**/etc/**",
+        "**/usr/**",
+    ],
+    excludes=["**/share/doc/**"],
+    extends=["dev"],
+)
+
 # Doc components collect documentation files (typically under share/doc/).
-ComponentDefaults("doc", includes=["**/share/doc/**"], extends=["dev"])
+ComponentDefaults("doc", includes=["**/share/doc/**"], extends=["sys"])
 
 # Test components are last in the extends chain. Descriptors that want specific
 # files in test (instead of run) must exclude those files from run.
@@ -294,10 +310,6 @@ class ComponentBasedirDescriptor:
 class ComponentContents:
     def __init__(self, cd: ComponentDescriptor):
         self.component_descriptor = cd
-        # The set of all transitive extended paths. These are ignored when
-        # populating this component.
-        self.transitive_relpaths: set[str] = set()
-
         # We poke any files that we want in this component directly into this
         # pattern matcher.
         self.basedir_contents: dict[str, PatternMatcher] = dict()
@@ -329,13 +341,18 @@ class ComponentScanner:
         # As we resolve a component, store it here.
         self.components: dict[str, ComponentContents] = dict()
 
-        # Map of the first relpath to DirEntry that we have seen across all
-        # components.
-        self.all_entries: dict[str, os.DirEntry[str]] = dict()
+        # A flattened path belongs to one component. That component may retain
+        # equivalent copies from multiple stages for prebuilt restoration.
+        self.path_owners: dict[str, tuple[str, os.DirEntry[str]]] = {}
 
-        # Set of all relpaths that have been consumed by some component.
-        # Together with all_entries, this can be used to lint for unmatched paths.
-        self.matched_relpaths: set[str] = set()
+        # Map of the first stage/relpath pair to the DirEntry that we have seen
+        # across all components.
+        self.all_entries: dict[tuple[str, str], os.DirEntry[str]] = dict()
+
+        # Set of all stage/relpath pairs that have been consumed by some
+        # component. Together with all_entries, this can be used to lint for
+        # unmatched paths.
+        self.matched_relpaths: set[tuple[str, str]] = set()
 
         # Any basedirs that were found missing during processing.
         self.missing_basedirs: set[str] = set()
@@ -367,7 +384,7 @@ class ComponentScanner:
                     next_worklist.append(cd)
                     continue
 
-                self._populate_component(cd, extends)
+                self._populate_component(cd)
                 forward_progress = True
 
             # Swap worklist.
@@ -402,23 +419,16 @@ class ComponentScanner:
     def unmatched_files(self) -> list[tuple[str, os.DirEntry[str]]]:
         return [
             (relpath, direntry)
-            for relpath, direntry in self.all_entries.items()
-            if relpath not in self.matched_relpaths and not direntry.is_dir()
+            for (basedir, relpath), direntry in self.all_entries.items()
+            if (basedir, relpath) not in self.matched_relpaths and not direntry.is_dir()
         ]
 
     @property
     def all_basedirs(self) -> list[str]:
         return list(self.basedir_cache.keys())
 
-    def _populate_component(
-        self, cd: ComponentDescriptor, extends: set[ComponentContents]
-    ):
+    def _populate_component(self, cd: ComponentDescriptor):
         contents = ComponentContents(cd)
-
-        # Anything that we are extending goes in the hitlist that we will skip
-        # as part of this one.
-        for extend_contents in extends:
-            contents.transitive_relpaths.update(extend_contents.transitive_relpaths)
 
         # Process each basedir.
         for bd in cd.basedirs.values():
@@ -426,16 +436,28 @@ class ComponentScanner:
             dest_pm = PatternMatcher()
             contents.basedir_contents[bd.basedir_relpath] = dest_pm
             for relpath, direntry in pm.matches():
-                if relpath in contents.transitive_relpaths:
-                    # Ignore - implicit no match because we have already seen it.
-                    continue
-                if relpath not in self.all_entries:
-                    self.all_entries[relpath] = direntry
+                entry_key = (bd.basedir_relpath, relpath)
+                if entry_key not in self.all_entries:
+                    self.all_entries[entry_key] = direntry
                 if bd.predicate.matches(relpath, direntry):
+                    owner = self.path_owners.get(relpath)
+                    if owner is not None:
+                        owner_name, previous = owner
+                        if previous.path != direntry.path and not _identical_entries(
+                            previous, direntry
+                        ):
+                            raise ValueError(
+                                f"Conflicting artifact path {relpath}: "
+                                f"{previous.path} and {direntry.path}"
+                            )
+                        self.matched_relpaths.add(entry_key)
+                        if owner_name != cd.name:
+                            continue
+                    else:
+                        self.path_owners[relpath] = (cd.name, direntry)
                     # Match. Add it.
-                    self.matched_relpaths.add(relpath)
+                    self.matched_relpaths.add(entry_key)
                     dest_pm.add_entry(relpath, direntry)
-                    contents.transitive_relpaths.add(relpath)
 
         # Memorize that we have processed this descriptor.
         self.components[cd.name] = contents

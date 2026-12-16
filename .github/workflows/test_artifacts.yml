@@ -67,17 +67,15 @@ on:
         description: >-
           Directly select which test components to run by name, e.g.
           "test:rocblas,test:hipblas" or '["test:rocblas"]'. Only the listed
-          components are tested. Leave empty to run all. When combined with
-          changed_projects, the effective test set is the intersection of
-          both filters.
+          components are tested, and a listed component runs even if
+          changed_projects scoped it out. Leave empty to run all.
         type: string
       changed_projects:
         description: >-
           Comma-separated list of changed projects used for dependency-graph
           scoping (e.g., "rocblas,hipblas"). Tests run for the listed projects
-          AND their downstream consumers. Leave empty to run all. When combined
-          with test_labels, the effective test set is the intersection of both
-          filters.
+          AND their downstream consumers. Leave empty to run all. An explicit
+          test_labels entry takes precedence over this scoping.
         type: string
         default: ""
       skip_stages:
@@ -179,15 +177,12 @@ jobs:
     if: ${{ inputs.tests_enabled }}
     runs-on: ubuntu-26.04
     outputs:
-      sanity_component: ${{ steps.configure.outputs.sanity_component }}
-      components: ${{ steps.configure.outputs.components }}
-      platform: ${{ steps.configure.outputs.platform }}
-      shard_arr: ${{ steps.configure.outputs.shard_arr }}
+      test_config: ${{ steps.configure.outputs.test_config }}
     steps:
       - name: "Quartz - started - test ROCm artifacts"
         continue-on-error: true
         if: ${{ vars.NOTIFY_QUARTZ_ENABLED == 'true' }}
-        uses: ROCm/Quartz/.github/actions/notify_quartz@f386a9756620938616af0b4d5d04b24ae6e0353f # notify_quartz/v1.1.1
+        uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: started
           reporting_workflow: test_artifacts.yml
@@ -214,14 +209,21 @@ jobs:
         continue-on-error: true
 
       - name: Setting up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: 3.12
+
+      # Required by determine_rocm_test_dependencies.py, which parses the
+      # super-project CMake to attribute components to the monorepo they come
+      # from. Keep the pin in sync with requirements-test.txt.
+      - name: Installing Python requirements
+        run: pip install cmake-parser==0.9.2
 
       - name: "Determine test dependencies"
         id: test_deps
         # Reads the committed consumer graph directly (no fetch/configure); kept
-        # in sync by test_consumer_graph_drift.yml.
+        # in sync by test_consumer_graph_drift.yml. A whole-monorepo scope also
+        # parses the super-project CMake for per-component attribution.
         shell: bash
         env:
           CHANGED_PROJECTS: ${{ inputs.changed_projects }}
@@ -235,6 +237,8 @@ jobs:
         env:
           ARTIFACT_GROUP: ${{ inputs.artifact_group }}
           AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+          # include/exclude_family match these (family overrides included); empty = static matrix.
+          AMDGPU_TARGETS: ${{ inputs.amdgpu_targets }}
           TEST_TYPE: ${{ inputs.test_type }}
           TEST_LABELS: ${{ inputs.test_labels }}
           PROJECTS_TO_TEST: ${{ steps.test_deps.outputs.projects_to_test }}
@@ -252,7 +256,7 @@ jobs:
   test_sanity_check:
     name: 'Test Sanity Check'
     needs: configure_test_matrix
-    if: ${{ fromJSON(needs.configure_test_matrix.outputs.sanity_component).test_runner != '' }}
+    if: ${{ fromJSON(needs.configure_test_matrix.outputs.test_config).sanity_component.test_runner != '' }}
     uses: './.github/workflows/test_component.yml'
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
@@ -262,9 +266,11 @@ jobs:
       amdgpu_targets: ${{ inputs.amdgpu_targets }}
       # For workflow_dispatch, honor the explicit test_runs_on input if provided.
       # Otherwise, use the runner selected by fetch_test_configurations.py.
-      test_runs_on: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_runs_on) || fromJSON(needs.configure_test_matrix.outputs.sanity_component).test_runner }}
-      platform: ${{ needs.configure_test_matrix.outputs.platform }}
-      component: ${{ needs.configure_test_matrix.outputs.sanity_component }}
+      # Keep in sync with _manual_test_runs_on() in fetch_test_configurations.py:
+      # container options are built for the runner chosen here.
+      test_runs_on: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_runs_on) || fromJSON(needs.configure_test_matrix.outputs.test_config).sanity_component.test_runner }}
+      platform: ${{ fromJSON(needs.configure_test_matrix.outputs.test_config).platform }}
+      component: ${{ toJSON(fromJSON(needs.configure_test_matrix.outputs.test_config).sanity_component) }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
@@ -282,14 +288,13 @@ jobs:
       ${{
         !failure() &&
         !cancelled() &&
-        needs.configure_test_matrix.outputs.components != '' &&
-        needs.configure_test_matrix.outputs.components != '[]' &&
-        !inputs.sanity_check_only_for_family
+        !inputs.sanity_check_only_for_family &&
+        join(fromJSON(needs.configure_test_matrix.outputs.test_config || '{"components":[]}').components.*.job_name, '') != ''
       }}
     strategy:
       fail-fast: false
       matrix:
-        components: ${{ fromJSON(needs.configure_test_matrix.outputs.components || '[]') }}
+        components: ${{ fromJSON(needs.configure_test_matrix.outputs.test_config || '{"components":[]}').components }}
     uses: './.github/workflows/test_component.yml'
     secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
@@ -301,19 +306,25 @@ jobs:
       #   1. For user-triggered workflow_dispatch, honor test_runs_on input if provided.
       #      Only applies to workflow_dispatch events (not PR/workflow_call chains).
       #      Bot-triggered runs (e.g., nightly from rockrel) skip this and use rules below.
+      #      CPU-only components skip it too; test_runs_on is a GPU runner.
+      #      So do whole_node components: test_runs_on hides GPUs they need.
       #   2. Multi-GPU components use the multi-GPU runner (required for correct execution)
       #   3. Per-component runner (set by fetch_test_configurations.py, includes CPU-only)
+      # Keep in sync with _manual_test_runs_on() in fetch_test_configurations.py:
+      # container options are built for the runner chosen here.
       test_runs_on: >-
         ${{
           (github.event_name == 'workflow_dispatch' &&
             !contains(github.actor, 'github-actions') &&
+            !matrix.components.linux_cpu_runner &&
+            !matrix.components.whole_node &&
             inputs.test_runs_on != '' &&
             inputs.test_runs_on) ||
           (matrix.components.multi_gpu_runner != '' &&
             matrix.components.multi_gpu_runner) ||
           matrix.components.test_runner
         }}
-      platform: ${{ needs.configure_test_matrix.outputs.platform }}
+      platform: ${{ fromJSON(needs.configure_test_matrix.outputs.test_config).platform }}
       component: ${{ toJSON(matrix.components) }}
       release_type: ${{ inputs.release_type }}
       repository: ${{ inputs.repository }}
@@ -330,7 +341,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: "Quartz - completed - test ROCm artifacts"
-        uses: ROCm/Quartz/.github/actions/notify_quartz@f386a9756620938616af0b4d5d04b24ae6e0353f # notify_quartz/v1.1.1
+        uses: ROCm/Quartz/.github/actions/notify_quartz@2d3d15630651544b1469f71da25da9b73ffa8667 # notify_quartz/v1.1.3
         with:
           run_phase: completed
           reporting_workflow: test_artifacts.yml

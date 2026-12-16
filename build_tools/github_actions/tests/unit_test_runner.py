@@ -119,13 +119,20 @@ class BuildCtestCommandTest(unittest.TestCase):
         self.assertEqual(cmd[le_idx + 1], "ex_gpu")
 
     def test_common_params_present(self):
-        cmd = self._build("quick", "", set())
+        with patch.object(test_runner, "use_gtest_only_sharding", False):
+            cmd = self._build("quick", "", set())
         self.assertIn("--output-on-failure", cmd)
         self.assertIn("--parallel", cmd)
         self.assertIn("--timeout", cmd)
         self.assertIn("--test-dir", cmd)
         self.assertIn("-V", cmd)
         self.assertIn("--tests-information", cmd)
+
+    def test_gtest_only_sharding_runs_every_entry(self):
+        """GTEST_ONLY_SHARDING_COMPONENTS shard by gtest case, not by ctest entry."""
+        with patch.object(test_runner, "use_gtest_only_sharding", True):
+            cmd = self._build("comprehensive", "", set())
+        self.assertNotIn("--tests-information", cmd)
 
     def test_category_exclude_label_applied(self):
         exclude_labels = {"quick_exclude", "standard_exclude"}
@@ -197,7 +204,11 @@ class BuildCtestCommandTest(unittest.TestCase):
         # run only the multi-GPU subset defined in the component's yaml.
         original = test_runner.test_component_job_name
         try:
-            for component in ("hipfft-multi-gpu", "rocfft-multi-gpu"):
+            for component in (
+                "hipfft-multi-gpu",
+                "rocfft-multi-gpu",
+                "rocblas-multi-gpu",
+            ):
                 test_runner.test_component_job_name = component
                 cmd = self._build("full", "", set())
                 idx = cmd.index("-L")
@@ -269,6 +280,40 @@ class ApplyComponentOverridesTest(unittest.TestCase):
     def test_component_without_parallel_override_uses_default(self):
         _, parallel = self._apply("rocwmma", 4)
         self.assertEqual(parallel, 4)
+
+    def _apply_env(self, job_name, runner_os):
+        env = {}
+        runner_env = {}
+        if runner_os is not None:
+            runner_env["RUNNER_OS"] = runner_os
+        with patch.dict(os.environ, runner_env, clear=False):
+            if runner_os is None:
+                os.environ.pop("RUNNER_OS", None)
+            test_runner.apply_component_overrides(
+                job_name,
+                "quick",
+                Path("/rocm"),
+                Path("/therock"),
+                "/rocm/bin/default",
+                env,
+                1,
+            )
+        return env
+
+    def test_sparse_solver_pool_workaround_is_linux_only(self):
+        for job_name in ("rocsparse", "hipsparse", "rocalution"):
+            self.assertEqual(
+                self._apply_env(job_name, "Linux")["HIP_MEM_POOL_USE_VM"], "0"
+            )
+            self.assertNotIn(
+                "HIP_MEM_POOL_USE_VM", self._apply_env(job_name, "Windows")
+            )
+            self.assertNotIn("HIP_MEM_POOL_USE_VM", self._apply_env(job_name, None))
+
+    def test_literal_env_still_applies_on_windows(self):
+        env = self._apply_env("rocprofiler-systems", "Windows")
+        self.assertEqual(env["OPAL_PREFIX"], "/rocm")
+        self.assertNotIn("HIP_MEM_POOL_USE_VM", env)
 
 
 class ValidTestCategoriesTest(unittest.TestCase):

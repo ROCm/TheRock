@@ -52,6 +52,7 @@ python build_tools/install_rocm_from_artifacts.py
     [--hiptensor | --no-hiptensor]
     [--libhipcxx | --no-libhipcxx]
     [--hipthreads | --no-hipthreads]
+    [--dev | --no-dev]
     [--tests | --no-tests]
     [--base-only]
 
@@ -107,6 +108,16 @@ Examples:
         --release 7.11.0a20260119 \
         --amdgpu-family gfx110X-all \
         --dry-run
+    ```
+- Adds `--dev` to any selection to also download the headers and CMake configs
+  needed to build against it (the `_dev` component of every selected artifact
+  and of the base artifacts), shown here for `--blas`:
+    ```
+    python build_tools/install_rocm_from_artifacts.py \
+        --run-id 14474448215 \
+        --amdgpu-family gfx94X-dcgpu \
+        --blas \
+        --dev
     ```
 You can select your AMD GPU family from therock_amdgpu_targets.cmake.
 
@@ -338,6 +349,22 @@ def _retrieve_multiarch_tarball(
     _untar_files(output_dir, destination)
 
 
+def _dev_component_patterns(artifact_patterns: list[str]) -> list[str]:
+    """Returns the missing '_dev' counterparts of '<artifact>_<component>' patterns.
+
+    Order is preserved and duplicates are dropped, so a list naming both
+    '<artifact>_lib' and '<artifact>_run' yields a single '<artifact>_dev', and
+    an artifact whose '_dev' component is already requested yields nothing.
+    """
+    dev_patterns = []
+    for pattern in artifact_patterns:
+        artifact_name, _, _component = pattern.rpartition("_")
+        dev_pattern = f"{artifact_name}_dev"
+        if dev_pattern not in artifact_patterns and dev_pattern not in dev_patterns:
+            dev_patterns.append(dev_pattern)
+    return dev_patterns
+
+
 def retrieve_artifacts_by_run_id(args):
     """
     If the user requested TheRock artifacts by CI (run ID), this function will retrieve those assets
@@ -393,6 +420,7 @@ def retrieve_artifacts_by_run_id(args):
         "core-kpack_lib",
         "core-ocl_lib",
         "core-ocl_dev",
+        "core-ocl_sys",
         "rocprofiler-sdk_lib",
         "host-suite-sparse_lib",
     ]
@@ -403,11 +431,20 @@ def retrieve_artifacts_by_run_id(args):
     if "microsoft" in platform.release().lower():
         base_artifact_patterns.append("wsl-rocdxg_lib")
 
+    # Building against a narrowed install needs the headers and CMake package
+    # configs that live in the _dev components, so --dev pairs each base
+    # artifact with its _dev counterpart (amd-llvm_dev, base_dev, ...).
+    # Otherwise those only arrive as a side effect of an unrelated selection
+    # such as --debug-tools.
+    if args.dev:
+        base_artifact_patterns.extend(_dev_component_patterns(base_artifact_patterns))
+
     if args.base_only:
         argv.extend(base_artifact_patterns)
     elif any(
         [
             args.sanity,
+            args.dev,
             args.aqlprofile,
             args.blas,
             args.debug_tools,
@@ -538,6 +575,11 @@ def retrieve_artifacts_by_run_id(args):
             extra_artifacts.append("hipblasltprovider")
         if args.prim:
             extra_artifacts.append("prim")
+            if args.dev:
+                # The installed rocthrust/hipcub CMake package configs depend on
+                # libhipcxx (find_package(libhipcxx) + libhipcxx::libhipcxx), so
+                # prim headers and configs are only usable with its _dev too.
+                argv.append("libhipcxx_dev")
         if args.rand:
             extra_artifacts.append("rand")
         if args.rccl:
@@ -605,23 +647,17 @@ def retrieve_artifacts_by_run_id(args):
             extra_artifacts.append("sparse")
         if args.rpp:
             extra_artifacts.append("rpp")
-            # test_rpp.py compiles the test suite against the installed tree,
-            # so the _lib expansion below is not sufficient:
-            #   rpp_dev      - lib/cmake/rpp for find_package(rpp), plus headers.
-            #   base_dev     - include/half/half.hpp, which api/rppdefs.h
-            #                  includes to define Rpp16f.
-            #   amd-llvm_dev - lib/llvm/lib/cmake/AMDDeviceLibs. rpp-config.cmake
-            #                  calls find_dependency(HIP), and hip-config-amd.cmake
-            #                  in turn resolves AMDDeviceLibs through the
-            #                  lib/cmake/AMDDeviceLibs shim in base_lib.
-            argv.append("rpp_dev")
-            argv.append("base_dev")
-            argv.append("amd-llvm_dev")
         if args.libhipcxx:
             extra_artifacts.append("libhipcxx")
             argv.append("amd-llvm_dev")
             argv.append("amd-llvm_lib")
             argv.append("base_dev_generic")
+            if args.tests:
+                # The amdclang c2h suite find_package()s rocthrust and hipcub,
+                # and the c2h helpers include Thrust headers unconditionally.
+                # Those headers and CMake package configs live in prim's _dev
+                # component (prim has no _lib, and its _test is not needed).
+                argv.append("prim_dev")
         if args.hipthreads:
             extra_artifacts.append("hipthreads")
             # hipthreads ships a static library (libhipthreads.a) and headers in
@@ -646,11 +682,13 @@ def retrieve_artifacts_by_run_id(args):
                 # extra_artifacts expansion below only pulls _lib/_test).
                 argv.append("rand_dev")
 
-        # Fetch _lib (always) and _test (when --tests) for each artifact.
-        # Some projects have self-contained _test archives (just test
-        # binaries), while others may also need executables or data from
+        # Fetch _lib (always), _dev (when --dev) and _test (when --tests) for
+        # each artifact. Some projects have self-contained _test archives (just
+        # test binaries), while others may also need executables or data from
         # _run. Add those explicitly above via argv.append("<name>_run").
         extra_artifact_patterns = [f"{a}_lib" for a in extra_artifacts]
+        if args.dev:
+            extra_artifact_patterns.extend([f"{a}_dev" for a in extra_artifacts])
         if args.tests:
             extra_artifact_patterns.extend([f"{a}_test" for a in extra_artifacts])
 
@@ -1089,6 +1127,14 @@ def main(argv):
         "--hipthreads",
         default=False,
         help="Include 'hipthreads' artifacts",
+        action=argparse.BooleanOptionalAction,
+    )
+
+    artifacts_group.add_argument(
+        "--dev",
+        default=False,
+        help="Include the development ('_dev') artifacts (headers, CMake package configs) "
+        "of the base artifacts and of every enabled library",
         action=argparse.BooleanOptionalAction,
     )
 
