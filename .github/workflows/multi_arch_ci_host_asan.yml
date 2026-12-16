@@ -13,7 +13,7 @@
 #
 # Pull requests run only with the ci:host-asan label. They build gfx90a plus
 # any families added by arch labels (e.g. ci:run-all-archs on bump PRs) and
-# test only gfx90a.
+# test gfx90a plus any family a ci:gfx* label names.
 #
 # Host-ASAN instruments host code only (`-Xarch_host -fsanitize=address`). It
 # leaves GPU_TARGETS untouched and needs no xnack+ device instrumentation
@@ -74,7 +74,8 @@ jobs:
       # (https://github.com/ROCm/TheRock/issues/9366). Other families opt in
       # through `build_variants` and `tests_on_trigger` once capacity allows.
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
-      # Pull requests test only gfx90a, even when arch labels add families.
+      # Pull requests test gfx90a without ci:gfx90a. A ci:gfx* label adds its
+      # family to the tests; other labels (ci:run-all-archs) only add builds.
       linux_test_amdgpu_families: ${{ github.event_name == 'pull_request' && 'gfx90a' || '' }}
       pull_request_opt_in_label: "ci:host-asan"
       pr_labels: ${{ inputs.pr_labels || '' }}
