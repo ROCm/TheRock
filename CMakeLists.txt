@@ -386,6 +386,8 @@ endforeach()
 list(APPEND THEROCK_SLIM_EXCLUDES "lib/llvm/lib/libclang.so*" "lib/llvm/bin/llvm-tblgen" "lib/llvm/bin/clang-tblgen")
 # roctracer installs its test programs even when THEROCK_BUILD_TESTING is OFF.
 list(APPEND THEROCK_SLIM_EXCLUDES "share/roctracer/test/**")
+# Documentation shipped by the bundled system libraries (hwloc PDF manuals, mpfr and expat docs).
+list(APPEND THEROCK_SLIM_EXCLUDES "lib/rocm_sysdeps/share/doc/**")
 
 if((THEROCK_ENABLE_ICF OR THEROCK_HIP_HIDE_INLINE_SYMBOLS OR THEROCK_MIOPEN_PACK_RELATIVE_RELOCS) AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "THEROCK_ENABLE_ICF, THEROCK_HIP_HIDE_INLINE_SYMBOLS, and THEROCK_MIOPEN_PACK_RELATIVE_RELOCS are supported only on Linux")
