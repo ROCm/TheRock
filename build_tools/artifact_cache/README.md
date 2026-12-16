@@ -1,4 +1,4 @@
-# Artifact cache
+# Artifact cache demo
 
 Tools for reusing prebuilt TheRock artifacts instead of rebuilding them, by
 matching a build's artifact fingerprints (`THEROCK_FPRINT`) with fingerprints
