@@ -327,9 +327,10 @@ therock_validate_amdgpu_targets()
 # Like THEROCK_BUILD_TESTING, defaults are set here in code and an explicit
 # -D<OPTION>=ON|OFF on the command line wins. Edit the defaults below to change
 # them. All options are OFF for every GPU target, except that these follow
-# THEROCK_SLIM_ARTIFACTS: ICF is ON on Linux, THEROCK_ENABLE_FLANG and
-# THEROCK_ENABLE_CLANG_TOOLS_EXTRA are OFF (ON otherwise), and
-# THEROCK_RELEASE_OPT_LEVEL is 2 (empty, i.e. CMake's -O3, otherwise).
+# THEROCK_SLIM_ARTIFACTS: ICF and THEROCK_MIOPEN_PACK_RELATIVE_RELOCS are ON on
+# Linux, THEROCK_ENABLE_FLANG and THEROCK_ENABLE_CLANG_TOOLS_EXTRA are OFF (ON
+# otherwise), and THEROCK_RELEASE_OPT_LEVEL is 2 (empty, i.e. CMake's -O3,
+# otherwise).
 ################################################################################
 
 # Link without .symtab (only .dynsym) and leave THEROCK_SLIM_EXCLUDES out of artifacts.
@@ -350,7 +351,11 @@ if(NOT DEFINED THEROCK_HIP_HIDE_INLINE_SYMBOLS)
 endif()
 # Pack MIOpen relative relocations; needs glibc 2.36 or newer at runtime.
 if(NOT DEFINED THEROCK_MIOPEN_PACK_RELATIVE_RELOCS)
-  set(THEROCK_MIOPEN_PACK_RELATIVE_RELOCS OFF)
+  if(THEROCK_SLIM_ARTIFACTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(THEROCK_MIOPEN_PACK_RELATIVE_RELOCS ON)
+  else()
+    set(THEROCK_MIOPEN_PACK_RELATIVE_RELOCS OFF)
+  endif()
 endif()
 # Build flang, MLIR and the Fortran runtimes (amdflang, OpenMP Fortran modules) with the compiler.
 if(NOT DEFINED THEROCK_ENABLE_FLANG)

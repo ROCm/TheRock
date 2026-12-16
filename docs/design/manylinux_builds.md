@@ -70,9 +70,11 @@ instead of CMake's `-O3`; set it to another level, or to empty to restore `-O3`.
 `THEROCK_ENABLE_ICF` enables
 LLD identical code folding, and `THEROCK_HIP_HIDE_INLINE_SYMBOLS` changes HIP
 inline symbol visibility. `THEROCK_MIOPEN_PACK_RELATIVE_RELOCS` enables packed
-relative relocations for MIOpen; only enable it when the target runtime loader
-supports them (for example, glibc 2.36 or newer). It is not suitable for the
-glibc 2.28 manylinux baseline. These options are currently Linux-only.
+relative relocations for MIOpen. It defaults to ON on Linux when
+`THEROCK_SLIM_ARTIFACTS` is ON, and `libMIOpen` then needs glibc 2.36 or newer
+at runtime; pass `-DTHEROCK_MIOPEN_PACK_RELATIVE_RELOCS=OFF` for builds that must
+run on the glibc 2.28 manylinux baseline. These options are currently
+Linux-only.
 
 Compatibility issues can come from a couple of places:
 
