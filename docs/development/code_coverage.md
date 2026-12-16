@@ -97,10 +97,10 @@ graph TD
 builds the instrumented stack, then fans out to
 `multi_arch_ci_coverage_report.yml` per project per GPU family.
 `COVERAGE_PROJECTS` in `build_tools/github_actions/configure_coverage_ci.py`
-lists the projects it runs for, by TheRock subproject name, with the binaries
-each report covers. The rest follows from the name: the
-`<PROJECT>_ENABLE_COVERAGE` option that instruments the project and its tests
-in `fetch_test_configurations.py`.
+lists the projects it runs for and the binaries each report covers. By
+default the report name also selects the `<PROJECT>_ENABLE_COVERAGE` option
+and test configuration. A nested project can use its parent's build option
+and select its own test jobs.
 
 ### Dispatching a run
 
@@ -204,13 +204,23 @@ follow-up.
 
 `projects_to_test` takes comma-separated names from `COVERAGE_PROJECTS`,
 case-insensitive. Empty selects all of them. The supported projects are
-`hipBLASLt` and `hipDNN`; see [Adding a project](#adding-a-project).
+`hipBLASLt`, `hipDNN`, and `tensilelite`; see [Adding a project](#adding-a-project).
 
-The hipBLASLt report covers the host code mapped in `libhipblaslt.so`,
-including dependency headers that the library instantiates. It does not
-include separate TensileLite objects or the test executable. The Jenkins
-Math CI report also uses the test executable and excludes dependency paths,
-so compare the two reports with those differences in mind.
+The hipBLASLt report reads `libhipblaslt.so` and excludes source paths under
+`projects/hipblaslt/tensilelite/`, including TensileLite headers instantiated
+in that library. It does not read the hipBLASLt test executable. The Jenkins
+Math CI report also reads the test executable and excludes other dependency
+paths, so compare the two reports with those differences in mind.
+
+The separate `tensilelite` report uses the same `HIPBLASLT_ENABLE_COVERAGE`
+build flag and collects profiles from the `tensilelite` and
+`tensilelite-common` test jobs. It reads `libtensilelite-host.so` and the three
+installed executables that link the client-common archive: `tensilelite-client`,
+`cpu-gemm-driver`, and `tensilelite-tests`. The quick tier exercises the client
+through `tensilelite-common`; standard also runs TensileLite's installed C++
+tests. The initial coverage lane is limited to `gfx94X-dcgpu` so quick runs
+include the common job. Other projects can still report on other families.
+Python coverage stays in the existing rocm-libraries component CI lane.
 
 ## Adding a project
 
@@ -223,17 +233,18 @@ so compare the two reports with those differences in mind.
    [Producing a report locally](#producing-a-report-locally).
 1. To run it in coverage CI, add its subproject name and the globs for its
    instrumented binaries to `COVERAGE_PROJECTS` in
-   `build_tools/github_actions/configure_coverage_ci.py`. The globs must match
-   what the project actually installs — a miss fails the report job rather than
-   publishing zero. The project also needs tests in
-   `fetch_test_configurations.py` and an entry in `COMPONENT_MAP` in
+   `build_tools/github_actions/configure_coverage_ci.py`. Match the installed
+   paths: the report warns about each unmatched glob and fails if none match.
+   The project also needs tests in
+   `fetch_test_configurations.py` and an entry per test job in `COMPONENT_MAP` in
    `build_tools/install_rocm_code_coverage_build.py`, since each test shard
-   passes `--replace-<project>` to that script.
+   passes `--replace-<job-name>` to that script.
 
 ## Adding a stage
 
 Coverage CI builds only `compiler-runtime` and `math-libs`, so every project in
-`COVERAGE_PROJECTS` must be in `math-libs`; a unit test checks this. Covering a
+`COVERAGE_PROJECTS` must get its binaries from `math-libs`; a unit test checks
+this. Covering a
 project from another stage, such as `rccl` in `comm-libs`, needs a build job for
 that stage in `multi_arch_ci_coverage_linux.yml` that also receives
 `coverage_cmake_options`. A stage needs its inbound artifacts built first: check

@@ -45,6 +45,8 @@ COMPONENT_MAP = {
     "hipblas": ("blas", "hipBLAS"),
     "rocblas": ("blas", "rocBLAS"),
     "hipblaslt": ("blas", "hipBLASLt"),
+    "tensilelite": ("blas", "tensilelite"),
+    "tensilelite-common": ("blas", "tensilelite"),
     "hipdnn": ("hipdnn", "hipDNN"),
     "hiprand": ("rand", "hipRAND"),
     "rocrand": ("rand", "rocRAND"),
@@ -259,9 +261,11 @@ def main(argv):
     # collect artifacts details as per the user options
     artifacts = {}
     for comp, (name, folder) in COMPONENT_MAP.items():
-        if not getattr(args, f"replace_{comp}"):
+        if not getattr(args, f"replace_{comp.replace('-', '_')}"):
             continue  # skip for non-selected components
-        artifacts.setdefault(name, []).append(folder)
+        folders = artifacts.setdefault(name, [])
+        if folder not in folders:
+            folders.append(folder)
 
     if not artifacts:
         log("No --replace-* components specified; nothing to download.")

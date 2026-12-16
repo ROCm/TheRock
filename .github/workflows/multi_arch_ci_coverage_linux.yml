@@ -250,6 +250,7 @@ jobs:
       project_name: ${{ matrix.coverage.project_name }}
       test_component: ${{ matrix.coverage.test_component }}
       object_globs: ${{ matrix.coverage.object_globs }}
+      ignore_filename_regex: ${{ matrix.coverage.ignore_filename_regex }}
       fetch_artifact_args: ${{ matrix.coverage.fetch_artifact_args }}
       amdgpu_families: ${{ matrix.coverage.amdgpu_families }}
       test_type: ${{ inputs.test_type || 'standard' }}

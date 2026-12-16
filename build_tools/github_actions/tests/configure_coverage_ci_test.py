@@ -16,8 +16,13 @@ sys.path.insert(0, os.fspath(Path(__file__).parent.parent.parent))
 
 import configure_coverage_ci
 import fetch_test_configurations
+import install_rocm_code_coverage_build
 from _therock_utils.build_topology import get_topology
-from configure_coverage_ci import COVERAGE_PROJECTS, GROUP_CMAKE_OPTIONS
+from configure_coverage_ci import (
+    COVERAGE_PROJECTS,
+    GROUP_CMAKE_OPTIONS,
+    CoverageProject,
+)
 
 THEROCK_ROOT = Path(__file__).resolve().parents[3]
 
@@ -31,14 +36,21 @@ class CoverageProjectsTest(unittest.TestCase):
                 rf"set\(THEROCK_COVERAGE_ROCM_{group}_PROJECTS\s([^)]*)\)", cmake_lists
             )
             subprojects.update(match.group(1).split())
-        for name in COVERAGE_PROJECTS:
+        for name, project in COVERAGE_PROJECTS.items():
             with self.subTest(project=name):
-                self.assertIn(name, subprojects)
+                self.assertIn(project.build_project or name, subprojects)
 
     def test_projects_have_tests(self):
-        for name in COVERAGE_PROJECTS:
-            with self.subTest(project=name):
-                self.assertIn(name.lower(), fetch_test_configurations.test_matrix)
+        for name, project in COVERAGE_PROJECTS.items():
+            for component in project.test_components or (name.lower(),):
+                with self.subTest(project=name, component=component):
+                    self.assertIn(component, fetch_test_configurations.test_matrix)
+                    job_name = fetch_test_configurations.test_matrix[component][
+                        "job_name"
+                    ]
+                    self.assertIn(
+                        job_name, install_rocm_code_coverage_build.COMPONENT_MAP
+                    )
 
     def test_report_artifacts_are_built_by_math_libs(self):
         producers = get_topology().get_artifact_to_producer_stages()
@@ -47,6 +59,8 @@ class CoverageProjectsTest(unittest.TestCase):
         )
         for job in json.loads(outputs["coverage_matrix"]):
             for arg in job["fetch_artifact_args"].split():
+                if arg == "--tests":
+                    continue
                 artifact = arg.removeprefix("--")
                 with self.subTest(project=job["project_name"], artifact=artifact):
                     self.assertIn("math-libs", producers.get(artifact, []))
@@ -59,6 +73,32 @@ class GroupCmakeOptionsTest(unittest.TestCase):
             name = re.fullmatch(r"-D(\w+)=ON", option).group(1)
             with self.subTest(option=name):
                 self.assertRegex(cmake_lists, rf"\boption\(\s*{name}\s")
+
+
+class InstallCoverageArtifactsTest(unittest.TestCase):
+    def test_both_tensilelite_jobs_install_the_same_coverage_objects(self):
+        installer = install_rocm_code_coverage_build
+        out = Path("build")
+        for component in ("tensilelite", "tensilelite-common"):
+            with (
+                self.subTest(component=component),
+                mock.patch.object(installer, "install_from_artifacts_main"),
+                mock.patch.object(
+                    installer, "download_replacement_artifacts", return_value=out
+                ) as download,
+                mock.patch.object(
+                    installer, "replace_instrumented_libraries"
+                ) as replace,
+            ):
+                installer.main(
+                    [
+                        "--code-coverage-run-id=1",
+                        f"--replace-{component}",
+                        "--output-dir=build",
+                    ]
+                )
+                self.assertEqual(list(download.call_args.args[1]), ["blas"])
+                replace.assert_called_once_with({"blas": ["tensilelite"]}, out, out)
 
 
 class ParseProjectsTest(unittest.TestCase):
@@ -137,6 +177,7 @@ class BuildOutputsTest(unittest.TestCase):
                     "project_name": "hipdnn",
                     "test_component": "hipdnn",
                     "object_globs": "lib/libhipdnn_backend.so*",
+                    "ignore_filename_regex": "",
                     "fetch_artifact_args": "--hipdnn",
                     "amdgpu_families": family,
                 }
@@ -153,12 +194,19 @@ class BuildOutputsTest(unittest.TestCase):
         )
 
     def test_settings_follow_from_the_subproject_name(self):
-        with mock.patch.dict(
-            COVERAGE_PROJECTS,
-            {"rocSOLVER": ("lib/librocsolver.so*", "bin/rocsolver-bench")},
-        ), mock.patch.dict(
-            fetch_test_configurations.test_matrix,
-            {"rocsolver": {"fetch_artifact_args": "--solver --tests --blas"}},
+        with (
+            mock.patch.dict(
+                COVERAGE_PROJECTS,
+                {
+                    "rocSOLVER": CoverageProject(
+                        ("lib/librocsolver.so*", "bin/rocsolver-bench")
+                    )
+                },
+            ),
+            mock.patch.dict(
+                fetch_test_configurations.test_matrix,
+                {"rocsolver": {"fetch_artifact_args": "--solver --tests --blas"}},
+            ),
         ):
             outputs = configure_coverage_ci.build_outputs(
                 ["hipDNN", "rocSOLVER"], ["gfx94X-dcgpu"]
@@ -174,10 +222,64 @@ class BuildOutputsTest(unittest.TestCase):
                 "project_name": "rocsolver",
                 "test_component": "rocsolver",
                 "object_globs": "lib/librocsolver.so*,bin/rocsolver-bench",
+                "ignore_filename_regex": "",
                 "fetch_artifact_args": "--solver --blas",
                 "amdgpu_families": "gfx94X-dcgpu",
             },
         )
+
+    def test_tensilelite_uses_hipblaslt_build_with_separate_report(self):
+        projects = configure_coverage_ci.parse_projects("TensileLite")
+        outputs = configure_coverage_ci.build_outputs(projects, ["gfx94X-dcgpu"])
+        self.assertEqual(
+            outputs["coverage_cmake_options"], "-DHIPBLASLT_ENABLE_COVERAGE=ON"
+        )
+        self.assertEqual(
+            json.loads(outputs["coverage_matrix"]),
+            [
+                {
+                    "project_name": "tensilelite",
+                    "test_component": "tensilelite,tensilelite-common",
+                    "object_globs": "lib/libtensilelite-host.so*,"
+                    "libexec/hipblaslt/tensilelite/tensilelite-client,"
+                    "bin/hipblaslt-tensilelite/cpu-gemm-driver,"
+                    "bin/hipblaslt-tensilelite/tensilelite-tests",
+                    "ignore_filename_regex": "",
+                    "fetch_artifact_args": "--blas --tests",
+                    "amdgpu_families": "gfx94X-dcgpu",
+                }
+            ],
+        )
+        both = configure_coverage_ci.build_outputs(
+            ["hipBLASLt", *projects], ["gfx94X-dcgpu"]
+        )
+        self.assertEqual(
+            both["coverage_cmake_options"], outputs["coverage_cmake_options"]
+        )
+        self.assertEqual(
+            [job["project_name"] for job in json.loads(both["coverage_matrix"])],
+            ["hipblaslt", "tensilelite"],
+        )
+
+    def test_tensilelite_skips_unvalidated_families(self):
+        projects = ["tensilelite"]
+        supported, unsupported = "gfx94X-dcgpu", "gfx110X-dgpu"
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            outputs = configure_coverage_ci.build_outputs(
+                projects, [unsupported, supported]
+            )
+        self.assertIn(
+            f"Skipping tensilelite coverage on {unsupported}", stderr.getvalue()
+        )
+        self.assertEqual(
+            json.loads(outputs["families_matrix_json"]), [{"amdgpu_family": supported}]
+        )
+        self.assertEqual(
+            [job["amdgpu_families"] for job in json.loads(outputs["coverage_matrix"])],
+            [supported],
+        )
+        with self.assertRaisesRegex(ValueError, "No coverage projects"):
+            configure_coverage_ci.build_outputs(projects, [unsupported])
 
     def test_group_options_add_cmake_options_but_not_report_jobs(self):
         outputs = configure_coverage_ci.build_outputs(
@@ -214,6 +316,7 @@ class MainTest(unittest.TestCase):
                     "project_name": "hipblaslt",
                     "test_component": "hipblaslt",
                     "object_globs": "lib/libhipblaslt.so*",
+                    "ignore_filename_regex": r"(^|/)projects/hipblaslt/tensilelite/",
                     "fetch_artifact_args": "--blas",
                     "amdgpu_families": "gfx94X-dcgpu",
                 }
