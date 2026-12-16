@@ -467,7 +467,8 @@ jobs:
       contents: read
       id-token: write
 
-  # Runs whenever the build includes gfx950-dcgpu.
+  # Runs whenever configure_multi_arch_ci.py decided XLA tests should run
+  # (JAX is being built and gfx950-dcgpu has a runner available).
   # build_jax_wheels below waits on this: a red XLA run blocks the JAX wheel build.
   test_xla:
     needs: [build_python_packages]
@@ -476,9 +477,7 @@ jobs:
       ${{
         !failure() && !cancelled() &&
         !contains(needs.*.result, 'cancelled') &&
-        fromJSON(inputs.build_config).build_jax == true &&
-        contains(fromJSON(inputs.build_config).dist_amdgpu_families, 'gfx950-dcgpu') &&
-        fromJSON(inputs.build_config).per_family_info_by_dict['gfx950-dcgpu']['test-runs-on'] != ''
+        fromJSON(inputs.build_config).run_xla_tests == true
       }}
     uses: ./.github/workflows/test_multi_arch_linux_xla.yml
     with:

@@ -2892,8 +2892,8 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
     @patch("configure_multi_arch_ci.select_build_runner")
     def test_windows_tarballs_use_large_linux_runner(self, select_runner):
-        select_runner.side_effect = (
-            lambda platform, variant, size, triggers: f"{platform}-{size}"
+        select_runner.side_effect = lambda platform, variant, size, triggers: (
+            f"{platform}-{size}"
         )
         result = cm.expand_build_configs(
             self._inputs(),
@@ -3201,6 +3201,78 @@ class TestExpandBuildConfigs(unittest.TestCase):
             for entry in per_family:
                 self.assertIn(entry["amdgpu_family"], by_dict)
                 self.assertEqual(by_dict[entry["amdgpu_family"]], entry)
+
+    def test_run_xla_tests_true_when_jax_builds_and_gfx950_available(self):
+        """run_xla_tests is True, and a gfx950-dcgpu runner resolved in
+        per_family_info_by_dict, when JAX builds and gfx950-dcgpu has a runner.
+
+        test_only_families forces a test runner for gfx950-dcgpu regardless of
+        trigger, isolating this test from trigger-based test gating.
+        """
+        targets = cm.TargetSelection(
+            linux_families=["gfx950"],
+            linux_test_only_families=["gfx950"],
+        )
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_jax=True),
+        )
+
+        self.assertIsNotNone(result.linux)
+        entry = result.linux.per_family_info[0]
+        self.assertEqual(entry["amdgpu_family"], "gfx950-dcgpu")
+        self.assertNotEqual(entry["test-runs-on"], "")
+        self.assertEqual(
+            result.linux.per_family_info_by_dict["gfx950-dcgpu"]["test-runs-on"],
+            entry["test-runs-on"],
+        )
+        self.assertTrue(result.linux.run_xla_tests)
+
+    def test_run_xla_tests_false_when_jax_not_built(self):
+        """run_xla_tests is False when JAX isn't being built this run, even
+        though gfx950-dcgpu has a runner available (per_family_info_by_dict is
+        only "where", not "whether").
+        """
+        targets = cm.TargetSelection(
+            linux_families=["gfx950"],
+            linux_test_only_families=["gfx950"],
+        )
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_jax=False),
+        )
+
+        self.assertIsNotNone(result.linux)
+        entry = result.linux.per_family_info[0]
+        self.assertNotEqual(entry["test-runs-on"], "")
+        self.assertNotEqual(
+            result.linux.per_family_info_by_dict["gfx950-dcgpu"]["test-runs-on"], ""
+        )
+        self.assertFalse(result.linux.run_xla_tests)
+
+    def test_run_xla_tests_false_when_gfx950_dcgpu_absent(self):
+        """run_xla_tests is False when gfx950-dcgpu isn't in this run, even
+        though JAX is being built (for the families that are present).
+        """
+        targets = cm.TargetSelection(
+            linux_families=["gfx94x"],
+        )
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_jax=True),
+        )
+
+        self.assertIsNotNone(result.linux)
+        family_names = {f["amdgpu_family"] for f in result.linux.per_family_info}
+        self.assertNotIn("gfx950-dcgpu", family_names)
+        self.assertNotIn("gfx950-dcgpu", result.linux.per_family_info_by_dict)
+        self.assertFalse(result.linux.run_xla_tests)
 
     def test_build_config_includes_python_package_test_matrix(self):
         targets = cm.TargetSelection(
@@ -4782,6 +4854,7 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
             "build_runs_on_tarballs",
             "build_runs_on_native_package",
             "per_family_info_by_dict",
+            "run_xla_tests",
         }
         self.assertEqual(
             yaml_fields,
