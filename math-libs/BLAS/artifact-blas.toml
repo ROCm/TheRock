@@ -70,6 +70,10 @@ include = [
   "lib/hipblaslt/library/**",
   "lib/hipblaslt/rocisa/**",
 ]
+# The Python extension under bin/stinkytofu is only for the test job.
+exclude = [
+  "bin/stinkytofu/**",
+]
 [components.dbg."math-libs/BLAS/hipBLASLt/stage"]
 [components.dev."math-libs/BLAS/hipBLASLt/stage"]
 include = [
@@ -107,6 +111,8 @@ include = [
   # TensileLite C++ tests (test_runner runs ctest from bin/hipblaslt-tensilelite/;
   # needs CTestTestfile.cmake, the test binary, and its data/ fixtures)
   "bin/hipblaslt-tensilelite/**",
+  # StinkyTofu CPU test binaries, Python bindings, and fixtures.
+  "bin/stinkytofu/**",
 ]
 
 # rocBLAS

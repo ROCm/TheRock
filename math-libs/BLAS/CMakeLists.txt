@@ -165,6 +165,18 @@ if(WIN32)
   set(_tensilelite_build_testing OFF)
 endif()
 
+# These host tests need only one build family. In a split build, do not build
+# another copy on every shard just because the distribution includes gfx94X.
+set(_stinkytofu_test_families "${THEROCK_AMDGPU_FAMILIES}")
+if(NOT _stinkytofu_test_families)
+  set(_stinkytofu_test_families "${THEROCK_DIST_AMDGPU_FAMILIES}")
+endif()
+set(_stinkytofu_build_testing OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND THEROCK_BUILD_TESTING
+    AND "gfx94X-dcgpu" IN_LIST _stinkytofu_test_families)
+  set(_stinkytofu_build_testing ON)
+endif()
+
 therock_cmake_subproject_declare(hipBLASLt
   EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hipblaslt"
   ADDITIONAL_SOURCE_INPUTS
@@ -184,6 +196,7 @@ therock_cmake_subproject_declare(hipBLASLt
     "-DTENSILELITE_ENABLE_CLIENT=${_tensilelite_build_testing}"
     -DHIPBLASLT_BUILD_TESTING=${THEROCK_BUILD_TESTING}
     -DHIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS=${THEROCK_BUILD_TESTING}
+    "-DHIPBLASLT_INSTALL_STINKYTOFU_TEST_ARTIFACTS=${_stinkytofu_build_testing}"
     -DROCISA_USE_STABLE_ABI=ON
     -DHIPBLASLT_ENABLE_ROCROLLER=${_enable_rocRoller}
     -DHIPBLASLT_ENABLE_FETCH=OFF

@@ -720,6 +720,18 @@ test_matrix = {
             ],
         },
     },
+    "stinkytofu": {
+        "job_name": "stinkytofu",
+        "fetch_artifact_args": "--blas --tests",
+        "timeout_minutes": 10,
+        "test_script": f"python {_get_script_path('test_stinkytofu.py')}",
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        # The host tests do not need a GPU. Build and schedule one copy.
+        "include_family": {"linux": ["gfx94X-dcgpu"]},
+        "total_shards_dict": {"linux": 1},
+    },
     "origami": {
         "job_name": "origami",
         "fetch_artifact_args": "--blas --tests",

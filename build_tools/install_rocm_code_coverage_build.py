@@ -39,7 +39,7 @@ from _therock_utils.cmake_amdgpu_targets import amdgpu_family_map, expand_famili
 # that ships the instrumented library. rocBLAS is packaged in the 'blas'
 # artifact and rocSOLVER in the 'solver' artifact (see BUILD_TOPOLOGY.toml).
 COMPONENT_MAP = {
-    # component: (artifact_name, library_folder),
+    # component: (artifact_name, scoped-path regex),
     "rocfft": ("fft", "rocFFT"),
     "hipfft": ("fft", "hipFFT"),
     "hipblas": ("blas", "hipBLAS"),
@@ -47,6 +47,7 @@ COMPONENT_MAP = {
     "hipblaslt": ("blas", "hipBLASLt"),
     "tensilelite": ("blas", "tensilelite"),
     "tensilelite-common": ("blas", "tensilelite"),
+    "stinkytofu": ("blas", r"(?:stinkytofu|rocisa)"),
     "hipdnn": ("hipdnn", "hipDNN"),
     "hiprand": ("rand", "hipRAND"),
     "rocrand": ("rand", "rocRAND"),
