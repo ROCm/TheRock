@@ -423,6 +423,8 @@ class TestCIInputsFromEnviron(unittest.TestCase):
                 "THEROCK_CHECKOUT_COMMIT": "a" * 40,
                 "PULL_REQUEST_OPT_IN_LABEL": "ci:host-asan",
                 "PULL_REQUEST_OPT_OUT_LABEL": "ci:no-host-asan",
+                "LINUX_TEST_AMDGPU_FAMILIES": "gfx90a, gfx950",
+                "WINDOWS_TEST_AMDGPU_FAMILIES": "gfx1151",
             },
         )
         self.assertEqual(inputs.linux_amdgpu_families, ["gfx94x", "gfx120x"])
@@ -454,6 +456,8 @@ class TestCIInputsFromEnviron(unittest.TestCase):
         self.assertEqual(inputs.checkout_commit, "a" * 40)
         self.assertEqual(inputs.pull_request_opt_in_label, "ci:host-asan")
         self.assertEqual(inputs.pull_request_opt_out_label, "ci:no-host-asan")
+        self.assertEqual(inputs.linux_test_amdgpu_families, ["gfx90a", "gfx950"])
+        self.assertEqual(inputs.windows_test_amdgpu_families, ["gfx1151"])
 
     def test_pull_request_extracts_labels(self):
         """PR labels are extracted from event.pull_request.labels."""
@@ -1034,6 +1038,15 @@ class TestShouldSkipCI(unittest.TestCase):
         bypass either input.
         """
         cases = [
+            ("windows-driver", "ci:windows-driver", "", [], True),
+            ("windows-driver", "ci:windows-driver", "", ["ci:windows-driver"], False),
+            (
+                "windows-driver",
+                "ci:windows-driver",
+                "",
+                ["ci:windows-driver", "ci:skip"],
+                True,
+            ),
             ("host-asan", "ci:host-asan", "", ["ci:asan"], True),
             ("host-asan", "ci:host-asan", "", ["ci:host-asan"], False),
             ("asan", "ci:host-asan", "", ["ci:asan"], True),
@@ -1689,6 +1702,119 @@ class TestDecideJobs(unittest.TestCase):
         )
         self.assertEqual(decision.rebuild_stages, ["math-libs"])
 
+    @patch.dict(os.environ, {"STAGE_REUSE_MODE": "reuse-stage"})
+    @patch("configure_multi_arch_ci.compute_auto_stage_reuse")
+    def test_windows_driver_always_rebuilds_only_compiler_runtime(self, mock_reuse):
+        inputs = self._inputs(
+            build_variant="windows-driver",
+            prebuilt_stages="all",
+            baseline_run_id="67890",
+            baseline_repository="ROCm/TheRock",
+            changed_projects=["clr"],
+            pr_labels=["test:rocblas", "ci:build-pytorch", "ci:build-jax"],
+        )
+        jobs = cm.decide_jobs(inputs, cm.GitContext(), cm.TargetSelection())
+
+        self.assertEqual(jobs.build_rocm.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.build_rocm.rebuild_stages, ["compiler-runtime"])
+        self.assertEqual(
+            set(jobs.build_rocm.skipped_stages),
+            set(cm._get_all_build_stages()) - {"compiler-runtime"},
+        )
+        self.assertEqual(jobs.build_rocm.prebuilt_stages, [])
+        self.assertEqual(jobs.build_rocm.baseline_run_id, "")
+        self.assertEqual(jobs.build_rocm.baseline_repository, "")
+        self.assertEqual(jobs.build_rocm.rebuild_artifacts, [])
+        self.assertEqual(jobs.build_rocm.reusable_artifacts, [])
+        self.assertIsNone(jobs.auto_stage_reuse)
+        for group in (
+            jobs.test_rocm,
+            jobs.build_rocm_python,
+            jobs.build_pytorch,
+            jobs.test_pytorch,
+            jobs.build_jax,
+        ):
+            self.assertEqual(group.action, cm.JobAction.SKIP)
+        mock_reuse.assert_not_called()
+
+    def test_windows_driver_disables_distribution_jobs_despite_pr_labels(self):
+        for event_name in ("pull_request", "workflow_dispatch", "schedule"):
+            with self.subTest(event_name=event_name):
+                inputs = self._inputs(
+                    event_name=event_name,
+                    build_variant="windows-driver",
+                    run_rocm_tests=True,
+                    build_pytorch=True,
+                    build_jax=True,
+                    pr_labels=[
+                        "ci:windows-driver",
+                        "ci:gfx110x",
+                        "ci:build-python-packages",
+                        "ci:build-native-windows",
+                        "ci:build-pytorch",
+                        "ci:build-jax",
+                        "test:rocblas",
+                    ],
+                )
+                targets = cm.TargetSelection(
+                    linux_families=["gfx94x"],
+                    windows_families=["gfx110x", "gfx1151", "gfx120x"],
+                    windows_test_only_families=["gfx110x"],
+                )
+                jobs = cm.decide_jobs(inputs, cm.GitContext(), targets)
+                builds = cm.expand_build_configs(
+                    ci_inputs=inputs,
+                    git_context=cm.GitContext(),
+                    targets=targets,
+                    jobs=jobs,
+                )
+                self.assertIsNone(builds.linux)
+                windows = builds.windows
+                self.assertEqual(windows.build_variant_label, "windows-driver")
+                self.assertEqual(
+                    windows.build_variant_cmake_preset, "windows-release-driver"
+                )
+                self.assertTrue(windows.build_rocm)
+                self.assertEqual(len(windows.per_family_info), 3)
+                self.assertTrue(
+                    all(
+                        not family["tests_enabled"]
+                        for family in windows.per_family_info
+                    )
+                )
+                self.assertFalse(windows.build_native_linux)
+                self.assertFalse(windows.build_native_windows)
+                self.assertFalse(windows.build_python_packages)
+                self.assertFalse(windows.build_pytorch)
+                self.assertFalse(windows.build_jax)
+                self.assertEqual(windows.test_python_packages_matrix, [])
+                self.assertEqual(windows.pytorch_build_matrix, [])
+                self.assertEqual(windows.jax_build_matrix, [])
+                self.assertEqual(windows.rocm_package_find_links_url, "")
+                self.assertEqual(windows.rocm_package_index_url, "")
+
+    def test_windows_driver_label_preserves_standard_release_configuration(self):
+        inputs = self._inputs(
+            pr_labels=["ci:windows-driver"],
+            built_rocm_version="10.2.0.dev0+abcdef",
+        )
+        targets = cm.TargetSelection(
+            linux_families=["gfx94x"], windows_families=["gfx110x"]
+        )
+        jobs = cm.decide_jobs(inputs, cm.GitContext(), targets)
+        builds = cm.expand_build_configs(
+            ci_inputs=inputs,
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=jobs,
+        )
+        self.assertEqual(jobs.build_rocm.skipped_stages, [])
+        self.assertEqual(jobs.test_rocm.action, cm.JobAction.RUN)
+        self.assertIsNotNone(builds.linux)
+        self.assertEqual(builds.windows.build_variant_cmake_preset, "windows-release")
+        self.assertTrue(builds.windows.build_python_packages)
+        self.assertTrue(builds.windows.build_native_windows)
+
     def test_build_stages_allowlist_skips_complement(self):
         """Stages outside the build_stages allowlist are skipped."""
         result = cm.decide_jobs(
@@ -1728,6 +1854,16 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(
             cm._get_allowed_test_labels_for_stages(["debug-tools"]),
             ["rocgdb-cpu", "rocgdb-gpu", "rocr-debug-agent"],
+        )
+
+    def test_math_libs_stage_allows_hipblaslt_rocjitsu_race_label(self):
+        stages = ["math-libs", "emulation"]
+        labels = ["test:hipblaslt-rocjitsu-race"]
+        self.assertEqual(
+            cm._apply_stage_test_labels(
+                "Linux", labels, stages, cm._get_allowed_test_labels_for_stages(stages)
+            ),
+            labels,
         )
 
     @patch("configure_multi_arch_ci.compute_auto_stage_reuse")
@@ -2513,7 +2649,7 @@ class TestSelectTargets(unittest.TestCase):
         self.assertNotIn("gfx950", result.linux_build_only_families)
 
     def test_test_only_label_without_build_raises_error(self):
-        """ci:test:gfx* labels without corresponding build label raises error."""
+        """Test families without a corresponding build raise an error."""
         inputs = cm.CIInputs(
             run_id="12345",
             event_name="pull_request",
@@ -2527,6 +2663,15 @@ class TestSelectTargets(unittest.TestCase):
             ValueError, "ci:test:gfx950 label requires a corresponding build label"
         ):
             cm.select_targets(inputs)
+        # Likewise for *_test_amdgpu_families: gfx1151 is listed but not built.
+        for platform in ("linux", "windows"):
+            families = {
+                f"{platform}_amdgpu_families": ["gfx110x"],
+                f"{platform}_test_amdgpu_families": ["gfx1151"],
+            }
+            with self.subTest(platform=platform):
+                with self.assertRaisesRegex(ValueError, f"not built on {platform}"):
+                    cm.select_targets(replace(inputs, pr_labels=[], **families))
 
     def test_test_only_label_with_build_only_label_is_valid(self):
         """ci:test:gfx* works when paired with ci:build:gfx* (not just ci:gfx*)."""
@@ -3268,6 +3413,43 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
         self.assertFalse(result.linux.build_native_linux)
 
+    def test_artifact_cache_label_enables_the_cache_job(self):
+        """ci:artifact-cache turns the cache on for both platforms, CI runs only."""
+        targets = cm.TargetSelection(
+            linux_families=["gfx94x"], windows_families=["gfx110x"]
+        )
+        cases = {
+            "labeled CI run": (["ci:artifact-cache"], "ci", True),
+            "no label": ([], "ci", False),
+            "release run": (["ci:artifact-cache"], "nightly", False),
+        }
+        for name, (labels, release_type, expected) in cases.items():
+            with self.subTest(name):
+                with patch(
+                    "configure_multi_arch_ci._get_published_rocm_version",
+                    return_value="10.2.0",
+                ):
+                    result = cm.expand_build_configs(
+                        ci_inputs=self._inputs(
+                            pr_labels=labels, release_type=release_type
+                        ),
+                        git_context=cm.GitContext(),
+                        targets=targets,
+                        jobs=_jobs(),
+                    )
+                self.assertEqual(result.linux.artifact_cache, expected)
+                self.assertEqual(result.windows.artifact_cache, expected)
+
+    def test_artifact_cache_needs_compiler_runtime_to_build(self):
+        """The cache restores into compiler-runtime, so a prebuilt stage disables it."""
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(pr_labels=["ci:artifact-cache"]),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(linux_families=["gfx94x"]),
+            jobs=_jobs(prebuilt_stages=["compiler-runtime"], baseline_run_id="1"),
+        )
+        self.assertFalse(result.linux.artifact_cache)
+
     def test_build_native_windows_input_disables_native_packages(self):
         """build_native_windows=False disables the native Windows build."""
         targets = cm.TargetSelection(windows_families=["gfx110x"])
@@ -3521,6 +3703,57 @@ class TestExpandBuildConfigs(unittest.TestCase):
         self.assertEqual(entry["amdgpu_family"], "gfx94X-dcgpu")
         # But tests are disabled
         self.assertEqual(entry["test-runs-on"], "")
+
+    def test_test_amdgpu_families_limits_tests(self):
+        """Only listed families run tests; ci:build:gfx* still turns GPU tests off."""
+        # On presubmit gfx94x/gfx110x normally test and gfx950/gfx1151 do not.
+        # Expected values are (GPU tests, CPU tests) per family.
+        for platform, families, build_only, listed, expected in (
+            (
+                "linux",
+                ["gfx94x", "gfx950"],
+                [],
+                "gfx950",
+                {"gfx94X-dcgpu": (False, False), "gfx950-dcgpu": (True, True)},
+            ),
+            (
+                "windows",
+                ["gfx110x", "gfx1151"],
+                [],
+                "gfx1151",
+                {"gfx110X-all": (False, False), "gfx1151": (True, True)},
+            ),
+            (
+                "linux",
+                ["gfx94x"],
+                ["gfx94x"],
+                "gfx94x",
+                {"gfx94X-dcgpu": (False, True)},
+            ),
+        ):
+            with self.subTest(platform=platform, listed=listed):
+                result = cm.expand_build_configs(
+                    ci_inputs=self._inputs(
+                        event_name="pull_request",
+                        **{f"{platform}_test_amdgpu_families": [listed]},
+                    ),
+                    git_context=cm.GitContext(),
+                    targets=cm.TargetSelection(
+                        **{
+                            f"{platform}_families": families,
+                            f"{platform}_build_only_families": build_only,
+                        }
+                    ),
+                    jobs=_jobs(),
+                )
+                tests = {
+                    f["amdgpu_family"]: (
+                        bool(f["test-runs-on"]),
+                        bool(f["test-runs-on-cpu"]),
+                    )
+                    for f in getattr(result, platform).per_family_info
+                }
+                self.assertEqual(tests, expected)
 
     def test_test_only_family_force_enables_tests(self):
         """Family in test_only_families list has tests force-enabled."""
@@ -4887,7 +5120,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
         self.assertIn("test-runs-on-multi-gpu", family_enabled)
 
     def test_test_type_for_family_override(self):
-        """test_type_for_family forces quick test type despite global full."""
+        """test_type_for_family pins the family's tier despite global full."""
         # gfx125x only tests on nightly, so use schedule event
         ci_inputs = cm.CIInputs(
             run_id="12345",
@@ -4904,7 +5137,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
 
         self.assertIsNotNone(family_info)
         self.assertNotEqual(family_info["test-runs-on"], "")
-        self.assertEqual(family_info.get("test_type"), "quick")
+        self.assertEqual(family_info.get("test_type"), "standard")
 
 
 # ---------------------------------------------------------------------------

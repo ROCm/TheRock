@@ -49,6 +49,17 @@ on:
         type: string
         default: ""
         description: "Comma-separated artifact names to build (granular reuse). Empty = build all artifacts in stage."
+      reused_artifacts:
+        type: string
+        default: ""
+        description: >-
+          Comma-separated artifacts copied into this run from the artifact
+          cache; compiler-runtime restores them as prebuilt instead of building
+          them.
+      reused_fingerprints:
+        type: string
+        default: ""
+        description: "JSON object {archive stem: fingerprint} of reused_artifacts"
       skip_stages:
         type: string
         default: ""
@@ -129,6 +140,8 @@ jobs:
       ref: ${{ inputs.ref }}
       external_repo_config: ${{ inputs.external_repo_config }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
+      reused_artifacts: ${{ inputs.reused_artifacts }}
+      reused_fingerprints: ${{ inputs.reused_fingerprints }}
     permissions:
       contents: read
       id-token: write
