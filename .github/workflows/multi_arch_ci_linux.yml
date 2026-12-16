@@ -467,26 +467,10 @@ jobs:
       contents: read
       id-token: write
 
-  # Resolves the gfx950-dcgpu test runner label out of per_family_info
-  # (sourced from therock-ci-config), rather than hardcoding it here.
-  resolve_xla_runner:
-    name: Resolve XLA Runner
-    runs-on: ubuntu-26.04
-    outputs:
-      test_runs_on: ${{ steps.family-info.outputs.test_runs_on }}
-    steps:
-      - name: Get gfx950-dcgpu family info
-        id: family-info
-        env:
-          BUILD_CONFIG: ${{ inputs.build_config }}
-        run: |
-          FAMILY_INFO=$(echo "$BUILD_CONFIG" | jq -r '.per_family_info[] | select(.amdgpu_family == "gfx950-dcgpu")')
-          echo "test_runs_on=$(echo "$FAMILY_INFO" | jq -r '.["test-runs-on"] // ""')" >> "$GITHUB_OUTPUT"
-
   # Runs whenever the build includes gfx950-dcgpu.
   # build_jax_wheels below waits on this: a red XLA run blocks the JAX wheel build.
   test_xla:
-    needs: [build_python_packages, resolve_xla_runner]
+    needs: [build_python_packages]
     name: Test XLA
     if: >-
       ${{
@@ -494,7 +478,7 @@ jobs:
         !contains(needs.*.result, 'cancelled') &&
         fromJSON(inputs.build_config).build_jax == true &&
         contains(fromJSON(inputs.build_config).dist_amdgpu_families, 'gfx950-dcgpu') &&
-        needs.resolve_xla_runner.outputs.test_runs_on != ''
+        fromJSON(inputs.build_config).per_family_info_by_dict['gfx950-dcgpu']['test-runs-on'] != ''
       }}
     uses: ./.github/workflows/test_multi_arch_linux_xla.yml
     with:
@@ -502,7 +486,7 @@ jobs:
       rocm_version: ${{ fromJSON(inputs.build_config).framework_rocm_version }}
       rocm_package_find_links_url: ${{ fromJSON(inputs.build_config).rocm_package_find_links_url }}
       rocm_package_index_url: ${{ fromJSON(inputs.build_config).rocm_package_index_url }}
-      test_runs_on: ${{ needs.resolve_xla_runner.outputs.test_runs_on }}
+      test_runs_on: ${{ fromJSON(inputs.build_config).per_family_info_by_dict['gfx950-dcgpu']['test-runs-on'] }}
       therock_repo: ${{ inputs.repository }}
       therock_ref: ${{ inputs.ref }}
     permissions:

@@ -1031,6 +1031,12 @@ class BuildConfig:
     # Families whose Linux build is also tested on WSL (ci:run-wsl). Same shape
     # as per_family_info, with the WSL runner as test-runs-on.
     wsl_per_family_info: list[dict] = field(default_factory=list)
+    # per_family_info keyed by amdgpu_family, for callers that need a single
+    # family's info (e.g. XLA testing, which only supports gfx950-dcgpu) and
+    # would otherwise have to search per_family_info themselves. per_family_info
+    # remains the source of truth for matrix expansion (strategy.matrix.include
+    # needs an array); this is a secondary, derived view over the same data.
+    per_family_info_by_dict: dict[str, dict] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -2390,6 +2396,8 @@ def _expand_build_config_for_platform(
     dist_amdgpu_families = ";".join(family_names)
     suffix = variant_config.get("build_variant_suffix", "")
 
+    per_family_info_by_dict = {f["amdgpu_family"]: f for f in per_family_info}
+
     # Select build runner using weighted distribution.
     # Pass active triggers so submodule_bump PRs route to the bump runner pool.
     triggers = _get_current_triggers(ci_inputs, git_context)
@@ -2552,6 +2560,7 @@ def _expand_build_config_for_platform(
     return BuildConfig(
         per_family_info=per_family_info,
         wsl_per_family_info=wsl_per_family_info,
+        per_family_info_by_dict=per_family_info_by_dict,
         dist_amdgpu_families=dist_amdgpu_families,
         artifact_group=f"multi-arch-{suffix or 'release'}",
         build_variant_label=variant_config["build_variant_label"],

@@ -4746,7 +4746,7 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
         # build_native_linux is Linux-only. JAX builds are release-only and
         # Linux-only for now, so Windows CI workflows do not consume them.
         # WSL tests the Linux build, so wsl_per_family_info is Linux-only too.
-        # Tarballs are release-only.
+        # Tarballs are release-only. XLA tests are Linux-only.
         unused_fields = {
             "build_native_linux",
             "build_jax",
@@ -4754,6 +4754,7 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
             "wsl_per_family_info",
             "build_runs_on_tarballs",
             "build_runs_on_native_package",
+            "per_family_info_by_dict",
         }
         self.assertEqual(
             yaml_fields,
