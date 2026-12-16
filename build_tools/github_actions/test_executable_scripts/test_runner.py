@@ -136,6 +136,7 @@ GTEST_ONLY_SHARDING_COMPONENTS = {
     "hipkernelprovider",
     "miopenprovider",
     "miopen",
+    "miopen-wrapper",
     "hipdnn-integration-tests",
     "rocwmma",
 }

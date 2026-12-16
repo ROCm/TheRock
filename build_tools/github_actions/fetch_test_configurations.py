@@ -1145,7 +1145,8 @@ test_matrix = {
         # by hip-kernel-provider's engines (e.g. resample backward). Without it, hipDNN finds
         # no engine for those graphs and the tests fail with "No engine configurations".
         "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests",
-        "timeout_minutes": 60,
+        # Sized with headroom over comprehensive/full 3600s parity CTest timeout + 5 fast checks.
+        "timeout_minutes": 90,
         "test_script": f"python {_get_script_path('test_runner.py')}",
         "platform": ["linux", "windows"],
         "total_shards_dict": {
