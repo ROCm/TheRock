@@ -11,9 +11,12 @@
 # The instrumented stack is built by the caller
 # (multi_arch_ci_coverage_linux.yml); this workflow only consumes it.
 #
-# The tests install this run's instrumented artifacts as built, so instrumented
-# dependencies write profiles too; object_globs limits the report to the
-# project's own binaries.
+# Per RFC0014, only the project under test should be instrumented, and its
+# dependencies should come from the latest non-instrumented nightly run.
+# object_globs limits the report to the project's own binaries, in case an
+# instrumented dependency leaks through.
+# TODO(#10779): take dependencies from the nightly rather than this run, and
+# warn when an instrumented dependency writes profiles.
 
 name: Multi-Arch CI Coverage - Report
 
@@ -197,19 +200,8 @@ jobs:
             --lcov-output="${REPORT_DIR}/coverage.info" \
             --summary-output="${REPORT_DIR}/coverage_summary.txt"
 
-      # Put the per-file table on the job page and in the log, readable without
-      # downloading the artifact.
-      - name: Publish the summary to the job page
-        env:
-          PROJECT_NAME: ${{ inputs.project_name }}
-          AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
-        run: |
-          {
-            echo "## Coverage: ${PROJECT_NAME} (${AMDGPU_FAMILIES})"
-            echo '```'
-            cat "${REPORT_DIR}/coverage_summary.txt"
-            echo '```'
-          } | tee -a "${GITHUB_STEP_SUMMARY}"
+      - name: Print the coverage summary
+        run: cat "${REPORT_DIR}/coverage_summary.txt"
 
       - name: Upload coverage report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
