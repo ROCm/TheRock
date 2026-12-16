@@ -33,6 +33,10 @@ on:
         description: "Independent executions per component (1–100; matrix limit applies)."
         type: number
         default: 20
+      dry_run:
+        description: "Preview the resolved campaign without running tests."
+        type: boolean
+        default: false
       test_type:
         description: "Test tier controlling coverage and duration."
         type: choice
@@ -60,6 +64,7 @@ jobs:
       contents: read
       actions: read
     outputs:
+      dry_run: ${{ steps.configure.outputs.dry_run }}
       artifact_run_id: ${{ steps.configure.outputs.artifact_run_id }}
       target_matrix: ${{ steps.configure.outputs.target_matrix }}
       expected_manifest: ${{ steps.configure.outputs.expected_manifest }}
@@ -74,22 +79,12 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Resolve manual or scheduled inputs
-        id: settings
-        env:
-          amdgpu_families: ${{ inputs.amdgpu_families }}
-          platform: ${{ inputs.platform }}
-          test_labels: ${{ inputs.test_labels }}
-          ci_config_ref: ${{ inputs.ci_config_ref }}
-          repetitions: ${{ inputs.repetitions }}
-          test_type: ${{ inputs.test_type }}
-        run: python build_tools/github_actions/configure_test_component_repetition.py
       - name: Checkout custom CI config
         timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ROCm/therock-ci-config
-          ref: ${{ steps.settings.outputs.ci_config_ref }}
+          ref: ${{ github.event_name == 'schedule' && 'main' || inputs.ci_config_ref || 'main' }}
           path: ci-config
           persist-credentials: false
       - name: Install configuration dependencies
@@ -98,18 +93,20 @@ jobs:
         id: configure
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          amdgpu_families: ${{ steps.settings.outputs.amdgpu_families }}
-          platform: ${{ steps.settings.outputs.platform }}
-          test_labels: ${{ steps.settings.outputs.test_labels }}
-          ci_config_ref: ${{ steps.settings.outputs.ci_config_ref }}
-          repetitions: ${{ steps.settings.outputs.repetitions }}
-          test_type: ${{ steps.settings.outputs.test_type }}
+          amdgpu_families: ${{ inputs.amdgpu_families }}
+          platform: ${{ inputs.platform }}
+          test_labels: ${{ inputs.test_labels }}
+          ci_config_ref: ${{ inputs.ci_config_ref }}
+          repetitions: ${{ inputs.repetitions }}
+          dry_run: ${{ inputs.dry_run }}
+          test_type: ${{ inputs.test_type }}
           CI_CONFIG_PATH: ${{ github.workspace }}/ci-config
         run: python build_tools/github_actions/configure_test_component_repetition.py
 
   repeat:
     name: ${{ matrix.platform }} ${{ matrix.family }} / ${{ matrix.component }}
     needs: configure
+    if: ${{ needs.configure.outputs.dry_run != 'true' }}
     strategy:
       fail-fast: false
       # Each selected component/target starts independently. The called
@@ -129,7 +126,7 @@ jobs:
 
   summarize:
     name: Summarize component repetitions
-    if: ${{ always() }}
+    if: ${{ always() && needs.configure.outputs.dry_run != 'true' }}
     needs: [configure, repeat]
     runs-on: ubuntu-26.04
     timeout-minutes: 20

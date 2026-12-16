@@ -5,14 +5,15 @@
 
 import argparse
 from base64 import b64encode
+from dataclasses import dataclass
+from enum import StrEnum
+from html import escape
 from itertools import product
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
-import sys
-import tempfile
 import zlib
 
 from amdgpu_family_matrix import (
@@ -30,12 +31,62 @@ SCHEDULED_INPUTS = {
     ),
     "ci_config_ref": "main",
     "repetitions": "20",
+    "dry_run": "false",
     "test_type": "standard",
 }
 
 
-def resolve_workflow_inputs(environment: dict[str, str]) -> dict[str, str]:
-    """Resolve scheduled defaults or manual inputs before checking out CI config."""
+class Platform(StrEnum):
+    LINUX = "linux"
+    WINDOWS = "windows"
+
+
+class TestTier(StrEnum):
+    QUICK = "quick"
+    STANDARD = "standard"
+    COMPREHENSIVE = "comprehensive"
+    FULL = "full"
+
+
+@dataclass(frozen=True)
+class RepetitionInputs:
+    """Validated campaign inputs; an empty platform tuple selects automatically."""
+
+    families: tuple[str, ...]
+    platforms: tuple[Platform, ...]
+    test_labels: tuple[str, ...]
+    test_type: TestTier
+    repetitions: int
+    dry_run: bool
+    ci_config_ref: str
+
+    def __post_init__(self) -> None:
+        if not self.families:
+            raise ValueError("amdgpu_families must not be empty")
+        if not self.test_labels:
+            raise ValueError("test_labels must not be empty")
+        if not self.ci_config_ref:
+            raise ValueError("ci_config_ref must not be empty")
+        if "\n" in self.ci_config_ref or "\r" in self.ci_config_ref:
+            raise ValueError("ci_config_ref must be a single line")
+        if not 1 <= self.repetitions <= 100:
+            raise ValueError("repetitions must be between 1 and 100")
+
+    def to_workflow_outputs(self) -> dict[str, str]:
+        """Serialize inputs for GitHub Actions outputs and the execution manifest."""
+        return {
+            "amdgpu_families": ",".join(self.families),
+            "platform": ",".join(platform.value for platform in self.platforms),
+            "test_labels": ",".join(self.test_labels),
+            "test_type": self.test_type.value,
+            "repetitions": str(self.repetitions),
+            "dry_run": str(self.dry_run).lower(),
+            "ci_config_ref": self.ci_config_ref,
+        }
+
+
+def resolve_workflow_inputs(environment: dict[str, str]) -> RepetitionInputs:
+    """Resolve scheduled defaults or manual inputs before planning the campaign."""
     event = environment.get("GITHUB_EVENT_NAME", "workflow_dispatch")
     if event == "schedule":
         inputs = dict(SCHEDULED_INPUTS)
@@ -44,6 +95,7 @@ def resolve_workflow_inputs(environment: dict[str, str]) -> dict[str, str]:
             "platform": "",
             "ci_config_ref": "main",
             "repetitions": "20",
+            "dry_run": "false",
             "test_type": "quick",
         }
         inputs = {
@@ -53,23 +105,30 @@ def resolve_workflow_inputs(environment: dict[str, str]) -> dict[str, str]:
     else:
         raise ValueError(f"Unsupported repetition trigger: {event}")
     inputs = {name: value.strip() for name, value in inputs.items()}
-    for name in ("amdgpu_families", "test_labels", "ci_config_ref"):
-        if not inputs[name]:
-            raise ValueError(f"{name} must not be empty")
-    if "\n" in inputs["ci_config_ref"] or "\r" in inputs["ci_config_ref"]:
-        raise ValueError("ci_config_ref must be a single line")
-    repetitions = int(inputs["repetitions"])
-    if not 1 <= repetitions <= 100:
-        raise ValueError("repetitions must be between 1 and 100")
-    inputs["repetitions"] = str(repetitions)
-    if inputs["test_type"] not in ("quick", "standard", "comprehensive", "full"):
-        raise ValueError("test_type must be quick, standard, comprehensive, or full")
-    if any(
-        platform not in ("linux", "windows")
-        for platform in _csv_values(inputs["platform"])
-    ):
-        raise ValueError("platform must contain linux and/or windows")
-    return inputs
+    inputs["dry_run"] = inputs["dry_run"].lower() or "false"
+    if inputs["dry_run"] not in ("true", "false"):
+        raise ValueError("dry_run must be true or false")
+    try:
+        test_type = TestTier(inputs["test_type"])
+    except ValueError as error:
+        raise ValueError(
+            "test_type must be quick, standard, comprehensive, or full"
+        ) from error
+    try:
+        platforms = tuple(Platform(value) for value in _csv_values(inputs["platform"]))
+    except ValueError as error:
+        raise ValueError("platform must contain linux and/or windows") from error
+    from fetch_test_configurations import _parse_test_labels
+
+    return RepetitionInputs(
+        families=tuple(_csv_values(inputs["amdgpu_families"])),
+        platforms=platforms,
+        test_labels=tuple(_parse_test_labels(inputs["test_labels"])),
+        test_type=test_type,
+        repetitions=int(inputs["repetitions"]),
+        dry_run=inputs["dry_run"] == "true",
+        ci_config_ref=inputs["ci_config_ref"],
+    )
 
 
 def _csv_values(value: str) -> list[str]:
@@ -77,54 +136,52 @@ def _csv_values(value: str) -> list[str]:
 
 
 def fetch_repetition_components(
-    *, family: str, platform: str, environment: dict[str, str]
+    *,
+    inputs: RepetitionInputs,
+    family: str,
+    platform: Platform,
+    environment: dict[str, str],
 ) -> list[dict]:
-    """Run the existing configuration CLI with isolated workflow outputs."""
-    script = Path(__file__).with_name("fetch_test_configurations.py")
-    with tempfile.TemporaryDirectory(prefix="component-repetition-") as directory:
-        output = Path(directory) / "outputs"
-        env = dict(environment)
-        env.update(
-            AMDGPU_FAMILIES=family,
-            TEST_TYPE=environment.get("test_type"),
-            TEST_LABELS=environment.get("test_labels"),
-            PROJECTS_TO_TEST="*",
-            GITHUB_OUTPUT=str(output),
-        )
-        subprocess.run(
-            [sys.executable, str(script), "--platform", platform],
-            cwd=Path(__file__).resolve().parents[2],
-            env=env,
-            check=True,
-        )
-        outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        components = json.loads(outputs["components"])
-        # Sanity is normally a separate prerequisite. Include it only when
-        # explicitly selected, rather than adding it to every component sample.
-        from fetch_test_configurations import _parse_test_labels
+    """Resolve components through the shared test configuration library."""
+    from fetch_test_configurations import compute_test_configurations
 
-        if "test:sanity" in _parse_test_labels(environment.get("test_labels", "")):
-            sanity = json.loads(outputs["sanity_component"])
-            if sanity:
-                components.insert(0, sanity)
-        return components
+    result = compute_test_configurations(
+        platform=platform.value,
+        amdgpu_families=family,
+        amdgpu_targets=[
+            target
+            for target in environment.get("AMDGPU_TARGETS", "").split(",")
+            if target
+        ],
+        test_type=inputs.test_type.value,
+        test_labels=list(inputs.test_labels),
+        projects_to_test="*",
+        skip_stages=environment.get("SKIP_STAGES", "").split(","),
+        build_variant=environment.get("BUILD_VARIANT", "release"),
+        test_runs_on=environment.get("TEST_RUNS_ON"),
+        test_runs_on_cpu=environment.get("TEST_RUNS_ON_CPU"),
+        event_name=environment.get("GITHUB_EVENT_NAME"),
+        actor=environment.get("GITHUB_ACTOR"),
+    )
+    components = list(result["components"])
+    # Sanity is normally a separate prerequisite. Include it only when
+    # explicitly selected, rather than adding it to every component sample.
+    if "test:sanity" in inputs.test_labels and result["sanity_component"]:
+        components.insert(0, result["sanity_component"])
+    return components
 
 
-def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
+def create_repetition_plan(
+    inputs: RepetitionInputs, environment: dict[str, str]
+) -> tuple[dict, dict]:
     """Resolve selected GPU families using the shared family and test configuration."""
     from fetch_test_configurations import (
-        _parse_test_labels,
         test_matrix,
         TEST_LABEL_GROUPS,
     )
 
-    repetitions = int(environment.get("repetitions", "20"))
-    if not 1 <= repetitions <= 100:
-        raise ValueError("repetitions must be between 1 and 100")
-    test_type = environment.get("test_type", "comprehensive")
-    families = _csv_values(environment.get("amdgpu_families", ""))
-    if not families:
-        raise ValueError("Select at least one AMDGPU family")
+    repetitions = inputs.repetitions
+    test_type = inputs.test_type.value
     all_families = get_all_families_for_trigger_types([])
     all_families.update(get_all_families_for_trigger_types(["explicit_only"]))
     aliases = {}
@@ -132,19 +189,19 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
             raise ValueError(f"Invalid configured AMDGPU family key: {key}")
         aliases[key.lower()] = key
-        for platform in ("linux", "windows"):
+        for platform in Platform:
             if info := family_config.get(platform):
                 aliases[info["family"].lower()] = key
     keys = []
-    for family in families:
+    for family in inputs.families:
         key = aliases.get(family.lower())
         if key is None:
             raise ValueError(f"Unknown AMDGPU family: {family}")
         if key not in keys:
             keys.append(key)
-    requested_platforms = _csv_values(environment.get("platform", ""))
-    platforms = requested_platforms or ["linux", "windows"]
-    labels = _parse_test_labels(environment.get("test_labels", ""))
+    requested_platforms = inputs.platforms
+    platforms = list(requested_platforms or Platform)
+    labels = list(inputs.test_labels)
     known_labels = set(test_matrix) | set(TEST_LABEL_GROUPS)
     invalid_labels = set(labels) - {f"test:{name}" for name in known_labels}
     if not labels or invalid_labels:
@@ -235,7 +292,10 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
             components = [
                 dict(component)
                 for component in fetch_repetition_components(
-                    family=family, platform=platform, environment=environment
+                    inputs=inputs,
+                    family=family,
+                    platform=platform,
+                    environment=environment,
                 )
             ]
             if not components:
@@ -316,7 +376,7 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
         "test_type": test_type,
         "build_variant": "release",
         "settings_source": environment.get("GITHUB_EVENT_NAME", "environment"),
-        "inputs": {name: environment.get(name, "") for name in SCHEDULED_INPUTS},
+        "inputs": inputs.to_workflow_outputs(),
         "test_labels": labels,
         "omitted_platforms": omitted_platforms,
         "omitted_targets": omitted_targets,
@@ -327,27 +387,21 @@ def create_repetition_plan(environment: dict[str, str]) -> tuple[dict, dict]:
     return matrix, manifest
 
 
-def write_repetition_outputs(environment: dict[str, str], manifest_path: Path) -> None:
-    from baseline_runs import query_successful_workflow_runs, is_successful_workflow_run
+def write_repetition_outputs(
+    inputs: RepetitionInputs, environment: dict[str, str], manifest_path: Path
+) -> None:
+    from baseline_runs import select_successful_nightly_run
 
-    matrix, manifest = create_repetition_plan(environment)
-    runs = query_successful_workflow_runs(
+    matrix, manifest = create_repetition_plan(inputs, environment)
+    baseline = select_successful_nightly_run(
         github_repository="ROCm/rockrel",
         workflow_name="multi_arch_release.yml",
         branch="main",
         max_runs=10,
     )
-    baseline = next(
-        (
-            run
-            for run in runs
-            if run.get("event") == "schedule" and is_successful_workflow_run(run)
-        ),
-        None,
-    )
     if baseline is None:
         raise ValueError(
-            "No successful scheduled rockrel nightly found in the latest 100 successful runs"
+            "No successful scheduled rockrel nightly found in the latest 10 successful runs"
         )
     manifest["baseline"] = {
         "repository": "ROCm/rockrel",
@@ -367,6 +421,84 @@ def write_repetition_outputs(environment: dict[str, str], manifest_path: Path) -
         "artifact_run_id": str(baseline["id"]),
     }
     gha_set_output(outputs)
+    if inputs.dry_run:
+        preview = render_repetition_preview(matrix, manifest)
+        print(preview)
+        print("Resolved target matrix:")
+        print(json.dumps(matrix, indent=2))
+        print("Resolved execution manifest:")
+        print(json.dumps(manifest, indent=2))
+        if summary := environment.get("GITHUB_STEP_SUMMARY"):
+            with Path(summary).open("a") as stream:
+                stream.write(preview)
+
+
+def render_repetition_preview(matrix: dict, manifest: dict) -> str:
+    """Describe the resolved campaign without classifying unexecuted tests."""
+
+    def cell(value: object) -> str:
+        return (
+            escape(str(value))
+            .replace("|", "&#124;")
+            .replace("\n", " ")
+            .replace("\r", " ")
+        )
+
+    baseline = manifest["baseline"]
+    samples = {execution["sample_id"] for execution in manifest["expected"]}
+    lines = [
+        "# Component test repetition dry run",
+        "",
+        "Configuration preview only. Test repetitions and execution analysis are skipped.",
+        "",
+        f"Baseline: [{baseline['run_id']}]({baseline['url']})",
+        f"Baseline SHA: `{baseline['head_sha']}`",
+        f"TheRock SHA: `{manifest['therock_sha']}`",
+        f"CI-config SHA: `{manifest['ci_config_sha']}`",
+        f"Test tier: {cell(manifest['test_type'])}",
+        "",
+        f"Component/target combinations: {len(matrix['include'])}",
+        f"Repetitions per combination: {manifest['repetitions']}",
+        f"Planned component executions: {len(samples)}",
+        f"Planned shard jobs: {len(manifest['expected'])}",
+        "",
+        "| Platform | Family | Component | Runner | Shards per repetition |",
+        "|---|---|---|---|---:|",
+    ]
+    for target in matrix["include"]:
+        component = target["repetition_matrix"]["component"][0]
+        runner = component.get("multi_gpu_runner") or component.get("test_runner")
+        lines.append(
+            f"| {cell(target['platform'])} | {cell(target['family'])} | "
+            f"{cell(target['component'])} | {cell(runner)} | {component['total_shards']} |"
+        )
+    if manifest["omitted_platforms"]:
+        lines.extend(
+            [
+                "",
+                "Omitted platforms (selected tests are unsupported): "
+                + ", ".join(
+                    cell(platform) for platform in manifest["omitted_platforms"]
+                ),
+            ]
+        )
+    for target in manifest["omitted_targets"]:
+        lines.append(
+            f"Omitted target: {cell(target['family_key'])}/{cell(target['platform'])} "
+            f"({cell(target.get('reason', 'GPU family is not configured there'))})."
+        )
+    lines.extend(
+        [
+            "",
+            "Effective inputs:",
+            "",
+            "<pre>",
+            escape(json.dumps(manifest["inputs"], indent=2)),
+            "</pre>",
+            "",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def main() -> None:
@@ -380,11 +512,8 @@ def main() -> None:
     options = parser.parse_args()
     environment = dict(os.environ)
     inputs = resolve_workflow_inputs(environment)
-    environment.update(inputs)
-    gha_set_output(inputs)
-    # Before the custom configuration checkout, only the resolved inputs are needed.
-    if environment.get("CI_CONFIG_PATH"):
-        write_repetition_outputs(environment, options.manifest)
+    gha_set_output(inputs.to_workflow_outputs())
+    write_repetition_outputs(inputs, environment, options.manifest)
 
 
 if __name__ == "__main__":

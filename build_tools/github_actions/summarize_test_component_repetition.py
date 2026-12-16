@@ -33,7 +33,9 @@ def fetch_attempt_jobs(repository: str, run_id: str, run_attempt: int) -> list[d
             f"https://api.github.com/repos/{repository}/actions/runs/{run_id}"
             f"/attempts/{run_attempt}/jobs?per_page=100&page={page}"
         )
-        batch = response["jobs"]
+        batch = response.get("jobs")
+        if not isinstance(batch, list):
+            raise ValueError("Jobs API response is missing a valid jobs list")
         jobs.extend(batch)
         if len(batch) < 100:
             return jobs
@@ -41,7 +43,9 @@ def fetch_attempt_jobs(repository: str, run_id: str, run_attempt: int) -> list[d
 
 
 def classify_job(job: dict) -> str:
-    test = next((step for step in job.get("steps", []) if step["name"] == "Test"), None)
+    test = next(
+        (step for step in job.get("steps") or [] if step.get("name") == "Test"), None
+    )
     if not test or test.get("conclusion") == "skipped":
         if job.get("conclusion") in ("failure", "timed_out"):
             return "infrastructure_failure"
@@ -59,7 +63,33 @@ def summarize_jobs(manifest: dict, jobs: list[dict]) -> dict:
     expected = manifest["expected"]
     observed = defaultdict(list)
     unexpected = []
-    for job in jobs:
+    errors = []
+    for index, job in enumerate(jobs, 1):
+        if (
+            not isinstance(job, dict)
+            or not job.get("id")
+            or not isinstance(job.get("name"), str)
+            or not job["name"].strip()
+        ):
+            errors.append(f"Job record {index} is missing a valid id or name")
+            continue
+        steps = job.get("steps") or []
+        labels = job.get("labels") or []
+        if (
+            not isinstance(steps, list)
+            or any(
+                not isinstance(step, dict)
+                or not isinstance(step.get("name"), str)
+                or not step["name"].strip()
+                for step in steps
+            )
+            or not isinstance(labels, list)
+        ):
+            errors.append(
+                f"Job {job['id']} has invalid steps, step names, or runner labels"
+            )
+            continue
+        job = job | {"steps": steps, "labels": labels}
         # GitHub may list an unused platform/family caller as skipped, with no
         # steps and literal matrix expressions in its name. Ignore it only if
         # its target was not requested in the manifest: "skipped" alone could
@@ -99,10 +129,10 @@ def summarize_jobs(manifest: dict, jobs: list[dict]) -> dict:
         result["jobs"] = [
             {
                 "id": job["id"],
-                "url": job.get("html_url", ""),
+                "url": job.get("html_url") or "",
                 "name": job["name"],
                 "conclusion": job.get("conclusion"),
-                "runner_name": job.get("runner_name", ""),
+                "runner_name": job.get("runner_name") or "",
                 "runner_id": job.get("runner_id"),
                 "labels": job.get("labels", []),
                 "steps": job.get("steps", []),
@@ -137,14 +167,24 @@ def summarize_jobs(manifest: dict, jobs: list[dict]) -> dict:
         "counts": dict(Counter(result["outcome"] for result in results)),
         "results": results,
         "unexpected_jobs": unexpected,
-        "incomplete": bool(unexpected)
+        "incomplete": bool(unexpected or errors)
         or any(result["outcome"] in INCOMPLETE_OUTCOMES for result in results),
-        "errors": [],
+        "errors": errors,
     }
 
 
 def job_links(jobs: Iterable[dict], empty: str = "No matching job") -> str:
-    return ", ".join(f"[job {job['id']}]({job['url']})" for job in jobs) or empty
+    return (
+        ", ".join(
+            (
+                f"[job {job.get('id', 'unavailable')}]({job.get('url')})"
+                if job.get("url")
+                else f"job {job.get('id', 'unavailable')}"
+            )
+            for job in jobs
+        )
+        or empty
+    )
 
 
 def render_report(report: dict, *, include_details: bool = True) -> str:
@@ -154,7 +194,9 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
         if report["incomplete"]
         else "All expected shard jobs accounted for."
     )
-    lines.extend(["", f"Workflow attempt: {report['run_attempt']}", ""])
+    lines.extend(
+        ["", f"Workflow attempt: {report.get('run_attempt', 'unavailable')}", ""]
+    )
     if report.get("inputs"):
         lines.extend(
             [
@@ -170,11 +212,17 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
         )
     if report.get("baseline"):
         baseline = report["baseline"]
+        baseline_id = baseline.get("run_id") or "unavailable"
+        baseline_link = (
+            f"[{baseline_id}]({baseline.get('url')})"
+            if baseline.get("url")
+            else baseline_id
+        )
         lines.extend(
             [
-                f"Baseline: [{baseline['run_id']}]({baseline['url']})",
-                f"TheRock SHA: `{report['therock_sha']}`",
-                f"CI-config SHA: `{report['ci_config_sha']}`",
+                f"Baseline: {baseline_link}",
+                f"TheRock SHA: `{report.get('therock_sha') or 'unavailable'}`",
+                f"CI-config SHA: `{report.get('ci_config_sha') or 'unavailable'}`",
                 "",
             ]
         )
@@ -391,7 +439,7 @@ def main() -> int:
         run_id=options.run_id,
         run_attempt=options.run_attempt,
     )
-    report["errors"] = errors
+    report["errors"].extend(errors)
     report["incomplete"] |= bool(errors)
     options.output_dir.mkdir(parents=True, exist_ok=True)
     collect_evidence(report, options.repository, options.output_dir, options.logs_dir)
