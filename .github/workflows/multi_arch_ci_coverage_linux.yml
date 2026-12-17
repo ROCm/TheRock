@@ -207,7 +207,12 @@ jobs:
       timeout_minutes: 480 # 8 hours; instrumented builds are slower than normal
       amdgpu_family: ${{ matrix.family_info.amdgpu_family }}
       dist_amdgpu_families: ${{ needs.setup_coverage_matrix.outputs.dist_amdgpu_families }}
-      extra_cmake_options: ${{ needs.setup_coverage_matrix.outputs.coverage_cmake_options }}
+      # kpack can move ELF program headers to a different file offset and
+      # virtual address. compiler-rt reads them using the file offset at
+      # profile writeout, which crashes in a split hipBLASLt shared library.
+      extra_cmake_options: >-
+        ${{ needs.setup_coverage_matrix.outputs.coverage_cmake_options }}
+        -DTHEROCK_FLAG_KPACK_SPLIT_ARTIFACTS=OFF
       external_repo_config: ${{ needs.setup_coverage_matrix.outputs.external_repo_config }}
       rocm_package_version: ${{ needs.setup_coverage_matrix.outputs.rocm_package_version }}
       release_type: ci
