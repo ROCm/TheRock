@@ -2157,11 +2157,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertNotIn("probe-rocjitsu", self._run_gfx1250(["ci:run-wsl"]))
         self.assertIn("probe-rocjitsu", self._run_gfx1250(["ci:run-rocjitsu"]))
 
-    def test_rocjitsu_entry_is_an_advisory_cpu_job_with_shards_on_quick(self):
+    def test_rocjitsu_entry_is_an_advisory_cpu_job(self):
         job = self._run_gfx1250(["ci:run-rocjitsu"])["probe-rocjitsu"]
         self.assertTrue(job["linux_cpu_runner"])
         self.assertTrue(job["test_runner"])
-        self.assertEqual(job["shard_arr"], [1, 2, 3])
         self.assertTrue(job["expect_failure"])
         self.assertNotIn("/dev/kfd", job["container_options"])
 

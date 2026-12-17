@@ -462,9 +462,7 @@ _rocgdb_common = {
 # "rocjitsu": True marks an emulated test entry: it runs on a CPU runner against a
 # GPU emulated by rocjitsu, only with the ci:run-rocjitsu label, for the families
 # get_rocjitsu_families picks (the default emulated families and those named by
-# an arch label). Its shards run on every tier,
-# including quick, since they use CPU runners. See
-# docs/development/rocjitsu_emulated_tests.md.
+# an arch label). See docs/development/rocjitsu_emulated_tests.md.
 #
 # "whole_node" is set by the loop below, not in test_matrix: on a 1-GPU
 # Apptainer label (see _APPTAINER_WHOLE_NODE_LABELS), multi-GPU components move
@@ -1945,9 +1943,8 @@ def compute_test_configurations(
             job_config_data["shard_arr"] = [i + 1 for i in range(total_shards)]
             job_config_data["total_shards"] = total_shards
 
-            # If the test type is quick tests, we only need one shard for the test job,
-            # except on CPU runners under emulation, which are slower but plentiful.
-            if test_type == "quick" and not job_config_data.get("rocjitsu"):
+            # If the test type is quick tests, we only need one shard for the test job
+            if test_type == "quick":
                 job_config_data["total_shards"] = 1
                 job_config_data["shard_arr"] = [1]
 

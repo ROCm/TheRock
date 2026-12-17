@@ -94,7 +94,7 @@ gfx1250:
 The keys that matter:
 
 - `"rocjitsu": True`, so the entry runs only for the families `ci:run-rocjitsu`
-  emulates, and keeps its shards on the quick tier.
+  emulates.
 - `"linux_cpu_runner": True`, and a `"cpu_runner_pool"` with enough cores and
   memory.
 - `"base_project"`: the component, so its `test:` label and its changes select
