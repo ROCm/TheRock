@@ -80,6 +80,23 @@ COVERAGE_PROJECTS: dict[str, CoverageProject] = {
         ignore_filename_regex=r"(^|/)projects/hipblaslt/tensilelite/",
     ),
     "hipDNN": CoverageProject(("lib/libhipdnn_backend.so*",)),
+    "stinkytofu": CoverageProject(
+        (
+            # Each executable or extension links its own copy of the static archive.
+            "bin/stinkytofu/unit_tests",
+            "bin/stinkytofu/stinkytofu-opt",
+            "bin/stinkytofu/stinkytofu/_stinkytofu*.so",
+            "share/hipblaslt/tensilelite/rocisa/_rocisa*.so",
+        ),
+        build_project="hipBLASLt",
+        include_test_artifacts=True,
+        # Report checked-in sources, not StinkyTofu's generated build-tree files.
+        ignore_filename_regex=(
+            r"(^|/)shared/stinkytofu/(tests|examples)/|(^|/)_deps/"
+            r"|(^|/)hipBLASLt/build/tensilelite/rocisa/stinkytofu/"
+        ),
+        amdgpu_families=("gfx94X-dcgpu",),
+    ),
     "tensilelite": CoverageProject(
         (
             "lib/libtensilelite-host.so*",

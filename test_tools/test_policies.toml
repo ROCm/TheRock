@@ -34,6 +34,10 @@
 # consumers; see [component.tensilelite] below for the walk depth.
 consumers = ["hipblaslt", "hipsparselt"]
 
+[synthetic.stinkytofu]
+# StinkyTofu is built into TensileLite's rocisa Python extension.
+consumers = ["tensilelite"]
+
 # --- Foundational runtimes ----------------------------------------------------
 # Used by most of the tree, so they test their full transitive downstream.
 

@@ -627,6 +627,31 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         os.environ["TEST_LABELS"] = json.dumps(["test:tensilelite-common"])
         self.assertEqual(self._selected_names(), {"tensilelite-common"})
 
+    def test_stinkytofu_is_one_cpu_shard_on_linux_gfx94x(self):
+        os.environ["PROJECTS_TO_TEST"] = "stinkytofu"
+        for tier in ("quick", "standard"):
+            with self.subTest(tier=tier):
+                os.environ["BUILD_VARIANT"] = "coverage"
+                os.environ["AMDGPU_FAMILIES"] = "gfx94X-dcgpu"
+                os.environ["TEST_TYPE"] = tier
+                fetch_test_configurations.run()
+                (job,) = self._get_components()
+                self.assertEqual(job["job_name"], "stinkytofu")
+                self.assertTrue(job["linux_cpu_runner"])
+                self.assertEqual(job["shard_arr"], [1])
+                self.assertEqual(job["fetch_artifact_args"], "--blas --tests")
+
+    def test_stinkytofu_does_not_add_jobs_on_other_builds(self):
+        os.environ["PROJECTS_TO_TEST"] = "*"
+        for platform, family in (
+            ("linux", "gfx950-dcgpu"),
+            ("windows", "gfx94X-dcgpu"),
+        ):
+            with self.subTest(platform=platform, family=family):
+                os.environ["AMDGPU_FAMILIES"] = family
+                sys.argv = ["fetch_test_configurations.py", f"--platform={platform}"]
+                self.assertNotIn("stinkytofu", self._selected_names())
+
     # -----------------------
     # Exclude-family logic
     # -----------------------

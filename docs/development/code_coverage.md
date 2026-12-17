@@ -209,7 +209,8 @@ follow-up.
 
 `projects_to_test` takes comma-separated names from `COVERAGE_PROJECTS`,
 case-insensitive. Empty selects all of them. The supported projects are
-`hipBLASLt`, `hipDNN`, and `tensilelite`; see [Adding a project](#adding-a-project).
+`hipBLASLt`, `hipDNN`, `stinkytofu`, and `tensilelite`; see
+[Adding a project](#adding-a-project).
 
 The hipBLASLt report reads `libhipblaslt.so` and excludes source paths under
 `projects/hipblaslt/tensilelite/`, including TensileLite headers instantiated
@@ -226,6 +227,14 @@ through `tensilelite-common`; standard also runs TensileLite's installed C++
 tests. The initial coverage lane is limited to `gfx94X-dcgpu` so quick runs
 include the common job. Other projects can still report on other families.
 Python coverage stays in the existing rocm-libraries component CI lane.
+
+The `stinkytofu` report also uses `HIPBLASLT_ENABLE_COVERAGE`. In this build
+StinkyTofu is a static archive linked into the rocisa Python extension used
+for kernel generation, not into `libhipblaslt.so`. One CPU job on the Linux
+`gfx94X-dcgpu` build runs StinkyTofu's C++ unit tests, FileCheck fixtures,
+Python bindings tests, and a rocisa conversion test. The report reads the
+test executable, FileCheck's `stinkytofu-opt` tool, and both Python
+extensions. It does not use profiles from kernel generation at build time.
 
 ## Adding a project
 

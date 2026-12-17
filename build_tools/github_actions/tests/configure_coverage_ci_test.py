@@ -17,6 +17,7 @@ sys.path.insert(0, os.fspath(Path(__file__).parent.parent.parent))
 import configure_coverage_ci
 import fetch_test_configurations
 import install_rocm_code_coverage_build
+from _therock_utils.artifact_builder import ArtifactDescriptor, ComponentScanner
 from _therock_utils.build_topology import get_topology
 from configure_coverage_ci import (
     COVERAGE_PROJECTS,
@@ -64,6 +65,21 @@ class CoverageProjectsTest(unittest.TestCase):
                 artifact = arg.removeprefix("--")
                 with self.subTest(project=job["project_name"], artifact=artifact):
                     self.assertIn("math-libs", producers.get(artifact, []))
+
+    def test_stinkytofu_test_binding_is_not_a_runtime_artifact(self):
+        desc = ArtifactDescriptor.load_toml_file(
+            THEROCK_ROOT / "math-libs/BLAS/artifact-blas.toml", artifact_name="blas"
+        )
+        # Without the lib exclusion, the default shared-object glob claims
+        # the Python test extension before the test component sees it.
+        binding = "bin/stinkytofu/stinkytofu/_stinkytofu.abi3.so"
+        with tempfile.TemporaryDirectory() as workdir:
+            root = Path(workdir)
+            path = root / "math-libs/BLAS/hipBLASLt/stage" / binding
+            path.parent.mkdir(parents=True)
+            path.touch()
+            scanner = ComponentScanner(root, desc)
+            self.assertEqual(scanner.path_owners[binding][0], "test")
 
 
 class GroupCmakeOptionsTest(unittest.TestCase):
@@ -165,6 +181,43 @@ class ParseGroupCmakeOptionsTest(unittest.TestCase):
 
 
 class BuildOutputsTest(unittest.TestCase):
+    def test_stinkytofu_uses_hipblaslt_build_and_installed_tests(self):
+        projects = configure_coverage_ci.parse_projects("StinkyTofu")
+        outputs = configure_coverage_ci.build_outputs(
+            projects, ["gfx94X-dcgpu", "gfx950-dcgpu"]
+        )
+        self.assertEqual(
+            outputs["coverage_cmake_options"], "-DHIPBLASLT_ENABLE_COVERAGE=ON"
+        )
+        (job,) = json.loads(outputs["coverage_matrix"])
+        self.assertEqual(job["project_name"], "stinkytofu")
+        self.assertEqual(job["test_component"], "stinkytofu")
+        self.assertEqual(job["amdgpu_families"], "gfx94X-dcgpu")
+        self.assertEqual(job["fetch_artifact_args"], "--blas --tests")
+        self.assertIn("bin/stinkytofu/unit_tests", job["object_globs"].split(","))
+        self.assertNotIn("lib/libhipblaslt.so", job["object_globs"])
+
+    def test_stinkytofu_report_excludes_build_generated_sources(self):
+        project = COVERAGE_PROJECTS["stinkytofu"]
+        build_dir = (
+            "/__w/TheRock/TheRock/build/math-libs/BLAS/hipBLASLt/build/"
+            "tensilelite/rocisa/stinkytofu"
+        )
+        source_dir = "/__w/TheRock/TheRock/rocm-libraries/shared/stinkytofu"
+        for path in (
+            f"{build_dir}/LogicalIRPatterns.inc",
+            f"{build_dir}/hardware/generated/GfxLogicalMaps.cpp",
+            f"{source_dir}/tests/UnitTests.cpp",
+            f"{source_dir}/examples/plugins/ExamplePlugin.cpp",
+            f"{build_dir}/_deps/gtest-src/src/gtest.cc",
+        ):
+            with self.subTest(path=path):
+                self.assertRegex(path, project.ignore_filename_regex)
+        self.assertNotRegex(
+            f"{source_dir}/src/transforms/logical/LogicalPeepholePass.cpp",
+            project.ignore_filename_regex,
+        )
+
     def test_one_report_job_per_project_and_family(self):
         outputs = configure_coverage_ci.build_outputs(
             ["hipDNN"], ["gfx94X-dcgpu", "gfx950-dcgpu"]
