@@ -146,6 +146,11 @@ described in
 [Enabling coverage for a local build](#enabling-coverage-for-a-local-build).
 Everything else builds normally. Artifacts publish under `release_type: ci`.
 
+The instrumented math-libs stage keeps GPU code in the original binaries.
+Splitting them with kpack can move ELF program headers so that LLVM's profile
+runtime crashes while reading them at exit. This does not change packaging
+for regular builds.
+
 ### Test execution
 
 Per shard, `test_code_coverage_component.yml` does three things:
