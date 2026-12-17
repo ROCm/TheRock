@@ -777,7 +777,8 @@ test_matrix = {
     # The hipBLASLt clients ship the runner and define the supported emulated
     # devices. The two small workloads fit in the quick tier. Keep the test
     # advisory during rollout and exclude ASAN builds until their instrumented
-    # libraries have been validated under rocjitsu.
+    # libraries have been validated under rocjitsu. Coverage CI does not build
+    # the emulation stage or provision artifacts for this advisory job.
     "hipblaslt-rocjitsu-race": {
         "job_name": "hipblaslt-rocjitsu-race",
         "base_project": "hipblaslt",
@@ -790,7 +791,13 @@ test_matrix = {
         "test_script": f"python {_get_artifact_path('share/hipblaslt/rocjitsu/rocjitsu_race_smoke.py')}",
         "platform": ["linux"],
         "linux_cpu_runner": True,
-        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "skip_build_variant": [
+            "asan",
+            "host-asan",
+            "asan-debug",
+            "host-asan-debug",
+            "coverage",
+        ],
         "include_family": {
             "linux": ["gfx942", "gfx950"],
         },
