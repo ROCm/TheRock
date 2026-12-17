@@ -197,6 +197,27 @@ class BuildOutputsTest(unittest.TestCase):
         self.assertIn("bin/stinkytofu/unit_tests", job["object_globs"].split(","))
         self.assertNotIn("lib/libhipblaslt.so", job["object_globs"])
 
+    def test_stinkytofu_report_excludes_build_generated_sources(self):
+        project = COVERAGE_PROJECTS["stinkytofu"]
+        build_dir = (
+            "/__w/TheRock/TheRock/build/math-libs/BLAS/hipBLASLt/build/"
+            "tensilelite/rocisa/stinkytofu"
+        )
+        source_dir = "/__w/TheRock/TheRock/rocm-libraries/shared/stinkytofu"
+        for path in (
+            f"{build_dir}/LogicalIRPatterns.inc",
+            f"{build_dir}/hardware/generated/GfxLogicalMaps.cpp",
+            f"{source_dir}/tests/UnitTests.cpp",
+            f"{source_dir}/examples/plugins/ExamplePlugin.cpp",
+            f"{build_dir}/_deps/gtest-src/src/gtest.cc",
+        ):
+            with self.subTest(path=path):
+                self.assertRegex(path, project.ignore_filename_regex)
+        self.assertNotRegex(
+            f"{source_dir}/src/transforms/logical/LogicalPeepholePass.cpp",
+            project.ignore_filename_regex,
+        )
+
     def test_one_report_job_per_project_and_family(self):
         outputs = configure_coverage_ci.build_outputs(
             ["hipDNN"], ["gfx94X-dcgpu", "gfx950-dcgpu"]
