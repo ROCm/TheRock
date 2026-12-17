@@ -78,6 +78,9 @@ if(THEROCK_ENABLE_ROCJITSU_EMBED)
       -DROCJITSU_EMBED_HELPER=${CMAKE_CURRENT_BINARY_DIR}/rocjitsu/dist/libexec/rocjitsu-embed/rocjitsu-memory
     BUILD_DEPS
       rocjitsu
+    RUNTIME_DEPS
+      ${THEROCK_BUNDLED_ZLIB}
+      ${THEROCK_BUNDLED_ZSTD}
   )
   therock_cmake_subproject_activate(rocjitsu-embed)
 
@@ -130,6 +133,9 @@ if(THEROCK_ENABLE_ROCJITSU_HOTSWAP)
       -DROCJITSU_HOTSWAP_TRANSLATOR_LIBRARY=${CMAKE_CURRENT_BINARY_DIR}/rocjitsu/dist/lib/librocjitsu_gfx1250_b0_to_a0.so
     BUILD_DEPS
       rocjitsu
+    RUNTIME_DEPS
+      ${THEROCK_BUNDLED_ZLIB}
+      ${THEROCK_BUNDLED_ZSTD}
   )
 
   therock_cmake_subproject_activate(rocjitsu-hotswap)

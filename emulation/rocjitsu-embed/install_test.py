@@ -23,17 +23,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-INTERPOSER_SYMBOLS = (
-    "close",
-    "ioctl",
-    "mmap",
-    "munmap",
-    "open",
-    "open64",
-    "realpath",
-)
-
-
 class DlInfo(Structure):
     _fields_ = (
         ("dli_fname", c_char_p),
@@ -59,7 +48,7 @@ def validate_install(library: Path, config: bytes, expected_gpu_id: str) -> None
         cast(rocjitsu.rj_vm_create_from_string, c_void_p), byref(simulator)
     ):
         raise RuntimeError(f"could not identify the loaded image for {library}")
-    for symbol in INTERPOSER_SYMBOLS:
+    for symbol in ("close", "ioctl", "mmap", "munmap", "open", "open64", "realpath"):
         provider = DlInfo()
         if not loader.dladdr(
             cast(getattr(rocjitsu, symbol), c_void_p), byref(provider)

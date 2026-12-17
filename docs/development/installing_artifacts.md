@@ -82,12 +82,13 @@ The host retains control of its libc calls and signal handlers. The
 memory helper together. The `rocjitsu_dev_generic` artifact provides the public
 C headers.
 
-Given a CI workflow run ID in `RUN_ID`, this command installs just the
-embedding runtime.
+Given a CI workflow run ID in `RUN_ID`, this command installs the embedding
+runtime and its bundled zlib and zstd providers.
 
 ```bash
 python build_tools/fetch_artifacts.py --run-id "${RUN_ID}" --flatten \
-    --output-dir ./rocjitsu-embed '^rocjitsu-embed_lib_generic\.'
+    --output-dir ./rocjitsu-embed \
+    '^(rocjitsu-embed|sysdeps)_lib_generic\.'
 ```
 
 The library finds its helper at `../libexec/rocjitsu-embed/rocjitsu-memory`
