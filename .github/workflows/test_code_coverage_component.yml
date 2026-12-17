@@ -231,6 +231,10 @@ jobs:
           TOTAL_SHARDS: ${{ fromJSON(inputs.component).total_shards }}
           TEST_TYPE: ${{ fromJSON(inputs.component).test_type }}
           TEST_COMPONENT: ${{ fromJSON(inputs.component).job_name }}
+          # hipBLASLt's installed CTest suite TIMEOUT overrides --timeout.
+          # The instrumented quick suite exceeded its 600 s limit while making
+          # progress. Give it 30 min without changing test selection or release CI.
+          ROCM_TEST_TIMEOUT_MULTIPLIER: ${{ inputs.coverage_enabled && fromJSON(inputs.component).job_name == 'hipblaslt' && fromJSON(inputs.component).test_type == 'quick' && '3' || '' }}
           # General CI debug mode. runner.debug == '1' when a job is re-run with
           # GitHub's "Enable debug logging" checkbox. Used to force turning debug
           # options on.
