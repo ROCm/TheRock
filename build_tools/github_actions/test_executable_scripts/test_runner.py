@@ -65,6 +65,7 @@ AMDGPU_FAMILIES = os.getenv("AMDGPU_FAMILIES")
 # and need to be mapped to the actual directory names in THEROCK_BIN_DIR
 COMPONENT_DIR_MAPPING = {
     "miopen": "MIOpen",
+    "miopen-wrapper": "MIOpenWrapper",
     "rocblas": "rocblas",
     "rocsolver": "rocsolver",
     "rocrand": "rocRAND",
@@ -135,6 +136,7 @@ GTEST_ONLY_SHARDING_COMPONENTS = {
     "hipkernelprovider",
     "miopenprovider",
     "miopen",
+    "miopen-wrapper",
     "hipdnn-integration-tests",
     "rocwmma",
 }

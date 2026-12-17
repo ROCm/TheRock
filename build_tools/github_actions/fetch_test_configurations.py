@@ -82,6 +82,7 @@ TEST_ONLY_TARGET_STAGES: dict[str, str] = {
     "rocgdb-gpu": "debug-tools",  # split job
     "hipthreads_examples": "math-libs",  # ctest target
     "hipblaslt-rocjitsu-race": "math-libs",  # ships inside hipBLASLt
+    "miopen-wrapper": "math-libs",  # ctest target (bin/MIOpenWrapper/)
     "miopen-dbsync": "math-libs",  # ctest target
     "tensilelite": "math-libs",  # ships inside hipBLASLt
     "tensilelite-common": "math-libs",  # ships inside hipBLASLt
@@ -1064,6 +1065,30 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 4,
             "windows": 4,
+        },
+    },
+    # MIOpen hipDNN wrapper tests (dedicated lightweight miopen_wrapper_gtest binary +
+    # bin/MIOpenWrapper/CTestTestfile.cmake). Runs 4-tier forwarding parity and fast
+    # wrapper ABI/re-entry/failure-mode checks independently of monolithic miopen_gtest.
+    "miopen-wrapper": {
+        "job_name": "miopen-wrapper",
+        # --hipkernelprovider: some ops the MIOpen shim tests forward to hipDNN are served only
+        # by hip-kernel-provider's engines (e.g. resample backward). Without it, hipDNN finds
+        # no engine for those graphs and the tests fail with "No engine configurations".
+        "fetch_artifact_args": "--blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests",
+        # Sized with headroom over comprehensive/full 3600s parity CTest timeout + 5 fast checks.
+        "timeout_minutes": 90,
+        "test_script": f"python {_get_script_path('test_runner.py')}",
+        "platform": ["linux", "windows"],
+        "total_shards_dict": {
+            "linux": 1,
+            "windows": 1,
+        },
+        "exclude_family": {
+            "linux": [
+                # Match miopen exclusion on gfx125X until gfx125X MIOpen support stabilizes.
+                "gfx125X-dcgpu",
+            ],
         },
     },
     # MIOpen dbsync (StaticFDBSync) -- GPU-free under the rocjitsu KMD interposer on a CPU runner.

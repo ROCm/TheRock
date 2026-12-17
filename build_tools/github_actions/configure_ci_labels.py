@@ -162,6 +162,7 @@ CI_LABELS: list[Label] = [
     Label("test:rocgdb-gpu", COLOR_TEST, "Run ROCgdb gpu tests only"),
     Label("test:rocgdb", COLOR_TEST, "Test all test:rocgdb* labels"),
     Label("test:rpp", COLOR_TEST, "Run full tests for rpp"),
+    Label("test:miopen-wrapper", COLOR_TEST, "Run miopen-wrapper (hipDNN forwarding parity and wrapper checks) tests"),
     Label("test:miopen-dbsync", COLOR_TEST, "Run miopen-dbsync (StaticFDBSync/rocjitsu) tests"),
     Label("test:hipfile", COLOR_TEST, "Run full tests for hipfile"),
     Label("test:tensilelite", COLOR_TEST, "Test all tensilelite* test components"),
