@@ -35,9 +35,10 @@ signing) is inherited from the Core SDK via RFC0009 and RFC0012.
 
 - **Cadence.** CV releases on `stable` for each Core release in a line,
   `X.Y.0` and every patch `X.Y.N`, with the same version; CV-only fixes
-  use `<pkgrel>`/`.postN`. CV does not share Core's schedule or GA date
-  for `X.Y.0`; it promotes its own `rc` to `stable` at or after Core GA
-  (below). Patch releases ship with their Core patch. New features and
+  use `<pkgrel>`/`.postN`. CV manages its release schedule independently
+  of Core and promotes its own `rc` to `stable` at or after the
+  corresponding Core GA, including patch releases. New features and
+
   components ship with the next Core `<X.Y>`.
 
 - **Streams.** The same streams as Core (`dev`, `nightly`, `rc`, `stable`)
