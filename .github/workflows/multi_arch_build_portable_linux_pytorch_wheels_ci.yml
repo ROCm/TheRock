@@ -297,6 +297,7 @@ jobs:
           # build_prod_wheels.py forwards each of these to pip and ignores an
           # empty value, so pass both and supply whichever source applies:
           # --index-url for a PEP 503 index, --find-links for a flat page.
+          echo "PyTorch build variant: ${BUILD_VARIANT}"
           python ./external-builds/pytorch/build_prod_wheels.py \
             build \
             --install-rocm \
