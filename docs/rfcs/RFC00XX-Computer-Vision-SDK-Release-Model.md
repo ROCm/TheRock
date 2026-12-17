@@ -45,11 +45,12 @@ signing) is inherited from the Core SDK via RFC0009 and RFC0012.
   with Core's retention rules. `weekly` is deferred until Core publishes
   it, per Core maintainers.
 
-- **Versioning.** CV artifacts carry the version of the Core build they
-  are built against, in Core's per-stream wheel and native formats
-  (`docs/packaging/versioning.md`) except `dev` (below), e.g. stable
-  `10.3.0`, nightly `10.3.0a20261203` (wheel, tarball) and
-  `10.3.0~20261203` (deb, rpm). There is no separate CV version.
+- **Versioning.** CV artifacts follow Core's per-stream versioning
+  conventions (`docs/packaging/versioning.md`), e.g. stable `10.3.0`,
+  nightly `10.3.0a20261203` (wheel, tarball) and `10.3.0~20261203`
+  (deb, rpm). For `dev`, CV ensures that artifacts from distinct
+  builds against the same Core nightly are uniquely versioned.
+  There is no separate CV release version.
 
 - **Core build per stream.**
 
