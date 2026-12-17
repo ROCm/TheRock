@@ -167,7 +167,9 @@ with CV's copy at load time.
   one layout and one set of RPATHs, and CV reuses Core's `/opt/rocm`
   compatibility symlinks. Collisions with Core's bundled libraries are
   prevented by the distinct sysdeps SONAME prefix and install path in
-  section 3.
+  section 3. CV is responsible for ensuring that its native packages
+  and overlay tarballs do not introduce file ownership conflicts with
+  the corresponding Core SDK.
 - **Overlay instead of a self-contained tarball.** RFC0012 gives each
   expansion a complete tarball like `core/`; the CV overlay does not
   match that. A self-contained Core+CV tarball needs no Core rebuild
