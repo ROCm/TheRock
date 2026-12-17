@@ -147,6 +147,11 @@ TheRock's own workflows set the inputs as follows:
   passes `pull_request_opt_in_label: "ci:asan"` and an empty opt-out label.
   Because the opt-in check runs before the `asan` variant check, a pull request
   with only `ci:host-asan` is skipped by this workflow. Add `ci:asan` to run it.
+- [`multi_arch_ci_asan_debug.yml`](../../.github/workflows/multi_arch_ci_asan_debug.yml)
+  runs `asan-debug` on pull requests that change `compiler/amd-llvm` or
+  `compiler/spirv-llvm-translator`, with no label. It passes
+  `pull_request_opt_in_label: "none"`, builds every family that supports
+  `asan-debug`, and tests gfx94X and gfx950 on their ASAN sandbox runners.
 
 #### Build/Test-specific architecture labels
 
