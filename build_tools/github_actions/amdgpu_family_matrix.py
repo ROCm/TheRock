@@ -707,7 +707,7 @@ amdgpu_family_info_matrix = {
         "linux": {
             "test-runs-on": "linux-gfx1103-gpu-rocm",
             "family": "gfx1103",
-            "fetch-gfx-targets": [],
+            "fetch-gfx-targets": ["gfx1103"],
             "build_variants": ["release"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": ["nightly"],
