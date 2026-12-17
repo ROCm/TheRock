@@ -108,6 +108,7 @@ endif()
 # Otherwise, this is the sub-project build.
 cmake_minimum_required(VERSION 3.25)
 project(LTTNG_UST_BUILD VERSION "2.13.7")
+include(GNUInstallDirs)
 
 include(ProcessorCount)
 ProcessorCount(PAR_JOBS)
@@ -201,4 +202,15 @@ add_custom_target(
       "THEROCK_SOURCE_DIR=${THEROCK_SOURCE_DIR}"
       "Python3_EXECUTABLE=${Python3_EXECUTABLE}" --
     "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/patch_install.py" ${CMAKE_INSTALL_PREFIX}
+  COMMAND
+    # The license texts, shipped with the binaries (the doc component); after
+    # patch_install.py, which drops the rest of the installed documentation.
+    "${CMAKE_COMMAND}" -E make_directory "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATAROOTDIR}/doc/lttng-ust"
+  COMMAND
+    "${CMAKE_COMMAND}" -E copy
+      "${SOURCE_DIR}/LICENSE"
+      "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATAROOTDIR}/doc/lttng-ust"
+  COMMAND
+    "${CMAKE_COMMAND}" -E copy_directory "${SOURCE_DIR}/LICENSES"
+      "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATAROOTDIR}/doc/lttng-ust/LICENSES"
 )

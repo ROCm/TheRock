@@ -104,7 +104,7 @@ pip install "jax[rocm7-device-gfx950]" \
 A nightly ROCm uses `https://nightly.repo.amd.com/rocm/whl-next/` as that
 extra index.
 
-JAX 0.10.2 through 0.12.0 predate the extras. On those branches `with-rocm`
+JAX 0.10.2 through 0.12.1 predate the extras. On those branches `with-rocm`
 still depends on the older `amd_*_instinct` packages, and there is no
 `device-*` extra, so install them by name:
 
@@ -113,10 +113,10 @@ pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
     "rocm[libraries,device-gfx942]"
 
 pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
-    "jax_rocm10_plugin==0.12.0" \
-    "jax_rocm10_pjrt==0.12.0"
+    "jax_rocm10_plugin==0.12.1" \
+    "jax_rocm10_pjrt==0.12.1"
 
-pip install "jax==0.12.0"
+pip install "jax==0.12.1"
 ```
 
 Pin `jax`, the plugin, and PJRT to the same version. Use `jax_rocm7_*` for a
@@ -133,7 +133,7 @@ This repository builds the following ROCm-enabled JAX artifacts:
 
 > [!NOTE]
 > jaxlib is **not built** for supported JAX versions (0.10.2+); it is installed
-> from upstream PyPI (e.g. `pip install jaxlib==0.12.0`). Only
+> from upstream PyPI (e.g. `pip install jaxlib==0.12.1`). Only
 > **`jax_rocm<major>_pjrt`** and **`jax_rocm<major>_plugin`** are built.
 
 ### How building with TheRock differs from upstream
@@ -413,3 +413,30 @@ index:
 
 The published wheels are validated by the JAX test workflow as part of the
 nightly release process before being made available for use.
+
+### ASAN wheels
+
+ASAN releases (`multi_arch_release_asan.yml` with `build_jax`) build the plugin
+and PJRT of the CI ref with host-only AddressSanitizer, against that release's
+ASAN ROCm packages, and publish them untested to `whl-next-asan`. As for
+PyTorch, the ASAN ROCm version labels them, e.g.
+`0.12.0+rocm10.3.0a20261119-asandebug`.
+
+Every ASAN variant builds the same host-only JAX: JAX compiles for plain gfx
+targets, while device ASAN needs `xnack+` ones, and its toolchain keeps
+sanitizers out of GPU code. The variant still decides the ROCm libraries
+underneath: `asan` and `asan-debug` instrument their device code on gfx90a,
+gfx942 and gfx950; `host-asan` and `host-asan-debug` do not.
+
+Run them with ROCm's ASAN runtime and HSA preloaded, and `HSA_XNACK=1` on ASAN
+ROCm packages:
+
+```bash
+core=$(python -c "import _rocm_sdk_core; print(_rocm_sdk_core.__path__[0])")
+LD_PRELOAD="$(echo "$core"/lib/llvm/lib/clang/*/lib/x86_64-unknown-linux-gnu/libclang_rt.asan.so) $core/lib/libhsa-runtime64.so.1" \
+HSA_XNACK=1 ASAN_OPTIONS=detect_leaks=0 ASAN_SYMBOLIZER_PATH="$core/lib/llvm/bin/llvm-symbolizer" \
+python my_program.py
+```
+
+Without HSA in the global scope, the ASAN runtime's `hsa_init` interceptor
+crashes `hipInit`.

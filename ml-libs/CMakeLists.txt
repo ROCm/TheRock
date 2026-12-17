@@ -6,6 +6,11 @@
 set(_dnn_providers_source_inputs
   "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/dnn-providers/cmake")
 
+set(_hipdnn_skip_tests ON)
+if(THEROCK_BUILD_TESTING)
+  set(_hipdnn_skip_tests OFF)
+endif()
+
 # Most libraries need to depend on the profiler, but is conditionally only used
 # on Posix.
 set(optional_profiler_deps)
@@ -30,7 +35,7 @@ if(THEROCK_ENABLE_HIPDNN)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIPDNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DHIPDNN_SKIP_TESTS=${_hipdnn_skip_tests}"
       -DHIP_DNN_BUILD_PLUGINS=OFF
       -DHIP_DNN_GENERATE_SDK_HEADERS=OFF
       -DENABLE_CLANG_TIDY=OFF
@@ -103,6 +108,16 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
     list(APPEND optional_miopen_build_deps hipDNN)
   endif()
 
+  # The packaged miopen-dbsync test uses these tools at test runtime.
+  # See test_tools/test_policies.toml for emulator-only test selection.
+  set(optional_miopen_runtime_deps)
+  if(THEROCK_ENABLE_ROCJITSU)
+    list(APPEND optional_miopen_runtime_deps rocjitsu)
+  endif()
+  if(THEROCK_ENABLE_MIRAGE)
+    list(APPEND optional_miopen_runtime_deps mirage)
+  endif()
+
   # Translate the generic <comp_name>_SANITIZER preset convention (e.g.
   # amd-llvm_SANITIZER) into hipconv's own HIPCONV_DISABLE_ASAN option (see
   # projects/miopen/src/hipconv/CMakeLists.txt): hipconv is a subdirectory of
@@ -143,6 +158,7 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
       therock-FunctionalPlus
       ${optional_miopen_build_deps}
     RUNTIME_DEPS
+      ${optional_miopen_runtime_deps}
       hipBLAS-common
       hip-clr
       hipBLAS
@@ -243,7 +259,7 @@ if(THEROCK_ENABLE_MIOPENPROVIDER AND _miopen_enabled)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DMIOPENPROVIDER_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DMIOPENPROVIDER_SKIP_TESTS=${_hipdnn_skip_tests}"
       -DENABLE_CLANG_TIDY=OFF
       -DENABLE_CLANG_FORMAT=OFF
     CMAKE_INCLUDES
@@ -295,7 +311,7 @@ if(THEROCK_ENABLE_HIPBLASLTPROVIDER)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIPDNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DHIPDNN_SKIP_TESTS=${_hipdnn_skip_tests}"
       -DENABLE_CLANG_TIDY=OFF
       -DENABLE_CLANG_FORMAT=OFF
     CMAKE_INCLUDES
@@ -337,6 +353,16 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER)
 endif()
 
 if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
+  # jitkc compiles kernels through the LLVM C API and links code objects through
+  # amd-comgr, at build time (AOT kernels) and at run time (jitkc-worker).
+  # amd-comgr also stays in BUILD_DEPS for rocKE AOT, which needs it with jitkc
+  # off. Listing it in RUNTIME_DEPS too is intentional: only RUNTIME_DEPS add
+  # RPATHs, and jitkc-worker loads amd-comgr at run time.
+  set(_hipkernelprovider_jitkc_runtime_deps)
+  if(THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC)
+    set(_hipkernelprovider_jitkc_runtime_deps amd-llvm amd-comgr)
+  endif()
+
   ##############################################################################
   # hipDNN hip kernel provider
   ##############################################################################
@@ -370,6 +396,7 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
       hip-clr
       hipdnn_integration_tests
       rocm-kpack
+      ${_hipkernelprovider_jitkc_runtime_deps}
   )
   therock_cmake_subproject_glob_c_sources(hipkernelprovider
   SUBDIRS
@@ -410,7 +437,7 @@ if(THEROCK_ENABLE_HIPDNN_SAMPLES AND _hipdnn_samples_enabled)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIP_DNN_SKIP_TESTS=$<NOT:$<BOOL:${THEROCK_BUILD_TESTING}>>"
+      "-DHIP_DNN_SKIP_TESTS=${_hipdnn_skip_tests}"
     CMAKE_INCLUDES
       therock_explicit_finders.cmake
     COMPILER_TOOLCHAIN

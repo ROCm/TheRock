@@ -14,8 +14,11 @@ from pathlib import Path
 # build_tools/github_actions/tests -> build_tools
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent.parent))
 
-from _therock_utils.build_topology import BuildTopology
-from github_actions.stage_impact import analyze_stage_impact
+from _therock_utils.build_topology import BuildTopology, get_topology
+from github_actions.stage_impact import (
+    analyze_stage_impact,
+    stages_affected_by_subprojects,
+)
 
 
 class StageImpactTest(unittest.TestCase):
@@ -838,6 +841,70 @@ class SharedSourcePathsAnalysisTest(unittest.TestCase):
         # prim and rand should be reusable
         self.assertIn("prim", result.reusable_artifacts)
         self.assertIn("rand", result.reusable_artifacts)
+
+
+class StagesAffectedBySubprojectsTest(unittest.TestCase):
+    """Subproject paths resolved to the stages that compile them."""
+
+    def test_each_stage_is_reachable_from_a_subproject_that_builds_into_it(self):
+        """Against the real BUILD_TOPOLOGY.toml, not a fixture.
+
+        Callers use this to decide which prebuilt stages a run invalidates, so
+        the mapping has to hold for every stage a caller may list, not just the
+        math-libs ones a monorepo usually touches.
+        """
+        for project, stage in {
+            "projects/hip-tests": "runtime-tests",
+            "projects/rccl": "comm-libs",
+            "projects/rpp": "cv-libs",
+            "projects/hipfile": "storage-libs",
+            "projects/rocgdb": "debug-tools",
+            "projects/rdc": "dctools-core",
+            "projects/rocprofiler-compute": "profiler-apps",
+            "projects/rocdecode": "media-libs",
+            "projects/wsl-rocdxg": "wsl-rocdxg",
+            "projects/rocblas": "math-libs",
+        }.items():
+            with self.subTest(project=project):
+                self.assertEqual(stages_affected_by_subprojects([project]), {stage})
+
+    def test_only_the_compiling_stage_is_returned_not_its_dependencies(self):
+        """RPP needs compiler-runtime but does not invalidate it, so a baseline
+        copy of that stage stays valid for an RPP-only change."""
+        self.assertNotIn(
+            "compiler-runtime", stages_affected_by_subprojects(["projects/rpp"])
+        )
+
+    def test_subprojects_without_an_artifact_resolve_to_nothing(self):
+        """An empty result means "no stage is known to be invalidated", which
+        callers must not read as "no stage is invalidated"."""
+        self.assertEqual(
+            stages_affected_by_subprojects(["projects/hipblaslt/tensilelite"]), set()
+        )
+        self.assertEqual(stages_affected_by_subprojects([]), set())
+
+    def test_several_subprojects_union_their_stages(self):
+        self.assertEqual(
+            stages_affected_by_subprojects(["projects/rpp", "projects/rocblas"]),
+            {"cv-libs", "math-libs"},
+        )
+
+    def test_dependencies_are_excluded_unlike_the_build_scope(self):
+        """RPP does not invalidate compiler-runtime, but needs it to build."""
+        self.assertNotIn("compiler-runtime", stages_affected_by_subprojects(["rpp"]))
+        self.assertIn(
+            "compiler-runtime",
+            get_topology().get_stages_required_for_subprojects(["rpp"]).stages,
+        )
+
+    def test_consumers_are_excluded_unlike_the_build_scope(self):
+        """A HIP change invalidates one stage but obliges you to build all."""
+        self.assertEqual(len(stages_affected_by_subprojects(["projects/hip"])), 1)
+        topology = get_topology()
+        self.assertEqual(
+            topology.get_stages_required_for_subprojects(["projects/hip"]).stages,
+            topology.get_all_stage_names(),
+        )
 
 
 if __name__ == "__main__":

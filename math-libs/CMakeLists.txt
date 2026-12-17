@@ -702,11 +702,11 @@ if(THEROCK_ENABLE_ROCWMMA)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DROCWMMA_BUILD_SAMPLES=$<BOOL:${_rocwmma_build_samples}>"
-      "-DROCWMMA_BUILD_TESTS=$<BOOL:${_rocwmma_build_tests}>"
+      "-DROCWMMA_BUILD_SAMPLES=${_rocwmma_build_samples}"
+      "-DROCWMMA_BUILD_TESTS=${_rocwmma_build_tests}"
       "-DROCWMMA_VALIDATE_WITH_ROCBLAS=ON"
-      "-DROCWMMA_BENCHMARK_WITH_ROCBLAS=$<BOOL:${_rocwmma_enable_benchmarks}>"
-      "-DROCWMMA_BUILD_BENCHMARK_TESTS=$<BOOL:${_rocwmma_enable_benchmarks}>"
+      "-DROCWMMA_BENCHMARK_WITH_ROCBLAS=${_rocwmma_enable_benchmarks}"
+      "-DROCWMMA_BUILD_BENCHMARK_TESTS=${_rocwmma_enable_benchmarks}"
       -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON # Needed for Ninja build
       -DROCWMMA_USE_SYSTEM_GOOGLETEST=ON # Use therock-googletest
     CMAKE_INCLUDES
@@ -895,6 +895,14 @@ if(THEROCK_ENABLE_HIPTENSOR AND _ck_enabled)
   # hipTensor
   ##############################################################################
 
+  # The test clients sample the GPU clocks during their benchmark timing loops
+  # with amd-smi, which is Linux-only and declared only when
+  # THEROCK_ENABLE_CORE_AMDSMI is ON. Without it the clients report no clocks.
+  set(_hiptensor_optional_deps)
+  if(NOT WIN32 AND TARGET amdsmi)
+    list(APPEND _hiptensor_optional_deps amdsmi)
+  endif()
+
   therock_cmake_subproject_declare(hipTensor
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hiptensor"
     ADDITIONAL_SOURCE_INPUTS
@@ -906,7 +914,7 @@ if(THEROCK_ENABLE_HIPTENSOR AND _ck_enabled)
       -DHIP_PLATFORM=amd
       -DROCM_PATH=
       -DROCM_DIR=
-      "-DHIPTENSOR_BUILD_TESTS=$<BOOL:${THEROCK_BUILD_TESTING}>"
+      "-DHIPTENSOR_BUILD_TESTS=${THEROCK_BUILD_TESTING}"
       -DHIPTENSOR_USE_SYSTEM_GOOGLETEST=ON # Use therock-googletest
       -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON # Needed for Ninja build
     CMAKE_INCLUDES
@@ -919,6 +927,7 @@ if(THEROCK_ENABLE_HIPTENSOR AND _ck_enabled)
       composable_kernel
     RUNTIME_DEPS
       hip-clr
+      ${_hiptensor_optional_deps}
   )
   therock_cmake_subproject_glob_c_sources(hipTensor
     SUBDIRS

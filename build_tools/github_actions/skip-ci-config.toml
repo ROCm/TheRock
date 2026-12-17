@@ -43,6 +43,7 @@ common = [
     # testpaths in pyproject.toml files. These are intentionally explicit
     # directory roots: other test paths exercise built ROCm packages in CI.
     "build_tools/tests/*",
+    "build_tools/artifact_cache/tests/*",
     "build_tools/github_actions/tests/*",
     "build_tools/packaging/tests/*",
     "build_tools/packaging/archives/tests/*",
@@ -50,7 +51,8 @@ common = [
     "build_tools/packaging/python/tests/*",
     "build_tools/packaging/windows/tests/*",
     "build_tools/third_party/s3_management/tests/*",
-    "cmake/tests/*",
+    "cmake/tests/*_test.py",
+    "cmake/tests/*_utils.py",
     "external-builds/pytorch/tests/*",
     "test_tools/tests/*",
 
@@ -104,7 +106,7 @@ jax = [
 # unrelated workflows are never accidentally included.
 #
 # This list is maintained manually and a unit test verifies that every
-# workflow transitively called by multi_arch_ci.yml is listed here.
+# workflow transitively called by a CI entry workflow is listed here.
 #
 # TODO: Compute this set dynamically by scanning workflow files for
 # ``uses: ./.github/workflows/...`` references instead of maintaining it
@@ -124,9 +126,13 @@ filenames = [
     "multi_arch_build_windows_pytorch_wheels_ci.yml",
     "multi_arch_build_windows.yml",
     "multi_arch_build_wsl_rocdxg_artifacts.yml",
+    "multi_arch_ci_asan.yml",
+    "multi_arch_ci_host_asan.yml",
     "multi_arch_ci_linux.yml",
     "multi_arch_ci_windows.yml",
+    "multi_arch_ci_windows_driver.yml",
     "multi_arch_ci.yml",
+    "multi_arch_setup_artifact_cache.yml",
     "setup_multi_arch.yml",
     "test_artifacts_structure.yml",
     "test_artifacts.yml",
