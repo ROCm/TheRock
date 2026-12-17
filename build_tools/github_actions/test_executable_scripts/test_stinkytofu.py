@@ -52,11 +52,14 @@ def main() -> None:
             test_dir / "stinkytofu-opt",
         )
     logging.info("Passed %d FileCheck tests", len(fixtures))
+    # TheRock's pytest config only collects `*_test.py`; these modules use `test_*.py`.
     run(
         sys.executable,
         "-m",
         "pytest",
         "-q",
+        "-o",
+        "python_files=test_*.py",
         test_dir / "python-tests",
         python_path=test_dir,
     )
