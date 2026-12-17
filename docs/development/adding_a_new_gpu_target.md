@@ -455,7 +455,9 @@ There are two common starting points:
   automatically; only when requested by `workflow_dispatch`. Use this when
   upstreaming is not finished or the monorepo bumps have not caught up yet.
   gfx117X started here with the comment "To be moved to nightly once
-  upstreaming is complete and R-S, R-L is bumped".
+  upstreaming is complete and R-S, R-L is bumped". PR labels cannot select an
+  explicit-only family; see [Add CI labels](#3-add-ci-labels) for how to
+  validate it at each stage.
 - **Nightly build-only** (`amdgpu_family_info_matrix` with
   `builds_on_trigger: ["nightly"]`): built on the nightly schedule with no
   per-PR cost. gfx1250 started here.
@@ -485,8 +487,13 @@ python -m pytest build_tools/github_actions/tests/amdgpu_family_matrix_test.py \
   build_tools/github_actions/tests/configure_multi_arch_ci_test.py
 ```
 
-To build the new family on demand, run the `multi_arch_ci.yml` workflow with
-`workflow_dispatch` and set `linux_amdgpu_families` (for example `gfx125x`).
+To build the new family on demand, dispatch the `multi_arch_ci.yml` workflow
+from the PR branch, so that it uses the matrix entry from the branch. Set
+`linux_amdgpu_families` (for example `gfx125x`), and `windows_amdgpu_families`
+if the entry has a `windows` key. This is the way to run CI for an explicit-only
+family, and it works for families in the main matrix too. Other labels can be
+passed through the `pr_labels` input as a comma-separated list, for example
+`ci:skip-pytorch`.
 
 gfx117x followed the explicit-only path and was promoted in two small PRs:
 
@@ -512,6 +519,29 @@ Add opt-in labels for the family in
 [CI Behavior Manipulation](./ci_behavior_manipulation.md) for how the labels
 are used. gfx117x added `ci:gfx117X-all` in
 [TheRock#8840](https://github.com/ROCm/TheRock/pull/8840).
+
+The labels must also exist in the GitHub repository before they can be applied
+to a PR. `configure_ci_labels.py` defines them, and its `--create` option
+creates the missing ones.
+
+CI turns a label into a matrix key by lowercasing it and dropping the `ci:`
+prefix and everything from the first `-`, so `ci:gfx117X-all` selects the
+`gfx117x` entry in `amdgpu_family_matrix.py`. The name has to match the key.
+
+Whether a label works on a PR depends on where the family's matrix entry is:
+
+| Matrix entry                                  | `ci:<family>` on a PR                                                                                                                                                                                                                                              | How to validate                                                                                               |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `amdgpu_family_info_matrix_explicit_only`     | Not usable. The setup job fails with `Unknown GPU families`, because only `workflow_dispatch` runs know about explicit-only families.                                                                                                                              | Dispatch `multi_arch_ci.yml` from the PR branch with `linux_amdgpu_families` (and `windows_amdgpu_families`). |
+| `amdgpu_family_info_matrix`, no test runner   | Usable, even if the family is not built on presubmit. The label adds the family to the PR's builds. `ci:build:<family>` gives the same build-only result. `ci:test:<family>` still needs a build label, and is then ignored with a warning, as there is no runner. | Add the label to the PR.                                                                                      |
+| `amdgpu_family_info_matrix`, with test runner | `ci:<family>` builds and tests, even if `tests_on_trigger` does not include presubmit. `ci:test:<family>` also needs a build label (`ci:<family>` or `ci:build:<family>`), otherwise the setup job fails.                                                          | Add the label to the PR.                                                                                      |
+
+For gfx117x, `ci:gfx117X-all` was added together with the explicit-only entry in
+[TheRock#8840](https://github.com/ROCm/TheRock/pull/8840). With the current CI
+code it could not select the family on a PR until
+[TheRock#9404](https://github.com/ROCm/TheRock/pull/9404) moved the entry into
+the main matrix. Promoting the entry early, as recommended above, is what makes
+the labels usable.
 
 ### 4. Update supporting metadata
 
@@ -728,7 +758,9 @@ TheRock build-only enablement (one PR):
   families and any `EXCLUDE_TARGET_PROJECTS`, each linked to an issue.
 - [ ] `build_tools/github_actions/amdgpu_family_matrix.py`: explicit-only or
   nightly build-only entry.
-- [ ] `build_tools/github_actions/configure_ci_labels.py`: `ci:` labels.
+- [ ] `build_tools/github_actions/configure_ci_labels.py`: `ci:` labels, created
+  in the repository. They select the family on a PR only once its entry is in
+  the main matrix; until then, validate with `workflow_dispatch`.
 - [ ] `SUPPORTED_GPUS.md`: "Build Passing".
 - [ ] `build_tools/github_actions/configure_pytorch_release_matrix.py`:
   exclusions if PyTorch support is not upstream.
