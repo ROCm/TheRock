@@ -6,6 +6,7 @@
 import contextlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -187,6 +188,27 @@ class RunWorkloadTest(unittest.TestCase):
         self.assertEqual(self.run_script('[ "$1" = w ]\n', 1), "passed")
         self.assertEqual(self.run_script("exit 3\n", 1), "failed")
 
+    def test_the_workloads_output_stays_out_of_the_log(self):
+        with tempfile.TemporaryFile() as sink:
+            saved = os.dup(1), os.dup(2)
+            os.dup2(sink.fileno(), 1)
+            os.dup2(sink.fileno(), 2)
+            try:
+                subprocess.run(["echo", "control"], check=True)
+                outcome = self.run_script(
+                    "echo workload-stdout\necho workload-stderr >&2\n", 1
+                )
+            finally:
+                for fd, copy in zip((1, 2), saved):
+                    os.dup2(copy, fd)
+                    os.close(copy)
+            sink.seek(0)
+            logged = sink.read().decode()
+
+        self.assertEqual(outcome, "passed")
+        self.assertIn("control", logged)
+        self.assertNotIn("workload-", logged)
+
     def test_a_hang_is_killed_with_its_children(self):
         # 0.02 minutes is about a second.
         self.assertEqual(self.run_script("sleep 60 &\nwait\n", 0.02), "timed out")
@@ -207,16 +229,13 @@ class RunWorkloadTest(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "jax-lab runs on Linux only")
 class MainTest(unittest.TestCase):
-    # A stand-in for jax-lab's run.sh: notes that it ran, hangs for the workload
-    # named in HANG, writes result.json unless told not to, and fails for the
-    # workload named in FAIL.
+    # A stand-in for jax-lab's run.sh: notes that it ran and the constraints it
+    # got, hangs for the workload named in HANG, and fails for the workload
+    # named in FAIL.
     RUN_SH = (
         'touch "ran-$1"\n'
+        'cp "$PIP_CONSTRAINT" "constraints-$1"\n'
         '[ "$1" != "$HANG" ] || sleep 60\n'
-        '[ -n "$NO_RESULT" ] || {\n'
-        '  mkdir -p "targets/maxtext_release/run_artifacts/$1"\n'
-        "  echo '{}' > \"targets/maxtext_release/run_artifacts/$1/result.json\"\n"
-        "}\n"
         '[ "$1" != "$FAIL" ]\n'
     )
 
@@ -232,8 +251,8 @@ class MainTest(unittest.TestCase):
         patch = mock.patch.object(e2e, "installed_jax_stack", lambda: STACK)
         patch.start()
         self.addCleanup(patch.stop)
-        # Each test sets FAIL, HANG or NO_RESULT for the run.sh above.
-        for name in ["FAIL", "HANG", "NO_RESULT"]:
+        # Each test sets FAIL or HANG for the run.sh above.
+        for name in ["FAIL", "HANG"]:
             env = mock.patch.dict(os.environ, {name: ""})
             env.start()
             self.addCleanup(env.stop)
@@ -247,8 +266,6 @@ class MainTest(unittest.TestCase):
             os.fspath(self.lab),
             "--workload-list",
             os.fspath(self.list),
-            "--results-dir",
-            os.fspath(self.tmp / "results"),
             "--runner",
             "local",
             "--rocm-version",
@@ -263,12 +280,12 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.ran(), set())
         self.assertIn("targets/maxtext_release/run.sh llama3_1_8b", out.getvalue())
 
-    def test_dry_run_still_writes_the_constraints(self):
+    def test_each_workload_gets_the_constraints(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            e2e.main(self.argv("--dry-run"))
+            self.assertEqual(e2e.main(self.argv()), 0)
 
         self.assertEqual(
-            (self.tmp / "results" / "constraints.txt").read_text(),
+            (self.lab / "constraints-llama3_1_8b").read_text(),
             e2e.constraints(STACK),
         )
 
@@ -304,27 +321,6 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.ran(), {"llama3_1_8b"})
         self.assertIn("timed out  maxtext_release/llama3_1_8b", out.getvalue())
         self.assertIn("not run  maxtext_release/gemma3_4b", out.getvalue())
-
-    def test_each_result_is_collected(self):
-        self.list.write_text(
-            "maxtext_release llama3_1_8b 8\nmaxtext_release gemma3_4b 8\n"
-        )
-
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(e2e.main(self.argv()), 0)
-
-        results = self.tmp / "results" / "maxtext_release"
-        for name in ["llama3_1_8b", "gemma3_4b"]:
-            with self.subTest(name=name):
-                self.assertTrue((results / name / "result.json").is_file())
-
-    def test_a_pass_without_a_result_is_a_failure(self):
-        os.environ["NO_RESULT"] = "1"
-
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(e2e.main(self.argv()), 1)
-
-        self.assertIn("passed but wrote no result.json", out.getvalue())
 
     def test_replacing_the_wheels_under_test_stops_the_run(self):
         stacks = iter([STACK, {**STACK, "jax": "0.12.0"}])

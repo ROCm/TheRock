@@ -45,8 +45,8 @@ rule rather than taking a second slot in the pool.
 [ROCm/jax-lab](https://github.com/ROCm/jax-lab) workloads each size runs, one
 `<target> <workload> <gpus>` per line, with the GPU count jax-lab's own CI gives
 each workload. `run_jax_e2e.py` runs them through jax-lab's
-`targets/<target>/run.sh` against the wheels the job installed, and fails the
-step if any of them fails:
+`targets/<target>/run.sh` against the wheels the job installed. A workload
+passes when its `run.sh` exits 0, and the step fails if any of them fails:
 
 ```bash
 python external-builds/jax/run_jax_e2e.py --jax-lab-dir jax-lab \
@@ -55,6 +55,9 @@ python external-builds/jax/run_jax_e2e.py --jax-lab-dir jax-lab \
 ```
 
 - They run on the Python 3.12 job only, the version jax-lab runs and pins.
+- A workload's output and jax-lab's `result.json` carry its performance
+  numbers, so neither reaches the job's log or its artifacts. To see them, run
+  the workload through jax-lab directly.
 - The test workflow checks out jax-lab at a pinned commit, so a jax-lab change
   reaches these runs through a PR here. The pin does not cover what the
   workloads fetch when they run: MaxText (`rocm-main`) and Flax (`main`) at

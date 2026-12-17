@@ -471,7 +471,6 @@ jobs:
           python external-builds/jax/run_jax_e2e.py \
             --jax-lab-dir jax-lab \
             --workload-list "${E2E_LIST}" \
-            --results-dir jax/test-artifacts/e2e \
             --runner "${TEST_RUNS_ON}" \
             --rocm-version "${ROCM_VERSION}"
 

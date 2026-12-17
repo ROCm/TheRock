@@ -5,8 +5,8 @@
 """Runs ROCm/jax-lab end-to-end workloads against the installed JAX ROCm wheels.
 
 jax-lab stays the source of truth for how a workload runs: its
-targets/<target>/run.sh prepares the workload, runs it and writes its
-result.json. This adds only what is ours:
+targets/<target>/run.sh prepares the workload and runs it. This adds only what
+is ours:
 
   * the workloads to run, from a list in test_selection/ (see its README);
   * JAXLIB_VERSION=preinstalled, so jax-lab runs the wheels under test instead
@@ -18,8 +18,9 @@ result.json. This adds only what is ours:
     hang can leave the GPUs unusable for the rest, which are reported as not
     run.
 
-The run fails if any workload did not pass. Each result.json is copied to
---results-dir/<target>/<workload>/.
+A workload passes when its run.sh exits 0, and the run fails if any did not
+pass. A workload's output and jax-lab's result.json carry its performance
+numbers, so neither reaches the CI log or the uploaded artifacts.
 
 Example usage:
 
@@ -38,10 +39,10 @@ import contextlib
 import importlib.metadata
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -154,8 +155,6 @@ def workload_env(
             "ROCM_VERSION": rocm_version,
             "ROCM_TAG": f"therock-{rocm_version}",
             "HIP_VISIBLE_DEVICES": visible_devices(base, workload.gpus),
-            # The whole log rather than jax-lab's two-line tail on failure.
-            "JAX_LAB_VERBOSE": "1",
             # The workloads share one venv, where jax-lab CI gives each a fresh
             # container: keeps transformers off the TensorFlow flax_release installs.
             "USE_TF": "0",
@@ -172,8 +171,14 @@ def run_workload(
     jax_lab_dir: Path, workload: Workload, env: dict[str, str], timeout_minutes: float
 ) -> Outcome:
     """Runs one workload, then kills whatever is left of its process group."""
+    # Its output carries performance numbers, which must stay out of CI logs.
     proc = subprocess.Popen(
-        workload_command(workload), cwd=jax_lab_dir, env=env, start_new_session=True
+        workload_command(workload),
+        cwd=jax_lab_dir,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
     try:
         returncode = proc.wait(timeout=timeout_minutes * 60)
@@ -186,18 +191,6 @@ def run_workload(
             os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
     return "passed" if returncode == 0 else "failed"
-
-
-def collect_result(jax_lab_dir: Path, workload: Workload, results_dir: Path) -> bool:
-    result = (
-        jax_lab_dir / "targets" / workload.target / "run_artifacts" / workload.name
-    ) / "result.json"
-    if not result.is_file():
-        return False
-    dest = results_dir / workload.target / workload.name
-    dest.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(result, dest / "result.json")
-    return True
 
 
 def print_dry_run(jax_lab_dir: Path, command: list[str], env: dict[str, str]) -> None:
@@ -231,13 +224,7 @@ def cmd_arguments(argv: list[str]) -> argparse.Namespace:
         help="File of '<target> <workload> <gpus>' lines, e.g. test_selection/e2e_medium.txt",
     )
     p.add_argument(
-        "--results-dir",
-        type=Path,
-        default=Path("e2e-results"),
-        help="Where each workload's result.json is copied (default: e2e-results)",
-    )
-    p.add_argument(
-        "--runner", required=True, help="Runner label, recorded in each result.json"
+        "--runner", required=True, help="Runner label, passed to jax-lab as RUNNER"
     )
     p.add_argument(
         "--rocm-version", required=True, help="ROCm version the wheels run against"
@@ -274,11 +261,19 @@ def main(argv: list[str]) -> int:
 
     stack = installed_jax_stack()
     print(f"JAX wheels under test: {stack}")
-    results_dir = args.results_dir.resolve()
-    results_dir.mkdir(parents=True, exist_ok=True)
-    constraint_file = results_dir / "constraints.txt"
-    constraint_file.write_text(constraints(stack))
+    with tempfile.TemporaryDirectory(prefix="jax-e2e-") as tmp:
+        constraint_file = Path(tmp) / "constraints.txt"
+        constraint_file.write_text(constraints(stack))
+        return run_workloads(args, jax_lab_dir, workloads, stack, constraint_file)
 
+
+def run_workloads(
+    args: argparse.Namespace,
+    jax_lab_dir: Path,
+    workloads: list[Workload],
+    stack: dict[str, str],
+    constraint_file: Path,
+) -> int:
     outcomes: dict[str, Outcome] = {}
     for index, workload in enumerate(workloads):
         env = workload_env(
@@ -293,15 +288,8 @@ def main(argv: list[str]) -> int:
             print_dry_run(jax_lab_dir, command, env)
             continue
 
-        print(f"::group::{workload.label} on {workload.gpus} GPUs", flush=True)
+        print(f"Running {workload.label} on {workload.gpus} GPUs", flush=True)
         outcome = run_workload(jax_lab_dir, workload, env, args.timeout_minutes)
-        print("::endgroup::", flush=True)
-        if (
-            not collect_result(jax_lab_dir, workload, results_dir)
-            and outcome == "passed"
-        ):
-            outcome = "failed"
-            print(f"::error::{workload.label} passed but wrote no result.json")
         outcomes[workload.label] = outcome
         now = installed_jax_stack()
         if now != stack:
