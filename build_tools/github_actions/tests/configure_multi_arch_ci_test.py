@@ -3413,6 +3413,43 @@ class TestExpandBuildConfigs(unittest.TestCase):
         )
         self.assertFalse(result.linux.build_native_linux)
 
+    def test_artifact_cache_label_enables_the_cache_job(self):
+        """ci:artifact-cache turns the cache on for both platforms, CI runs only."""
+        targets = cm.TargetSelection(
+            linux_families=["gfx94x"], windows_families=["gfx110x"]
+        )
+        cases = {
+            "labeled CI run": (["ci:artifact-cache"], "ci", True),
+            "no label": ([], "ci", False),
+            "release run": (["ci:artifact-cache"], "nightly", False),
+        }
+        for name, (labels, release_type, expected) in cases.items():
+            with self.subTest(name):
+                with patch(
+                    "configure_multi_arch_ci._get_published_rocm_version",
+                    return_value="10.2.0",
+                ):
+                    result = cm.expand_build_configs(
+                        ci_inputs=self._inputs(
+                            pr_labels=labels, release_type=release_type
+                        ),
+                        git_context=cm.GitContext(),
+                        targets=targets,
+                        jobs=_jobs(),
+                    )
+                self.assertEqual(result.linux.artifact_cache, expected)
+                self.assertEqual(result.windows.artifact_cache, expected)
+
+    def test_artifact_cache_needs_compiler_runtime_to_build(self):
+        """The cache restores into compiler-runtime, so a prebuilt stage disables it."""
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(pr_labels=["ci:artifact-cache"]),
+            git_context=cm.GitContext(),
+            targets=cm.TargetSelection(linux_families=["gfx94x"]),
+            jobs=_jobs(prebuilt_stages=["compiler-runtime"], baseline_run_id="1"),
+        )
+        self.assertFalse(result.linux.artifact_cache)
+
     def test_build_native_windows_input_disables_native_packages(self):
         """build_native_windows=False disables the native Windows build."""
         targets = cm.TargetSelection(windows_families=["gfx110x"])
@@ -3715,6 +3752,59 @@ class TestExpandBuildConfigs(unittest.TestCase):
                         bool(f["test-runs-on-cpu"]),
                     )
                     for f in getattr(result, platform).per_family_info
+                }
+                self.assertEqual(tests, expected)
+
+    def test_test_amdgpu_families_keeps_label_test_families(self):
+        """Families a ci:gfx*/ci:test:gfx* label asked to test stay tested."""
+        # Expected values are (GPU tests, CPU tests) per family. gfx950 does not
+        # test on presubmit by default, so it only tests when a label asks.
+        for name, build_only, label_test_only, expected in (
+            (
+                "label-requested family is tested next to the listed one",
+                [],
+                ["gfx950"],
+                {"gfx94X-dcgpu": (True, True), "gfx950-dcgpu": (True, True)},
+            ),
+            (
+                "family no label asked for is build-only",
+                [],
+                [],
+                {"gfx94X-dcgpu": (True, True), "gfx950-dcgpu": (False, False)},
+            ),
+            (
+                "ci:build:gfx* keeps GPU tests off for a listed family",
+                ["gfx94x"],
+                [],
+                {"gfx94X-dcgpu": (False, True), "gfx950-dcgpu": (False, False)},
+            ),
+            (
+                "ci:test:gfx* wins over ci:build:gfx*",
+                ["gfx950"],
+                ["gfx950"],
+                {"gfx94X-dcgpu": (True, True), "gfx950-dcgpu": (True, True)},
+            ),
+        ):
+            with self.subTest(name):
+                result = cm.expand_build_configs(
+                    ci_inputs=self._inputs(
+                        event_name="pull_request",
+                        linux_test_amdgpu_families=["gfx94x"],
+                    ),
+                    git_context=cm.GitContext(),
+                    targets=cm.TargetSelection(
+                        linux_families=["gfx94x", "gfx950"],
+                        linux_build_only_families=build_only,
+                        linux_test_only_families=label_test_only,
+                    ),
+                    jobs=_jobs(),
+                )
+                tests = {
+                    f["amdgpu_family"]: (
+                        bool(f["test-runs-on"]),
+                        bool(f["test-runs-on-cpu"]),
+                    )
+                    for f in result.linux.per_family_info
                 }
                 self.assertEqual(tests, expected)
 
@@ -5083,7 +5173,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
         self.assertIn("test-runs-on-multi-gpu", family_enabled)
 
     def test_test_type_for_family_override(self):
-        """test_type_for_family forces quick test type despite global full."""
+        """test_type_for_family pins the family's tier despite global full."""
         # gfx125x only tests on nightly, so use schedule event
         ci_inputs = cm.CIInputs(
             run_id="12345",
@@ -5100,7 +5190,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
 
         self.assertIsNotNone(family_info)
         self.assertNotEqual(family_info["test-runs-on"], "")
-        self.assertEqual(family_info.get("test_type"), "quick")
+        self.assertEqual(family_info.get("test_type"), "standard")
 
 
 # ---------------------------------------------------------------------------

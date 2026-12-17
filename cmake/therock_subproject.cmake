@@ -1011,6 +1011,17 @@ function(therock_cmake_subproject_activate target_name)
 
   list(APPEND _cmake_args "${${target_name}_CMAKE_ARGS}")
 
+  # Pass -D<PROJECT>_ENABLE_COVERAGE through to the subproject unchanged, with
+  # <PROJECT> the upper-cased logical target name (hipDNN -> HIPDNN). The
+  # subproject implements the option itself. This must come before the
+  # fingerprint below, so a coverage build and a regular build of the same
+  # subproject get different fingerprints.
+  string(TOUPPER "${_logical_target_name}" _coverage_project_name)
+  set(_coverage_var_name "${_coverage_project_name}_ENABLE_COVERAGE")
+  if(DEFINED ${_coverage_var_name})
+    list(APPEND _cmake_args "-D${_coverage_var_name}=${${_coverage_var_name}}")
+  endif()
+
   # Fingerprint the combined arguments in configure-command order, including
   # per-project overrides. Match the command's unquoted list expansion. Hash
   # each argument separately to retain argument boundaries and duplicates.
