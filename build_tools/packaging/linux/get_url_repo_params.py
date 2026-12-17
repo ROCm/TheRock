@@ -536,7 +536,7 @@ _STREAM_ROOTS = {
     "nightly": {
         "stream": "nightly",
         "root": "https://nightly.repo.amd.com/rocm",
-        "gpg_key_url": "https://nightly.repo.amd.com/rocm/core/gpg/nightly.gpg",
+        "gpg_key_url": "https://nightly.repo.amd.com/rocm/gpg/nightly.gpg",
     },
     "dev": {
         "stream": "dev",

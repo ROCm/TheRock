@@ -69,6 +69,7 @@ CI_LABELS: list[Label] = [
     Label("ci:run-wsl", COLOR_CI_GENERAL, "Opt-in to also running WSL-capable Linux tests on WSL GPU runners (non-blocking)"),
     Label("ci:cpu-test-only", COLOR_CI_GENERAL, "Run only CPU tests (skip GPU tests)"),
     Label("ci:no-downstream-test", COLOR_CI_GENERAL, "Test only changed components, skip downstream consumer tests"),
+    Label("ci:artifact-cache", COLOR_CI_GENERAL, "Opt-in to reusing artifacts from the artifact cache instead of building them (experimental)"),
     # ci:platform: labels (platform selection)
     Label("ci:platform:linux", COLOR_CI_PLATFORM, "Run CI only on Linux (skip Windows builds/tests)"),
     Label("ci:platform:windows", COLOR_CI_PLATFORM, "Run CI only on Windows (skip Linux builds/tests)"),
@@ -130,6 +131,7 @@ CI_LABELS: list[Label] = [
     Label("ci:test:gfx1153", COLOR_CI_TEST_GFX, "Opt-in to gfx1153 tests only (requires build)"),
     # test: labels (project-specific test opt-in)
     Label("test:hipblaslt", COLOR_TEST, "Run full tests for hipblaslt"),
+    Label("test:hipblaslt-rocjitsu-race", COLOR_TEST, "Run the hipBLASLt rocjitsu race check (gfx942 and gfx950)"),
     Label("test:hipcub", COLOR_TEST, "Run full tests for hipcub"),
     Label("test:miopen", COLOR_TEST, "Run full tests for miopen"),
     Label("test:rocblas", COLOR_TEST, "Run full tests for rocblas"),

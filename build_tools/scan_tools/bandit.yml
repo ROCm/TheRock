@@ -18,7 +18,6 @@ exclude_dirs:
   - '*/base/half/*'
   - '*/base/rocm-cmake/*'
   - '*/compiler/amd-llvm/*'
-  - '*/compiler/hipify/*'
   - '*/compiler/spirv-llvm-translator/*'
   - '*/debug-tools/rocgdb/source/*'
   - '*/math-libs/libhipcxx/*'
