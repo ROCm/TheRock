@@ -28,10 +28,14 @@ on:
         description: "Coverage project key (e.g. hiprand)"
       test_component:
         type: string
-        description: "Test matrix key for the project's tests"
+        description: "Comma-separated test matrix keys for the project's tests"
       object_globs:
         type: string
         description: "Comma-separated globs matching the instrumented binaries"
+      ignore_filename_regex:
+        type: string
+        default: ""
+        description: "LLVM coverage regex for source paths to exclude"
       fetch_artifact_args:
         type: string
         default: ""
@@ -99,8 +103,7 @@ jobs:
           AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
           TEST_TYPE: ${{ inputs.test_type }}
           TEST_LABELS: "[]"
-          # One project per report, so only its tests run here; other projects
-          # get their own job.
+          # A project's test jobs share one report.
           PROJECTS_TO_TEST: ${{ inputs.test_component }}
           CI_CONFIG_PATH: ci-config
           BUILD_VARIANT: coverage
@@ -191,11 +194,13 @@ jobs:
       - name: Merge profraw and generate reports
         env:
           OBJECT_GLOBS: ${{ inputs.object_globs }}
+          IGNORE_FILENAME_REGEX: ${{ inputs.ignore_filename_regex }}
         run: |
           python ./build_tools/github_actions/merge_coverage_report.py \
             --profraw-dir="${PROFRAW_DIR}" \
             --rocm-dir="${OUTPUT_ARTIFACTS_DIR}" \
             --object-globs="${OBJECT_GLOBS}" \
+            --ignore-filename-regex="${IGNORE_FILENAME_REGEX}" \
             --profdata-output="${REPORT_DIR}/coverage.profdata" \
             --lcov-output="${REPORT_DIR}/coverage.info" \
             --summary-output="${REPORT_DIR}/coverage_summary.txt" \

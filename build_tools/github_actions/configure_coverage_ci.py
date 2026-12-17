@@ -3,10 +3,9 @@
 
 """Builds the job matrix for multi_arch_ci_coverage_linux.yml.
 
-COVERAGE_PROJECTS lists the projects coverage CI runs for, by TheRock
-subproject name. The rest follows from the name: the <PROJECT>_ENABLE_COVERAGE
-option that instruments the project and its tests in
-fetch_test_configurations.test_matrix.
+COVERAGE_PROJECTS lists the projects coverage CI reports on. A report normally
+uses the matching TheRock subproject's coverage option and test matrix entry,
+but nested projects can name their build owner and test jobs explicitly.
 
 Environment variables:
   - PROJECTS_TO_TEST: comma-separated project names, case-insensitive. Empty
@@ -37,7 +36,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 sys.path.insert(0, os.fspath(Path(__file__).resolve().parent))
@@ -62,13 +61,39 @@ GROUP_CMAKE_OPTIONS = {
 HIPCCL_GROUPS = ("COVERAGE_ROCM_LIBRARIES_ALL", "COVERAGE_ALL")
 HIPCCL_COVERAGE_OFF = "-DHIPCCL_ENABLE_COVERAGE=OFF"
 
-# Keyed by TheRock subproject name. Values are globs, relative to the install
-# directory, matching the instrumented binaries the report covers.
+
+@dataclass(frozen=True)
+class CoverageProject:
+    object_globs: tuple[str, ...]
+    build_project: str = ""
+    test_components: tuple[str, ...] = ()
+    include_test_artifacts: bool = False
+    ignore_filename_regex: str = ""
+    amdgpu_families: tuple[str, ...] = ()
+
+
 # multi_arch_ci_coverage_linux.yml only builds compiler-runtime and math-libs,
-# so every project here must be built by the math-libs stage.
-COVERAGE_PROJECTS: dict[str, tuple[str, ...]] = {
-    "hipBLASLt": ("lib/libhipblaslt.so*",),
-    "hipDNN": ("lib/libhipdnn_backend.so*",),
+# so every report's objects must be built by the math-libs stage.
+COVERAGE_PROJECTS: dict[str, CoverageProject] = {
+    "hipBLASLt": CoverageProject(
+        ("lib/libhipblaslt.so*",),
+        ignore_filename_regex=r"(^|/)projects/hipblaslt/tensilelite/",
+    ),
+    "hipDNN": CoverageProject(("lib/libhipdnn_backend.so*",)),
+    "tensilelite": CoverageProject(
+        (
+            "lib/libtensilelite-host.so*",
+            # The client-common archive is linked into these installed executables.
+            "libexec/hipblaslt/tensilelite/tensilelite-client",
+            "bin/hipblaslt-tensilelite/cpu-gemm-driver",
+            "bin/hipblaslt-tensilelite/tensilelite-tests",
+        ),
+        build_project="hipBLASLt",
+        test_components=("tensilelite", "tensilelite-common"),
+        include_test_artifacts=True,
+        # Quick needs the common job because the unit job skips CTest at that tier.
+        amdgpu_families=("gfx94X-dcgpu",),
+    ),
 }
 
 
@@ -119,35 +144,57 @@ def build_outputs(
     group_cmake_options: Sequence[str] = (),
 ) -> dict[str, str]:
     matrix = []
-    cmake_options = []
+    cmake_options: dict[str, None] = {}
+    scheduled_families: set[str] = set()
     for name in projects:
-        test_component = name.lower()
-        cmake_options.append(f"-D{name.upper()}_ENABLE_COVERAGE=ON")
-        test_install_args = fetch_test_configurations.test_matrix[test_component][
-            "fetch_artifact_args"
-        ].split()
-        # The report job needs the instrumented binaries, not the tests.
-        fetch_artifact_args = " ".join(
-            arg for arg in test_install_args if arg != "--tests"
-        )
+        project = COVERAGE_PROJECTS[name]
+        families = []
         for family in amdgpu_families:
+            if project.amdgpu_families and family not in project.amdgpu_families:
+                supported = ", ".join(project.amdgpu_families)
+                print(
+                    f"Skipping {name} coverage on {family}; supported: {supported}.",
+                    file=sys.stderr,
+                )
+            else:
+                families.append(family)
+        if not families:
+            continue
+        build_project = project.build_project or name
+        cmake_options[f"-D{build_project.upper()}_ENABLE_COVERAGE=ON"] = None
+        test_components = project.test_components or (name.lower(),)
+        test_install_args = dict.fromkeys(
+            arg
+            for component in test_components
+            for arg in fetch_test_configurations.test_matrix[component][
+                "fetch_artifact_args"
+            ].split()
+            if project.include_test_artifacts or arg != "--tests"
+        )
+        for family in families:
+            scheduled_families.add(family)
             matrix.append(
                 {
-                    "project_name": test_component,
-                    "test_component": test_component,
-                    "object_globs": ",".join(COVERAGE_PROJECTS[name]),
-                    "fetch_artifact_args": fetch_artifact_args,
+                    "project_name": name.lower(),
+                    "test_component": ",".join(test_components),
+                    "object_globs": ",".join(project.object_globs),
+                    "ignore_filename_regex": project.ignore_filename_regex,
+                    "fetch_artifact_args": " ".join(test_install_args),
                     "amdgpu_families": family,
                 }
             )
-    cmake_options.extend(group_cmake_options)
+    if not matrix:
+        raise ValueError("No coverage projects support the requested GPU families.")
+    build_families = [
+        family for family in amdgpu_families if family in scheduled_families
+    ]
     return {
         "coverage_matrix": json.dumps(matrix),
-        "dist_amdgpu_families": ";".join(amdgpu_families),
+        "dist_amdgpu_families": ";".join(build_families),
         "families_matrix_json": json.dumps(
-            [{"amdgpu_family": family} for family in amdgpu_families]
+            [{"amdgpu_family": family} for family in build_families]
         ),
-        "coverage_cmake_options": " ".join(cmake_options),
+        "coverage_cmake_options": " ".join((*cmake_options, *group_cmake_options)),
     }
 
 
@@ -168,14 +215,14 @@ def main(argv: list[str] | None = None) -> int:
         external_repo_config = rocm_libraries_override(
             os.getenv("ROCM_LIBRARIES_SHA", "")
         )
+        outputs = build_outputs(
+            projects,
+            parse_amdgpu_families(os.getenv("AMDGPU_FAMILIES", "")),
+            parse_group_cmake_options(os.environ),
+        )
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    outputs = build_outputs(
-        projects,
-        parse_amdgpu_families(os.getenv("AMDGPU_FAMILIES", "")),
-        parse_group_cmake_options(os.environ),
-    )
     outputs["external_repo_config"] = external_repo_config
     if args.print_outputs:
         print(json.dumps(outputs, indent=2))

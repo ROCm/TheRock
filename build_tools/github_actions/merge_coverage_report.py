@@ -115,6 +115,7 @@ def build_cov_command(
     subcommand: str,
     profdata: Path,
     objects: list[Path],
+    ignore_filename_regex: str = "",
 ) -> list[str]:
     """Assembles the part of an llvm-cov command line both outputs share."""
     # llvm-cov takes the first object positionally and the rest via -object.
@@ -122,6 +123,8 @@ def build_cov_command(
     for obj in objects[1:]:
         command.extend(["-object", str(obj)])
     command.append(f"-instr-profile={profdata}")
+    if ignore_filename_regex:
+        command.append(f"--ignore-filename-regex={ignore_filename_regex}")
     return command
 
 
@@ -130,10 +133,13 @@ def export_lcov(
     profdata: Path,
     objects: list[Path],
     output: Path,
+    ignore_filename_regex: str = "",
     *,
     artifact_only: bool = False,
 ) -> None:
-    command = build_cov_command(llvm_cov, "export", profdata, objects)
+    command = build_cov_command(
+        llvm_cov, "export", profdata, objects, ignore_filename_regex
+    )
     command.append("--format=lcov")
     if artifact_only:
         command.extend(artifact_only_options(llvm_cov, "export"))
@@ -149,11 +155,14 @@ def write_summary(
     profdata: Path,
     objects: list[Path],
     output: Path,
+    ignore_filename_regex: str = "",
     *,
     artifact_only: bool = False,
 ) -> None:
     """Writes the per-file coverage table, and echoes the totals to the log."""
-    command = build_cov_command(llvm_cov, "report", profdata, objects)
+    command = build_cov_command(
+        llvm_cov, "report", profdata, objects, ignore_filename_regex
+    )
 
     if artifact_only:
         command.extend(artifact_only_options(llvm_cov, "report"))
@@ -190,6 +199,11 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="Comma-separated globs, relative to --rocm-dir, matching the "
         "instrumented binaries to report on (e.g. 'lib/libhiprand.so*')",
+    )
+    parser.add_argument(
+        "--ignore-filename-regex",
+        default="",
+        help="LLVM coverage regex for source paths to exclude from both reports",
     )
     parser.add_argument(
         "--llvm-bin-dir",
@@ -259,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
         args.profdata_output,
         objects,
         args.lcov_output,
+        args.ignore_filename_regex,
         artifact_only=args.artifact_only,
     )
     logging.info(f"Wrote coverage report to '{args.lcov_output}'")
@@ -269,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
             args.profdata_output,
             objects,
             args.summary_output,
+            args.ignore_filename_regex,
             artifact_only=args.artifact_only,
         )
 

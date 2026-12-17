@@ -224,9 +224,10 @@ class MainTest(TempDirTestBase):
             [str(llvm_bin_dir / "llvm-profdata"), str(llvm_bin_dir / "llvm-cov")],
         )
 
-    def test_summary_is_opt_in(self):
+    def test_source_filter_applies_to_both_reports(self):
         self.touch("profraw/shard0/a.profraw")
         self.touch("rocm/lib/libhiprand.so")
+        source_filter = r"(^|/)projects/hipblaslt/tensilelite/"
 
         with mock.patch("subprocess.run", return_value=mock.Mock(stdout="")) as run:
             exit_code = merge_coverage_report.main(
@@ -237,6 +238,8 @@ class MainTest(TempDirTestBase):
                     os.fspath(self.root / "out" / "coverage.info"),
                     "--summary-output",
                     os.fspath(self.root / "out" / "coverage_summary.txt"),
+                    "--ignore-filename-regex",
+                    source_filter,
                 )
             )
 
@@ -244,6 +247,8 @@ class MainTest(TempDirTestBase):
         # merge, then export and report off the one index.
         subcommands = [call.args[0][1] for call in run.call_args_list]
         self.assertEqual(subcommands, ["merge", "export", "report"])
+        for call in run.call_args_list[1:]:
+            self.assertIn(f"--ignore-filename-regex={source_filter}", call.args[0])
 
 
 if __name__ == "__main__":
