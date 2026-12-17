@@ -2125,11 +2125,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     # Emulated (rocjitsu) entries: opted in by ci:run-rocjitsu
     # -----------------------
 
-    def _run_gfx1250(self, labels, build_variant=None):
+    def _run_gfx1250(
+        self, labels, build_variant=None, test_type="quick", test_runs_on=""
+    ):
         os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
         # gfx1250's real-hardware tests are gated on PRs; CPU runners still run.
-        os.environ["TEST_RUNS_ON"] = ""
-        os.environ["TEST_TYPE"] = "quick"
+        os.environ["TEST_RUNS_ON"] = test_runs_on
+        os.environ["TEST_TYPE"] = test_type
         os.environ["TEST_LABELS"] = json.dumps(labels)
         if build_variant:
             os.environ["BUILD_VARIANT"] = build_variant
@@ -2154,6 +2156,48 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("hipblaslt-rocjitsu", jobs)
         jobs = self._run_gfx1250(["ci:run-rocjitsu", "test:rocblas"])
         self.assertNotIn("hipblaslt-rocjitsu", jobs)
+
+    def test_rocjitsu_standard_entry_follows_the_run_test_type(self):
+        # gfx125X forces quick for its hardware runners; the emulated entry still
+        # sees the standard run a rocm-libraries pull request asks for.
+        quick = self._run_gfx1250(["ci:run-rocjitsu"])
+        self.assertIn("hipblaslt-rocjitsu", quick)
+        self.assertNotIn("hipblaslt-rocjitsu-standard", quick)
+        standard = self._run_gfx1250(["ci:run-rocjitsu"], test_type="standard")
+        self.assertIn("hipblaslt-rocjitsu-standard", standard)
+        job = standard["hipblaslt-rocjitsu-standard"]
+        self.assertEqual(len(job["shard_arr"]), 18)
+        self.assertIn("TEST_TYPE=rocjitsu-standard", job["test_script"])
+        self.assertTrue(job["expect_failure"])
+        self.assertNotIn(
+            "hipblaslt-rocjitsu-standard",
+            self._run_gfx1250([], test_type="standard"),
+        )
+
+    def test_hardware_entries_keep_the_family_test_type(self):
+        # On a nightly-style run with gfx125X hardware, a hardware entry limited to
+        # standard stays off, because test_type_for_family lowers the run to quick
+        # for it; the emulated entry still runs.
+        hardware_entry = {
+            "job_name": "standard_only_hardware",
+            "fetch_artifact_args": "--blas --tests",
+            "timeout_minutes": 5,
+            "test_script": "true",
+            "platform": ["linux"],
+            "test_types": ["standard", "comprehensive", "full"],
+        }
+        with patch.dict(
+            fetch_test_configurations.test_matrix,
+            {"standard_only_hardware": hardware_entry},
+        ):
+            jobs = self._run_gfx1250(
+                ["ci:run-rocjitsu"],
+                test_type="standard",
+                test_runs_on="linux-mi455-gpu-rocm",
+            )
+            self.assertIn("hipblaslt-rocjitsu", jobs)
+            self.assertNotIn("standard_only_hardware", jobs)
+        self.assertIn("hipblaslt-rocjitsu-standard", jobs)
 
     def test_rocjitsu_entry_skips_asan(self):
         jobs = self._run_gfx1250(["ci:run-rocjitsu"], build_variant="host-asan")

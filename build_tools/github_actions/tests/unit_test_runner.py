@@ -3,6 +3,7 @@
 
 import importlib
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -347,6 +348,7 @@ class ValidTestCategoriesTest(unittest.TestCase):
                 "ffm-full",
                 "emu-fast",
                 "emu-full",
+                "rocjitsu-standard",
             },
         )
 
@@ -357,6 +359,34 @@ class ValidTestCategoriesTest(unittest.TestCase):
     def test_invalid_category_not_accepted(self):
         self.assertNotIn("smoke", test_runner.VALID_TEST_CATEGORIES)
         self.assertNotIn("", test_runner.VALID_TEST_CATEGORIES)
+
+    @staticmethod
+    def _import_with_test_type(test_type: str) -> subprocess.CompletedProcess:
+        """Import test_runner.py in a fresh process, which validates TEST_TYPE at load."""
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "TEST_TYPE": test_type,
+            "TEST_COMPONENT": "hipblaslt",
+            "THEROCK_BIN_DIR": _tmpdir,
+        }
+        return subprocess.run(
+            [sys.executable, "-c", "import test_runner; print(test_runner.TEST_TYPE)"],
+            cwd=Path(__file__).parent.parent / "test_executable_scripts",
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_rocjitsu_standard_is_accepted(self):
+        result = self._import_with_test_type("rocjitsu-standard")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "rocjitsu-standard")
+
+    def test_unknown_test_type_fails(self):
+        result = self._import_with_test_type("rocjitsu-standrad")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid TEST_TYPE 'rocjitsu-standrad'", result.stderr)
 
 
 class CiDebugEnvTest(unittest.TestCase):
