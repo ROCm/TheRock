@@ -366,6 +366,7 @@ class TestGetCIWorkflowFilenames(unittest.TestCase):
         all_used = get_transitive_workflow_uses(
             [
                 "multi_arch_ci.yml",
+                "multi_arch_ci_asan_debug.yml",
                 "multi_arch_ci_host_asan.yml",
                 "multi_arch_ci_windows_driver.yml",
             ]

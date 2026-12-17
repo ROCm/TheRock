@@ -149,6 +149,11 @@ TheRock's own workflows set the inputs as follows:
   pull request. Because the opt-in check runs before the `asan` variant check, a
   pull request with only `ci:host-asan` is skipped by a caller that keeps the
   `ci:asan` default. Add `ci:asan` to run it.
+- [`multi_arch_ci_asan_debug.yml`](../../.github/workflows/multi_arch_ci_asan_debug.yml)
+  runs `asan-debug` on pull requests that change `compiler/amd-llvm`, with no
+  label. It passes an explicit empty `pull_request_opt_in_label`, builds every
+  family that supports `asan-debug`, and tests gfx94X and gfx950 on their ASAN
+  sandbox runners.
 
 #### Build/Test-specific architecture labels
 
