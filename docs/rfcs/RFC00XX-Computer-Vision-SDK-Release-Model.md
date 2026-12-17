@@ -58,11 +58,11 @@ signing) is inherited from the Core SDK via RFC0009 and RFC0012.
 
 - **Core build per stream.**
 
-  | CV stream | Triggered by                              | Built against                             | Core dependency         |
-  | --------- | ----------------------------------------- | ----------------------------------------- | ----------------------- |
-  | `dev`     | `rocm-vision` commit                      | Latest Core `nightly`                     | Exact Core build        |
-  | `nightly` | Core `nightly`                            | That Core `nightly`                       | Exact Core build        |
-  | `rc`      | Each Core `rc`                            | That Core `rc`                            | Exact Core build        |
+  | CV stream | Triggered by                              | Built against                             | Core dependency                                              |
+  | --------- | ----------------------------------------- | ----------------------------------------- | ------------------------------------------------------------ |
+  | `dev`     | `rocm-vision` commit                      | Latest Core `nightly`                     | Exact Core build                                             |
+  | `nightly` | Core `nightly`                            | That Core `nightly`                       | Exact Core build                                             |
+  | `rc`      | Each Core `rc`                            | That Core `rc`                            | Exact Core build                                             |
   | `stable`  | CV promotion, at or after Core GA `X.Y.N` | Final Core `rc` of `X.Y.N` (the GA build) | Matching stable Core patch, including re-spins of that patch |
 
 ## 2. Deliverables
