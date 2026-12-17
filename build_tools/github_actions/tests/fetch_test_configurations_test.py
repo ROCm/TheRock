@@ -2199,6 +2199,18 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             self.assertNotIn("standard_only_hardware", jobs)
         self.assertIn("hipblaslt-rocjitsu-standard", jobs)
 
+    def test_hipsparselt_rocjitsu_standard_entry(self):
+        labels = ["ci:run-rocjitsu", "test:hipsparselt"]
+        self.assertNotIn("hipsparselt-rocjitsu-standard", self._run_gfx1250(labels))
+        jobs = self._run_gfx1250(labels, test_type="standard")
+        job = jobs["hipsparselt-rocjitsu-standard"]
+        self.assertEqual(len(job["shard_arr"]), 4)
+        self.assertIn(
+            "TEST_COMPONENT=hipsparselt TEST_TYPE=standard", job["test_script"]
+        )
+        self.assertTrue(job["linux_cpu_runner"])
+        self.assertTrue(job["expect_failure"])
+
     def test_rocjitsu_entry_skips_asan(self):
         jobs = self._run_gfx1250(["ci:run-rocjitsu"], build_variant="host-asan")
         self.assertNotIn("hipblaslt-rocjitsu", jobs)
