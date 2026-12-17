@@ -193,6 +193,15 @@ if(THEROCK_ENABLE_COMPILER)
     endif()
   endif()
 
+  set(_amd_llvm_nanobind_dep)
+  set(_amd_llvm_nanobind_args)
+  if(MLIR_ENABLE_BINDINGS_PYTHON)
+    set(_amd_llvm_nanobind_dep therock-nanobind)
+    get_target_property(_nanobind_dist_dir therock-nanobind THEROCK_DIST_DIR)
+    list(APPEND _amd_llvm_nanobind_args
+      "-Dnanobind_DIR=${_nanobind_dist_dir}/nanobind/cmake")
+  endif()
+
   therock_cmake_subproject_declare(amd-llvm
     USE_DIST_AMDGPU_TARGETS
     # RPATH is set by ROCm.cmake / TheRock.cmake; keep TheRock's post-hook from
@@ -208,6 +217,7 @@ if(THEROCK_ENABLE_COMPILER)
     CMAKE_ARGS
       ${_amd_llvm_cmake_args}
       -DMLIR_ENABLE_BINDINGS_PYTHON=${MLIR_ENABLE_BINDINGS_PYTHON}
+      ${_amd_llvm_nanobind_args}
 
       # TheRock-only / not owned by the cache.
       # Note that if LLVM_SMREV_REPO and LLVM_FORCE_VC_REVISION are empty,
@@ -227,6 +237,7 @@ if(THEROCK_ENABLE_COMPILER)
       ${_extra_llvm_cmake_args}
     BUILD_DEPS
       rocm-cmake
+      ${_amd_llvm_nanobind_dep}
     RUNTIME_DEPS
       ${THEROCK_BUNDLED_ZLIB}
       ${THEROCK_BUNDLED_ZSTD}
