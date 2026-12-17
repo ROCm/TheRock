@@ -94,9 +94,10 @@ on:
       pr_labels:
         type: string
         default: ""
+      # Omitted = ci:asan. An explicit "" runs on every pull request (no opt-in).
       pull_request_opt_in_label:
         type: string
-        default: ""
+        default: "ci:asan"
       pull_request_opt_out_label:
         type: string
         default: ""
@@ -163,8 +164,9 @@ jobs:
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
       linux_test_amdgpu_families: ${{ inputs.linux_test_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
-      # PRs run ASAN CI only with the ci:asan label; there is no opt-out label.
-      pull_request_opt_in_label: ${{ inputs.pull_request_opt_in_label || 'ci:asan' }}
+      # Forwarded as given: "" (explicit) disables the opt-in check, so `||`
+      # must not supply a fallback here (an empty string is falsy).
+      pull_request_opt_in_label: ${{ inputs.pull_request_opt_in_label }}
       pull_request_opt_out_label: ${{ inputs.pull_request_opt_out_label || '' }}
       build_stages: ${{ inputs.build_stages || '' }}
       changed_projects: ${{ inputs.changed_projects || '' }}
