@@ -775,5 +775,70 @@ class TestDisabledFrameworkTests(unittest.TestCase):
             )
 
 
+class TestRocjitsu(unittest.TestCase):
+    """Families the rocjitsu GPU emulator can emulate (ci:run-rocjitsu)."""
+
+    def test_rocjitsu_enabled_is_linux_only_and_not_explicit_only(self):
+        for name, family in _get_all_families_local_only().items():
+            for platform, info in family.items():
+                if platform != "linux":
+                    self.assertNotIn("rocjitsu_enabled", info, f"{name}/{platform}")
+        for (
+            name,
+            family,
+        ) in amdgpu_family_matrix.amdgpu_family_info_matrix_explicit_only.items():
+            for platform, info in family.items():
+                self.assertNotIn("rocjitsu_enabled", info, f"{name}/{platform}")
+
+    def test_rocjitsu_default_needs_rocjitsu_enabled(self):
+        for name, family in _get_all_families_local_only().items():
+            linux = family.get("linux", {})
+            if linux.get("rocjitsu_default"):
+                with self.subTest(family=name):
+                    self.assertTrue(linux.get("rocjitsu_enabled"))
+
+    def test_run_rocjitsu_installs_the_emulator(self):
+        self.assertEqual(
+            amdgpu_family_matrix.CI_LABEL_REQUIRED_ARTIFACTS["ci:run-rocjitsu"],
+            ["rocjitsu"],
+        )
+
+    def test_get_rocjitsu_families(self):
+        families = {
+            "gfxdef": {"linux": {"rocjitsu_enabled": True, "rocjitsu_default": True}},
+            "gfxopt": {"linux": {"rocjitsu_enabled": True}},
+            "gfxreal": {"linux": {}},
+        }
+        pick = amdgpu_family_matrix.get_rocjitsu_families
+        with self.subTest("needs the label"):
+            self.assertEqual(pick(["ci:gfxopt"], families), [])
+        with self.subTest("the default family"):
+            self.assertEqual(pick(["ci:run-rocjitsu"], families), ["gfxdef"])
+        with self.subTest("plus families named by any arch label"):
+            for label in (
+                "ci:gfxopt",
+                "ci:build:gfxopt",
+                "ci:test:gfxopt",
+                "ci:gfxOPT-all",
+            ):
+                self.assertEqual(
+                    pick(["ci:run-rocjitsu", label], families), ["gfxdef", "gfxopt"]
+                )
+        with self.subTest("but never a family rocjitsu cannot emulate"):
+            self.assertEqual(
+                pick(["ci:run-rocjitsu", "ci:gfxreal"], families), ["gfxdef"]
+            )
+
+    def test_cpu_runner_pool(self):
+        runner = amdgpu_family_matrix.get_cpu_test_runner
+        with patch.object(
+            amdgpu_family_matrix, "load_external_runner_config", return_value=None
+        ):
+            self.assertEqual(runner("linux", "default"), "aws-linux-scale-rocm-prod")
+            self.assertEqual(runner("linux", "sanitizer"), "aws-linux-scale-rocm-large")
+            # An unknown pool falls back to the usual CPU test pools.
+            self.assertEqual(runner("linux", "nope"), runner("linux"))
+
+
 if __name__ == "__main__":
     unittest.main()
