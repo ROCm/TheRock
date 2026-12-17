@@ -797,6 +797,41 @@ def test_generate_root_only_matches_full_mode_root_page() -> None:
     assert len(root_only_client.put_calls) == 1
 
 
+_TORCH_ARTIFACT_KEYS = [
+    f"{_PYTORCH_ROOT}/torch/torch-2.10.0+rocm7.14.0-cp310-cp310-linux_x86_64.whl",
+    f"{_PYTORCH_ROOT}/torch/torch-2.10.0+rocm7.14.0-cp312-cp312-linux_x86_64.whl",
+]
+_TORCH_SIDECAR_KEYS = [f"{key}.metadata" for key in _TORCH_ARTIFACT_KEYS]
+
+
+def test_generate_package_without_checksums_heads_only_sidecars() -> None:
+    client = _InMemoryS3Client(_PYTORCH_KEYS)
+
+    generate_structured_index(
+        client=client, bucket_name="bucket", root=_PYTORCH_ROOT, package="torch"
+    )
+
+    assert sorted(client.head_keys) == _TORCH_SIDECAR_KEYS
+    html = _put_bodies(client)[f"{_PYTORCH_ROOT}/torch/index.html"]
+    assert "#sha256=" not in html
+
+
+def test_generate_package_with_checksums_heads_artifacts_and_sidecars() -> None:
+    client = _InMemoryS3Client(_PYTORCH_KEYS)
+
+    generate_structured_index(
+        client=client,
+        bucket_name="bucket",
+        root=_PYTORCH_ROOT,
+        package="torch",
+        skip_checksum=False,
+    )
+
+    assert sorted(client.head_keys) == sorted(
+        _TORCH_ARTIFACT_KEYS + _TORCH_SIDECAR_KEYS
+    )
+
+
 def test_generate_root_only_empty_root_writes_empty_page() -> None:
     client = _InMemoryS3Client([])
 
