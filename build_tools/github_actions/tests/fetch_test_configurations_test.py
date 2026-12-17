@@ -1036,6 +1036,16 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             with self.subTest(stage=stage), patch.dict(os.environ, SKIP_STAGES=stage):
                 self.assertNotIn("hipblaslt-rocjitsu-race", self._selected_names())
 
+    def test_hipblaslt_coverage_schedules_hardware_tests_only(self):
+        os.environ.update(
+            PROJECTS_TO_TEST="hipblaslt",
+            AMDGPU_FAMILIES="gfx94X-dcgpu",
+            AMDGPU_TARGETS="gfx942",
+            TEST_TYPE="quick",
+            BUILD_VARIANT="coverage",
+        )
+        self.assertEqual(self._selected_names(), {"hipblaslt"})
+
     def test_hipblaslt_rocjitsu_race_label_selects_race_check(self):
         os.environ.update(
             AMDGPU_TARGETS="gfx942",
