@@ -152,6 +152,45 @@ class MainTest(TempDirTestBase):
 
         self.assertEqual(merge_coverage_report.main(self._argv()), 1)
 
+    def test_artifact_only_detects_working_options_for_both_outputs(self):
+        self.touch("profraw/a.profraw")
+        self.touch("rocm/lib/libhiprand.so")
+        argv = self._argv(
+            "--artifact-only",
+            "--profdata-output",
+            os.fspath(self.root / "coverage.profdata"),
+            "--lcov-output",
+            os.fspath(self.root / "coverage.info"),
+            "--summary-output",
+            os.fspath(self.root / "coverage_summary.txt"),
+        )
+        option = "--respect-coverage-exclusion-markers"
+        for help_text in (f"  {option}    Scan sources\n", "Older LLVM help\n"):
+            with self.subTest(help_text=help_text), mock.patch(
+                "subprocess.run",
+                side_effect=[
+                    mock.Mock(),  # merge
+                    mock.Mock(stdout=help_text),  # export --help
+                    mock.Mock(),  # export
+                    mock.Mock(stdout=help_text),  # report --help
+                    mock.Mock(stdout="TOTAL 77.78%\n"),  # report
+                ],
+            ) as run:
+                self.assertEqual(merge_coverage_report.main(argv), 0)
+
+            commands = [call.args[0][1:] for call in run.call_args_list]
+            self.assertEqual(
+                [cmd[0] for cmd in commands],
+                ["merge", "export", "export", "report", "report"],
+            )
+            self.assertEqual(commands[1], ["export", "--help"])
+            self.assertEqual(commands[3], ["report", "--help"])
+            for command in (commands[2], commands[4]):
+                self.assertEqual(f"{option}=false" in command, option in help_text)
+            self.assertEqual(
+                (self.root / "coverage_summary.txt").read_text(), "TOTAL 77.78%\n"
+            )
+
     def test_missing_profiles_are_tolerated_with_allow_empty(self):
         (self.root / "profraw").mkdir()
 
