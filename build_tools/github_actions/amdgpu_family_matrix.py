@@ -408,7 +408,7 @@ amdgpu_family_info_matrix = {
             "tests_on_trigger": ["nightly"],
         },
         "windows": {
-            "test-runs-on": "windows-gfx110X-gpu-rocm",
+            "test-runs-on": "windows-gfx1101-gpu-rocm-prolense-test",  # TEMP: prolense canary (TheRock#10792)
             "family": "gfx110X-all",
             "fetch-gfx-targets": ["gfx1100", "gfx1101", "gfx1102", "gfx1103"],
             "bypass_tests_for_releases": True,
