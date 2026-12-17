@@ -50,16 +50,9 @@ on:
         type: string
         description: "Leave empty. Reserved for release tracking."
         default: ""
-      repository:
-        type: string
-        description: "Repository holding this workflow's scripts. Empty defaults to github.repository; cross-repo callers pass ROCm/TheRock."
-        default: ""
-      ref:
-        type: string
-        description: "Ref/SHA of this workflow's scripts. Cross-repo callers pass the ref they pinned in uses:."
-        default: ""
 
   # Required so cross-repo callers (rocm-libraries nightly) can invoke via `uses:`.
+  # Manual runs use the selected workflow revision, not a separate scripts checkout.
   workflow_call:
     inputs:
       projects_to_test:

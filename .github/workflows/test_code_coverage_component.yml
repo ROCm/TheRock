@@ -29,7 +29,7 @@ on:
         description: "Repository to checkout. Defaults to github.repository."
         type: string
       ref:
-        description: "Branch, tag, or SHA to checkout. Defaults to the triggering ref."
+        description: "Scripts revision pinned by a cross-repo caller. Defaults to the triggering commit."
         type: string
       build_variant:
         description: "Build variant (e.g., release, asan). Used to skip tests incompatible with certain builds."
@@ -108,7 +108,7 @@ jobs:
         with:
           persist-credentials: false
           repository: ${{ inputs.repository || github.repository }}
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
           sparse-checkout: build_tools
           path: "prejob"
 
@@ -129,7 +129,7 @@ jobs:
         with:
           persist-credentials: false
           repository: ${{ inputs.repository || github.repository }}
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
 
       # The test images' system Python has no pip3 and is externally managed.
       - name: Setting up Python
