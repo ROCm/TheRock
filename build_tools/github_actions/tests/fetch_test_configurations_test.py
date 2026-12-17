@@ -2215,6 +2215,24 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         jobs = self._run_gfx1250(["ci:run-rocjitsu"], build_variant="host-asan")
         self.assertNotIn("hipblaslt-rocjitsu", jobs)
 
+    def test_tensilelite_rocjitsu_standard_entry(self):
+        name = "tensilelite-rocjitsu-standard"
+        labels = ["ci:run-rocjitsu", "test:tensilelite"]
+        self.assertNotIn(
+            name, self._run_gfx1250(["test:tensilelite"], test_type="standard")
+        )
+        self.assertNotIn(name, self._run_gfx1250(labels))
+        jobs = self._run_gfx1250(labels, test_type="standard")
+        job = jobs[name]
+        self.assertTrue(job["linux_cpu_runner"])
+        self.assertEqual(job["shard_arr"], [1, 2, 3])
+        self.assertTrue(job["expect_failure"])
+        self.assertIn("TEST_CATEGORY=rocjitsu-standard", job["test_script"])
+        jobs = self._run_gfx1250(
+            ["ci:run-rocjitsu", "test:rocblas"], test_type="standard"
+        )
+        self.assertNotIn(name, jobs)
+
     def test_rocjitsu_configs_emulate_the_shipping_revision(self):
         """Each emulated entry's config exists and emulates a GPU that ships."""
         configs_dir = (
@@ -2227,7 +2245,12 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         if not configs_dir.is_dir():
             self.skipTest("rocm-systems submodule not checked out")
         for name, job in fetch_test_configurations.test_matrix.items():
-            if not job.get("rocjitsu"):
+            # A component's own launcher (TensileLite's run_rocjitsu.py) picks the
+            # config from AMDGPU_TARGETS and fails if it is missing.
+            if (
+                not job.get("rocjitsu")
+                or "rocjitsu_runner.py" not in job["test_script"]
+            ):
                 continue
             argv = shlex.split(job["test_script"])
             config = configs_dir / argv[argv.index("--config") + 1]
