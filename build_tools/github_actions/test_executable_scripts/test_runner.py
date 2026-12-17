@@ -41,23 +41,25 @@ VALID_TEST_CATEGORIES = {
     # emulation categories (AM/rocjitsu)
     "emu-fast",
     "emu-full",
+    # rocjitsu emulated tests on standard runs (<component>-rocjitsu-standard): the
+    # component's standard tier minus the tests that only make sense on hardware,
+    # from its own test_categories.yaml
+    "rocjitsu-standard",
 }
 # Normalize + validate TEST_TYPE once at module load so all downstream
 # consumers (apply_component_overrides at import time, main() at run
 # time) see the same lower-cased, validated value. `or "quick"` covers
 # both unset env var and explicitly-empty env var (which is what
 # GitHub Actions inputs default to when the workflow input is left
-# blank). Invalid values fall back to "quick" with an error.
+# blank). Any other unknown value is an error: falling back to "quick" would run
+# the wrong set and still pass, e.g. a typo in a category name.
 _raw_test_type = os.getenv("TEST_TYPE") or "quick"
 TEST_TYPE = _raw_test_type.lower()
 if TEST_TYPE not in VALID_TEST_CATEGORIES:
-    print(
+    sys.exit(
         f"ERROR: Invalid TEST_TYPE '{_raw_test_type}'. "
-        f"Must be one of: {', '.join(sorted(VALID_TEST_CATEGORIES))}. "
-        f"Falling back to 'quick'.",
-        file=sys.stderr,
+        f"Must be one of: {', '.join(sorted(VALID_TEST_CATEGORIES))}."
     )
-    TEST_TYPE = "quick"
 AMDGPU_FAMILIES = os.getenv("AMDGPU_FAMILIES")
 
 # Map job names to actual test directory names
@@ -289,8 +291,8 @@ COMPONENT_OVERRIDES = {
     #   bin/rocwmma/regression/  - per-target "<target> regression" emulation
     #                              + regression_tests
     # Legacy test_rocwmma.py routed TEST_TYPE=quick (and the alias
-    # TEST_TYPE=regression, which the module-level validator now folds
-    # back to "quick") to the regression fragment so the per-target
+    # TEST_TYPE=regression, which test_rocwmma.py
+    # still handles itself) to the regression fragment so the per-target
     # emulation regression runs (gemm/unit/dlrm) were exercised. Mirror
     # that here so swapping to test_runner.py preserves coverage. Pairs
     # with the rocm-libraries PR that tags the "<target> regression"

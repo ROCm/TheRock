@@ -462,9 +462,13 @@ _rocgdb_common = {
 # "rocjitsu": True marks an emulated test entry: it runs on a CPU runner against a
 # GPU emulated by rocjitsu, only with the ci:run-rocjitsu label, for the families
 # get_rocjitsu_families picks (the default emulated families and those named by
-# an arch label). Its shards run on every tier,
-# including quick, since they use CPU runners. See
-# docs/development/rocjitsu_emulated_tests.md.
+# an arch label). Its shards run on every tier, including quick, since they use
+# CPU runners. An emulated entry may set "test_types" like any other; it is checked
+# against the run's own test type, before the family's test_type_for_family
+# override, because that override exists for scarce GPU runners (gfx125X forces
+# quick for its few hardware runners) and an emulated job doesn't use them. So a
+# rocm-libraries pull request, a standard run, schedules hipblaslt-rocjitsu-standard
+# on emulated gfx1250. See docs/development/rocjitsu_emulated_tests.md.
 #
 # "whole_node" is set by the loop below, not in test_matrix: on a 1-GPU
 # Apptainer label (see _APPTAINER_WHOLE_NODE_LABELS), multi-GPU components move
@@ -817,6 +821,34 @@ test_matrix = {
         "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
         "expect_failure": {"linux": ["gfx125X-dcgpu"]},
         "total_shards_dict": {"linux": 3},
+    },
+    # hipBLASLt's rocjitsu-standard set on emulated gfx1250: the standard tier minus
+    # the hardware-only tests listed in hipBLASLt's TESTING.md (tuning, multi-GiB
+    # fast_check, process-memory checks). Runs only with the ci:run-rocjitsu label,
+    # on standard and higher runs, and is advisory for now.
+    "hipblaslt-rocjitsu-standard": {
+        "job_name": "hipblaslt-rocjitsu-standard",
+        "base_project": "hipblaslt",
+        "fetch_artifact_args": "--blas --tests --rocjitsu",
+        "timeout_minutes": 30,
+        # 18 shards keep each one under about 21 minutes on this pool, inside the
+        # 30-minute timeout; 415 batches keep about 10 tests per process, as
+        # hipblaslt-rocjitsu does.
+        "test_script": (
+            f"python {_get_script_path('rocjitsu_runner.py')} "
+            "--config gfx1250_mi455x.json --batches 415 --parallel 6 "
+            "--time-budget-minutes 25 --script "
+            f"'TEST_COMPONENT=hipblaslt TEST_TYPE=rocjitsu-standard python {_get_script_path('test_runner.py')}'"
+        ),
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "cpu_runner_pool": "default",
+        "rocjitsu": True,
+        "test_types": ["standard", "comprehensive", "full"],
+        "include_family": {"linux": ["gfx125X-dcgpu"]},
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "expect_failure": {"linux": ["gfx125X-dcgpu"]},
+        "total_shards_dict": {"linux": 18},
     },
     # The hipBLASLt clients ship the runner and define the supported emulated
     # devices. The two small workloads fit in the quick tier. Keep the test
@@ -1781,6 +1813,9 @@ def compute_test_configurations(
     skip_stages = skip_stages or []
     # What this run has artifacts for. Empty means nothing was skipped.
     available = testable_components(skip_stages)
+    # The test type the run asked for. test_type below may be lowered by the
+    # family's test_type_for_family; emulated entries use this one instead.
+    run_test_type = test_type
 
     # Check for ci:run-multi-gpu label to force multi-GPU tests
     enable_multi_gpu_by_label = "ci:run-multi-gpu" in test_labels
@@ -2021,10 +2056,15 @@ def compute_test_configurations(
         # the list -- e.g. miopen-dbsync runs standard/comprehensive/full only, never
         # quick, and the hipfft/rocfft multi-GPU split jobs run comprehensive/full
         # only. Omit the field to run on every tier.
+        # Emulated entries use the run's test type: see the "rocjitsu" comment above
+        # test_matrix.
+        entry_test_type = (
+            run_test_type if test_matrix[key].get("rocjitsu") else test_type
+        )
         allowed_test_types = test_matrix[key].get("test_types")
-        if allowed_test_types and test_type not in allowed_test_types:
+        if allowed_test_types and entry_test_type not in allowed_test_types:
             logging.info(
-                f"Excluding job {job_name}: test_type {test_type} not in {allowed_test_types}"
+                f"Excluding job {job_name}: test_type {entry_test_type} not in {allowed_test_types}"
             )
             continue
 

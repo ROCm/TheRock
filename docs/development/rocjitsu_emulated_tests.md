@@ -15,6 +15,12 @@ today) and any emulatable family the PR names with an architecture label, such a
 tests. See
 [Emulated tests (rocjitsu)](ci_behavior_manipulation.md#emulated-tests-rocjitsu).
 
+A quick run schedules each component's quick set. A standard or higher run, such
+as a rocm-libraries pull request, also schedules the standard set
+(`<component>-rocjitsu-standard`), which has many more shards. Scheduled runs that
+also test gfx125X hardware (nightly) lower the family to quick before the test
+configuration is computed, so they get the quick set only.
+
 Emulated jobs are on request only, and advisory: a failing emulated test does not
 fail the run.
 
@@ -68,7 +74,12 @@ Add an entry to `test_matrix` in
 named `<component>-rocjitsu`. `hipblaslt-rocjitsu` is the example:
 
 - `"rocjitsu": True`, so the entry runs only for the families `ci:run-rocjitsu`
-  emulates, and keeps its shards on the quick tier.
+  emulates, and keeps its shards on the quick tier. A standard-set entry,
+  `<component>-rocjitsu-standard`, also sets
+  `"test_types": ["standard", "comprehensive", "full"]`. For emulated entries
+  that list is checked against the run's own test type, not the family's
+  `test_type_for_family` (gfx125X forces quick for its hardware runners), so a
+  standard run, such as a rocm-libraries pull request, schedules it.
 - `"linux_cpu_runner": True`, and a `"cpu_runner_pool"` with enough cores and
   memory (`"default"` for hipBLASLt).
 - `"base_project"`: the component, so its `test:` label and its changes select
