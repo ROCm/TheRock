@@ -25,6 +25,10 @@ consumes a published Core SDK (tarball, packages, or wheels) and never
 rebuilds or re-publishes Core content. It is opt-in: the default
 `amdrocm` meta-package does not pull it in.
 
+The CV SDK team is responsible for defining and maintaining its
+release cadence, compatibility policy, build, packaging, validation,
+and release promotion processes.
+
 This RFC is the source of truth for CV SDK artifact names, versions,
 contents, and publication; `rocm-vision` build and publish tooling must
 conform to it. Anything not specified here (stream definitions, install
