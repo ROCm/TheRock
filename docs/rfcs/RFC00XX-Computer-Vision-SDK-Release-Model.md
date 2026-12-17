@@ -153,11 +153,17 @@ with CV's copy at load time.
 
 ## 5. Publication
 
-- **Location.** CV SDK packages are published under the corresponding
-  stream's `rocm/computer-vision-sdk/packages/` repository. The CV SDK
-  team provides installation instructions for configuring the required
-  CV and Core repositories. Integration with the standard ROCm
-  repository setup package may be considered separately.
+- **Location.** CV SDK artifacts are published under the corresponding
+  stream's `rocm/computer-vision-sdk/` directory, following RFC0012:
+  - `packages/` for native packages (deb, rpm).
+  - `tarball/` for overlay tarballs.
+  - `whl/` for Python wheels.
+- **Wheel index.** `computer-vision-sdk/whl/` is served as a dedicated
+  PEP 503 index for CV wheels (section 6).
+- **Repository access.** The CV SDK team provides installation
+  instructions for configuring the required CV and Core repositories.
+  Integration with the standard ROCm repository setup package may be
+  considered separately.
 
 ## 6. Exceptions and deferred support
 
