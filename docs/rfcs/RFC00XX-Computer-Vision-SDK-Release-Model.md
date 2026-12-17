@@ -42,7 +42,6 @@ signing) is inherited from the Core SDK via RFC0009 and RFC0012.
   use `<pkgrel>`/`.postN`. CV manages its release schedule independently
   of Core and promotes its own `rc` to `stable` at or after the
   corresponding Core GA, including patch releases. New features and
-
   components ship with the next Core `<X.Y>`.
 
 - **Streams.** The same streams as Core (`dev`, `nightly`, `rc`, `stable`)
