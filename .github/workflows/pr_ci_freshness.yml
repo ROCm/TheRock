@@ -1,0 +1,193 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Reusable workflow. Reports how old the base branch is that each open PR's CI
+# was tested against, as a commit status named by `status_context`.
+#
+# PR CI does not build the branch as pushed: it builds a test merge of the PR
+# head into the base branch, made when the run is created and reused by every
+# re-run. So what matters is not when the branch last merged the base but when
+# its newest `ci_workflow` run was created. A re-run does not refresh that
+# merge; only a new run (a push, a reopen, marking a draft ready for review, a
+# label change) does. See build_tools/github_actions/pr_ci_freshness.py.
+#
+# Why a commit status and not a check run: staleness is a function of
+# wall-clock time, so a PR that is fine today has to be able to turn red three
+# days from now with no push in between. Only a scheduled job can do that, and
+# a scheduled job has no PR event to hang a check run on. Commit statuses can
+# be (re)posted for an arbitrary SHA at any time, and a ruleset can require
+# them by context name exactly like a check.
+#
+# ---------------------------------------------------------------------------
+# What the CALLER owns
+# ---------------------------------------------------------------------------
+# This workflow has no triggers of its own. A caller supplies them, and must:
+#
+#   1. Trigger on `workflow_run` of its own CI workflow (types: [requested]),
+#      on a `schedule`, and on `workflow_dispatch`. The CI-run trigger covers a
+#      PR the moment its merge is fixed; the schedule is the part that lets an
+#      untouched PR go stale on wall-clock time alone, and it is not optional.
+#   2. Grant the permissions declared on the job below. They are capped by what
+#      the caller grants, so a repository whose default workflow permissions are
+#      read-only posts nothing until the caller asks for `statuses: write`.
+#   3. Pin `uses:` to a SHA and pass that same SHA as `therock_ref`.
+#
+# ---------------------------------------------------------------------------
+# Enabling enforcement, in order
+# ---------------------------------------------------------------------------
+# Nothing is gated until BOTH of these happen, in this order:
+#   1. `mode` is set to `enforce`, and it has soaked.
+#   2. `status_context` is added to the required status checks of the calling
+#      repository's ruleset for `base_branch`.
+# Do (1) first. An enforcing status that is never posted would block its PR
+# permanently, since a required context that is simply absent reads as pending
+# forever and no push by the author can clear it. Before (2), confirm from the
+# job summary that a full sweep finishes inside the rate-limit allowance and
+# publishes a status for every open PR — the script raises an annotation when
+# it does not.
+#
+# ---------------------------------------------------------------------------
+# SECURITY
+# ---------------------------------------------------------------------------
+# A caller triggering on `workflow_run` runs this in the BASE-repo context, so
+# the token can post a status even for PRs opened from FORKS.
+#
+# This is SAFE here ONLY because this workflow:
+#   • NEVER checks out or executes PR head code — the only checkout is
+#     ROCm/TheRock at `therock_ref`,
+#   • runs the TRUSTED pr_ci_freshness.py from that pinned SHA, and
+#   • reads all PR data via the GitHub API.
+# Do NOT add build/test/install steps that run PR-provided code, and do NOT
+# change the checkout to the PR head — that would create a "pwn request". The
+# same rules apply to workflow_run as to pull_request_target. Refs:
+#   https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target
+#   https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
+#
+# `therock_ref` is required and has no default on purpose. This job holds
+# `statuses: write` in the CALLING repository, so whatever it checks out runs
+# at that privilege. A floating ref would let any push to TheRock post — or
+# withhold — statuses in every calling repo, and under enforcement withholding
+# one blocks its PR. Pin it, and bump it in the same commit as the `uses:` pin.
+
+name: PR CI Freshness
+
+on:
+  workflow_call:
+    inputs:
+      therock_ref:
+        description: 'ROCm/TheRock SHA to load pr_ci_freshness.py from. Must match the SHA the caller pins this workflow to in `uses:`.'
+        required: true
+        type: string
+      base_branch:
+        description: 'Base branch whose freshness is judged. PRs targeting anything else get no status.'
+        type: string
+        default: 'develop'
+      ci_workflow:
+        description: 'Workflow file IN THE CALLING REPO whose runs are judged, by file name as the Actions API takes it.'
+        type: string
+        default: 'therock-multi-arch-ci.yml'
+      status_context:
+        description: 'Commit status context. This is the name a ruleset requires when enforcing; changing it orphans every status already posted under the old name.'
+        type: string
+        default: 'ci-freshness'
+      mode:
+        description: 'report (always post success, with the verdict in the description) or enforce (post failure for stale PRs).'
+        type: string
+        default: 'report'
+      max_age_days:
+        description: 'Maximum days the base branch that CI merged may lag. Zero or negative puts the cutoff at or after now and marks the entire queue stale; the script rejects those.'
+        type: number
+        default: 3
+      max_prs:
+        description: 'Safety cap on PRs evaluated per sweep. PRs past the cap get no status at all, which is a permanent block under enforcement, so keep this above the calling repo''s open non-draft PR count.'
+        type: number
+        default: 1500
+      head_sha:
+        description: 'Evaluate only this head SHA. Empty sweeps every open non-draft PR targeting base_branch.'
+        type: string
+        default: ''
+      dry_run:
+        description: 'Evaluate and log, but post no statuses. Note this is not the same as report mode, which does post.'
+        type: boolean
+        default: false
+
+jobs:
+  freshness:
+    name: CI freshness
+    # Safety net for callers triggering on `workflow_run`. The CI workflow also
+    # runs on pushes to the base and release branches, which have no PR to
+    # report on; without this, such a run would post a status onto the base
+    # branch tip itself, since a head SHA is not checked for having a PR.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Least privilege: the only write is the commit status itself. `actions:
+    # read` is for looking up the CI runs being judged. These are an upper
+    # bound intersected with the caller's grant, not a grant of their own.
+    permissions:
+      contents: read
+      statuses: write
+      pull-requests: read
+      actions: read
+    steps:
+      # SECURITY: TheRock at the pinned `therock_ref`, NEVER the PR head.
+      # `repository` is explicit because inside a reusable workflow the default
+      # is the CALLING repo, which does not have this script.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          repository: ROCm/TheRock
+          ref: ${{ inputs.therock_ref }}
+          sparse-checkout: build_tools/github_actions
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # SECURITY: no dependency install step, deliberately. This job holds
+      # `statuses: write` in the calling repository, so any package it pulls is
+      # code running at that privilege, and an unpinned `pip install` would make
+      # that a moving target on every run. The script uses only the standard
+      # library.
+
+      - name: Evaluate CI freshness
+        env:
+          # The `github` context inside a called workflow is the CALLER's, so
+          # this is the caller's token and GITHUB_REPOSITORY is the calling
+          # repo. The script defaults --repo to it and needs no input for it.
+          GH_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          CI_WORKFLOW: ${{ inputs.ci_workflow }}
+          STATUS_CONTEXT: ${{ inputs.status_context }}
+          MODE: ${{ inputs.mode }}
+          MAX_AGE_DAYS: ${{ inputs.max_age_days }}
+          MAX_PRS: ${{ inputs.max_prs }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          # Built as an array so every input stays a single quoted argument.
+          # These come from an arbitrary caller, and interpolating them into
+          # the command line would let one inject shell at `statuses: write`.
+          args=(
+            --base-branch "$BASE_BRANCH"
+            --ci-workflow "$CI_WORKFLOW"
+            --context "$STATUS_CONTEXT"
+            --mode "$MODE"
+            --max-age-days "$MAX_AGE_DAYS"
+            --max-prs "$MAX_PRS"
+          )
+          # A CI run scopes this to that run's head. It goes by SHA rather than
+          # PR number because a fork PR's run does not carry its PR. Schedule
+          # and manual runs sweep every open PR so a long-idle one cannot stay
+          # stale-green.
+          if [[ -n "$HEAD_SHA" ]]; then
+            args+=(--head-sha "$HEAD_SHA")
+          else
+            args+=(--all-open)
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          python build_tools/github_actions/pr_ci_freshness.py "${args[@]}"
