@@ -324,6 +324,12 @@ amdgpu_family_info_matrix dictionary fields:
     Note: workflow_dispatch (on_demand) implicitly allows all families.
 - bypass_tests_for_releases: (optional) if enabled, bypass tests for release builds (e.g. by skipping test steps in the workflow, or by not running tests on release builds in test scripts)
 - sanity_check_only_for_family: (optional) if enabled, only run sanity check tests for this architecture
+- expect_failure: (optional) if enabled, this family is advisory: its per-arch build stage and
+    every one of its test jobs still run and report, but cannot fail the run. Those jobs get an
+    "(xfail)" name suffix. Use it to land coverage for an architecture that is still being
+    qualified without blocking everyone else. Components can opt into the same treatment for a
+    subset of families via their own "expect_failure" in fetch_test_configurations.py; the two
+    are OR'd together.
 - run-full-tests-only: (optional) if enabled, only run full tests for this architecture
 - test_type_for_family (optional): forces the test type for this family (e.g., "quick"), overriding the global test_type. Useful for families with limited hardware that should always run quick tests.
 - test_labels_for_family (optional): list of test labels to filter which tests run for this family

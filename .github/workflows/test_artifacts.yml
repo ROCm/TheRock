@@ -53,6 +53,14 @@ on:
           When true, only run sanity check tests and skip all component tests.
         type: boolean
         default: false
+      expect_failure:
+        description: >-
+          When true, every test job for this family is advisory: it still runs
+          and reports, but cannot fail the run, and gets an "(xfail)" name
+          suffix. Set from the family's expect_failure in
+          amdgpu_family_matrix.py.
+        type: boolean
+        default: false
       test_type:
         description: >-
           Test tier controlling depth and duration of testing.
@@ -133,6 +141,9 @@ on:
         type: boolean
         default: true
       sanity_check_only_for_family:
+        type: boolean
+        default: false
+      expect_failure:
         type: boolean
         default: false
       test_type:
@@ -249,6 +260,8 @@ jobs:
           # but CPU-only tests (linux_cpu_runner: True) can still run.
           TEST_RUNS_ON: ${{ inputs.test_runs_on }}
           TEST_RUNS_ON_CPU: ${{ inputs.test_runs_on_cpu }}
+          # Family-level xfail: OR'd into each component's own expect_failure.
+          EXPECT_FAILURE: ${{ inputs.expect_failure }}
         run: |
           python ./build_tools/github_actions/fetch_test_configurations.py \
             --platform=${{ (contains(inputs.test_runs_on, 'windows') || contains(inputs.test_runs_on_cpu, 'windows')) && 'windows' || contains(inputs.test_runs_on, 'wsl') && 'wsl' || 'linux' }}

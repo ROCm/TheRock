@@ -22,6 +22,10 @@ sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 import configure_multi_arch_ci as cm
 import fetch_test_configurations
 import configure_pytorch_release_matrix as pytorch_release_matrix
+
+# Imported as a module, not by value: amdgpu_family_matrix_test.py reloads it,
+# which rebinds amdgpu_family_info_matrix to a fresh dict.
+import amdgpu_family_matrix
 from amdgpu_family_matrix import (
     MULTI_GPU_RUNNER_KEYS,
     get_all_families_for_trigger_types,
@@ -3090,6 +3094,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
             "test-runs-on-cpu",
             "tests_enabled",
             "sanity_check_only_for_family",
+            "expect_failure",
         }
         optional_keys = {
             "test-runs-on-labels",
@@ -5191,6 +5196,41 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
         self.assertIsNotNone(family_info)
         self.assertNotEqual(family_info["test-runs-on"], "")
         self.assertEqual(family_info.get("test_type"), "standard")
+
+    def _nightly_outputs(self, family):
+        """configure() for a nightly run limited to one linux family."""
+        return cm.configure(
+            cm.CIInputs(
+                run_id="12345",
+                event_name="schedule",
+                commit_ref="main",
+                base_ref=None,
+                build_variant="release",
+                linux_amdgpu_families=[family],
+                built_rocm_version="10.2.0.dev0+abcdef",
+            ),
+            cm.GitContext.empty(),
+        )
+
+    def test_expect_failure_propagates_from_family_matrix(self):
+        """A family marked expect_failure emits the flag for build and test jobs."""
+        with patch.dict(
+            amdgpu_family_matrix.amdgpu_family_info_matrix["gfx125x"]["linux"],
+            {"expect_failure": True},
+        ):
+            outputs = self._nightly_outputs("gfx125x")
+        family_info = self._find_family_info(outputs, "gfx125X-dcgpu")
+
+        self.assertIsNotNone(family_info)
+        self.assertIs(family_info["expect_failure"], True)
+
+    def test_expect_failure_defaults_to_false_for_every_family(self):
+        """Workflows compare with `== true`, so the key is always a bool."""
+        outputs = self._nightly_outputs("gfx125x")
+        family_info = self._find_family_info(outputs, "gfx125X-dcgpu")
+
+        self.assertIsNotNone(family_info)
+        self.assertIs(family_info["expect_failure"], False)
 
 
 # ---------------------------------------------------------------------------

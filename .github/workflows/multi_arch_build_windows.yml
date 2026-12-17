@@ -205,6 +205,7 @@ jobs:
       stage_display_name: "Stage - Math Libs (${{ matrix.family_info.amdgpu_family }})"
       timeout_minutes: 480  # 8 hours
       amdgpu_family: ${{ matrix.family_info.amdgpu_family }}
+      expect_failure: ${{ matrix.family_info.expect_failure == true }}
       dist_amdgpu_families: ${{ inputs.dist_amdgpu_families }}
       build_variant_cmake_preset: ${{ inputs.build_variant_cmake_preset }}
       build_runs_on_large: ${{ inputs.build_runs_on_large }}

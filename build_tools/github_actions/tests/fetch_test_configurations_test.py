@@ -1123,6 +1123,39 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         )
 
     # -----------------------
+    # expect_failure (family-wide advisory, from amdgpu_family_matrix.py)
+    # -----------------------
+
+    def test_family_expect_failure_makes_every_job_advisory(self):
+        os.environ["EXPECT_FAILURE"] = "true"
+        self._inject_job("xf-family")
+        self.assertIs(self._job_by_name("xf-family")["expect_failure"], True)
+
+    def test_family_expect_failure_wins_over_component_non_match(self):
+        # The component declares a different family, but the family-wide flag
+        # is OR'd in, so the job is still advisory.
+        os.environ["EXPECT_FAILURE"] = "true"
+        self._inject_job("xf-family-or", expect_failure={"linux": ["gfx1100"]})
+        self.assertIs(self._job_by_name("xf-family-or")["expect_failure"], True)
+
+    def test_family_expect_failure_covers_sanity(self):
+        os.environ["EXPECT_FAILURE"] = "true"
+        fetch_test_configurations.run()
+        sanity = self._get_sanity()
+        self.assertIsNotNone(sanity)
+        self.assertIs(sanity["expect_failure"], True)
+
+    def test_family_expect_failure_false_leaves_jobs_blocking(self):
+        os.environ["EXPECT_FAILURE"] = "false"
+        self._inject_job("xf-family-off")
+        self.assertNotIn("expect_failure", self._job_by_name("xf-family-off"))
+
+    def test_family_expect_failure_unset_leaves_jobs_blocking(self):
+        os.environ.pop("EXPECT_FAILURE", None)
+        self._inject_job("xf-family-unset")
+        self.assertNotIn("expect_failure", self._job_by_name("xf-family-unset"))
+
+    # -----------------------
     # Multi-GPU logic (RCCL)
     # -----------------------
 

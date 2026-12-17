@@ -2179,6 +2179,7 @@ def _expand_build_config_for_platform(
     - amdgpu_targets: comma-separated gfx targets for split artifact fetching
     - test-runs-on: runner label for testing (empty = no test runner available)
     - sanity_check_only_for_family: whether to limit test scope
+    - expect_failure: whether the family's build and test jobs are advisory
 
     Families with a WSL runner (ci:run-wsl, or a nightly or dev release) are also
     listed in wsl_per_family_info.
@@ -2350,6 +2351,10 @@ def _expand_build_config_for_platform(
             "sanity_check_only_for_family": platform_info.get(
                 "sanity_check_only_for_family", False
             ),
+            # Advisory family: its per-arch build stage and test jobs still run
+            # and report, but cannot fail the run. Workflows compare this with
+            # `== true`, so it must always be a bool, never absent.
+            "expect_failure": platform_info.get("expect_failure", False),
         }
         if family_test_type:
             family_info["test_type"] = family_test_type

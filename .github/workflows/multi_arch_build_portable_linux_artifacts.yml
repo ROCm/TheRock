@@ -94,14 +94,22 @@ on:
       quartz_tracking_id:
         type: string
         default: ""
+      expect_failure:
+        description: >-
+          When true, this stage is advisory: it still runs and reports, but
+          cannot fail the run. Set from the family's expect_failure in
+          amdgpu_family_matrix.py for per-arch stages.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build_stage:
-    name: ${{ inputs.stage_display_name }}
+    name: ${{ inputs.stage_display_name }}${{ inputs.expect_failure && ' (xfail)' || '' }}
     runs-on: ${{ inputs.build_runs_on }}
+    continue-on-error: ${{ inputs.expect_failure }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
       summary: ${{ steps.summary.outputs.summary }}

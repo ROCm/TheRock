@@ -1554,6 +1554,7 @@ def compute_test_configurations(
     test_runs_on_cpu: str | None = None,
     event_name: str | None = None,
     actor: str | None = None,
+    expect_failure: bool = False,
 ) -> dict:
     """Compute the test configurations for one GPU family on one platform.
 
@@ -1565,6 +1566,10 @@ def compute_test_configurations(
     ``test_runs_on`` distinguishes None (not supplied, so fall back to the
     static family matrix) from "" (supplied but gated, so GPU tests are
     suppressed and only CPU-only components run).
+
+    ``expect_failure`` marks the whole family advisory (the family's
+    ``expect_failure`` in amdgpu_family_matrix.py). It is OR'd into the
+    per-component declaration, so every job for the family becomes advisory.
 
     ``event_name`` and ``actor`` are the GitHub Actions context
     (GITHUB_EVENT_NAME / GITHUB_ACTOR), used only to detect the manual dispatch
@@ -2061,6 +2066,13 @@ def compute_test_configurations(
 
     all_components = [_strip_internal_keys(c) for c in all_components]
 
+    # An advisory family makes every one of its jobs advisory, on top of any
+    # per-component "expect_failure" resolved above. Applied here so the split
+    # entries (e.g. hip-tests PAL/ROCR) and sanity are covered too.
+    if expect_failure:
+        for component in all_components:
+            component["expect_failure"] = True
+
     # Separate sanity from the regular component matrix.
     sanity_component = next(
         (c for c in all_components if c.get("job_name") == "sanity"), None
@@ -2100,6 +2112,8 @@ def run():
         test_runs_on_cpu=os.getenv("TEST_RUNS_ON_CPU"),
         event_name=os.getenv("GITHUB_EVENT_NAME"),
         actor=os.getenv("GITHUB_ACTOR"),
+        # Workflow booleans arrive as the strings "true"/"false".
+        expect_failure=os.getenv("EXPECT_FAILURE", "").lower() == "true",
     )
     gha_set_output({"test_config": json.dumps(result)})
 
