@@ -24,6 +24,11 @@ common = [
     # Scanner configs consumed by security scan workflows, no impact on CI
     "build_tools/scan_tools/*",
 
+    # Reusable workflow called only by other repos' schedules, and its script.
+    # Nothing in a TheRock build or test runs either.
+    ".github/workflows/pr_ci_freshness.yml",
+    "build_tools/github_actions/pr_ci_freshness.py",
+
     # Changes to dockerfiles do not currently affect CI workflows directly.
     # Docker images are built and published after commits are pushed, then
     # workflows can be updated to use the new image sha256 values.
