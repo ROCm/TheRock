@@ -67,8 +67,8 @@ signing) is inherited from the Core SDK via RFC0009 and RFC0012.
 ## 2. Deliverables
 
 Linux only, for the same targets, distros, and streams as the Core SDK
-(except `weekly`). Wheels with Python extension modules (rocAL, rocCV,
-rocPyDecode) are built for the CPython versions in TheRock's PyTorch
+(except `weekly`). Wheels with Python extension modules (rocAL and
+rocCV) are built for the CPython versions in TheRock's PyTorch
 release matrix, so CV and PyTorch wheels install
 into the same environments; the others are `py3-none-<platform>`, like
 Core's. Only the `standard` package type (RFC0009) is produced.
