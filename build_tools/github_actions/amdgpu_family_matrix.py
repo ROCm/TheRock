@@ -718,7 +718,7 @@ amdgpu_family_info_matrix = {
         "linux": {
             "test-runs-on": "linux-gfx1150-gpu-rocm",
             "family": "gfx1150",
-            "fetch-gfx-targets": [],
+            "fetch-gfx-targets": ["gfx1150"],
             "build_variants": ["release"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": ["nightly"],
@@ -732,15 +732,15 @@ amdgpu_family_info_matrix = {
             "tests_on_trigger": [],
         },
     },
-    # Nightly-only build, no tests
+    # Nightly-only family, tests only on nightly (Linux)
     "gfx1152": {
         "linux": {
-            "test-runs-on": "",
+            "test-runs-on": "linux-gfx1152-gpu-rocm",
             "family": "gfx1152",
-            "fetch-gfx-targets": [],
+            "fetch-gfx-targets": ["gfx1152"],
             "build_variants": ["release"],
             "builds_on_trigger": ["nightly"],
-            "tests_on_trigger": [],
+            "tests_on_trigger": ["nightly"],
         },
         "windows": {
             "test-runs-on": "",
