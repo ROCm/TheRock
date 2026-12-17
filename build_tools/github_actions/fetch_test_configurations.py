@@ -850,6 +850,33 @@ test_matrix = {
         "expect_failure": {"linux": ["gfx125X-dcgpu"]},
         "total_shards_dict": {"linux": 18},
     },
+    # hipSPARSELt's standard set (quick + pre_checkin, minus known bugs) on emulated
+    # gfx1250. It has no hardware-only tests to leave out under emulation. Runs
+    # only with the ci:run-rocjitsu label, on standard and higher runs, and is
+    # advisory for now.
+    "hipsparselt-rocjitsu-standard": {
+        "job_name": "hipsparselt-rocjitsu-standard",
+        "base_project": "hipsparselt",
+        "fetch_artifact_args": "--sparse --blas --tests --rocjitsu",
+        "timeout_minutes": 30,
+        # 4 shards keep each one under about 18 minutes on this pool, inside the
+        # 30-minute timeout; 420 batches run about 50 tests per process.
+        "test_script": (
+            f"python {_get_script_path('rocjitsu_runner.py')} "
+            "--config gfx1250_mi455x.json --batches 420 --parallel 6 "
+            "--time-budget-minutes 25 --script "
+            f"'TEST_COMPONENT=hipsparselt TEST_TYPE=standard python {_get_script_path('test_runner.py')}'"
+        ),
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "cpu_runner_pool": "default",
+        "rocjitsu": True,
+        "test_types": ["standard", "comprehensive", "full"],
+        "include_family": {"linux": ["gfx125X-dcgpu"]},
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "expect_failure": {"linux": ["gfx125X-dcgpu"]},
+        "total_shards_dict": {"linux": 4},
+    },
     # The hipBLASLt clients ship the runner and define the supported emulated
     # devices. The two small workloads fit in the quick tier. Keep the test
     # advisory during rollout and exclude ASAN builds until their instrumented
