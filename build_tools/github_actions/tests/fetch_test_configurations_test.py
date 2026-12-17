@@ -800,8 +800,6 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self.assertIn("hipblaslt", names)
         self.assertIn("tensilelite", names)
         self.assertIn("tensilelite-common", names)
-        # Components excluded by the family string stay excluded.
-        self.assertNotIn("rocblas", names)
 
     # -----------------------
     # test_types tier gating

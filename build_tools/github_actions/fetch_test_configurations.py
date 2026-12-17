@@ -592,13 +592,6 @@ test_matrix = {
             "linux": 6,
             "windows": 6,
         },
-        "exclude_family": {
-            "linux": [
-                # KNOWN FAILURE (rocblas-test_quick_suite crash/no gtest output, cannot filter individual tests)
-                # https://github.com/ROCm/TheRock/actions/runs/35820932302/job/107052684531
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # rocBLAS multi-GPU subset: only the *multi_gpu* rocblas tests, scheduled on
     # 8-GPU runners. Shares the rocblas-test binary/artifacts with the single-GPU
@@ -819,10 +812,6 @@ test_matrix = {
             "linux": 1,
             "windows": 1,
         },
-        "exclude_family": {
-            # known failure
-            "linux": ["gfx125X-dcgpu"],
-        },
     },
     "rocsolver": {
         "job_name": "rocsolver",
@@ -873,12 +862,6 @@ test_matrix = {
         **_rocgdb_common,
         "job_name": "rocgdb-gpu",
         "test_script": "python ./build/tests/rocgdb/test_rocgdb.py --parallel -f 0.25 --toolchain llvm --tests gdb.rocm",
-        "exclude_family": {
-            "linux": [
-                # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     "rocr-debug-agent": {
         "job_name": "rocr-debug-agent",
@@ -889,13 +872,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            "linux": [
-                # FAILURE (15 test failures, custom test framework doesn't support GTEST_FILTER)
-                # https://github.com/ROCm/TheRock/actions/runs/35803014951/job/106997748160
-                "gfx125X-dcgpu",
-            ],
         },
     },
     "rocthrust": {
@@ -908,13 +884,6 @@ test_matrix = {
             "linux": 1,
             "windows": 1,
         },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (amd-smi hangs): rocthrust test hangs during amd-smi GPU detection
-                # https://github.com/ROCm/TheRock/actions/runs/35798263253/job/106982866530
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # SPARSE tests
     "hipsparse": {
@@ -926,13 +895,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 3,
             "windows": 3,
-        },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (hang): test causes hang during execution
-                # https://github.com/ROCm/TheRock/actions/runs/36174684654/job/108202860306
-                "gfx125X-dcgpu",
-            ],
         },
     },
     "rocsparse": {
@@ -948,14 +910,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 3,
             "windows": 3,
-        },
-        "exclude_family": {
-            "linux": [
-                # KNOWN FAILURE: sddmm f16 compute tests fail with tolerance issues
-                # individual tests fail but GTEST_FILTER plumbing not available (ctest overrides env var)
-                # https://github.com/ROCm/TheRock/actions/runs/35914840519/job/107363781930
-                "gfx125X-dcgpu",
-            ],
         },
     },
     "hipsparselt": {
@@ -991,9 +945,6 @@ test_matrix = {
                 "gfx117X-all",
                 "gfx1200",
                 "gfx1201",
-                # KNOWN FAILURE (timeout): Quick suite exceeds 900s on FP16 strided-batched clipped-ReLU
-                # Related: ROCM-28013
-                "gfx125X-dcgpu",
             ],
             "windows": [
                 "gfx908",
@@ -1047,12 +998,6 @@ test_matrix = {
             "linux": 2,
             "windows": 2,
         },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (hang): test causes hang during execution
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     "hipfft": {
         "job_name": "hipfft",
@@ -1063,12 +1008,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 2,
             "windows": 2,
-        },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (hang): test causes hang during execution
-                "gfx125X-dcgpu",
-            ],
         },
     },
     # hipFFT multi-GPU subset: only the *multi_gpu* hipfft tests, scheduled on
@@ -1125,14 +1064,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 4,
             "windows": 4,
-        },
-        "exclude_family": {
-            "linux": [
-                # KNOWN FAILURE: Gemm solver FP16 tests fail on gfx125X
-                # individual tests fail but GTEST_FILTER plumbing not available (ctest overrides env var)
-                # https://github.com/ROCm/TheRock/actions/runs/35914840519/job/107363782290
-                "gfx125X-dcgpu",
-            ],
         },
     },
     # MIOpen dbsync (StaticFDBSync) -- GPU-free under the rocjitsu KMD interposer on a CPU runner.
@@ -1232,13 +1163,6 @@ test_matrix = {
         # mpiexec. OpenMPI is not bundled in TheRock artifacts and is provided via
         # the specialized openmpi image.
         "container_image": "ghcr.io/rocm/no_rocm_image_ubuntu24_04_openmpi@sha256:64f8d6e3e6dfd46e2b1b9321b99aa72fd09140025638e27e5a0d50acb0e69e89",
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (pytest hangs): rocprofiler-sdk test hangs during pytest collection
-                # https://github.com/ROCm/TheRock/actions/runs/35820932302/job/107052684462
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # hipDNN tests
     "hipdnn": {
@@ -1250,13 +1174,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (MES hang): TestGpuLayernormBwdRefValidation.AcceptsValidParamsNormalizeDimThree5D
-                # causes MES queue hang. Related: ROCM-31227
-                "gfx125X-dcgpu",
-            ],
         },
     },
     # hipDNN install/consumption tests
@@ -1284,12 +1201,6 @@ test_matrix = {
             "linux": 2,
             "windows": 2,
         },
-        "exclude_family": {
-            "linux": [
-                # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # hipDNN samples tests. Every provider is fetched so that samples whose
     # operations only hipBLASLt (matmul) or hip-kernel-provider (layer norm,
@@ -1303,12 +1214,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            # CRITICAL FAILURE on gfx125X-dcgpu: hipdnn_sample_conv_fprop hangs and
-            # becomes a zombie process, blocking the test job indefinitely.
-            # See: https://github.com/ROCm/TheRock/actions/runs/15831078820/job/107341707111
-            "linux": ["gfx125X-dcgpu"],
         },
     },
     # NVIDIA cuDNN sample corpus built against hipDNN's cuDNN compatibility
@@ -1342,10 +1247,6 @@ test_matrix = {
         "platform": ["linux"],
         "linux_cpu_runner": True,
         "total_shards_dict": {"linux": 1},
-        "exclude_family": {
-            # known failure
-            "linux": ["gfx125X-dcgpu"],
-        },
     },
     # MIOpen provider tests
     "miopenprovider": {
@@ -1358,13 +1259,6 @@ test_matrix = {
             "linux": 2,
             "windows": 2,
         },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (amd-smi hangs): miopenprovider test hangs during amd-smi GPU detection
-                # https://github.com/ROCm/TheRock/actions/runs/35803014951/job/106997748208
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # hipBLASLt provider tests
     "hipblasltprovider": {
@@ -1376,14 +1270,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            "linux": [
-                # KNOWN FAILURE: TestGpuMatmulPlan and TestHipblasltMatmulPlanBuilder tests fail
-                # individual tests fail but GTEST_FILTER plumbing not available (ctest overrides env var)
-                # https://github.com/ROCm/TheRock/actions/runs/35914840519/job/107363782678
-                "gfx125X-dcgpu",
-            ],
         },
     },
     # hip-kernel-provider tests. test_hipkernelprovider.py installs the staged
@@ -1403,12 +1289,6 @@ test_matrix = {
             "linux": 4,
             "windows": 4,
         },
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (hang): test hangs during execution
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # rocWMMA tests
     "rocwmma": {
@@ -1426,9 +1306,6 @@ test_matrix = {
             "linux": [
                 # rocWMMA does not support gfx103X (see TheRock#1944)
                 "gfx1030",
-                # CRITICAL FAILURE (GPU hang): rocwmma test causes GPU hang during parallel test execution
-                # https://github.com/ROCm/TheRock/actions/runs/36077293577
-                "gfx125X-dcgpu",
             ],
         },
     },
@@ -1442,11 +1319,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            # CRITICAL FAILURE (GPU hang): rocalution test causes MES queue hang during parallel test execution
-            # https://github.com/ROCm/TheRock/actions/runs/36077293577
-            "linux": ["gfx125X-dcgpu"],
         },
     },
     # profiler tests
@@ -1470,8 +1342,6 @@ test_matrix = {
                 "gfx1101",
                 "gfx1102",
                 "gfx1103",
-                # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
-                "gfx125X-dcgpu",
             ],
         },
     },
@@ -1488,13 +1358,6 @@ test_matrix = {
             "linux": 1,
         },
         "container_options": ["--cap-add=SYS_PTRACE", "--cap-add=PERFMON"],
-        "exclude_family": {
-            "linux": [
-                # CRITICAL FAILURE (amd-smi hangs): rocprofiler-systems test hangs during amd-smi GPU detection
-                # https://github.com/ROCm/TheRock/actions/runs/35820932302/job/107052684535
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # libhipcxx amdclang++ tests (formerly libhipcxx_hipcc)
     "libhipcxx_amdclang": {
@@ -1513,12 +1376,6 @@ test_matrix = {
             "linux": 1,
             "windows": 1,
         },
-        "exclude_family": {
-            "linux": [
-                # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
-                "gfx125X-dcgpu",
-            ],
-        },
     },
     # libhipcxx hiprtc tests
     "libhipcxx_hiprtc": {
@@ -1534,12 +1391,6 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
-        },
-        "exclude_family": {
-            "linux": [
-                # GPU tests do not honor ROCR_VISIBLE_DEVICES and utilizes other gpus during test runs. excluding
-                "gfx125X-dcgpu",
-            ],
         },
     },
     # hipthreads lit tests
@@ -1557,11 +1408,6 @@ test_matrix = {
             "windows": 1,
         },
         "exclude_family": {
-            "linux": [
-                # KNOWN FAILURE (hipErrorNoBinaryForGpu/hsa-hotswap errors - fundamental gfx1250 arch issue)
-                # https://github.com/ROCm/TheRock/actions/runs/35881596668/job/107251861504
-                "gfx125X-dcgpu",
-            ],
             "windows": [
                 "gfx117X-all",
             ],
@@ -1687,9 +1533,6 @@ test_matrix = {
                 "gfx906",
                 "gfx101X-all",
                 "gfx103X-all",
-                # CRITICAL FAILURE (test hangs): hiptensor test hangs during execution
-                # https://github.com/ROCm/TheRock/actions/runs/35816223373/job/107038471042
-                "gfx125X-dcgpu",
             ],
             "windows": ["gfx900", "gfx90c", "gfx906", "gfx101X-all", "gfx103X-all"],
         },
@@ -1837,7 +1680,7 @@ def compute_test_configurations(
 
             # Enforce test_type_for_family if set in the family matrix.
             # This is a strict override - families with limited hardware (e.g., MI455)
-            # should always run quick tests regardless of what's passed in TEST_TYPE.
+            # pin their own tier regardless of what's passed in TEST_TYPE.
             test_type_for_family = platform_info.get("test_type_for_family")
             if test_type_for_family and test_type_for_family != test_type:
                 logging.info(

@@ -159,7 +159,10 @@ jobs:
         # TODO(#3755): Clean this up after final sanitizer environment variable flags are determined
         # Must run before sanity check so ASAN_RUNTIME_PATH is available for LD_PRELOAD
       - name: Enable sanitizer-specific test flags
-        if: ${{ contains(inputs.artifact_group, 'asan') }}
+        # Release test runs pass the GPU family as `artifact_group` (for example
+        # `gfx90a`), so the group name alone does not say the build is sanitized.
+        # `build_variant` does.
+        if: ${{ contains(inputs.artifact_group, 'asan') || contains(inputs.build_variant, 'asan') }}
         env:
           # Host-only ASAN variants ("host-asan", "host-asan-debug") do not
           # instrument device code, so they do not need XNACK.
