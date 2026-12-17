@@ -34,7 +34,7 @@ on:
       pull_request_opt_in_label:
         type: string
         default: ""
-        description: "Label a pull request must carry for this workflow to run (empty = ci:asan)"
+        description: "Label a pull request must carry for this workflow to run (only applies to pull requests)"
       pull_request_opt_out_label:
         type: string
         default: ""
@@ -94,7 +94,8 @@ on:
       pr_labels:
         type: string
         default: ""
-      # Omitted = ci:asan. An explicit "" runs on every pull request (no opt-in).
+      # Omitted: the default ci:asan applies. Explicit "": no opt-in check, so
+      # the workflow runs on every pull request.
       pull_request_opt_in_label:
         type: string
         default: "ci:asan"
