@@ -90,7 +90,9 @@ named `<component>-rocjitsu`. `hipblaslt-rocjitsu` is the example:
   with the family's emulator config. The script must honor `SHARD_INDEX` and
   `TOTAL_SHARDS`. Size `--batches` from the peak memory per test process,
   `--parallel` from the runner's memory, and `"total_shards_dict"` and
-  `"timeout_minutes"` from measured times.
+  `"timeout_minutes"` from measured times. A component with its own launcher
+  runs that instead: `tensilelite-rocjitsu-standard` runs TensileLite's pytest under its
+  `run_rocjitsu.py`, which gives each xdist worker its own emulator.
 
 ## Adding an architecture
 

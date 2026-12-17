@@ -741,6 +741,40 @@ test_matrix = {
             ],
         },
     },
+    # TensileLite's common GEMM tests (rocjitsu-standard) on emulated gfx1250, with
+    # the ci:run-rocjitsu label on standard and higher runs; advisory for now.
+    # TensileLite's own launcher runs
+    # one pytest with an emulator per xdist worker. 10 workers x 8 engine threads
+    # fill an 80-core runner; 3 shards keep each one under about 24 minutes.
+    "tensilelite-rocjitsu-standard": {
+        "job_name": "tensilelite-rocjitsu-standard",
+        # Selected by test:tensilelite and TensileLite changes, like tensilelite.
+        "base_project": "tensilelite",
+        "fetch_artifact_args": "--blas --tests --rocjitsu",
+        "timeout_minutes": 30,
+        "additional_requirements_files": [
+            _get_artifact_path("share/hipblaslt/tensilelite/requirements-test.txt"),
+        ],
+        # The suite stops at 25 minutes, so results print before the job timeout.
+        "test_script": (
+            "TEST_COMPONENT=tensilelite TEST_CATEGORY=rocjitsu-standard "
+            "ROCJITSU_SUITE_TIMEOUT=1500 PYTEST_NUM_WORKERS=10 ROCJITSU_ENGINE_THREADS=8 "
+            "python "
+            + _get_artifact_path(
+                "share/hipblaslt/tensilelite/tensilelite/Tests/emulation/run_rocjitsu.py"
+            )
+            + f" -- python {_get_script_path('pytest_runner.py')}"
+        ),
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "cpu_runner_pool": "default",
+        "rocjitsu": True,
+        "test_types": ["standard", "comprehensive", "full"],
+        "include_family": {"linux": ["gfx125X-dcgpu"]},
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "expect_failure": {"linux": ["gfx125X-dcgpu"]},
+        "total_shards_dict": {"linux": 3},
+    },
     "origami": {
         "job_name": "origami",
         "fetch_artifact_args": "--blas --tests",
