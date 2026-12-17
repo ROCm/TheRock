@@ -8,10 +8,14 @@ produces many of them spread across downloaded artifact directories. This
 merges them into a single `.profdata` index and exports lcov for the
 instrumented objects.
 
-Two renderings come out of the same index, and neither reads source files:
+Two renderings come out of the same index:
 1. lcov (`--lcov-output`), which is what Codecov consumes.
 2. A per-file text table (`--summary-output`, optional), for when the question
    is just "what is the number".
+
+Pass --artifact-only when the sources at the paths embedded in the binaries
+are not available. This disables LCOV exclusion-marker scanning on llvm-cov
+versions that support it. Source-backed runs retain llvm-cov's defaults.
 
 Preconditions:
 1. The instrumented build is installed at `--rocm-dir`, for example with
@@ -48,10 +52,23 @@ from pathlib import Path
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+EXCLUSION_MARKERS_OPTION = "--respect-coverage-exclusion-markers"
+
 
 def run_command(command: list[str], **kwargs) -> subprocess.CompletedProcess:
     logging.info(f"++ Exec: {shlex.join(command)}")
     return subprocess.run(command, check=True, **kwargs)
+
+
+def artifact_only_options(llvm_cov: Path, subcommand: str) -> list[str]:
+    """Disable source reads for exclusion markers when the tool supports it."""
+    help_output = run_command(
+        [str(llvm_cov), subcommand, "--help"], capture_output=True, text=True
+    )
+    if EXCLUSION_MARKERS_OPTION in help_output.stdout:
+        return [f"{EXCLUSION_MARKERS_OPTION}=false"]
+    # Older versions do not scan sources for exclusion markers.
+    return []
 
 
 def find_profraw_files(profraw_dir: Path) -> list[Path]:
@@ -113,9 +130,13 @@ def export_lcov(
     profdata: Path,
     objects: list[Path],
     output: Path,
+    *,
+    artifact_only: bool = False,
 ) -> None:
     command = build_cov_command(llvm_cov, "export", profdata, objects)
     command.append("--format=lcov")
+    if artifact_only:
+        command.extend(artifact_only_options(llvm_cov, "export"))
 
     output.parent.mkdir(parents=True, exist_ok=True)
     logging.info(f"Exporting lcov for {len(objects)} object(s) to '{output}'")
@@ -128,9 +149,14 @@ def write_summary(
     profdata: Path,
     objects: list[Path],
     output: Path,
+    *,
+    artifact_only: bool = False,
 ) -> None:
     """Writes the per-file coverage table, and echoes the totals to the log."""
     command = build_cov_command(llvm_cov, "report", profdata, objects)
+
+    if artifact_only:
+        command.extend(artifact_only_options(llvm_cov, "report"))
 
     output.parent.mkdir(parents=True, exist_ok=True)
     logging.info(f"Writing coverage summary to '{output}'")
@@ -195,6 +221,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit successfully when no profraw files were collected",
     )
+    parser.add_argument(
+        "--artifact-only",
+        action="store_true",
+        help="Generate reports without scanning mapped sources for exclusion markers",
+    )
     args = parser.parse_args(argv)
 
     profraw_files = find_profraw_files(args.profraw_dir)
@@ -228,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
         args.profdata_output,
         objects,
         args.lcov_output,
+        artifact_only=args.artifact_only,
     )
     logging.info(f"Wrote coverage report to '{args.lcov_output}'")
 
@@ -237,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
             args.profdata_output,
             objects,
             args.summary_output,
+            artifact_only=args.artifact_only,
         )
 
     return 0
