@@ -797,6 +797,26 @@ def test_generate_root_only_matches_full_mode_root_page() -> None:
     assert len(root_only_client.put_calls) == 1
 
 
+def test_generate_package_heads_only_listed_sidecars() -> None:
+    client = _InMemoryS3Client(_PYTORCH_KEYS)
+    listed_sidecar = (
+        f"{_PYTORCH_ROOT}/torch/"
+        "torch-2.10.0+rocm7.14.0-cp310-cp310-linux_x86_64.whl.metadata"
+    )
+    unlisted_sidecar = (
+        f"{_PYTORCH_ROOT}/torch/"
+        "torch-2.10.0+rocm7.14.0-cp312-cp312-linux_x86_64.whl.metadata"
+    )
+
+    generate_structured_index(
+        client=client, bucket_name="bucket", root=_PYTORCH_ROOT, package="torch"
+    )
+
+    sidecar_heads = [key for key in client.head_keys if key.endswith(".metadata")]
+    assert sidecar_heads == [listed_sidecar]
+    assert unlisted_sidecar not in client.head_keys
+
+
 def test_generate_root_only_empty_root_writes_empty_page() -> None:
     client = _InMemoryS3Client([])
 
