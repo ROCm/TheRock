@@ -702,6 +702,18 @@ amdgpu_family_info_matrix = {
         },
     },
     # Nightly-only family, tests only on nightly
+    # Linux only: Windows waits on the GPU hang in TheRock#10822
+    "gfx1103": {
+        "linux": {
+            "test-runs-on": "linux-gfx1103-gpu-rocm",
+            "family": "gfx1103",
+            "fetch-gfx-targets": [],
+            "build_variants": ["release"],
+            "builds_on_trigger": ["nightly"],
+            "tests_on_trigger": ["nightly"],
+        },
+    },
+    # Nightly-only family, tests only on nightly
     "gfx1150": {
         "linux": {
             "test-runs-on": "linux-gfx1150-gpu-rocm",
