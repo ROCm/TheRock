@@ -56,6 +56,7 @@ Support for JAX is provided via stable release branches from
 
 | JAX version | Linux                                                                                                   | Windows          |
 | ----------- | ------------------------------------------------------------------------------------------------------- | ---------------- |
+| 0.12.2      | ✅ Supported via [ROCm/jax `rocm-jaxlib-v0.12.2`](https://github.com/ROCm/jax/tree/rocm-jaxlib-v0.12.2) | ❌ Not supported |
 | 0.12.1      | ✅ Supported via [ROCm/jax `rocm-jaxlib-v0.12.1`](https://github.com/ROCm/jax/tree/rocm-jaxlib-v0.12.1) | ❌ Not supported |
 | 0.12.0      | ✅ Supported via [ROCm/jax `rocm-jaxlib-v0.12.0`](https://github.com/ROCm/jax/tree/rocm-jaxlib-v0.12.0) | ❌ Not supported |
 | 0.11.2      | ✅ Supported via [ROCm/jax `rocm-jaxlib-v0.11.2`](https://github.com/ROCm/jax/tree/rocm-jaxlib-v0.11.2) | ❌ Not supported |
@@ -104,19 +105,20 @@ pip install "jax[rocm7-device-gfx950]" \
 A nightly ROCm uses `https://nightly.repo.amd.com/rocm/whl-next/` as that
 extra index.
 
-JAX 0.10.2 through 0.12.1 predate the extras. On those branches `with-rocm`
+JAX 0.10.2 through 0.12.0 predate the extras. On those branches `with-rocm`
 still depends on the older `amd_*_instinct` packages, and there is no
-`device-*` extra, so install them by name:
+`device-*` extra, so install the packages by name. The same commands work for
+newer versions, such as 0.12.2:
 
 ```bash
 pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
     "rocm[libraries,device-gfx942]"
 
 pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
-    "jax_rocm10_plugin==0.12.1" \
-    "jax_rocm10_pjrt==0.12.1"
+    "jax_rocm10_plugin==0.12.2" \
+    "jax_rocm10_pjrt==0.12.2"
 
-pip install "jax==0.12.1"
+pip install "jax==0.12.2"
 ```
 
 Pin `jax`, the plugin, and PJRT to the same version. Use `jax_rocm7_*` for a
@@ -133,7 +135,7 @@ This repository builds the following ROCm-enabled JAX artifacts:
 
 > [!NOTE]
 > jaxlib is **not built** for supported JAX versions (0.10.2+); it is installed
-> from upstream PyPI (e.g. `pip install jaxlib==0.12.1`). Only
+> from upstream PyPI (e.g. `pip install jaxlib==0.12.2`). Only
 > **`jax_rocm<major>_pjrt`** and **`jax_rocm<major>_plugin`** are built.
 
 ### How building with TheRock differs from upstream
@@ -160,13 +162,13 @@ from the TheRock multi-arch Python package index.
    git clone https://github.com/ROCm/jax.git
 
    pushd jax
-   git checkout rocm-jaxlib-v0.12.1
+   git checkout rocm-jaxlib-v0.12.2
    popd
    ```
 
 1. Choose your configuration:
 
-   - **JAX version**: e.g. `0.10.2`, `0.11.0`, `0.11.1`, `0.11.2`, `0.12.0`, or `0.12.1`
+   - **JAX version**: e.g. `0.12.2` (see [Supported JAX versions](#supported-jax-versions))
    - **Python version**: e.g. `3.12`
    - **Package index**: the TheRock multi-arch Python package index.
 
