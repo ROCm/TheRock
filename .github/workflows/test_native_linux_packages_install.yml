@@ -365,29 +365,14 @@ jobs:
       - name: Run rocm-tests smoke
         if: ${{ inputs.run_rocm_tests }}
         timeout-minutes: 20
-        working-directory: rocm-tests
         run: |
-          set -euo pipefail
-          "${PYTHON_CMD}" -m venv /tmp/rocm-tests-venv
-          /tmp/rocm-tests-venv/bin/python -m pip install --quiet -r requirements.txt
-          mkdir -p /tmp/rocm-tests-results
-          /tmp/rocm-tests-venv/bin/python -m pytest tests/e2e/system_tools/cmake_path_verifier \
-            -m "hw.cpu_only and ci.nightly" \
-            --rock-dir="${INSTALL_PREFIX}" \
-            -p no:cacheprovider -v --tb=short \
-            --md-report --md-report-verbose=1 --md-report-color=never \
-            --md-report-flavor gfm \
-            --md-report-output=/tmp/rocm-tests-results/summary.md
-
-      - name: Publish rocm-tests summary
-        if: ${{ always() && inputs.run_rocm_tests }}
-        run: |
-          set -euo pipefail
-          printf -- '## rocm-tests smoke\n\n- rocm-tests ref: `%s`\n- ROCm source: native %s (%s)\n\n' \
-            "${ROCM_TESTS_REF}" "${OS_PROFILE}" "${INSTALL_PREFIX}" >> "${GITHUB_STEP_SUMMARY}"
-          if [[ -f /tmp/rocm-tests-results/summary.md ]]; then
-            cat /tmp/rocm-tests-results/summary.md >> "${GITHUB_STEP_SUMMARY}"
-          fi
+          $PYTHON_CMD build_tools/github_actions/run_rocm_tests_smoke.py \
+            --rocm-tests-dir rocm-tests \
+            --rock-dir "${INSTALL_PREFIX}" \
+            --test-paths "tests/e2e/system_tools/cmake_path_verifier" \
+            --marker "hw.cpu_only and ci.nightly" \
+            --rocm-tests-ref "${ROCM_TESTS_REF}" \
+            --rock-source "native ${OS_PROFILE} (${INSTALL_PREFIX})"
 
       - name: Package Uninstall Test
         # Gated by workflow input only; no RUN_UNINSTALL env (reuses job env from install step).
