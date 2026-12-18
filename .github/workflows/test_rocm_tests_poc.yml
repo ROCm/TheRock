@@ -7,8 +7,7 @@
 # nightly tarball, or the artifacts of a TheRock CI run), check out
 # ROCm/rocm-tests at a pinned commit, then run build_tools/github_actions/
 # run_rocm_tests_poc.py. The default selection is the CPU-only
-# `cmake_path_verifier` tests. The run always uses --mock-gpu (see the
-# script's docstring).
+# `cmake_path_verifier` tests.
 #
 # Not wired into any CI trigger. The `push` trigger only exists so the workflow
 # can run from the POC branch before the file is on the default branch

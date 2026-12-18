@@ -8,12 +8,6 @@ Driver for the POC workflow in .github/workflows/test_rocm_tests_poc.yml.
 Run it with the Python from the rocm-tests environment (the one with pytest
 and rocm-tests' requirements installed). This module imports only the standard
 library, pytest and github_actions_api.
-
-The run always passes --mock-gpu, because the POC targets runners without a
-GPU. At ROCm/rocm-tests b6388d0 the flag alone does not work in local mode:
-remote_node_plugin detects GPUs in its pytest_configure before gpu_plugin
-installs the mock detector, so the run exits with rc=3. EarlyMockGpuPlugin
-installs the mock first. Remove it once rocm-tests fixes the ordering upstream.
 """
 
 import argparse
@@ -24,18 +18,6 @@ import sys
 import pytest
 
 from github_actions_api import gha_append_step_summary
-
-
-class EarlyMockGpuPlugin:
-    """Installs the mock GPU detector before rocm-tests' own plugins configure."""
-
-    @pytest.hookimpl(tryfirst=True)
-    def pytest_configure(self, config: pytest.Config) -> None:
-        # Imported inside the hook: `framework` exists only in the rocm-tests
-        # checkout, and this module is also imported by unit tests without it.
-        from framework.gpu.detector import MockGpuDetector
-
-        config._gpu_detector = MockGpuDetector()  # type: ignore[attr-defined]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -94,7 +76,6 @@ def build_pytest_args(
         f"--rock-dir={rock_dir}",
         "-m",
         marker,
-        "--mock-gpu",
         "-p",
         "no:cacheprovider",
         "-v",
@@ -164,7 +145,7 @@ def run_tests(
     # rocm-tests writes ./output relative to the working directory, so run from its checkout.
     with contextlib.chdir(rocm_tests_dir):
         try:
-            exit_code = int(pytest.main(pytest_args, plugins=[EarlyMockGpuPlugin()]))
+            exit_code = int(pytest.main(pytest_args))
         finally:
             publish_summary(
                 results_dir=results_dir,

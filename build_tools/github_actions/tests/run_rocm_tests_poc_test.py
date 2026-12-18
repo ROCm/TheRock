@@ -47,7 +47,7 @@ def test_build_pytest_args_selects_tests_and_writes_reports(tmp_path):
 
     assert args[:2] == ["tests/a", "tests/b"]
     assert args[args.index("-m") + 1] == "hw.cpu_only and ci.nightly"
-    assert "--mock-gpu" in args
+    assert "--mock-gpu" not in args
     assert f"--rock-dir={tmp_path / 'rock'}" in args
     assert f"--html={tmp_path / 'results' / 'report.html'}" in args
     assert f"--json-report-file={tmp_path / 'results' / 'report.json'}" in args
@@ -58,7 +58,7 @@ def test_main_returns_pytest_exit_code_and_publishes_summary(
 ):
     kwargs = _run_kwargs(tmp_path)
 
-    def fake_pytest_main(pytest_args, plugins):
+    def fake_pytest_main(pytest_args):
         # rocm-tests writes summary.md at session end; simulate that.
         kwargs["results_dir"].mkdir(parents=True, exist_ok=True)
         (kwargs["results_dir"] / "summary.md").write_text("| TOTAL | 2 passed |\n")
@@ -77,7 +77,7 @@ def test_main_returns_pytest_exit_code_and_publishes_summary(
 def test_summary_is_published_when_pytest_raises(tmp_path, monkeypatch, step_summary):
     kwargs = _run_kwargs(tmp_path)
 
-    def fake_pytest_main(pytest_args, plugins):
+    def fake_pytest_main(pytest_args):
         raise RuntimeError("collection exploded")
 
     monkeypatch.setattr(run_rocm_tests_poc.pytest, "main", fake_pytest_main)
