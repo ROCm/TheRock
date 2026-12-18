@@ -5338,7 +5338,7 @@ class TestTriggerHelpers(unittest.TestCase):
         self.assertIn("gfx117X-all", reason)
 
     def test_should_run_tests_ci_run_all_archs_excludes_gfx1103(self):
-        """ci:run-all-archs (added to bump PRs) skips tests for gfx1103 (#10826)."""
+        """ci:run-all-archs (added to bump PRs) skips tests for nightly-only gfx1103."""
         ci_inputs = cm.CIInputs(
             run_id="12345",
             event_name="pull_request",

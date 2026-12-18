@@ -2125,7 +2125,7 @@ def _should_run_tests_for_family(
 
     # ci:run-all-archs label means build AND test all families
     # TODO(ROCm/rocm-systems#11374): Remove once gfx125x can run in ROCm/TheRock.
-    # TODO(#10826): Remove gfx1103 once its Linux runner is stable on bump PRs.
+    # gfx1103 is nightly-only; bump PRs carry this label too.
     _RUN_ALL_ARCHS_TEST_EXCLUDE = {"gfx125X-dcgpu", "gfx117X-all", "gfx1103"}
     if "ci:run-all-archs" in ci_inputs.pr_labels:
         family = platform_info.get("family", "")
