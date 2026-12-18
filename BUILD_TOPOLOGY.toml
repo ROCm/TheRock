@@ -933,7 +933,7 @@ artifact_deps = ["amd-llvm", "core-hip", "rocprofiler-sdk", "core-amdsmi", "hipf
 feature_name = "ROCPROFSYS"
 feature_group = "PROFILER"
 disable_platforms = ["windows"]
-disable_processors = ["ppc64le"]
+disable_processors = ["ppc64le", "aarch64"]
 
 [artifacts.rocprofiler-systems-examples]
 artifact_group = "profiler-apps"
@@ -941,7 +941,7 @@ type = "target-neutral"
 artifact_deps = ["rocprofiler-systems"]
 feature_group = "PROFILER"
 disable_platforms = ["windows"]
-disable_processors = ["ppc64le"]
+disable_processors = ["ppc64le", "aarch64"]
 
 # --- Data Center Tools ---
 
