@@ -1,0 +1,197 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# POC: run a minimal slice of ROCm/rocm-tests against a TheRock install.
+#
+# Flow: install ROCm with build_tools/install_rocm_from_artifacts.py (latest
+# nightly tarball, or the artifacts of a TheRock CI run), check out
+# ROCm/rocm-tests at a pinned commit, then run build_tools/github_actions/
+# run_rocm_tests_poc.py. The default selection is the CPU-only
+# `cmake_path_verifier` tests. The run always uses --mock-gpu (see the
+# script's docstring).
+#
+# Not wired into any CI trigger. The `push` trigger only exists so the workflow
+# can run from the POC branch before the file is on the default branch
+# (workflow_dispatch needs the file on the default branch). Remove it before merge.
+
+name: Test rocm-tests POC
+
+on:
+  push:
+    branches:
+      - users/acheruva/rocm_tests_poc
+    paths:
+      - .github/workflows/test_rocm_tests_poc.yml
+      - build_tools/github_actions/run_rocm_tests_poc.py
+      - build_tools/github_actions/tests/run_rocm_tests_poc_test.py
+  workflow_dispatch:
+    inputs:
+      artifact_group:
+        description: Artifact group to install (e.g. gfx110X-all, gfx94X-dcgpu)
+        type: string
+        default: "gfx110X-all"
+      amdgpu_targets:
+        description: >-
+          Comma-separated GPU targets (e.g. gfx1100). Only used with artifact_run_id;
+          empty derives them from artifact_group.
+        type: string
+        default: ""
+      artifact_run_id:
+        description: >-
+          TheRock CI run id to install artifacts from. Empty installs the latest
+          nightly tarball for artifact_group. The run must have built artifacts.
+        type: string
+        default: ""
+      rocm_tests_ref:
+        description: ROCm/rocm-tests commit SHA (pinned; do not use a branch name)
+        type: string
+        default: "b6388d0db737ce5be49195ef47a7001a7df99f87"
+      test_paths:
+        description: Comma-separated pytest paths inside rocm-tests
+        type: string
+        default: "tests/e2e/system_tools/cmake_path_verifier"
+      tests_filter:
+        description: pytest -m expression
+        type: string
+        default: "hw.cpu_only and ci.nightly"
+      runs_on:
+        description: Runner label (the job needs passwordless sudo and ~15 GB free disk)
+        type: string
+        default: "ubuntu-26.04"
+  workflow_call:
+    inputs:
+      artifact_group:
+        type: string
+        default: "gfx110X-all"
+      amdgpu_targets:
+        type: string
+        default: ""
+      artifact_run_id:
+        type: string
+        default: ""
+      rocm_tests_ref:
+        type: string
+        default: "b6388d0db737ce5be49195ef47a7001a7df99f87"
+      test_paths:
+        type: string
+        default: "tests/e2e/system_tools/cmake_path_verifier"
+      tests_filter:
+        type: string
+        default: "hw.cpu_only and ci.nightly"
+      runs_on:
+        type: string
+        default: "ubuntu-26.04"
+
+permissions:
+  contents: read
+
+run-name: Test rocm-tests POC (${{ inputs.artifact_group || 'gfx110X-all' }}, ${{ inputs.artifact_run_id || 'latest nightly' }})
+
+jobs:
+  test_rocm_tests_poc:
+    name: rocm-tests POC | ${{ inputs.artifact_group || 'gfx110X-all' }}
+    runs-on: ${{ inputs.runs_on || 'ubuntu-26.04' }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      THEROCK_VENV: ${{ github.workspace }}/.venv-therock
+      ROCM_TESTS_VENV: ${{ github.workspace }}/.venv-rocm-tests
+      ROCM_TESTS_DIR: ${{ github.workspace }}/rocm-tests
+      ROCK_DIR: ${{ github.workspace }}/therock_build
+      RESULTS_DIR: ${{ github.workspace }}/rocm-tests-results
+    steps:
+      - name: Checkout TheRock
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 10
+        with:
+          persist-credentials: false
+
+      - name: Checkout rocm-tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 10
+        with:
+          persist-credentials: false
+          repository: ROCm/rocm-tests
+          ref: ${{ inputs.rocm_tests_ref || 'b6388d0db737ce5be49195ef47a7001a7df99f87' }}
+          path: rocm-tests
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Disk space before install
+        run: df -h "${GITHUB_WORKSPACE}"
+
+      - name: Create venvs and install dependencies
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          python -m venv "${THEROCK_VENV}"
+          "${THEROCK_VENV}/bin/python" -m pip install --quiet -r requirements-test.txt
+          # Separate venv: rocm-tests has its own plugin pins (pytest-html, etc.).
+          python -m venv "${ROCM_TESTS_VENV}"
+          "${ROCM_TESTS_VENV}/bin/python" -m pip install --quiet -r "${ROCM_TESTS_DIR}/requirements.txt"
+
+      - name: Install ROCm from a TheRock CI run
+        if: ${{ inputs.artifact_run_id }}
+        timeout-minutes: 40
+        env:
+          ARTIFACT_GROUP: ${{ inputs.artifact_group || 'gfx110X-all' }}
+          AMDGPU_TARGETS: ${{ inputs.amdgpu_targets }}
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
+        run: |
+          set -euo pipefail
+          # --dev is required: rocm-tests reads lib/cmake, which lives in the *_dev parts.
+          "${THEROCK_VENV}/bin/python" build_tools/install_rocm_from_artifacts.py \
+            --run-id "${ARTIFACT_RUN_ID}" \
+            --artifact-group "${ARTIFACT_GROUP}" \
+            --amdgpu-targets "${AMDGPU_TARGETS}" \
+            --output-dir "${ROCK_DIR}" \
+            --dev --blas --fft --sparse --prim --rand --rccl --rocalution
+
+      - name: Install ROCm from the latest nightly tarball
+        if: ${{ !inputs.artifact_run_id }}
+        timeout-minutes: 40
+        env:
+          ARTIFACT_GROUP: ${{ inputs.artifact_group || 'gfx110X-all' }}
+        run: |
+          set -euo pipefail
+          "${THEROCK_VENV}/bin/python" build_tools/install_rocm_from_artifacts.py \
+            --latest-release \
+            --artifact-group "${ARTIFACT_GROUP}" \
+            --output-dir "${ROCK_DIR}"
+
+      - name: Disk space after install
+        run: df -h "${GITHUB_WORKSPACE}"
+
+      - name: Run rocm-tests POC
+        timeout-minutes: 20
+        env:
+          TEST_PATHS: ${{ inputs.test_paths || 'tests/e2e/system_tools/cmake_path_verifier' }}
+          TESTS_FILTER: ${{ inputs.tests_filter || 'hw.cpu_only and ci.nightly' }}
+          ROCM_TESTS_REF: ${{ inputs.rocm_tests_ref || 'b6388d0db737ce5be49195ef47a7001a7df99f87' }}
+          ROCK_SOURCE: ${{ inputs.artifact_run_id && format('TheRock CI run {0}', inputs.artifact_run_id) || format('latest nightly tarball for {0}', inputs.artifact_group || 'gfx110X-all') }}
+        run: |
+          set -euo pipefail
+          "${ROCM_TESTS_VENV}/bin/python" build_tools/github_actions/run_rocm_tests_poc.py \
+            --rocm-tests-dir "${ROCM_TESTS_DIR}" \
+            --rock-dir "${ROCK_DIR}" \
+            --results-dir "${RESULTS_DIR}" \
+            --test-paths "${TEST_PATHS}" \
+            --marker "${TESTS_FILTER}" \
+            --rocm-tests-ref "${ROCM_TESTS_REF}" \
+            --rock-source "${ROCK_SOURCE}"
+
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rocm-tests-poc-results
+          path: |
+            ${{ env.RESULTS_DIR }}
+            rocm-tests/output/logs
+          if-no-files-found: warn
+          retention-days: 14
