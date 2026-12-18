@@ -20,9 +20,15 @@ RERUNS:
   version IDs by choosing the first available name (report.json, report-1.json, report-2.json, ...).
   The command prints the actual report path. The same rule applies to timestamped defaults.
 
---overwrite repacks every selected package, even from the same RC. Without filters this means the
-entire release. To recover after fixing a repacking bug, select the exact RC filename, check that
-the dry run lists only that package, then repeat with --execute.
+COLLISIONS:
+  If an existing destination cannot be verified against the RC, the run stops before any uploads.
+  Choose one of these options:
+  - Use --overwrite to repack every selected package, including those already promoted from this RC.
+    Without filters, this repacks the entire release.
+  - Promote the rest first with --exclude-package-glob=<RC filename> for each collision. Then replace
+    those exclusions with --include-package-glob=<RC filename> and add --overwrite to repack only
+    the conflicting packages. Use the exact RC filenames, not the destination filenames.
+  Preview each selection without --execute, then repeat with --execute.
 
 Exit codes: 0 success, 1 plan/validation error (nothing uploaded), 2 some packages failed.
 
@@ -263,11 +269,19 @@ def run(argv: Sequence[str] | None = None) -> WheelPlan:
         print_plan(plan)
         if not plan.entries:
             raise RuntimeError(f"No {args.source_version} packages found")
-        collisions = [e.dest_key for e in plan.entries if e.action is Action.COLLISION]
+        collisions = [
+            f"  {Path(e.source.key).name} -> {e.dest_key}"
+            for e in plan.entries
+            if e.action is Action.COLLISION
+        ]
         if collisions:
             raise RuntimeError(
-                "Destination packages were not promoted from this RC (use --overwrite to repack all selected packages):\n  "
-                + "\n  ".join(collisions)
+                "Destination collisions (RC filename -> destination key). Nothing uploaded:\n"
+                + "\n".join(collisions)
+                + "\nTo repack all selected packages, use --overwrite (the entire release without filters).\n"
+                "Or promote the rest first with --exclude-package-glob=<RC filename> for each collision.\n"
+                "Then replace those exclusions with --include-package-glob=<RC filename> and add "
+                "--overwrite to repack only the conflicting packages."
             )
         check_disk_space(args.work_dir, plan.entries, args.max_concurrency)
         if not args.execute:
