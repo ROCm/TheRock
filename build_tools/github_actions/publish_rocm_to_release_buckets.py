@@ -143,6 +143,9 @@ def publish_tarballs(
         if _is_asan_variant(build_variant)
         else "v5/rocm/core/tarball"
     )
+    if artifacts_root.platform == "windows" and release_type == "prerelease":
+        # Keep unsigned tarballs out of the public index until signing is complete.
+        dest_path += "/unsigned"
     dest = StorageLocation(dest_bucket.name, dest_path)
 
     logger.info("Tarballs: %s -> %s", source.s3_uri, dest.s3_uri)
