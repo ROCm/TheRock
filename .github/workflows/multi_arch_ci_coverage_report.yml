@@ -107,14 +107,21 @@ jobs:
           python ./build_tools/github_actions/fetch_test_configurations.py \
             --platform=linux
 
+      # Without tests, the test and report jobs would be skipped, and the run
+      # summary counts skipped jobs as passing.
+      - name: Check that the project has tests
+        env:
+          TEST_CONFIG: ${{ steps.configure.outputs.test_config }}
+          TEST_COMPONENT: ${{ inputs.test_component }}
+        run: |
+          if ! jq -e '.components | length > 0' <<< "${TEST_CONFIG:-null}" > /dev/null; then
+            echo "::error::No test jobs were selected for '${TEST_COMPONENT}', so there is no coverage to report."
+            exit 1
+          fi
+
   test_coverage:
     name: Test Coverage (${{ inputs.project_name }})
     needs: configure_test_matrix
-    if: >-
-      ${{
-        !failure() && !cancelled() &&
-        join(fromJSON(needs.configure_test_matrix.outputs.test_config || '{"components":[]}').components.*.job_name, '') != ''
-      }}
     strategy:
       fail-fast: false
       matrix:
@@ -141,8 +148,7 @@ jobs:
     name: Coverage Report (${{ inputs.project_name }})
     needs: test_coverage
     # A failed shard leaves the report incomplete, so report only when every
-    # shard passed. If configuring failed or found no tests, test_coverage is
-    # skipped and so is this job.
+    # shard passed.
     if: ${{ needs.test_coverage.result == 'success' }}
     runs-on: ubuntu-26.04
     env:

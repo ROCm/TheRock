@@ -144,6 +144,10 @@ Everything else builds normally. Artifacts publish under `release_type: ci`.
 
 ### Test execution
 
+The report workflow first selects the project's test jobs with
+`fetch_test_configurations.py`. If it selects none, the run fails instead of
+skipping the tests and the report.
+
 Per shard, `test_code_coverage_component.yml` does three things:
 
 1. **Install this run's stack.** The report workflow passes its own run id as
@@ -152,7 +156,8 @@ Per shard, `test_code_coverage_component.yml` does three things:
 1. **Set `LLVM_PROFILE_FILE`** to a per-shard path (`%p`/`%m`) so concurrent
    processes don't overwrite each other.
 1. **Run tests and upload profraw** under `always()` — a failing shard still
-   exercised code.
+   exercised code. A shard whose tests pass but write no profile fails, since
+   its tests never loaded an instrumented binary.
 
 Coverage runs use each component's normal `timeout_minutes` from
 `fetch_test_configurations.py`; nothing extends it for instrumented builds.
@@ -182,9 +187,15 @@ Profraw names include the project, GPU family, and shard index.
 `aggregate_coverage` runs only when every test shard passed, since a failed
 shard leaves the report incomplete. It downloads profraw artifacts, reinstalls
 the run's artifacts (LLVM tools must match the compiler that produced the
-profiles), then runs `merge_coverage_report.py`. Two conditions are fatal: no
-profraw files (tests didn't run or the wrong library was loaded) and no
-matching objects (`object_globs` doesn't match the project's install layout).
+profiles), then runs `merge_coverage_report.py`. It fails rather than publish
+a report that hides missing coverage:
+
+| Failure                           | Usual cause                                     |
+| --------------------------------- | ----------------------------------------------- |
+| No profraw files                  | The tests didn't run, or loaded other copies    |
+| An object glob matches nothing    | `object_globs` doesn't match the install layout |
+| An object has no coverage mapping | The project ignores `<PROJECT>_ENABLE_COVERAGE` |
+| The report covers no lines        | The tests loaded other copies of the objects    |
 
 The `coverage-report-<project>-<family>` artifact:
 

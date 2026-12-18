@@ -249,8 +249,18 @@ jobs:
         run: | # zizmor: ignore[template-injection]
           ${{ fromJSON(inputs.component).test_script }}
 
-      # Uploaded even when the test step failed: partial coverage from a failing
-      # shard is still useful, and the aggregation job tolerates missing shards.
+      # A shard that passes without writing a profile never loaded an
+      # instrumented binary, so it adds nothing to the report.
+      - name: Check that the tests wrote coverage profiles
+        if: ${{ inputs.coverage_enabled }}
+        run: |
+          if ! compgen -G "${GITHUB_WORKSPACE}/coverage-report/profraw/*.profraw" > /dev/null; then
+            echo "::error::The tests wrote no coverage profiles, so they did not load an instrumented binary."
+            exit 1
+          fi
+
+      # Uploaded even when the test step failed, since partial coverage helps
+      # debug a failing shard. The report itself needs every shard to pass.
       - name: Upload coverage profraw files
         if: ${{ always() && inputs.coverage_enabled }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
