@@ -179,8 +179,8 @@ jobs:
         ${{ fromJSON((inputs.run_rocm_tests == 'true' || inputs.run_rocm_tests == 'false')
             && inputs.run_rocm_tests
             || (github.event_name != 'pull_request' && 'true' || 'false')) }}
-      build_python_packages: false
-      build_pytorch: false
+      build_python_packages: true
+      build_pytorch: true
       build_jax: false
       build_native_linux: false
       repository: ${{ inputs.repository || github.repository }}
