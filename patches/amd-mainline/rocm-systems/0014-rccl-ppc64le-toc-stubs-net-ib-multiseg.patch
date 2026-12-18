@@ -1,4 +1,4 @@
-From ec040db244f68d98571d6ec7313cd8a0f6f27e10 Mon Sep 17 00:00:00 2001
+From 41c2a5be97f9dae729ed803b14261507194f14d7 Mon Sep 17 00:00:00 2001
 From: benrichard-amd <ben.richard@amd.com>
 Date: Wed, 9 Dec 2026 03:31:01 +0000
 Subject: [PATCH] rccl: extend ppc64le TOC weak stubs for net_ib_multiseg
@@ -29,23 +29,24 @@ TOC stubs, generalized to the symbols exposed by the single-MR test.
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
- projects/rccl/test/common/toc_compat_stubs.cc | 20 +++++++++++++++++++
- 1 file changed, 20 insertions(+)
+ projects/rccl/test/common/toc_compat_stubs.cc | 29 +++++++++++++++++++
+ 1 file changed, 29 insertions(+)
 
 diff --git a/projects/rccl/test/common/toc_compat_stubs.cc b/projects/rccl/test/common/toc_compat_stubs.cc
-index 5085f9536d8..563605df350 100644
+index 5085f9536d8..1f1ffdac233 100644
 --- a/projects/rccl/test/common/toc_compat_stubs.cc
 +++ b/projects/rccl/test/common/toc_compat_stubs.cc
-@@ -15,6 +15,8 @@
+@@ -15,6 +15,9 @@
  
  #include "dev_runtime.h"  // struct ncclDevCommCompat
  #include "alloc.h"        // struct allocationTracker, MAX_ALLOC_TRACK_NGPU
 +#include "param/param.h"  // ncclParam<>
 +#include "transport/net_ib_multiseg/common_mseg.h"  // IbMsegDev, MAX_IB_DEVS, decls
++#include "device.h"       // ncclFuncStr/ncclAlgoStr/ncclProtoStr, NCCL_NUM_* sizes
  
  __attribute__((weak)) struct ncclDevCommCompat ncclDevCommCompat_v22902 = {};
  __attribute__((weak)) struct ncclDevCommCompat ncclDevCommCompat_v22907 = {};
-@@ -25,4 +27,22 @@ __attribute__((weak)) struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU
+@@ -25,4 +28,30 @@ __attribute__((weak)) struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU
  __attribute__((weak)) std::uint32_t ncclDebugLevelMask = 0;
  __attribute__((weak)) std::uint64_t ncclDebugMask = 0;
  
@@ -66,6 +67,14 @@ index 5085f9536d8..563605df350 100644
 +// dead reference without running the param-registry constructor.
 +alignas(ncclParam<std::int32_t>) __attribute__((weak))
 +unsigned char ncclParamIbTc[sizeof(ncclParam<std::int32_t>)] = {};
++
++// Enum-name tables the graph-tuning microtest references only from dead code.
++// They are defined in init.cc, which the microtest does not link; these weak
++// definitions resolve the dead TOC references and are overridden by the real
++// tables wherever init.cc is linked.
++__attribute__((weak)) const char* ncclFuncStr[NCCL_NUM_FUNCTIONS + 4] = {};
++__attribute__((weak)) const char* ncclAlgoStr[NCCL_NUM_ALGORITHMS] = {};
++__attribute__((weak)) const char* ncclProtoStr[NCCL_NUM_PROTOCOLS] = {};
 +
  #endif  // ppc64le
 -- 
