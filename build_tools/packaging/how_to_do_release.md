@@ -15,7 +15,7 @@ to `therock-repo-amd-stable-staging-core` without downloading them. It keeps the
 `v5/rocm/core/tarball/` and `v5/rocm/core/tarball-asan/` prefixes and removes the RC
 suffix from each filename (for example, `therock-dist-linux-gfx110X-all-10.2.0rc2.tar.gz`
 becomes `therock-dist-linux-gfx110X-all-10.2.0.tar.gz`). It leaves the RC objects in
-place and ignores `unsigned/` and `index.html`.
+place and ignores `unsigned/`.
 
 Prerequisites:
 
@@ -455,3 +455,6 @@ export S3_BUCKET_PY="therock-release-python"
 ```
 
 ### Update tarball bucket index
+
+For ROCm 7.14 and earlier, regenerate `index.html` in the release tarball bucket.
+For ROCm 10.x and later, the release index is generated server-side.
