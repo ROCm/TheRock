@@ -32,9 +32,6 @@ TYPICAL USAGE:
   # Only the asan tarballs:
   python ./build_tools/packaging/promote_tarballs_s3.py --source-version=10.2.0rc2 --folder=tarball-asan --execute
 
-  # Only tarballs whose filename matches (repeatable; --exclude-tarball-glob works the same way and wins):
-  python ./build_tools/packaging/promote_tarballs_s3.py --source-version=10.2.0rc2 --include-tarball-glob='*linux*' --execute
-
   # Replace destination objects that already exist but differ from the RC (old versions are kept):
   python ./build_tools/packaging/promote_tarballs_s3.py --source-version=10.2.0rc2 --overwrite --execute
 """
@@ -47,9 +44,11 @@ import queue
 import sys
 from collections import Counter
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
+
+from packaging.version import InvalidVersion, Version
 
 try:
     import boto3
@@ -64,16 +63,6 @@ except ImportError:
     print("  pip install -r ./build_tools/packaging/requirements.txt")
     sys.exit(1)
 
-from promotion_common import (
-    BYTES_PER_GIB,
-    BYTES_PER_MIB,
-    UsageParser,
-    caller_name,
-    is_selected,
-    json_value,
-    now_utc,
-    parse_source_version,
-)
 
 SRC_BUCKET = "therock-repo-amd-rc-core"
 DEST_BUCKET = "therock-repo-amd-stable-staging-core"
@@ -83,8 +72,11 @@ FOLDER_PREFIXES = {
 }
 TARBALL_PREFIX = "therock-dist-"
 TARBALL_SUFFIX = ".tar.gz"
+FIRST_SUPPORTED_ROCM_MAJOR = 10
 # Timed on 75 GiB / 24 objects: 16 threads 62-71s, 64 threads 24-42s, 128 threads 17s; chunk size 128-256 MiB made no difference.
 DEFAULT_MAX_CONCURRENCY = 128
+BYTES_PER_MIB = 1024**2
+BYTES_PER_GIB = 1024**3
 DEFAULT_CHUNK_SIZE_MIB = 256
 # S3 part size limits (5 MiB - 5 GiB); 5 GiB is also the largest single CopyObject.
 MIN_CHUNK_SIZE_MIB = 5
@@ -193,8 +185,6 @@ class TarballPlan:
         source_version: RC version, e.g. "10.2.0rc2".
         promoted_version: Final version, e.g. "10.2.0".
         folders: Folders in scope, e.g. ["tarball", "tarball-asan"].
-        include_globs: Filename patterns a tarball must match to be promoted, e.g. ["*linux*"]; empty means all.
-        exclude_globs: Filename patterns that keep a tarball from being promoted, e.g. ["*gfx90X*"].
         status: "planning", "dry_run", "executing", "complete", "partial_failure", or "failed".
         error: Why the run failed when status is "failed", else None.
     """
@@ -208,12 +198,35 @@ class TarballPlan:
     folders: list[str]
     execute: bool
     overwrite: bool
-    include_globs: list[str] = dataclasses.field(default_factory=list)
-    exclude_globs: list[str] = dataclasses.field(default_factory=list)
     entries: list[TarballEntry] = dataclasses.field(default_factory=list)
     status: str = "planning"
     error: str | None = None
     completed_at: datetime | None = None
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def parse_source_version(version: str) -> str:
+    """Returns the promoted version, e.g. 10.2.0rc2 -> 10.2.0."""
+    try:
+        parsed = Version(version)
+    except InvalidVersion as exc:
+        raise ValueError(f"Invalid version {version!r}: {exc}") from exc
+    is_plain_rc = (
+        parsed.pre is not None
+        and parsed.pre[0] == "rc"
+        and not (parsed.local or parsed.dev is not None or parsed.post is not None)
+    )
+    if not is_plain_rc:
+        raise ValueError(f"{version!r} must be exactly X.Y.ZrcN, e.g. 10.2.0rc2")
+    if parsed.major < FIRST_SUPPORTED_ROCM_MAJOR:
+        raise ValueError(
+            f"{version!r} is not supported; "
+            f"only {FIRST_SUPPORTED_ROCM_MAJOR}.x and later"
+        )
+    return parsed.base_version
 
 
 def promoted_tarball_name(name: str, source_version: str, promoted_version: str) -> str:
@@ -381,13 +394,8 @@ def plan_entries(
     source_version: str,
     promoted_version: str,
     overwrite: bool,
-    include_globs: Sequence[str] = (),
-    exclude_globs: Sequence[str] = (),
 ) -> list[TarballEntry]:
-    """Reads source and destination objects and decides copy/skip/overwrite/collision for each tarball.
-
-    Tarballs are limited by the filename globs, e.g. include_globs=["*linux*"] or exclude_globs=["*gfx90X*"].
-    """
+    """Reads source and destination objects and decides copy/skip/overwrite/collision for each tarball."""
     entries = []
     for folder in folders:
         prefix = FOLDER_PREFIXES[folder]
@@ -398,7 +406,6 @@ def plan_entries(
                 "/" in name
                 or not name.startswith(TARBALL_PREFIX)
                 or not name.endswith(f"-{source_version}{TARBALL_SUFFIX}")
-                or not is_selected(name, include_globs, exclude_globs)
             ):
                 continue
             dest_key = prefix + promoted_tarball_name(
@@ -569,6 +576,15 @@ def execute_plan(
         write_report(plan, report_path)
 
 
+def _json_value(value):
+    """JSON encoder fallback for datetimes and enums in the report."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, enum.Enum):
+        return value.value
+    raise TypeError(f"Cannot serialize {type(value).__name__}")
+
+
 def summarize(plan: TarballPlan) -> dict:
     """Counts and bytes by action, folder and status, plus run duration."""
     by_action = {}
@@ -600,7 +616,7 @@ def write_report(plan: TarballPlan, path: Path) -> None:
         "src_prefixes": {f: FOLDER_PREFIXES[f] for f in plan.folders},
         "summary": summarize(plan),
     }
-    path.write_text(json.dumps(report, indent=2, default=json_value) + "\n")
+    path.write_text(json.dumps(report, indent=2, default=_json_value) + "\n")
 
 
 def print_plan(plan: TarballPlan) -> None:
@@ -610,10 +626,6 @@ def print_plan(plan: TarballPlan) -> None:
         f"[{mode}] {plan.source_version} -> {plan.promoted_version}: "
         f"s3://{plan.src_bucket} -> s3://{plan.dest_bucket}"
     )
-    if plan.include_globs:
-        print(f"  only tarballs matching: {', '.join(plan.include_globs)}")
-    if plan.exclude_globs:
-        print(f"  except tarballs matching: {', '.join(plan.exclude_globs)}")
     for entry in plan.entries:
         size_mib = entry.source.size / BYTES_PER_MIB
         label = entry.action.value
@@ -632,9 +644,16 @@ def print_plan(plan: TarballPlan) -> None:
         print(f"  {action}: {counts['objects']}")
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # Exit 1 (not argparse's 2), since 2 means "some copies failed".
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
 def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parses CLI arguments; usage errors exit 1 (see UsageParser)."""
-    parser = UsageParser(
+    """Parses CLI arguments; usage errors exit 1 (see _Parser)."""
+    parser = _Parser(
         # The module docstring (with the usage examples) doubles as the --help text.
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -649,18 +668,6 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         choices=["tarball", "tarball-asan", "all"],
         default="all",
         help="Which tarball folder to promote (default: all)",
-    )
-    parser.add_argument(
-        "--include-tarball-glob",
-        action="append",
-        default=[],
-        help="Promote only tarballs whose filename matches this pattern, e.g. '*linux*'; repeatable (default: all)",
-    )
-    parser.add_argument(
-        "--exclude-tarball-glob",
-        action="append",
-        default=[],
-        help="Do not promote tarballs whose filename matches this pattern, e.g. '*gfx90X*'; repeatable, wins over include",
     )
     parser.add_argument(
         "--execute", action="store_true", help="Perform the copies (default: dry run)"
@@ -699,6 +706,13 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def _caller_name(session) -> str:
+    """Role or user name only, never the full ARN."""
+    arn = session.client("sts").get_caller_identity()["Arn"]
+    resource = arn.split(":", 5)[-1]
+    return "/".join(resource.split("/")[1:]) or resource
+
+
 def run(argv: Sequence[str] | None = None) -> TarballPlan:
     """Preflights, plans, optionally copies, and always writes the report; returns the plan."""
     args = parse_arguments(argv)
@@ -720,7 +734,7 @@ def run(argv: Sequence[str] | None = None) -> TarballPlan:
     )
     plan = TarballPlan(
         started_at=started_at,
-        caller=caller_name(session),
+        caller=_caller_name(session),
         source_version=args.source_version,
         promoted_version=promoted_version,
         src_bucket=SRC_BUCKET,
@@ -728,8 +742,6 @@ def run(argv: Sequence[str] | None = None) -> TarballPlan:
         folders=folders,
         execute=args.execute,
         overwrite=args.overwrite,
-        include_globs=args.include_tarball_glob,
-        exclude_globs=args.exclude_tarball_glob,
     )
     # Fails on an unwritable --report path before anything is read or copied.
     write_report(plan, report_path)
@@ -744,8 +756,6 @@ def run(argv: Sequence[str] | None = None) -> TarballPlan:
             args.source_version,
             promoted_version,
             args.overwrite,
-            args.include_tarball_glob,
-            args.exclude_tarball_glob,
         )
         print_plan(plan)
         if not plan.entries:

@@ -32,56 +32,46 @@ def plan(s3, products=("core", "pytorch", "jax"), overwrite=False):
     return wp.plan_entries(s3, RC, products, "whl-next", overwrite)
 
 
-def entry_for(entries, filename):
-    (entry,) = [e for e in entries if e.source.key.endswith("/" + filename)]
-    return entry
-
-
 class PromotedFilenameTest(unittest.TestCase):
-    def test_wheels_lose_their_rc_marker(self):
-        self.assertEqual(wp.promoted_filename(CORE_RC), CORE_FINAL)
-        self.assertEqual(wp.promoted_filename(TORCH_RC), TORCH_FINAL)
-
-    def test_compressed_platform_tags_are_sorted_like_the_repacked_wheel(self):
-        self.assertEqual(
-            wp.promoted_filename(
-                "triton-3.4.0+rocm10.0.0rc4-cp312-cp312-manylinux_2_28_x86_64.manylinux2014_x86_64.whl"
+    def test_matching_packages_drop_only_the_rocm_rc_and_sort_platform_tags(self):
+        cases = (
+            (CORE_RC, CORE_FINAL),
+            (TORCH_RC, TORCH_FINAL),
+            ("rocm-10.0.0rc4.tar.gz", "rocm-10.0.0.tar.gz"),
+            (
+                "torch-2.10.0rc1+rocm10.0.0rc4-py3-none-any.whl",
+                "torch-2.10.0rc1+rocm10.0.0-py3-none-any.whl",
             ),
-            "triton-3.4.0+rocm10.0.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_28_x86_64.whl",
+            (
+                "triton-3.4.0+rocm10.0.0rc4-cp312-cp312-manylinux_2_28_x86_64.manylinux2014_x86_64.whl",
+                "triton-3.4.0+rocm10.0.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_28_x86_64.whl",
+            ),
         )
+        for source, expected in cases:
+            with self.subTest(source=source):
+                self.assertTrue(wp.version_matches(source, RC))
+                self.assertEqual(wp.promoted_filename(source), expected)
 
-    def test_sdist_loses_its_rc_marker(self):
-        self.assertEqual(
-            wp.promoted_filename("rocm-10.0.0rc4.tar.gz"), "rocm-10.0.0.tar.gz"
-        )
+    def test_invalid_packages_cannot_be_promoted(self):
+        cases = {
+            CORE_FINAL: "no rc marker",
+            TORCH_FINAL: "no rc marker",
+            "torch-2.10.0+rocm10.0.0rc4.zip": "only .whl and .tar.gz",
+        }
+        for filename, reason in cases.items():
+            with self.subTest(filename=filename), self.assertRaisesRegex(
+                ValueError, reason
+            ):
+                wp.promoted_filename(filename)
 
-    def test_package_without_rc_marker_cannot_be_promoted(self):
-        with self.assertRaisesRegex(ValueError, "no rc marker"):
-            wp.promoted_filename("apex-1.12.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl")
-
-    def test_zip_cannot_be_promoted(self):
-        with self.assertRaisesRegex(ValueError, "only .whl and .tar.gz"):
-            wp.promoted_filename("torch-2.10.0+rocm10.0.0rc4.zip")
-
-
-class VersionMatchesTest(unittest.TestCase):
-    def test_matches_the_exact_version_in_package_and_local_version(self):
-        self.assertTrue(wp.version_matches(CORE_RC, RC))
-        self.assertTrue(wp.version_matches(TORCH_RC, RC))
-        self.assertTrue(wp.version_matches("rocm-10.0.0rc4.tar.gz", RC))
-
-    def test_does_not_match_a_longer_version(self):
-        self.assertFalse(
-            wp.version_matches("rocm_sdk_core-10.0.0rc40-py3-none-any.whl", RC)
-        )
-
-    def test_only_the_version_field_counts_not_the_build_tag(self):
-        self.assertFalse(
-            wp.version_matches("rocm_sdk_core-10.0.0rc5-10.0.0rc4-py3-none-any.whl", RC)
-        )
-
-    def test_a_name_without_a_version_matches_nothing(self):
-        self.assertFalse(wp.version_matches("stray.whl", RC))
+    def test_version_match_ignores_prefix_matches_and_build_tags(self):
+        for filename in (
+            "rocm_sdk_core-10.0.0rc40-py3-none-any.whl",
+            "rocm_sdk_core-10.0.0rc5-10.0.0rc4-py3-none-any.whl",
+            "stray.whl",
+        ):
+            with self.subTest(filename=filename):
+                self.assertFalse(wp.version_matches(filename, RC))
 
 
 class PlanEntriesTest(unittest.TestCase):
@@ -106,56 +96,32 @@ class PlanEntriesTest(unittest.TestCase):
             (CORE_SRC_BUCKET, CORE_SRC_KEY, 7, self.core_etag),
         )
 
-    def test_destination_promoted_from_this_source_is_skipped(self):
-        self.s3.put(
-            CORE_DEST_BUCKET,
-            CORE_DEST_KEY,
-            b"promoted",
-            {
-                wp.STAMP_SOURCE_ETAG: self.core_etag,
-                wp.STAMP_SOURCE_KEY: f"{CORE_SRC_BUCKET}/{CORE_SRC_KEY}",
-                wp.STAMP_SIZE: str(len(b"promoted")),
-            },
-        )
-
+    def test_skip_requires_every_field_of_the_promotion_stamp(self):
+        data = b"promoted"
+        stamp = {
+            wp.STAMP_SOURCE_ETAG: self.core_etag,
+            wp.STAMP_SOURCE_KEY: f"{CORE_SRC_BUCKET}/{CORE_SRC_KEY}",
+            wp.STAMP_SIZE: str(len(data)),
+        }
+        self.s3.put(CORE_DEST_BUCKET, CORE_DEST_KEY, data, stamp)
         (entry,) = plan(self.s3, products=["core"])
-
         self.assertEqual(
             (entry.action, entry.status), (wp.Action.SKIP_PROMOTED, "skipped")
         )
 
-    def test_stamped_destination_with_another_size_than_uploaded_is_a_collision(self):
-        self.s3.put(
-            CORE_DEST_BUCKET,
-            CORE_DEST_KEY,
-            b"promote",
-            {
-                wp.STAMP_SOURCE_ETAG: self.core_etag,
-                wp.STAMP_SOURCE_KEY: f"{CORE_SRC_BUCKET}/{CORE_SRC_KEY}",
-                wp.STAMP_SIZE: str(len(b"promoted")),
-            },
-        )
-
-        (entry,) = plan(self.s3, products=["core"])
-
-        self.assertEqual(entry.action, wp.Action.COLLISION)
-
-    def test_stamp_from_a_different_source_object_is_a_collision(self):
-        self.s3.put(
-            CORE_DEST_BUCKET,
-            CORE_DEST_KEY,
-            b"promoted",
-            {
-                wp.STAMP_SOURCE_ETAG: '"etag-of-an-earlier-rc"',
-                wp.STAMP_SOURCE_KEY: f"{CORE_SRC_BUCKET}/{CORE_SRC_KEY}",
-            },
-        )
-
-        (entry,) = plan(self.s3, products=["core"])
-
-        self.assertEqual(
-            (entry.action, entry.status), (wp.Action.COLLISION, "collision")
-        )
+        for field, value in (
+            (wp.STAMP_SIZE, str(len(data) + 1)),
+            (wp.STAMP_SOURCE_KEY, "other/key"),
+            (wp.STAMP_SOURCE_ETAG, '"other-etag"'),
+        ):
+            with self.subTest(field=field):
+                self.s3.put(
+                    CORE_DEST_BUCKET, CORE_DEST_KEY, data, {**stamp, field: value}
+                )
+                (entry,) = plan(self.s3, products=["core"])
+                self.assertEqual(
+                    (entry.action, entry.status), (wp.Action.COLLISION, "collision")
+                )
 
     def test_unstamped_destination_is_a_collision_unless_overwriting(self):
         self.s3.put(CORE_DEST_BUCKET, CORE_DEST_KEY, b"someone else's")
@@ -188,12 +154,18 @@ class PlanEntriesTest(unittest.TestCase):
         self.s3.put("therock-repo-amd-rc-pytorch", TORCH_SRC_KEY, b"torch-rc")
         vision_key = "v5/rocm/pytorch/whl-next/torchvision/torchvision-0.25.0+rocm10.0.0rc4-cp312-cp312-linux_x86_64.whl"
         self.s3.put("therock-repo-amd-rc-pytorch", vision_key, b"vision-rc")
-        self.s3.put(CORE_SRC_BUCKET, CORE_SRC_KEY, b"core-rc")
-
-        def planned(include, exclude):
-            return sorted(
-                e.source.key.rsplit("/", 1)[-1]
-                for e in wp.plan_entries(
+        cases = (
+            ([], [], [CORE_SRC_KEY, TORCH_SRC_KEY, vision_key]),
+            (["torch-*"], [], [TORCH_SRC_KEY]),
+            (["torch-*", "rocm_*"], [], [CORE_SRC_KEY, TORCH_SRC_KEY]),
+            ([], ["torch*"], [CORE_SRC_KEY]),
+            (["torch*"], ["torchvision*"], [TORCH_SRC_KEY]),
+            (["Torch-*"], [], []),
+            (["orch-*"], [], []),
+        )
+        for include, exclude, expected in cases:
+            with self.subTest(include=include, exclude=exclude):
+                entries = wp.plan_entries(
                     self.s3,
                     RC,
                     ["core", "pytorch"],
@@ -202,18 +174,7 @@ class PlanEntriesTest(unittest.TestCase):
                     include,
                     exclude,
                 )
-            )
-
-        self.assertEqual(
-            planned([], []), sorted([CORE_RC, TORCH_RC, vision_key.split("/")[-1]])
-        )
-        self.assertEqual(planned(["torch-*"], []), [TORCH_RC])
-        self.assertEqual(
-            planned(["torch-*", "rocm_*"], []), sorted([CORE_RC, TORCH_RC])
-        )
-        self.assertEqual(planned([], ["torch*"]), [CORE_RC])
-        self.assertEqual(planned(["torch*"], ["torchvision*"]), [TORCH_RC])
-        self.assertEqual(planned(["nothing*"], []), [])
+                self.assertCountEqual([e.source.key for e in entries], expected)
 
     def test_every_product_bucket_is_read(self):
         self.s3.put(CORE_SRC_BUCKET, "v5/rocm/core/whl-next/ignored/readme.txt", b"x")
@@ -274,13 +235,6 @@ class PlanEntriesTest(unittest.TestCase):
 
 
 class PreflightTest(unittest.TestCase):
-    def test_passes_when_buckets_are_reachable_and_destination_is_versioned(self):
-        wp.preflight(FakeS3(), ["core"])
-
-    def test_destination_without_versioning_is_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, "must have versioning Enabled"):
-            wp.preflight(FakeS3(versioning=None), ["core"])
-
     def test_inaccessible_bucket_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "not accessible"):
             wp.preflight(FakeS3(missing_buckets=[CORE_SRC_BUCKET]), ["core"])

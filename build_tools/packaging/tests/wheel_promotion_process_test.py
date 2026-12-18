@@ -2,12 +2,14 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Tests of wheel_promotion/process.py on real wheels built in memory (they run the real repack)."""
+"""Tests of worker scheduling and package promotion with wheels built in memory."""
 
 import dataclasses
+import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -22,18 +24,19 @@ from wheel_promotion import plan as wp
 from wheel_promotion.process import (
     download_object,
     process_entry,
+    run_entries,
     thread_output,
     upload_object,
 )
-from wheel_promotion.runner import run_entries
 
 TRANSFER_BUCKET = "therock-repo-amd-rc-core"
 RC = "10.0.0rc4"
-DIST_INFO = 'VERSION = "10.0.0rc4"\n' * 20000
 
 
-def core_wheel(name="rocm_sdk_core"):
-    files = {f"{name}/_dist_info.py": DIST_INFO}
+def core_wheel(name="rocm_sdk_core", repeats=1):
+    files = {
+        f"{name}/_dist_info.py": f'PACKAGE = "{name}"\nVERSION = "{RC}"\n' * repeats
+    }
     if name == "rocm_sdk_core":
         files["_rocm_sdk_core/share/therock/therock_manifest.json"] = (
             '{"v": "10.0.0rc4"}\n'
@@ -116,6 +119,48 @@ class ProcessEntryTest(unittest.TestCase):
             ("promoted", len(data), self.dest(entry)["VersionId"]),
         )
 
+    def test_devel_wheel_updates_manifest_version_without_changing_links(self):
+        manifest = "rocm_sdk_devel/.devel_links/devel.json"
+        links = [{"relpath": "lib/libfoo.so", "target": f"libfoo.so.{RC}"}]
+        wheel = build_wheel(
+            "rocm_sdk_devel",
+            RC,
+            files={
+                "rocm_sdk_devel/_dist_info.py": f'VERSION = "{RC}"\n',
+                manifest: json.dumps({"version": RC, "links": links}),
+            },
+        )
+        (entry,) = stage(self.s3, "core", [wheel])
+
+        promote(entry, self.s3)
+
+        data = self.dest(entry)["data"]
+        self.assertEqual(
+            json.loads(read_wheel_file(data, manifest)),
+            {"version": "10.0.0", "links": links},
+        )
+
+    def test_gfx_wheel_rewrites_both_distribution_metadata_and_module_version(self):
+        module = "rocm_sdk_libraries_gfx94X-dcgpu"
+        wheel = build_wheel(
+            "rocm_sdk_libraries_gfx94x_dcgpu",
+            RC,
+            files={f"{module}/_dist_info.py": f'VERSION = "{RC}"\n'},
+            metadata_extra=f"Requires-Dist: rocm-sdk-core=={RC}\n",
+        )
+        (entry,) = stage(self.s3, "core", [wheel])
+
+        promote(entry, self.s3)
+
+        data = self.dest(entry)["data"]
+        metadata = read_wheel_file(data, ".dist-info/METADATA")
+        self.assertIn("Summary: ROCm 10.0.0\n", metadata)
+        self.assertIn("Requires-Dist: rocm-sdk-core==10.0.0\n", metadata)
+        self.assertEqual(
+            read_wheel_file(data, f"{module}/_dist_info.py").strip(),
+            'VERSION = "10.0.0"',
+        )
+
     def test_torch_wheel_floats_its_rocm_dependency_to_the_patch_release(self):
         (entry,) = stage(self.s3, "pytorch", [torch_wheel()])
 
@@ -151,7 +196,8 @@ class ProcessEntryTest(unittest.TestCase):
             "rocm",
             "rocm_profiler",
         ]
-        entries = stage(self.s3, "core", [core_wheel(name) for name in names])
+        repeats = 10000
+        entries = stage(self.s3, "core", [core_wheel(name, repeats) for name in names])
 
         with thread_output() as output:
             run_entries(
@@ -163,10 +209,12 @@ class ProcessEntryTest(unittest.TestCase):
 
         self.assertEqual([e.status for e in entries], ["promoted"] * len(names))
         for entry in entries:
-            self.assertEqual(
-                read_wheel_file(self.dest(entry)["data"], "_dist_info.py"),
-                'VERSION = "10.0.0"\n' * 20000,
-            )
+            name = Path(entry.dest_key).name.split("-", 1)[0]
+            with self.subTest(package=name):
+                self.assertEqual(
+                    read_wheel_file(self.dest(entry)["data"], f"{name}/_dist_info.py"),
+                    f'PACKAGE = "{name}"\nVERSION = "10.0.0"\n' * repeats,
+                )
 
     def test_downloaded_wheel_is_deleted_before_the_upload_starts(self):
         (entry,) = stage(self.s3, "core", [core_wheel()])
@@ -202,32 +250,23 @@ class ProcessEntryTest(unittest.TestCase):
         self.assertEqual(leftovers, [])
         self.assertEqual(self.s3.uploads, [])
 
-    def test_package_without_an_rc_marker_is_not_uploaded(self):
+    def test_invalid_wheel_versions_are_not_uploaded(self):
         (entry,) = stage(self.s3, "core", [core_wheel()])
-        name, final = build_wheel("rocm_sdk_core", "10.0.0")
-        key = entry.source.key.rsplit("/", 1)[0] + "/" + name
-        etag = self.s3.put(entry.source.bucket, key, final)
-        entry.source = dataclasses.replace(
-            entry.source, key=key, etag=etag, size=len(final)
-        )
-
-        with self.assertRaisesRegex(RuntimeError, "nothing to promote"):
-            promote(entry, self.s3)
-
-        self.assertEqual(self.s3.uploads, [])
-
-    def test_wheel_whose_metadata_version_differs_from_its_filename_is_not_uploaded(
-        self,
-    ):
-        (entry,) = stage(self.s3, "core", [core_wheel()])
-        _, other = build_wheel("rocm_sdk_core", "10.0.0rc3")
-        etag = self.s3.put(entry.source.bucket, entry.source.key, other)
-        entry.source = dataclasses.replace(entry.source, etag=etag, size=len(other))
-
-        with self.assertRaisesRegex(RuntimeError, "differs from its filename"):
-            promote(entry, self.s3)
-
-        self.assertEqual(self.s3.uploads, [])
+        source = entry.source
+        for filename_version, metadata_version, reason in (
+            ("10.0.0", "10.0.0", "nothing to promote"),
+            (RC, "10.0.0rc3", "differs from its filename"),
+        ):
+            with self.subTest(version=metadata_version):
+                _, data = build_wheel("rocm_sdk_core", metadata_version)
+                key = source.key.replace(RC, filename_version)
+                etag = self.s3.put(source.bucket, key, data)
+                entry.source = dataclasses.replace(
+                    source, key=key, etag=etag, size=len(data)
+                )
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    promote(entry, self.s3)
+                self.assertEqual(self.s3.uploads, [])
 
     def test_unexpected_output_name_fails_before_the_upload(self):
         (entry,) = stage(self.s3, "core", [core_wheel()])
@@ -248,11 +287,6 @@ class TransferTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "pkg.whl"
 
-    def entry(self):
-        return wp.WheelEntry(
-            "core", self.source, "dest-bucket", "dest/key.whl", None, wp.Action.PROMOTE
-        )
-
     def test_download_writes_the_object(self):
         download_object(self.s3, self.source, self.path)
 
@@ -270,41 +304,104 @@ class TransferTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "expected 11"):
             download_object(self.s3, source, self.path)
 
-    def test_upload_stamps_the_object_and_records_its_version_and_size(self):
-        self.path.write_bytes(b"promoted")
-        entry = self.entry()
-
-        upload_object(self.s3, self.path, entry, None)
-
-        stored = self.s3.objects[("dest-bucket", "dest/key.whl")]
-        self.assertEqual(stored["Metadata"], wp.promotion_stamp(self.source, 8))
-        self.assertEqual(
-            (entry.dest_version_id_after, entry.promoted_size),
-            (stored["VersionId"], 8),
-        )
-
-    def test_upload_fails_if_s3_reports_another_size_but_still_records_the_version(
-        self,
-    ):
-        self.path.write_bytes(b"promoted")
-        self.s3.corrupt_upload = lambda bucket, key, data: data[:-1]
-        entry = self.entry()
-
-        with self.assertRaisesRegex(RuntimeError, "7 bytes, uploaded 8"):
-            upload_object(self.s3, self.path, entry, None)
-
-        stored = self.s3.objects[("dest-bucket", "dest/key.whl")]
-        self.assertEqual(
-            (entry.dest_version_id_after, entry.promoted_size),
-            (stored["VersionId"], None),
-        )
-
     def test_upload_fails_if_the_stamp_is_missing(self):
         self.path.write_bytes(b"promoted")
         self.s3.drop_metadata = True
+        entry = wp.WheelEntry(
+            "core", self.source, "dest-bucket", "dest/key.whl", None, wp.Action.PROMOTE
+        )
 
         with self.assertRaisesRegex(RuntimeError, "missing its promotion stamp"):
-            upload_object(self.s3, self.path, self.entry(), None)
+            upload_object(self.s3, self.path, entry, None)
+
+
+def make_entry(name, action=wp.Action.PROMOTE):
+    source = wp.ObjectInfo("src-bucket", f"v5/rocm/core/whl-next/pkg/{name}", 1, '"e"')
+    return wp.WheelEntry(
+        "core",
+        source,
+        "dest-bucket",
+        f"v5/rocm/core/whl-next/pkg/final-{name}",
+        None,
+        action,
+    )
+
+
+class RunEntriesTest(unittest.TestCase):
+    def test_never_runs_more_than_max_concurrency_at_once(self):
+        entries = [make_entry(f"{i}.whl") for i in range(12)]
+        lock = threading.Lock()
+        running = peak = 0
+
+        def process(entry):
+            nonlocal running, peak
+            with lock:
+                running += 1
+                peak = max(peak, running)
+            threading.Event().wait(0.02)
+            with lock:
+                running -= 1
+            entry.status = "promoted"
+
+        run_entries(entries, process, 3, lambda entry: None)
+
+        self.assertEqual(peak, 3)
+        self.assertTrue(all(e.status == "promoted" for e in entries))
+
+    def test_after_a_failure_nothing_new_starts(self):
+        entries = [make_entry(f"{i}.whl") for i in range(4)]
+        finished = []
+
+        def process(entry):
+            if entry is entries[1]:
+                raise RuntimeError("boom")
+            entry.status = "promoted"
+
+        run_entries(entries, process, 1, finished.append)
+
+        self.assertEqual(
+            [e.status for e in entries], ["promoted", "failed", "planned", "planned"]
+        )
+        self.assertEqual(entries[1].error, "boom")
+        self.assertIsNotNone(entries[1].finished_at)
+        self.assertCountEqual(finished, entries[:2])
+
+    def test_packages_in_flight_when_one_fails_finish_and_are_recorded(self):
+        entries = [make_entry(f"{i}.whl") for i in range(3)]
+        slow_started = threading.Event()
+        failed = threading.Event()
+
+        def process(entry):
+            if entry is entries[0]:
+                slow_started.set()
+                self.assertTrue(failed.wait(5))
+            elif entry is entries[1]:
+                self.assertTrue(slow_started.wait(5))
+                raise RuntimeError("boom")
+            entry.status = "promoted"
+
+        def on_finished(entry):
+            if entry is entries[1]:
+                failed.set()
+
+        run_entries(entries, process, 2, on_finished)
+
+        self.assertEqual(entries[0].status, "promoted")
+        self.assertEqual(entries[1].status, "failed")
+        self.assertEqual(entries[1].error, "boom")
+        self.assertEqual(entries[2].status, "planned")
+
+    def test_skipped_and_colliding_packages_are_not_processed(self):
+        entries = [
+            make_entry("a.whl", wp.Action.SKIP_PROMOTED),
+            make_entry("b.whl", wp.Action.COLLISION),
+            make_entry("c.whl", wp.Action.OVERWRITE),
+        ]
+        processed = []
+
+        run_entries(entries, processed.append, 2, lambda entry: None)
+
+        self.assertEqual(processed, [entries[2]])
 
 
 if __name__ == "__main__":

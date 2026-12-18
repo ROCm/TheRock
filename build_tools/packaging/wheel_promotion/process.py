@@ -1,27 +1,30 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Promotes one package: download, repack with the final version, upload, delete the local files."""
+"""Schedules concurrent package promotions and handles each download, repack and upload."""
 
 import contextlib
 import io
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from promotion_common import BYTES_PER_MIB, now_utc
 from wheel_promotion.plan import (
+    Action,
     ObjectInfo,
     WheelEntry,
     head_object,
     is_stamped_from,
+    now_utc,
     promotion_stamp,
 )
 from wheel_promotion.repack import promote_targz_sdist, promote_wheel
 
 LOG_TAIL_LINES = 20
-DOWNLOAD_CHUNK_BYTES = 8 * BYTES_PER_MIB
+DOWNLOAD_CHUNK_BYTES = 8 * 1024**2
 
 
 def download_object(client, source: ObjectInfo, path: Path) -> None:
@@ -140,3 +143,45 @@ def process_entry(
         output.release()
     entry.status = "promoted"
     entry.finished_at = now_utc()
+
+
+def run_entries(
+    entries: list[WheelEntry],
+    process: Callable[[WheelEntry], None],
+    max_concurrency: int,
+    on_finished: Callable[[WheelEntry], None],
+) -> None:
+    """Runs process on every entry that needs promoting, max_concurrency at a time.
+
+    After the first failure no new entry is started and the ones in flight finish. Failures are recorded
+    on the entry, not raised; entries that were never started stay "planned". on_finished runs on the calling
+    thread after each entry that ran.
+    """
+    stop = threading.Event()
+
+    def work(entry: WheelEntry) -> bool:
+        if stop.is_set():
+            return False
+        try:
+            process(entry)
+        except Exception as exc:
+            stop.set()
+            entry.status = "failed"
+            entry.error = str(exc)
+            entry.finished_at = now_utc()
+        return True
+
+    todo = [e for e in entries if e.action in (Action.PROMOTE, Action.OVERWRITE)]
+    with ThreadPoolExecutor(max_workers=max_concurrency) as pool:
+        futures = {}
+        try:
+            for entry in todo:
+                futures[pool.submit(work, entry)] = entry
+            for future in as_completed(futures):
+                if future.result():
+                    on_finished(futures[future])
+        except BaseException:
+            # Ctrl-C while submitting or collecting, or a bug in on_finished: nothing queued should start.
+            stop.set()
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise

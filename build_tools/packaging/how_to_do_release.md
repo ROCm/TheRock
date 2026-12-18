@@ -1,61 +1,82 @@
 # How to make a release available
 
-There are two ways to make a release available.
+For ROCm 10.x and later, promote release candidates (RCs) from the structured S3 buckets
+using the procedure for each artifact type:
 
-**One command version (available for ROCm 10.x and later).** Promote the RC (e.g. 10.2.0rc2 → 10.2.0), tarballs
-and Python packages, with [one command](#one-command-version-available-for-rocm-10x-and-later). There is no manual
-download or upload, and the 10.x buckets update their indexes automatically.
+- [Promote RC tarballs with a server-side copy](#promoting-rc-tarballs-with-a-server-side-copy-10x-and-later)
+- [Promote Python packages](#promoting-python-packages-10x-and-later)
 
-**Legacy way.** The steps for the release are:
+For earlier releases, use the [legacy workflow](#legacy-workflow).
 
-1. Download prerelease candidates (e.g. 7.10.0rc2) that need promotion (ROCm and PyTorch packages containing rocm version), and tarballs
-1. Promote those packages to release (7.10.0rc2 → 7.10.0)
-1. Upload the release packages to S3 release buckets
-1. Update index files for release bucket (for PyPI compatibility)
+## Promoting RC tarballs with a server-side copy (10.x and later)
 
-## One command version (available for ROCm 10.x and later)
+`promote_tarballs_s3.py` copies `therock-dist` tarballs from `therock-repo-amd-rc-core`
+to `therock-repo-amd-stable-staging-core` without downloading them. It keeps the
+`v5/rocm/core/tarball/` and `v5/rocm/core/tarball-asan/` prefixes and removes the RC
+suffix from each filename (for example, `therock-dist-linux-gfx110X-all-10.2.0rc2.tar.gz`
+becomes `therock-dist-linux-gfx110X-all-10.2.0.tar.gz`). It leaves the RC objects in
+place and ignores `unsigned/` and `index.html`.
 
-`promote_release.py` promotes everything of an RC from the structured `rc` buckets to the matching
-`stable-staging` buckets from one version number, without downloading or uploading by hand:
+Prerequisites:
 
-- **Tarballs** (`tarball/` and `tarball-asan/` of `therock-repo-amd-rc-core`) are copied inside S3 under the final
-  version name (`therock-dist-linux-gfx110X-all-10.2.0rc2.tar.gz` -> `therock-dist-linux-gfx110X-all-10.2.0.tar.gz`).
-  `unsigned/` is ignored, and `index.html` is not copied (the bucket regenerates it).
-- **Python packages** (the `whl-next` wheels of `core`, `pytorch` and `jax`, and the `rocm` sdist) are downloaded,
-  repacked with the final version, uploaded under the same key layout and deleted locally, so the machine needs
-  some free disk space.
-
-The RC objects are left in place. It does a dry run first, then with `--execute` the real run. A rerun skips what was
-already promoted, so an interrupted run is resumed by running the same command again.
-
-Need:
-
-- `build_tools/packaging/promote_release.py` and `pip install -r build_tools/packaging/requirements.txt`
-- IAM role, by mode (RC = `therock-repo-amd-rc-<product>`, staging = `therock-repo-amd-stable-staging-<product>`, with
-  `core` for the tarballs and `core`, `pytorch` and `jax` for the Python packages):
-  - Dry run (read only):
-    - RC and staging: `s3:ListBucket`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:GetObjectTagging`, `s3:GetObjectVersionTagging`.
-    - Staging: `s3:GetBucketVersioning`.
-  - `--execute` (everything above, plus):
-    - Staging: `s3:PutObject`, `s3:PutObjectTagging`, `s3:AbortMultipartUpload`.
+- `pip install -r build_tools/packaging/requirements.txt`
+- Configure AWS credentials with these permissions:
+  - Dry run, both buckets: `s3:ListBucket`, `s3:GetObject`, `s3:GetObjectVersion`,
+    `s3:GetObjectTagging` and `s3:GetObjectVersionTagging`.
+  - Dry run, staging: `s3:GetBucketVersioning`.
+  - `--execute` also requires `s3:PutObject`, `s3:PutObjectTagging` and `s3:AbortMultipartUpload` on staging.
 
 > [!IMPORTANT]
-> Run only one promotion per final version at a time, and keep other writers from modifying the
-> destination keys while `--execute` runs.
+> Run only one RC tarball promotion per final version at a time. Keep other writers from
+> modifying the destination keys while `--execute` runs.
 
 ```bash
-# 1. Dry run (default): shows what would be promoted, skipped, or in conflict
-python build_tools/packaging/promote_release.py --source-version=10.2.0rc2
+# Dry run
+python build_tools/packaging/promote_tarballs_s3.py --source-version=10.2.0rc2
 
-# 2. Promote
-python build_tools/packaging/promote_release.py --source-version=10.2.0rc2 --execute
+# Copy the tarballs
+python build_tools/packaging/promote_tarballs_s3.py --source-version=10.2.0rc2 --execute
 ```
 
-Run `promote_release.py --help` for the other options.
+To resume, rerun the `--execute` command. The script skips identical copies.
 
-______________________________________________________________________
+## Promoting Python packages (10.x and later)
 
-The sections below describe the legacy way.
+`promote_wheels.py` downloads the RC wheels and the `rocm` source distribution from
+`therock-repo-amd-rc-<product>`, repacks them with the final version and uploads them to
+`therock-repo-amd-stable-staging-<product>`. By default, it uses `v5/rocm/<product>/whl-next/`
+in both buckets for `core`, `pytorch` and `jax`. It removes local working files after
+processing each package and leaves the RC objects in place.
+
+Prerequisites:
+
+- `pip install -r build_tools/packaging/requirements.txt`
+- Use a writable temporary directory with free space for four times the combined size of
+  the largest packages processed concurrently (eight by default).
+- Configure AWS credentials for each selected product:
+  - Dry run: `s3:ListBucket` on both buckets, plus `s3:GetObject` and `s3:GetBucketVersioning` on staging.
+  - `--execute` also requires `s3:GetObject` on the RC bucket and `s3:PutObject` and `s3:AbortMultipartUpload` on staging.
+
+> [!IMPORTANT]
+> Run only one Python package promotion per final version at a time. Keep other writers
+> from modifying the destination keys while `--execute` runs.
+
+```bash
+# Dry run
+python build_tools/packaging/promote_wheels.py --source-version=10.2.0rc2
+
+# Repack and upload the packages
+python build_tools/packaging/promote_wheels.py --source-version=10.2.0rc2 --execute
+```
+
+To resume, rerun the `--execute` command. The script skips packages already promoted from the same RC object.
+
+## Legacy workflow
+
+[1. Download prerelease candidates](#1-download-prerelease-candidate) (e.g. 7.10.0rc2), including ROCm and PyTorch packages and tarballs.\
+[2. Promote the packages to release](#2-promote-prerelease-candidates-to-release) (7.10.0rc2 → 7.10.0).\
+[3. Upload the release packages](#3-upload-release-packages) to the S3 release buckets.\
+[4. Regenerate the release bucket indexes](#4-update-index-files-for-the-release-bucket) for ROCm 7.14 and earlier.
 
 ## 1. Download prerelease candidate
 

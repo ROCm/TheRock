@@ -4,6 +4,7 @@
 """Rewrites the version inside RC wheels and rocm sdists and repacks them (rc -> release)."""
 
 import importlib.util
+import json
 import pathlib
 import re
 import tarfile
@@ -14,6 +15,8 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from pkginfo import Wheel
+
+from promotion_versions import compute_new_version_str, promoted_wheel_version
 
 # change_wheel_version lives outside the build_tools packages, so it is loaded by path.
 build_tools_dir = pathlib.Path(__file__).resolve().parents[2]
@@ -29,9 +32,6 @@ spec.loader.exec_module(change_wheel_version)
 
 # The JAX plugin/pjrt wheels embed the ROCm major version in their package name, so they are matched by pattern.
 JAX_ROCM_PACKAGE_PATTERN = re.compile(r"^jax_rocm\d+_(plugin|pjrt)$")
-
-# Needs a digit before it, so only the rc segment of a version is matched.
-RC_RE = re.compile(r"(?<=\d)rc\d*")
 
 
 def replace_version(text: str, old: str, new: str) -> str:
@@ -49,7 +49,7 @@ def rewrite_lines(
     for path in files:
         with open(path, encoding="utf-8") as f:
             rewritten = [rewrite_line(line) for line in f]
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.writelines(rewritten)
 
 
@@ -182,8 +182,8 @@ def rewrite_rocm_init_check_version(
 
 def update_metadata_rocm_requires_dist(
     new_dir_path: pathlib.Path,
-    package_name_no_version: str,
-    old_version: str,
+    distribution: str,
+    old_version: Version,
     old_rocm_version: str,
     new_rocm_version: str,
     *,
@@ -192,44 +192,34 @@ def update_metadata_rocm_requires_dist(
 ) -> None:
     """Update ROCm references in METADATA Summary and Requires-Dist fields."""
     metadata_path = (
-        new_dir_path / f"{package_name_no_version}-{old_version}.dist-info" / "METADATA"
+        new_dir_path / f"{distribution}-{old_version}.dist-info" / "METADATA"
     )
-    if metadata_path.exists():
-        print(f"      {metadata_path}")
+    print(f"      {metadata_path}")
 
-        def rewrite_line(line: str) -> str:
-            if line.startswith("Requires-Dist:"):
-                # Pins on this wheel's own full version, e.g. amd-torch-device-gfx1100 == 2.14.0+rocm10.0.0rc4, are replaced as a whole.
-                line = replace_version(line, str(old_version), str(new_version))
-            lower_line = line.casefold()
-            if line.startswith("Summary:") and (
-                "therock" in lower_line or "rocm" in lower_line
-            ):
-                return rewrite_metadata_rocm_line(
-                    line,
-                    old_rocm_version,
-                    new_rocm_version,
-                    float_rocm_dependency_patch=False,
-                )
-            if line.startswith("Requires-Dist") and "rocm" in lower_line:
-                return rewrite_metadata_rocm_line(
-                    line,
-                    old_rocm_version,
-                    new_rocm_version,
-                    float_rocm_dependency_patch=float_rocm_dependency_patch,
-                )
-            return line
+    def rewrite_line(line: str) -> str:
+        if line.startswith("Requires-Dist:"):
+            # Pins on this wheel's own full version are replaced as a whole.
+            line = replace_version(line, str(old_version), str(new_version))
+        lower_line = line.casefold()
+        if line.startswith("Summary:") and (
+            "therock" in lower_line or "rocm" in lower_line
+        ):
+            return rewrite_metadata_rocm_line(
+                line,
+                old_rocm_version,
+                new_rocm_version,
+                float_rocm_dependency_patch=False,
+            )
+        if line.startswith("Requires-Dist") and "rocm" in lower_line:
+            return rewrite_metadata_rocm_line(
+                line,
+                old_rocm_version,
+                new_rocm_version,
+                float_rocm_dependency_patch=float_rocm_dependency_patch,
+            )
+        return line
 
-        rewrite_lines([metadata_path], rewrite_line)
-
-
-def compute_new_version_str(version_str: str) -> str | None:
-    """Returns the version without its rc segment, or None if there is no rc to strip.
-
-    e.g. `10.1.0rc0` -> `10.1.0`, `2.10.0+rocm10.1.0rc0` -> `2.10.0+rocm10.1.0`, `10.1.0` -> None.
-    """
-    new_version_str = RC_RE.sub("", version_str)
-    return None if new_version_str == version_str else new_version_str
+    rewrite_lines([metadata_path], rewrite_line)
 
 
 def wheel_change_extra_files(
@@ -241,18 +231,8 @@ def wheel_change_extra_files(
         print("    No version change requested; skipping version-string updates")
         return
 
-    # extract "rocm_sdk_core" from /tmp/tmp3swrl25j/wheel/rocm_sdk_core-7.10.0
-    package_name_no_version = new_dir_path.name.split(str(new_version))[0][:-1]
-
-    # correct capitalization and hyphenation
-    # of interest for amdgpu arch: wheels are all lower case
-    # (e.g.  rocm_sdk_libraries_gfx94x_dcgpu-7.10.0rc1-py3-none-linux_x86_64.whl)
-    # but inside we have to match to rocm_sdk_libraries_gfx94X-dcgpu/ with a capital "X-dcgpu" instead of "x_dcgpu"
-    if "gfx" in package_name_no_version:
-        files = list(new_dir_path.glob("*gfx*"))
-        for file in files:
-            if len(file.name) == len(package_name_no_version):
-                package_name_no_version = file.name
+    # The unpacker renames the outer directory before the callback, but not .dist-info.
+    distribution = new_dir_path.name.removesuffix(f"-{new_version}")
 
     # "rocm" rather than "+rocm": triton versions are `+git<sha>.rocm<ver>`.
     old_rocm_version = (
@@ -265,14 +245,14 @@ def wheel_change_extra_files(
         if "rocm" not in str(new_version)
         else str(new_version).split("rocm")[-1]
     )
-    float_rocm_dependency_patch = is_torch_package_name(package_name_no_version)
+    float_rocm_dependency_patch = is_torch_package_name(distribution)
 
     print("    Changing ROCm-specific files that contain the version")
 
     # Every wheel gets its METADATA Summary / Requires-Dist rocm refs rewritten (a no-op for triton, apex).
     update_metadata_rocm_requires_dist(
         new_dir_path,
-        package_name_no_version,
+        distribution,
         old_version,
         old_rocm_version,
         new_rocm_version,
@@ -280,20 +260,26 @@ def wheel_change_extra_files(
         float_rocm_dependency_patch=float_rocm_dependency_patch,
     )
     # Per-arch device wheels have no other files with the version, so the METADATA rewrite above is all they need.
-    if "device_gfx" in new_dir_path.name:
+    if "device_gfx" in distribution:
         return
-    if JAX_ROCM_PACKAGE_PATTERN.match(package_name_no_version):
+    if JAX_ROCM_PACKAGE_PATTERN.match(distribution):
         return
 
     files_to_float: list[pathlib.Path] = []
 
     # rocm packages needing extra handling
-    if new_dir_path.name.startswith("rocm"):
-        files_to_change = [
-            new_dir_path / package_name_no_version / "_dist_info.py",
-        ]
+    if distribution.startswith("rocm"):
+        module = new_dir_path / distribution
+        # A gfx94x_dcgpu distribution can use gfx94X-dcgpu in its module directory.
+        if "gfx" in distribution:
+            normalized = canonicalize_name(distribution)
+            for path in new_dir_path.glob("*gfx*"):
+                if path.is_dir() and canonicalize_name(path.name) == normalized:
+                    module = path
+                    break
+        files_to_change = [module / "_dist_info.py"]
 
-        if new_dir_path.name.startswith("rocm_sdk_core"):
+        if distribution.startswith("rocm_sdk_core"):
             files_to_change.append(
                 new_dir_path
                 / "_rocm_sdk_core"
@@ -301,24 +287,33 @@ def wheel_change_extra_files(
                 / "therock"
                 / "therock_manifest.json"
             )
+        elif distribution.startswith("rocm_sdk_devel"):
+            manifest_path = module / ".devel_links" / "devel.json"
+            # Older devel wheels use _devel.tar instead of a link manifest.
+            if manifest_path.exists():
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest["version"] = new_rocm_version
+                manifest_path.write_text(
+                    json.dumps(manifest, indent=2), encoding="utf-8", newline="\n"
+                )
     # only torch and NOT triton, torchaudio, torchvision
-    elif "torch" == package_name_no_version:
+    elif distribution == "torch":
         files_to_change = [
-            new_dir_path / package_name_no_version / "version.py",
+            new_dir_path / distribution / "version.py",
         ]
         files_to_float = [
-            new_dir_path / package_name_no_version / "_rocm_init.py",
+            new_dir_path / distribution / "_rocm_init.py",
         ]
-    elif "apex" in package_name_no_version:
+    elif "apex" in distribution:
         files_to_change = [
-            new_dir_path / package_name_no_version / "git_version_info_installed.py",
+            new_dir_path / distribution / "git_version_info_installed.py",
         ]
     else:
         # we have multiple packages that have a version.py that needs updating
         need_change_version_py = ["torchaudio", "torchvision", "jaxlib"]
-        if any(pkg in package_name_no_version for pkg in need_change_version_py):
+        if any(pkg in distribution for pkg in need_change_version_py):
             files_to_change = [
-                new_dir_path / package_name_no_version / "version.py",
+                new_dir_path / distribution / "version.py",
             ]
         else:
             # no additional (rocm-specific) files needed to be changed that contain the version
@@ -344,20 +339,6 @@ def wheel_change_extra_files(
         rewrite_lines(files, rewrite_line)
 
     print("    ...done")
-
-
-def promoted_wheel_version(version: Version) -> tuple[str, str | None] | None:
-    """Returns the (base, local) version a wheel gets when promoted, or None if there is nothing to promote."""
-    if version.local:  # torch packages
-        new_local_version = compute_new_version_str(str(version.local))
-        if new_local_version is None:
-            return None
-        return str(version.public), new_local_version
-    # rocm packages
-    promoted = compute_new_version_str(str(version))
-    if promoted is None:
-        return None
-    return Version(promoted).public, Version(promoted).local
 
 
 def promote_wheel(filename: pathlib.Path) -> bool:
@@ -435,7 +416,7 @@ def promote_targz_sdist(filename: pathlib.Path) -> bool:
 
         print(f"  Detected version: {version}")
 
-        new_version_str = compute_new_version_str(str(version))
+        new_version_str = compute_new_version_str(str(version), "rc", "release")
         if new_version_str is None:
             print(
                 f"  [WARNING] {version} has no rc marker, nothing to promote. Skipping!"

@@ -5,11 +5,12 @@
 
 import dataclasses
 import enum
+import fnmatch
 import re
 import shutil
 from collections import Counter
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from botocore.exceptions import ClientError
@@ -22,12 +23,12 @@ from _therock_utils.python_package_paths import (
     repo_product_bucket,
     structured_key,
 )
-from wheel_promotion.repack import compute_new_version_str, promoted_wheel_version
-from promotion_common import BYTES_PER_GIB, is_selected
+from promotion_versions import compute_new_version_str, promoted_wheel_version
 
 SRC_STREAM = "rc"
 DEST_STREAM = "stable-staging"
 PRODUCTS = tuple(REPO_BUCKET_PRODUCT_NAMES)
+BYTES_PER_GIB = 1024**3
 # Download, unpacked tree and repacked wheel; the unpacked tree is larger than the compressed wheel.
 DISK_FACTOR = 4
 # Written on every promoted object: proves a destination object came from this exact source, since a repacked wheel cannot be hashed against it.
@@ -38,6 +39,10 @@ STAMP_SOURCE_KEY = STAMP_PREFIX + "source-key"
 STAMP_SIZE = STAMP_PREFIX + "size"
 
 _MISSING_OBJECT_CODES = {"404", "NoSuchKey", "NotFound"}
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class Action(str, enum.Enum):
@@ -167,7 +172,7 @@ def promoted_filename(filename: str) -> str:
         return "-".join([distribution, new_version, *rest[:-3], *tags]) + ".whl"
     if filename.endswith(".tar.gz"):
         name, _, version = filename.removesuffix(".tar.gz").rpartition("-")
-        new_version = compute_new_version_str(str(Version(version)))
+        new_version = compute_new_version_str(str(Version(version)), "rc", "release")
         if new_version is None:
             raise ValueError(f"{filename} has no rc marker, nothing to promote")
         return f"{name}-{new_version}.tar.gz"
@@ -228,6 +233,16 @@ def _is_package_key(root: str, key: str) -> bool:
     return len(parts) == 2 and all(parts)
 
 
+def is_selected(
+    filename: str, include_globs: Iterable[str], exclude_globs: Iterable[str]
+) -> bool:
+    """True if filename matches an include glob (or there are none) and no exclude glob."""
+    include = list(include_globs)
+    if include and not any(fnmatch.fnmatchcase(filename, glob) for glob in include):
+        return False
+    return not any(fnmatch.fnmatchcase(filename, glob) for glob in exclude_globs)
+
+
 def plan_entries(
     client,
     source_version: str,
@@ -278,10 +293,12 @@ def plan_entries(
             )
             if dest is None:
                 action = Action.PROMOTE
+            elif overwrite:
+                action = Action.OVERWRITE
             elif is_stamped_from(source, dest):
                 action = Action.SKIP_PROMOTED
             else:
-                action = Action.OVERWRITE if overwrite else Action.COLLISION
+                action = Action.COLLISION
             entry = WheelEntry(product, source, dest_bucket, dest_key, dest, action)
             if action is Action.SKIP_PROMOTED:
                 entry.status = "skipped"
