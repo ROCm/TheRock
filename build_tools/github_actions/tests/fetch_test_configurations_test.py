@@ -2149,13 +2149,13 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
     _WSL_RUNNER = "wsl-gfx1101-gpu-rocm"
 
-    def _run_wsl(self, labels):
+    def _run_wsl(self, labels, family="gfx110X-all", family_key="gfx110x"):
         sys.argv = ["fetch_test_configurations.py", "--platform=wsl"]
-        os.environ["AMDGPU_FAMILIES"] = "gfx110X-all"
+        os.environ["AMDGPU_FAMILIES"] = family
         os.environ["TEST_RUNS_ON"] = self._WSL_RUNNER
         os.environ["TEST_LABELS"] = json.dumps(labels)
         fetch_test_configurations.get_all_families_for_trigger_types = lambda _: {
-            "gfx110x": {
+            family_key: {
                 "linux": {
                     "test-runs-on": "linux-gfx110X-gpu-rocm",
                     "test-runs-on-labels": [
@@ -2188,6 +2188,16 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
         self.assertEqual(hip["shard_arr"], [1])
         self.assertEqual(hip["test_type"], "quick")
+
+    def test_wsl_is_expect_failure_for_new_families(self):
+        for family, family_key in (("gfx1151", "gfx1151"), ("gfx120X-all", "gfx120x")):
+            with self.subTest(family=family):
+                jobs = self._run_wsl(
+                    ["test:hip-tests", "test:rocrtst"], family, family_key
+                )
+                self.assertEqual(set(jobs), {"hip-tests", "rocrtst"})
+                for job in jobs.values():
+                    self.assertTrue(job["expect_failure"], job["job_name"])
 
     def test_linux_jobs_are_not_expect_failure(self):
         fetch_test_configurations.run()
