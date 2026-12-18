@@ -2123,18 +2123,15 @@ def _should_run_tests_for_family(
     if ci_inputs.is_workflow_dispatch:
         return True, "workflow_dispatch (on_demand)"
 
-    # ci:run-all-archs builds every family; tests still follow tests_on_trigger.
-    # TODO(ROCm/rocm-systems#11374): Remove gfx125X-dcgpu once gfx125x can run in ROCm/TheRock.
-    _RUN_ALL_ARCHS_TEST_EXCLUDE = {"gfx125X-dcgpu", "gfx117X-all"}
+    # ci:run-all-archs label means build AND test all families
+    # TODO(ROCm/rocm-systems#11374): Remove once gfx125x can run in ROCm/TheRock.
+    # TODO(#10826): Remove gfx1103 once its Linux runner is stable on bump PRs.
+    _RUN_ALL_ARCHS_TEST_EXCLUDE = {"gfx125X-dcgpu", "gfx117X-all", "gfx1103"}
     if "ci:run-all-archs" in ci_inputs.pr_labels:
         family = platform_info.get("family", "")
         if family in _RUN_ALL_ARCHS_TEST_EXCLUDE:
             return False, f"ci:run-all-archs excludes tests for {family}"
-        # Bump PRs carry this label, so nightly-only families still wait for nightly.
-        allowed = set(platform_info.get("tests_on_trigger", []))
-        if allowed & _get_current_triggers(ci_inputs, git_context):
-            return True, "ci:run-all-archs label"
-        return False, f"ci:run-all-archs keeps tests_on_trigger for {family}"
+        return True, "ci:run-all-archs label"
 
     tests_on_trigger = set(platform_info.get("tests_on_trigger", []))
 

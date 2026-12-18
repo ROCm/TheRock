@@ -4964,7 +4964,7 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                         )
 
     def test_pr_with_ci_run_all_archs_builds_and_tests_all(self):
-        """ci:run-all-archs builds all families; a PR tests only trigger-matched ones."""
+        """ci:run-all-archs builds AND tests ALL families with test runners."""
         with patch(
             "configure_multi_arch_ci.get_all_families_for_trigger_types",
             side_effect=self._mock_get_all_families,
@@ -4993,16 +4993,14 @@ class TestTriggerBasedTestFiltering(unittest.TestCase):
                 "mock-submodule-test",
             ]:
                 self.assertIn(f, built, f"{f} should be built with ci:run-all-archs")
-            # Presubmit PR: only families whose tests_on_trigger includes presubmit
-            self.assertIn("mock-primary", tested)
+            # All families with test runners should also be tested
             for f in [
+                "mock-primary",
                 "mock-nightly-only",
                 "mock-postsubmit-only",
                 "mock-submodule-test",
             ]:
-                self.assertNotIn(
-                    f, tested, f"{f} must not be tested on a PR with ci:run-all-archs"
-                )
+                self.assertIn(f, tested, f"{f} should be tested with ci:run-all-archs")
 
     def test_submodule_changes_enable_submodule_tests(self):
         """Submodule changes activate submodule_bump trigger for tests."""
@@ -5283,8 +5281,8 @@ class TestTriggerHelpers(unittest.TestCase):
                 )
                 self.assertEqual(should_run, expected_run)
 
-    def test_should_run_tests_ci_run_all_archs_keeps_trigger_gating(self):
-        """ci:run-all-archs keeps tests_on_trigger gating (bump PRs carry this label)."""
+    def test_should_run_tests_ci_run_all_archs_bypasses_trigger(self):
+        """ci:run-all-archs label bypasses trigger-based test gating."""
         ci_inputs = cm.CIInputs(
             run_id="12345",
             event_name="pull_request",
@@ -5293,19 +5291,15 @@ class TestTriggerHelpers(unittest.TestCase):
             build_variant="release",
             pr_labels=["ci:run-all-archs"],
         )
-        for triggers, expected in [
-            (["nightly"], False),
-            ([], False),
-            (["submodule_bump"], False),
-            (["presubmit"], True),
-        ]:
+        for triggers in [["nightly"], [], ["submodule_bump"]]:
             with self.subTest(tests_on_trigger=triggers):
                 should_run, reason = cm._should_run_tests_for_family(
-                    {"tests_on_trigger": triggers, "family": "f"},
+                    {"tests_on_trigger": triggers},
                     ci_inputs,
                     cm.GitContext.empty(),
                 )
-                self.assertEqual(should_run, expected, reason)
+                self.assertTrue(should_run)
+                self.assertIn("ci:run-all-archs", reason)
 
     def test_should_run_tests_ci_run_all_archs_excludes_gfx125x(self):
         """ci:run-all-archs skips tests for gfx125X-dcgpu (ROCm/rocm-systems#11374)."""
@@ -5344,7 +5338,7 @@ class TestTriggerHelpers(unittest.TestCase):
         self.assertIn("gfx117X-all", reason)
 
     def test_should_run_tests_ci_run_all_archs_excludes_gfx1103(self):
-        """ci:run-all-archs (added to bump PRs) skips tests for nightly-only gfx1103."""
+        """ci:run-all-archs (added to bump PRs) skips tests for gfx1103 (#10826)."""
         ci_inputs = cm.CIInputs(
             run_id="12345",
             event_name="pull_request",
