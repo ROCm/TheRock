@@ -79,6 +79,7 @@ def _jobs(
     prebuilt_stages: list[str] | None = None,
     baseline_run_id: str = "",
     build_pytorch: bool = True,
+    test_pytorch: bool = False,
     build_jax: bool = False,
     test_rocm_action: cm.JobAction = cm.JobAction.RUN,
 ) -> cm.JobDecisions:
@@ -99,7 +100,7 @@ def _jobs(
             action=cm.JobAction.RUN if build_pytorch else cm.JobAction.SKIP
         ),
         test_pytorch=cm.JobGroupDecision(
-            action=cm.JobAction.RUN if build_pytorch else cm.JobAction.SKIP
+            action=cm.JobAction.RUN if test_pytorch else cm.JobAction.SKIP
         ),
         build_jax=cm.JobGroupDecision(
             action=cm.JobAction.RUN if build_jax else cm.JobAction.SKIP
@@ -1142,6 +1143,8 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(result.test_rocm.action, cm.JobAction.RUN)
         self.assertEqual(result.build_rocm_python.action, cm.JobAction.RUN)
         self.assertEqual(result.build_pytorch.action, cm.JobAction.RUN)
+        # An unavailable diff reports every job group as affected, PyTorch
+        # included, so the tests run as they would for a PyTorch change.
         self.assertEqual(result.test_pytorch.action, cm.JobAction.RUN)
         self.assertEqual(result.build_jax.action, cm.JobAction.SKIP)
 
@@ -1178,6 +1181,7 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(jobs.test_rocm.action, cm.JobAction.SKIP)
         self.assertEqual(jobs.build_rocm_python.action, cm.JobAction.PREBUILT)
         self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
+        # The default context has no diff, so every group counts as affected.
         self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
         self.assertEqual(jobs.build_jax.action, cm.JobAction.RUN)
         self.assertEqual(jobs.build_rocm.stage_decisions, {})
@@ -1208,7 +1212,11 @@ class TestDecideJobs(unittest.TestCase):
                     jobs.build_pytorch.action,
                     cm.JobAction.RUN if "pytorch" in frameworks else cm.JobAction.SKIP,
                 )
-                self.assertEqual(jobs.test_pytorch.action, jobs.build_pytorch.action)
+                # A PyTorch change tests itself, no label required.
+                self.assertEqual(
+                    jobs.test_pytorch.action,
+                    cm.JobAction.RUN if "pytorch" in frameworks else cm.JobAction.SKIP,
+                )
                 self.assertEqual(
                     jobs.build_jax.action,
                     cm.JobAction.RUN if "jax" in frameworks else cm.JobAction.SKIP,
@@ -1244,6 +1252,69 @@ class TestDecideJobs(unittest.TestCase):
         self.assertEqual(jobs.build_rocm.action, cm.JobAction.SKIP)
         self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
         self.assertEqual(jobs.build_jax.action, cm.JobAction.SKIP)
+
+    @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"rocm"})
+    def test_rocm_only_changes_skip_the_tests_without_the_label(self, _classify):
+        jobs = cm.decide_jobs(self._inputs(), cm.GitContext(), cm.TargetSelection())
+        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.SKIP)
+
+    @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"rocm"})
+    def test_test_pytorch_label_runs_tests(self, _classify):
+        jobs = cm.decide_jobs(
+            self._inputs(pr_labels=[cm.TEST_PYTORCH_LABEL]),
+            cm.GitContext(),
+            cm.TargetSelection(),
+        )
+        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
+
+    @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"rocm"})
+    def test_test_pytorch_label_implies_the_build(self, _classify):
+        """The tests install this run's wheels, so the build must happen."""
+        jobs = cm.decide_jobs(
+            self._inputs(build_pytorch=False, pr_labels=[cm.TEST_PYTORCH_LABEL]),
+            cm.GitContext(),
+            cm.TargetSelection(),
+        )
+        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
+
+    @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"rocm"})
+    def test_test_pytorch_label_runs_tests_with_published_rocm(self, _classify):
+        """ci:skip-rocm takes an early return; the label must survive it."""
+        jobs = cm.decide_jobs(
+            self._inputs(pr_labels=["ci:skip-rocm", cm.TEST_PYTORCH_LABEL]),
+            cm.GitContext(),
+            cm.TargetSelection(linux_families=["gfx94x"]),
+        )
+        self.assertEqual(jobs.build_rocm.action, cm.JobAction.SKIP)
+        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.RUN)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.RUN)
+
+    @patch("configure_multi_arch_ci.get_jobs_for_changes", return_value={"pytorch"})
+    def test_skip_pytorch_also_drops_the_tests(self, _classify):
+        """Nothing is built, so there is nothing for the tests to install."""
+        jobs = cm.decide_jobs(
+            self._inputs(pr_labels=["ci:skip-pytorch"]),
+            cm.GitContext(),
+            cm.TargetSelection(),
+        )
+        self.assertEqual(jobs.build_pytorch.action, cm.JobAction.SKIP)
+        self.assertEqual(jobs.test_pytorch.action, cm.JobAction.SKIP)
+
+    def test_test_pytorch_conflicts_with_skip_pytorch(self):
+        with self.assertRaisesRegex(ValueError, "conflicts with ci:skip-pytorch"):
+            self._inputs(
+                pr_labels=[cm.TEST_PYTORCH_LABEL, "ci:skip-pytorch"]
+            ).validate()
+
+    def test_widening_labels_require_test_pytorch(self):
+        """On their own they would widen nothing, so reject rather than no-op."""
+        for label in (cm.TEST_PYTORCH_ALL_LABEL, cm.TEST_PYTORCH_STANDARD_LABEL):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, "requires ci:test-pytorch"):
+                    self._inputs(pr_labels=[label]).validate()
 
     @patch(
         "configure_multi_arch_ci.get_jobs_for_changes", return_value={"pytorch", "rocm"}
@@ -3253,7 +3324,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
                     "pytorch_git_ref": "release/fake-ci-linux",
                     "amdgpu_families": "gfx94X-dcgpu",
                     "exclude_implicit_targets": "",
-                    "test_level": "standard",
+                    "test_level": "none",
                     "test_amdgpu_families": "auto",
                 }
             ],
@@ -3266,7 +3337,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
                     "pytorch_git_ref": "release/fake-ci-windows",
                     "amdgpu_families": "gfx110X-all",
                     "exclude_implicit_targets": "",
-                    "test_level": "standard",
+                    "test_level": "none",
                     "test_amdgpu_families": "auto",
                 }
             ],
@@ -3919,6 +3990,86 @@ class TestExpandBuildConfigs(unittest.TestCase):
                 )
                 self.assertIsNotNone(result.windows)
                 self.assertEqual(result.windows.build_native_windows, expected)
+
+    def test_test_pytorch_reaches_the_pytorch_build_matrix(self):
+        targets = cm.select_targets(self._inputs(event_name="pull_request"))
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(event_name="pull_request"),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_pytorch=True, test_pytorch=True),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertTrue(result.linux.build_pytorch)
+        self.assertTrue(result.linux.pytorch_build_matrix)
+        for row in result.linux.pytorch_build_matrix:
+            self.assertEqual(row["test_level"], "reduced")
+            # Narrower than the wheel's target set, which is what the row's
+            # amdgpu_families holds.
+            self.assertEqual(row["test_amdgpu_families"], "gfx94X-dcgpu")
+
+    def test_test_pytorch_standard_label_selects_the_nightly_level(self):
+        inputs = self._inputs(
+            event_name="pull_request",
+            pr_labels=[cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_STANDARD_LABEL],
+        )
+        result = cm.expand_build_configs(
+            ci_inputs=inputs,
+            git_context=cm.GitContext(),
+            targets=cm.select_targets(inputs),
+            jobs=_jobs(build_pytorch=True, test_pytorch=True),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertTrue(result.linux.pytorch_build_matrix)
+        for row in result.linux.pytorch_build_matrix:
+            self.assertEqual(row["test_level"], "standard")
+            # Depth and breadth are independent knobs.
+            self.assertEqual(row["test_amdgpu_families"], "gfx94X-dcgpu")
+
+    def test_test_pytorch_all_label_widens_to_every_built_family(self):
+        inputs = self._inputs(
+            event_name="pull_request",
+            pr_labels=[cm.TEST_PYTORCH_LABEL, cm.TEST_PYTORCH_ALL_LABEL],
+        )
+        targets = cm.select_targets(inputs)
+        result = cm.expand_build_configs(
+            ci_inputs=inputs,
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_pytorch=True, test_pytorch=True),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertTrue(result.linux.pytorch_build_matrix)
+        for row in result.linux.pytorch_build_matrix:
+            # Each row tests the families it builds, after the PyTorch ref's
+            # own family filtering.
+            self.assertEqual(row["test_amdgpu_families"], row["amdgpu_families"])
+
+    def test_pytorch_rows_stay_at_test_level_none_without_the_label(self):
+        targets = cm.select_targets(self._inputs(event_name="pull_request"))
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(event_name="pull_request"),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_pytorch=True, test_pytorch=False),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertTrue(result.linux.pytorch_build_matrix)
+        for row in result.linux.pytorch_build_matrix:
+            self.assertEqual(row["test_level"], "none")
+
+    def test_test_pytorch_schedules_nothing_without_a_pytorch_build(self):
+        """Nothing to test when no wheels are produced."""
+        targets = cm.select_targets(self._inputs(event_name="pull_request"))
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(event_name="pull_request"),
+            git_context=cm.GitContext(),
+            targets=targets,
+            jobs=_jobs(build_pytorch=False, test_pytorch=True),
+        )
+        self.assertIsNotNone(result.linux)
+        self.assertFalse(result.linux.build_pytorch)
+        self.assertEqual(result.linux.pytorch_build_matrix, [])
 
     def test_pytorch_forces_python_packages_even_with_skip_label(self):
         """PyTorch/JAX depend on python packages, so skip label is ignored."""
