@@ -1,0 +1,97 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Reverse bump: open a PR targeting develop in the selected repository,
+# advancing its TheRock CI refs and the libraries baseline run ID, when available.
+name: Bump TheRock into repository
+run-name: >-
+  Bump TheRock ${{ inputs.therock_ref || 'main' }} into ${{ inputs.repository }} |
+  ${{ inputs.dry_run && 'dry run' || 'live' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: 'Repository whose TheRock refs to update (PR targets develop)'
+        default: 'rocm-systems'
+        type: choice
+        options:
+          - rocm-systems
+          - rocm-libraries
+      therock_ref:
+        description: 'Ref of TheRock to resolve to a commit: SHA, branch, or tag (empty means latest main)'
+        default: ''
+        type: string
+      dry_run:
+        description: 'Dry run: log the diff only; skip pushing and opening PRs'
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  bump-therock:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout ROCm/TheRock
+        timeout-minutes: 15
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Bump automation pushes from temporary clones authenticated with GitHub App tokens.
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Generate GitHub App token rocm-systems
+        if: inputs.repository == 'rocm-systems'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: systems-token
+        with:
+          app-id: ${{ secrets.ROCM_SYSTEMS_APP_ID }}
+          private-key: ${{ secrets.ROCM_SYSTEMS_APP_PRIVATE_KEY }}
+          owner: "ROCm"
+          repositories: "rocm-systems,TheRock"
+          permission-contents: write      # Push bump branches and delete stale branches.
+          permission-pull-requests: write # Manage PRs, labels, and breadcrumb comments.
+          permission-workflows: write     # Update TheRock refs in upstream workflow files.
+
+      - name: Generate GitHub App token rocm-libraries
+        if: inputs.repository == 'rocm-libraries'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: librarian-token
+        with:
+          app-id: ${{ secrets.ROCM_LIBRARIES_APP_ID }}
+          private-key: ${{ secrets.ROCM_LIBRARIES_APP_PRIVATE_KEY }}
+          owner: "ROCm"
+          repositories: "rocm-libraries,TheRock"
+          permission-actions: read        # Find successful CI runs for stage reuse.
+          permission-contents: write      # Push bump branches and delete stale branches.
+          permission-pull-requests: write # Manage PRs, labels, and breadcrumb comments.
+          permission-workflows: write     # Update TheRock refs in upstream workflow files.
+
+      - name: Install prerequisites
+        run: |
+          pip install -r build_tools/github_actions/requirements-bump.txt
+
+      - name: Bump TheRock into repository
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          THEROCK_REF: ${{ inputs.therock_ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SYSTEMS_TOKEN: ${{ steps.systems-token.outputs.token }}
+          LIBRARIES_TOKEN: ${{ steps.librarian-token.outputs.token }}
+        run: |
+          python3 build_tools/github_actions/bump_automation.py \
+            --event_type "workflow_dispatch" \
+            --operation "reverse-bump" \
+            --submodule "${REPOSITORY}" \
+            --therock_ref "${THEROCK_REF}" \
+            --dry_run "${DRY_RUN}" \
+            --systems_token "${SYSTEMS_TOKEN}" \
+            --libraries_token "${LIBRARIES_TOKEN}" \
+            --rocgdb_token "" \
+            --mesa_token ""

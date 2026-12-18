@@ -1,22 +1,20 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-name: Bump Submodule automation
+# Forward bumps advance submodule pins in TheRock, on a schedule or by dispatch.
+# Post-merge maintenance updates downstream TheRock refs and queues the next bump.
+# For manual reverse bumps, use bump_therock_into_repository.yml.
+name: Bump submodule automation
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' &&
+      format('Bump {0} in TheRock | {1} | {2}', inputs.submodule,
+        inputs.target_branch, inputs.dry_run && 'dry run' || 'live') || '' }}
 
 on:
   workflow_dispatch:
     inputs:
-      target_branch:
-        description: >-
-          TheRock PR base: main, release/therock-*, or release/bkc/therock-*
-          (for releases: "all" bumps systems and libraries only).
-          Pull requests are labeled based on the target branch type.
-        required: false
-        default: 'main'
-        type: string
       submodule:
-        description: 'Submodule to bump (default: all)'
-        required: false
+        description: 'Submodule to bump in TheRock'
         default: 'all'
         type: choice
         options:
@@ -25,6 +23,14 @@ on:
           - rocm-libraries
           - rocgdb
           - mesa-fork
+      target_branch:
+        description: 'Target branch in TheRock: main, release/therock-*, or release/bkc/therock-*'
+        default: 'main'
+        type: string
+      dry_run:
+        description: 'Dry run: log the diff only; skip pushing and opening PRs'
+        default: false
+        type: boolean
   schedule:
     - cron: "0 */12 * * *" # Existing cadence: rocgdb and mesa-fork. UTC: 12AM/12PM; Eastern: 8PM/8AM; Pacific: 5PM/5AM.
     - cron: "0 7 * * *" # rocm-systems and rocm-libraries. UTC: 7AM; Eastern: 3AM; Pacific: 12AM.
@@ -48,15 +54,11 @@ jobs:
     runs-on: ubuntu-26.04
     # App tokens create and close PRs. GITHUB_TOKEN cancels runs on those PRs.
 
-    env:
-      TARGET_BRANCH: ${{ inputs.target_branch || 'main' }}
-      INPUT_SUBMODULE: ${{ github.event.inputs.submodule || 'all' }}
-
     steps:
       - name: Checkout ROCm/TheRock
+        timeout-minutes: 15
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Bump automation pushes from temporary clones authenticated with GitHub App tokens.
           persist-credentials: false
           fetch-depth: 0
 
@@ -81,6 +83,7 @@ jobs:
           python-version: '3.11'
 
       - name: Generate GitHub App token rocm-systems
+        if: github.event_name != 'workflow_dispatch' || inputs.submodule != 'rocm-libraries'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: systems-token
         with:
@@ -94,6 +97,7 @@ jobs:
           permission-workflows: write     # Update TheRock refs in upstream workflow files.
 
       - name: Generate GitHub App token rocm-libraries
+        if: github.event_name != 'workflow_dispatch' || inputs.submodule == 'all' || inputs.submodule == 'rocm-libraries'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: librarian-token
         with:
@@ -129,17 +133,21 @@ jobs:
               --mesa_token "${SYSTEMS_TOKEN}"
           done
 
-      # Temporary clones and pushes use SYSTEMS_TOKEN or LIBRARIES_TOKEN from the App token steps.
-      - name: Run manually dispatched bump automation
+      - name: Bump submodule in TheRock
         if: github.event_name == 'workflow_dispatch'
         env:
+          SUBMODULE: ${{ inputs.submodule }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
           SYSTEMS_TOKEN: ${{ steps.systems-token.outputs.token }}
           LIBRARIES_TOKEN: ${{ steps.librarian-token.outputs.token }}
         run: |
           python3 build_tools/github_actions/bump_automation.py \
             --event_type "workflow_dispatch" \
+            --operation "forward-bump" \
+            --submodule "${SUBMODULE}" \
             --target_branch "${TARGET_BRANCH}" \
-            --submodule "${INPUT_SUBMODULE}" \
+            --dry_run "${DRY_RUN}" \
             --systems_token "${SYSTEMS_TOKEN}" \
             --libraries_token "${LIBRARIES_TOKEN}" \
             --rocgdb_token "${SYSTEMS_TOKEN}" \

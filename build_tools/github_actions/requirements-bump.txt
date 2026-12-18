@@ -1,4 +1,4 @@
-# CI dependencies for bump_submodules.yml (bump_automation.py / post_bump_breadcrumbs.py).
+# CI dependencies for the bump workflows (bump_automation.py / post_bump_breadcrumbs.py).
 # Pinned to explicit versions (requests matches the repo-wide requests==2.33.0).
 # Regenerate:  pip-compile --output-file=requirements-bump.txt requirements-bump.in
 certifi==2026.10.23
