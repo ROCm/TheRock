@@ -100,6 +100,7 @@ class FindUninstrumentedTest(TempDirTestBase):
     def test_reports_objects_without_a_coverage_mapping(self):
         instrumented = self.touch("lib/libhiprand.so")
         plain = self.touch("lib/libamdhip64.so")
+        llvm_readelf = Path("/llvm/llvm-readelf")
         sections = {
             str(instrumented): "  [24] __llvm_covfun\n  [25] __llvm_covmap\n",
             str(plain): "  [12] .text\n",
@@ -110,12 +111,12 @@ class FindUninstrumentedTest(TempDirTestBase):
             side_effect=lambda command, **_: mock.Mock(stdout=sections[command[-1]]),
         ) as run:
             uninstrumented = merge_coverage_report.find_uninstrumented(
-                Path("/llvm/llvm-readelf"), [instrumented, plain]
+                llvm_readelf, [instrumented, plain]
             )
 
         self.assertEqual(uninstrumented, [plain])
         self.assertEqual(
-            run.call_args.args[0][:2], ["/llvm/llvm-readelf", "--section-headers"]
+            run.call_args.args[0][:2], [str(llvm_readelf), "--section-headers"]
         )
 
 
