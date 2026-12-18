@@ -332,9 +332,30 @@ class CtestSelectionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(set(self.read_records()), {"upper"})
 
+    def test_shard_mode_trims_surrounding_whitespace(self) -> None:
+        for mode in ("auto", "ctest", "gtest"):
+            with self.subTest(mode=mode):
+                options = {
+                    "CTEST_LABELS": "api",
+                    "SHARD_INDEX": "2",
+                    "TOTAL_SHARDS": "2",
+                }
+                self.clear_records()
+                baseline = self.run_runner(TEST_SHARD_MODE=mode, **options)
+                self.assertEqual(
+                    baseline.returncode, 0, baseline.stdout + baseline.stderr
+                )
+                expected_records = self.read_records()
+                self.assertTrue(expected_records)
+                self.clear_records()
+                result = self.run_runner(TEST_SHARD_MODE=f" \t{mode}\t ", **options)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.read_records(), expected_records)
+
     def test_invalid_configuration_never_launches_tests(self) -> None:
         for options in (
             {"TEST_SHARD_MODE": "typo"},
+            {"TEST_SHARD_MODE": " typo "},
             {"SHARD_INDEX": "0"},
             {"TOTAL_SHARDS": "0"},
             {"SHARD_INDEX": "2", "TOTAL_SHARDS": "1"},
@@ -355,6 +376,8 @@ class CtestSelectionTest(unittest.TestCase):
             {},
             {"TEST_TYPE": ""},
             {"TEST_TYPE": "QUICK"},
+            {"TEST_SHARD_MODE": ""},
+            {"TEST_SHARD_MODE": " \t "},
             {"CTEST_LABELS": ""},
             {"CTEST_LABELS": "  "},
         ):

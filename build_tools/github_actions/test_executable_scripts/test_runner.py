@@ -66,7 +66,8 @@ if TEST_TYPE not in VALID_TEST_CATEGORIES:
         file=sys.stderr,
     )
     TEST_TYPE = "quick"
-TEST_SHARD_MODE = os.getenv("TEST_SHARD_MODE", "auto")
+# Optional workflow inputs may be empty; trim before applying the default.
+TEST_SHARD_MODE = (os.getenv("TEST_SHARD_MODE") or "").strip() or "auto"
 AMDGPU_FAMILIES = os.getenv("AMDGPU_FAMILIES")
 
 # Map job names to actual test directory names
