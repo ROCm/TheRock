@@ -17,6 +17,7 @@ sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 from bump_automation import (
     BOT_NAME,
     BOT_EMAIL,
+    MANUAL_SUBMODULE_CONFIG,
     SUBMODULE_CONFIG,
     run,
     _baseline_gate_jobs_succeeded,
@@ -82,6 +83,15 @@ class GetSubmoduleShaTest(unittest.TestCase):
 
 
 class LatestCommitTest(unittest.TestCase):
+    def test_public_lookup_omits_authorization_header(self):
+        with patch("bump_automation.requests.request") as request:
+            request.return_value.json.return_value = [{"sha": "deadbeef"}]
+            self.assertEqual(
+                latest_commit("ROCm/llvm-project", None, "amd-staging"), "deadbeef"
+            )
+
+        self.assertNotIn("Authorization", request.call_args.kwargs["headers"])
+
     def test_queries_default_branch_when_no_branch(self):
         with patch(
             "bump_automation.gh_api", return_value=[{"sha": "deadbeef"}]
@@ -1510,6 +1520,26 @@ class CreateTheRockBumpTest(unittest.TestCase):
 
 
 class HandleScheduleTest(unittest.TestCase):
+    def test_main_all_selects_only_automated_submodules(self):
+        tokens = {
+            "systems": "systems-token",
+            "libraries": "libraries-token",
+            "rocgdb": "rocgdb-token",
+            "mesa-fork": "mesa-fork-token",
+        }
+        with patch("bump_automation.create_therock_bump") as bump:
+            handle_schedule(tokens, "all")
+
+        self.assertEqual(
+            [call.args for call in bump.call_args_list],
+            [
+                ("rocm-systems", "systems-token", "main"),
+                ("rocm-libraries", "libraries-token", "main"),
+                ("debug-tools/rocgdb/source", "rocgdb-token", "main"),
+                ("third-party/sysdeps/common/mesa-fork", "mesa-fork-token", "main"),
+            ],
+        )
+
     def test_rocgdb_maps_to_correct_submodule_and_token(self):
         """handle_schedule('rocgdb') must call create_therock_bump with
         'debug-tools/rocgdb/source' and tokens['rocgdb'], not any other key."""
@@ -1615,11 +1645,12 @@ class LocalGitTestCase(unittest.TestCase):
         self.git(self.root, "init", "--initial-branch=main", str(self.seed))
         self.git(self.seed, "config", "user.name", "Fixture author")
         self.git(self.seed, "config", "user.email", "fixture@example.com")
+        submodule_paths = [*SUBMODULE_CONFIG, *MANUAL_SUBMODULE_CONFIG]
         contents = {
             "README.md": "Root file included by cone mode\n",
             ".gitmodules": "".join(
                 f'[submodule "{path}"]\n  path = {path}\n  url = {self.remote.as_uri()}\n'
-                for path in SUBMODULE_CONFIG
+                for path in submodule_paths
             ),
             ".github/workflows/build.yml": (
                 f"uses: ROCm/TheRock/.github/workflows/build.yml@{self.OLD_SHA}\n"
@@ -1642,7 +1673,7 @@ class LocalGitTestCase(unittest.TestCase):
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(content, encoding="utf-8")
         self.git(self.seed, "add", ".")
-        for path in SUBMODULE_CONFIG:
+        for path in submodule_paths:
             self.git(
                 self.seed,
                 "update-index",
@@ -1793,6 +1824,28 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
                 self.assertEqual(
                     api.call_args_list[3].kwargs["data"], {"labels": config["labels"]}
                 )
+
+    def test_llvm_bump_resolves_source_and_changes_only_the_gitlink(self):
+        release = "release/bkc/therock-10.4-20261215"
+        self.git(self.remote, "branch", release, self.develop)
+        submodule = "compiler/amd-llvm"
+        for target, source in (
+            ("main", "amd-staging"),
+            (release, "release%2Fbkc%2Ftherock-10.4-20261215"),
+        ):
+            with self.subTest(target=target):
+                api = self.bump(submodule, self.NEW_SHA, target)
+                self.assertEqual(
+                    api.call_args_list[0].args,
+                    (None, f"repos/ROCm/llvm-project/commits?sha={source}"),
+                )
+                self.assertEqual(api.call_args_list[2].args[0], "token")
+                pr = api.call_args_list[2].kwargs["data"]
+                self.assertEqual(pr["base"], target)
+                expected = self.tree(target)
+                expected[submodule] = f"160000 commit {self.NEW_SHA}"
+                parent = self.main if target == "main" else self.develop
+                self.assert_commit(pr["head"], parent, expected)
 
     @unittest.skipUnless(
         sys.platform.startswith("linux"), "requires raw filename bytes"
@@ -2023,6 +2076,7 @@ class ReleaseBumpTest(unittest.TestCase):
             ("rocm-libraries", [libraries]),
             ("rocgdb", [("debug-tools/rocgdb/source", "r", target)]),
             ("mesa-fork", [("third-party/sysdeps/common/mesa-fork", "m", target)]),
+            ("amd-llvm", [("compiler/amd-llvm", "s", target)]),
         ):
             with self.subTest(selection=selection):
                 with patch("bump_automation.create_therock_bump") as bump:
