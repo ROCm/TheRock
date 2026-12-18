@@ -1,27 +1,41 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-# Reverse bump: open a PR targeting develop in the selected repository,
+# Reverse bump: open a PR targeting a branch in the selected repository,
 # advancing its TheRock CI refs and the libraries baseline run ID, when available.
 name: Bump TheRock into repository
 run-name: >-
-  Bump TheRock ${{ inputs.therock_ref || 'main' }} into ${{ inputs.repository }} |
+  Bump TheRock ${{ inputs.therock_ref || 'main' }} (${{ inputs.pin_mode }})
+  into ${{ inputs.repository }}:${{ inputs.target_branch }} |
   ${{ inputs.dry_run && 'dry run' || 'live' }}
 
 on:
   workflow_dispatch:
     inputs:
       repository:
-        description: 'Repository whose TheRock refs to update (PR targets develop)'
+        description: 'Repository whose TheRock refs to update'
         default: 'rocm-systems'
         type: choice
         options:
           - rocm-systems
           - rocm-libraries
+      target_branch:
+        description: 'Target branch in the selected repository; must already exist'
+        default: 'develop'
+        type: string
       therock_ref:
-        description: 'Ref of TheRock to resolve to a commit: SHA, branch, or tag (empty means latest main)'
+        description: 'Ref of TheRock to pin: SHA, branch, or tag (empty means main)'
         default: ''
         type: string
+      pin_mode:
+        description: >-
+          Pin a resolved commit SHA, or a literal ref without checking existence.
+          Literal refs keep the existing libraries baseline.
+        default: 'commit'
+        type: choice
+        options:
+          - commit
+          - ref
       dry_run:
         description: 'Dry run: log the diff only; skip pushing and opening PRs'
         default: false
@@ -80,7 +94,9 @@ jobs:
       - name: Bump TheRock into repository
         env:
           REPOSITORY: ${{ inputs.repository }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
           THEROCK_REF: ${{ inputs.therock_ref }}
+          PIN_MODE: ${{ inputs.pin_mode }}
           DRY_RUN: ${{ inputs.dry_run }}
           SYSTEMS_TOKEN: ${{ steps.systems-token.outputs.token }}
           LIBRARIES_TOKEN: ${{ steps.librarian-token.outputs.token }}
@@ -89,7 +105,9 @@ jobs:
             --event_type "workflow_dispatch" \
             --operation "reverse-bump" \
             --submodule "${REPOSITORY}" \
+            --downstream_branch "${TARGET_BRANCH}" \
             --therock_ref "${THEROCK_REF}" \
+            --pin_mode "${PIN_MODE}" \
             --dry_run "${DRY_RUN}" \
             --systems_token "${SYSTEMS_TOKEN}" \
             --libraries_token "${LIBRARIES_TOKEN}" \
