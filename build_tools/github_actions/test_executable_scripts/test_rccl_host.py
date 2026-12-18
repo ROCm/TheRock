@@ -106,6 +106,9 @@ def main() -> int:
         log = log_dir / f"{qualifier}.log"
         print(f"----- {qualifier} log ({log}) -----")
         print(log.read_text(errors="replace") if log.is_file() else "(no log)")
+    # Logs go to stdout and the summary below to stderr. Flush so CI, where
+    # stdout is block-buffered, shows the logs first.
+    sys.stdout.flush()
     if failing:
         logging.error(f"Binaries with failing tests: {', '.join(failing)}")
     if result.returncode != 0 or failing:
