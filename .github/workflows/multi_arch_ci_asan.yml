@@ -34,7 +34,7 @@ on:
       pull_request_opt_in_label:
         type: string
         default: ""
-        description: "Label a pull request must carry for this workflow to run (empty = ci:asan)"
+        description: "Label a pull request must carry for this workflow to run (only applies to pull requests)"
       pull_request_opt_out_label:
         type: string
         default: ""
@@ -88,12 +88,17 @@ on:
       linux_amdgpu_families:
         type: string
         default: ""
+      linux_test_amdgpu_families:
+        type: string
+        default: ""
       pr_labels:
         type: string
         default: ""
+      # Omitted: the default ci:asan applies. Explicit "": no opt-in check, so
+      # the workflow runs on every pull request.
       pull_request_opt_in_label:
         type: string
-        default: ""
+        default: "ci:asan"
       pull_request_opt_out_label:
         type: string
         default: ""
@@ -158,9 +163,11 @@ jobs:
     with:
       build_variant: ${{ inputs.build_variant || 'asan' }}
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || '' }}
+      linux_test_amdgpu_families: ${{ inputs.linux_test_amdgpu_families || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
-      # PRs run ASAN CI only with the ci:asan label; there is no opt-out label.
-      pull_request_opt_in_label: ${{ inputs.pull_request_opt_in_label || 'ci:asan' }}
+      # Forwarded as given: "" (explicit) disables the opt-in check, so `||`
+      # must not supply a fallback here (an empty string is falsy).
+      pull_request_opt_in_label: ${{ inputs.pull_request_opt_in_label }}
       pull_request_opt_out_label: ${{ inputs.pull_request_opt_out_label || '' }}
       build_stages: ${{ inputs.build_stages || '' }}
       changed_projects: ${{ inputs.changed_projects || '' }}

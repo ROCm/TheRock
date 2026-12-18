@@ -62,10 +62,10 @@ SUBMODULE_CONFIG = {
         "bot_author": "systems-assistant[bot]",
         # Changes to rocm-systems should run the full matrix of CI jobs:
         #   * Build for all gfx archs
-        #   * Build for all variants (asan)
+        #   * Build for all variants (host-asan)
         #   * All builds and tests (including downstream rocm-libraries jobs)
         #   * gfx950-dcgpu/gfx125X-dcgpu tests (limited hardware, label-gated)
-        "labels": [*COMMON_CI_LABELS, "ci:asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
+        "labels": [*COMMON_CI_LABELS, "ci:host-asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
     },
     "rocm-libraries": {
         "repo": "ROCm/rocm-libraries",
@@ -81,10 +81,10 @@ SUBMODULE_CONFIG = {
         "bot_author": "assistant-librarian[bot]",
         # Changes to rocm-libraries should run the full matrix of CI jobs:
         #   * Build for all gfx archs
-        #   * Build for all variants (asan)
+        #   * Build for all variants (host-asan)
         #   * All rocm-libraries tests
         #   * gfx950-dcgpu/gfx125X-dcgpu tests (limited hardware, label-gated)
-        "labels": [*COMMON_CI_LABELS, "ci:asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
+        "labels": [*COMMON_CI_LABELS, "ci:host-asan", "gfx950-dcgpu", "gfx125X-dcgpu"],
     },
     "debug-tools/rocgdb/source": {
         "repo": "ROCm/rocgdb",
@@ -111,6 +111,23 @@ SUBMODULE_CONFIG = {
         #   * mesa-fork tests only (no impact on other project builds/tests)
         "labels": [*COMMON_CI_LABELS, "test:rocdecode", "test:rocjpeg"],
     },
+}
+
+# Manual bump targets are outside the scheduled, push, and breadcrumb paths.
+MANUAL_SUBMODULE_CONFIG = {
+    "compiler/amd-llvm": {
+        "repo": "ROCm/llvm-project",
+        "branch": "amd-staging",
+        "labels": COMMON_CI_LABELS,
+    },
+}
+
+SUBMODULE_PATHS = {
+    "rocm-systems": "rocm-systems",
+    "rocm-libraries": "rocm-libraries",
+    "rocgdb": "debug-tools/rocgdb/source",
+    "mesa-fork": "third-party/sysdeps/common/mesa-fork",
+    "amd-llvm": "compiler/amd-llvm",
 }
 
 
@@ -153,7 +170,7 @@ _GH_API_RETRY_BACKOFF_BASE = 2  # seconds; doubles each attempt
 
 
 def gh_api(
-    token: str, endpoint: str, method: str = "GET", data: dict | None = None
+    token: str | None, endpoint: str, method: str = "GET", data: dict | None = None
 ) -> Any:
     """Make a GitHub API request and return the parsed JSON response.
 
@@ -163,10 +180,9 @@ def gh_api(
     ``_list_run_jobs`` paginate through them reliably.
     """
     url = f"https://api.github.com/{endpoint}"
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-    }
+    headers = {"Accept": "application/vnd.github+json"}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
 
     last_response = None
     attempts = _GH_API_MAX_RETRIES if method == "GET" else 1
@@ -350,7 +366,7 @@ def get_baseline_run_id_from_merged_pr(
     return None
 
 
-def latest_commit(repo: str, token: str, branch: str | None = None) -> str:
+def latest_commit(repo: str, token: str | None, branch: str | None = None) -> str:
     """Return the SHA of the latest commit on the given branch, or the default branch."""
     url = f"repos/{repo}/commits"
     if branch:
@@ -839,14 +855,19 @@ def create_therock_bump(
     submodule: str, token: str, target_branch: str = THEROCK_MAIN_BRANCH
 ) -> None:
     """Create a bump PR for the given submodule in TheRock."""
-    config = SUBMODULE_CONFIG[submodule]
+    config = SUBMODULE_CONFIG.get(submodule)
+    source_token = token
+    if config is None:
+        config = MANUAL_SUBMODULE_CONFIG[submodule]
+        # Manual bump sources are public and outside the app token's scope.
+        source_token = None
     repo = config["repo"]
     branch = config.get("branch")
     if target_branch != THEROCK_MAIN_BRANCH:
         branch = target_branch
 
     # Get latest SHA from upstream submodule repo
-    latest = latest_commit(repo, token, branch)
+    latest = latest_commit(repo, source_token, branch)
 
     # Flatten the submodule path in the bump branch name.
     branch_name = f"bump-{submodule.replace('/', '-')}-{latest[:7]}"
@@ -946,22 +967,22 @@ def handle_schedule(
     target_branch: str = THEROCK_MAIN_BRANCH,
 ) -> None:
     """Create bump PRs for the specified submodule(s)."""
-    paths = {
-        "rocm-systems": "rocm-systems",
-        "rocm-libraries": "rocm-libraries",
-        "rocgdb": "debug-tools/rocgdb/source",
-        "mesa-fork": "third-party/sysdeps/common/mesa-fork",
+    token_keys = {
+        "rocm-systems": "systems",
+        "rocm-libraries": "libraries",
+        "amd-llvm": "systems",
     }
-    token_keys = {"rocm-systems": "systems", "rocm-libraries": "libraries"}
     if submodule != "all":
         selected = [submodule]
     elif target_branch != THEROCK_MAIN_BRANCH:
         selected = ["rocm-systems", "rocm-libraries"]
     else:
-        selected = list(paths)
+        selected = [
+            name for name, path in SUBMODULE_PATHS.items() if path in SUBMODULE_CONFIG
+        ]
     for name in selected:
         create_therock_bump(
-            paths[name], tokens[token_keys.get(name, name)], target_branch
+            SUBMODULE_PATHS[name], tokens[token_keys.get(name, name)], target_branch
         )
 
 
@@ -1149,7 +1170,7 @@ def main() -> None:
     parser.add_argument(
         "--submodule",
         default="all",
-        choices=["all", "rocm-systems", "rocm-libraries", "rocgdb", "mesa-fork"],
+        choices=["all", *SUBMODULE_PATHS],
     )
     parser.add_argument("--before")
     parser.add_argument("--after")
@@ -1166,6 +1187,11 @@ def main() -> None:
     if args.target_branch != THEROCK_MAIN_BRANCH:
         if args.event_type != "workflow_dispatch":
             parser.error("release targets require --event_type workflow_dispatch")
+    if (
+        SUBMODULE_PATHS.get(args.submodule) in MANUAL_SUBMODULE_CONFIG
+        and args.event_type != "workflow_dispatch"
+    ):
+        parser.error(f"{args.submodule} requires --event_type workflow_dispatch")
     if args.event_type == "push" and not args.actions_token:
         parser.error("--actions_token is required when --event_type is push")
 

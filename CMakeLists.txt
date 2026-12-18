@@ -97,9 +97,10 @@ endif()
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME AND NOT DEFINED THEROCK_BUILD_TESTING)
   set(THEROCK_BUILD_TESTING ${BUILD_TESTING})
 endif()
+# Defined without tests too, where it builds nothing, so CI can always build it.
+therock_add_convenience_target(build-tests)
 if(THEROCK_BUILD_TESTING)
   message(STATUS "Enabling building tests")
-  therock_add_convenience_target(build-tests)
 endif()
 
 ################################################################################
@@ -212,6 +213,58 @@ option(THEROCK_QUIET_INSTALL "Enable quiet install logging (install logs only go
 option(THEROCK_USE_SAFE_DEPENDENCY_PROVIDER "Enable the safe dependency provider, performing strict package checks" ON)
 
 ################################################################################
+# Coverage Options
+# -D<PROJECT>_ENABLE_COVERAGE is passed unchanged to the subproject whose
+# upper-cased name is <PROJECT> (see therock_cmake_subproject_activate()). The
+# group options below set it for every subproject in that group's list. An
+# explicit -D<PROJECT>_ENABLE_COVERAGE=OFF still wins.
+################################################################################
+
+option(THEROCK_COVERAGE_ROCM_LIBRARIES_ALL
+  "Enable coverage instrumentation for all rocm-libraries projects" OFF)
+option(THEROCK_COVERAGE_ROCM_SYSTEMS_ALL
+  "Enable coverage instrumentation for all rocm-systems projects" OFF)
+option(THEROCK_COVERAGE_ALL
+  "Enable coverage instrumentation for all coverage-enabled projects" OFF)
+
+# Each listed subproject must implement <PROJECT>_ENABLE_COVERAGE with LLVM
+# source-based coverage. hipBLASLt and hipTensor are left out until their
+# instrumented builds link. Test subprojects built from a library's source read
+# the library's option, so they are not listed either. See
+# docs/development/code_coverage.md.
+set(THEROCK_COVERAGE_ROCM_LIBRARIES_PROJECTS
+  rocRAND hipRAND
+  hipCCL rocPRIM hipCUB rocThrust
+  rocFFT hipFFT
+  rocBLAS hipBLAS
+  rocSPARSE hipSPARSELt
+  rocSOLVER hipSOLVER
+  rocWMMA
+  hipDNN
+)
+set(THEROCK_COVERAGE_ROCM_SYSTEMS_PROJECTS
+  rccl
+  rocshmem
+)
+
+set(_therock_coverage_selected "")
+if(THEROCK_COVERAGE_ALL OR THEROCK_COVERAGE_ROCM_LIBRARIES_ALL)
+  list(APPEND _therock_coverage_selected ${THEROCK_COVERAGE_ROCM_LIBRARIES_PROJECTS})
+endif()
+if(THEROCK_COVERAGE_ALL OR THEROCK_COVERAGE_ROCM_SYSTEMS_ALL)
+  list(APPEND _therock_coverage_selected ${THEROCK_COVERAGE_ROCM_SYSTEMS_PROJECTS})
+endif()
+
+foreach(_proj IN LISTS _therock_coverage_selected)
+  string(TOUPPER "${_proj}" _proj_upper)
+  # Respect an explicit -D<PROJECT>_ENABLE_COVERAGE=OFF from the command line.
+  if(NOT DEFINED ${_proj_upper}_ENABLE_COVERAGE)
+    set(${_proj_upper}_ENABLE_COVERAGE ON)
+    message(STATUS "Coverage: enabling ${_proj_upper}_ENABLE_COVERAGE")
+  endif()
+endforeach()
+
+################################################################################
 # Feature selection
 # Each feature added via therock_add_feature produces a boolean cache variable
 # like `THEROCK_ENABLE_${feature_name}` that takes its default value from the
@@ -254,8 +307,45 @@ option(THEROCK_RESET_FEATURES "One-shot flag which forces all feature flags to t
 # Include generated topology (contains feature definitions)
 include("${CMAKE_CURRENT_BINARY_DIR}/cmake/therock_topology.cmake")
 
+################################################################################
+# Manual features that don't map to artifacts
+################################################################################
+
+# Core Features.
+# The HIP runtime for ROCm uses different implementations per platform today:
+#   * HIP on Linux uses the HSA runtime in ROCR-Runtime, used by CLR.
+#   * HIP on Windows uses the PAL runtime included directly as part of CLR.
+#     The ROCR-Runtime/rocminfo payload in core-runtime can be enabled
+#     experimentally with THEROCK_FLAG_HSA_WINDOWS_SHARED_RUNTIME.
+# https://rocm.docs.amd.com/projects/install-on-windows/en/latest/reference/component-support.html
+# Platform-specific dependencies are handled automatically by therock_add_feature().
+
+# Optional sub-features that control behavior within artifacts
+cmake_dependent_option(THEROCK_MIOPEN_USE_COMPOSABLE_KERNEL
+  "Enables composable kernel in MIOpen" ON
+  "THEROCK_ENABLE_COMPOSABLE_KERNEL" OFF)
+
+cmake_dependent_option(THEROCK_ROCWMMA_ENABLE_BENCHMARKS
+  "Enables building rocWMMA benchmarks" ON
+  "THEROCK_ENABLE_ROCWMMA;THEROCK_BUILD_TESTING;NOT WIN32" OFF)
+
+# Additional manual features that don't map to artifacts
+
+set(THEROCK_ENABLE_EXPERIMENTAL_RUNTIMES OFF)
+# TODO: Move ROCDDI_RUNTIMES to BUILD_TOPOLOGY.toml once it produces artifacts.
+therock_add_feature(ROCDDI_RUNTIMES
+  GROUP EXPERIMENTAL_RUNTIMES
+  DESCRIPTION "Enables the rocddi runtimes build target"
+  REQUIRES BASE COMPILER
+  DISABLE_PLATFORMS windows
+)
+
+# Finalize all feature flags.
+therock_finalize_features()
+therock_report_features()
+
 # Per-distribution toggles for amd-llvm staging (see clang/cmake/caches/ROCm.cmake).
-# Defined after topology so THEROCK_ENABLE_COMPILER exists. Compose
+# The compiler can be enabled implicitly during feature finalization. Compose
 # THEROCK_AMD_LLVM_DISTRIBUTION; empty aggregate = full cmake --install.
 if(THEROCK_ENABLE_COMPILER)
   option(THEROCK_ENABLE_COMPILER_DISTRIBUTION
@@ -317,43 +407,6 @@ if(THEROCK_ENABLE_COMPILER)
     FORCE)
   unset(_therock_amd_llvm_distribution)
 endif()
-
-################################################################################
-# Manual features that don't map to artifacts
-################################################################################
-
-# Core Features.
-# The HIP runtime for ROCm uses different implementations per platform today:
-#   * HIP on Linux uses the HSA runtime in ROCR-Runtime, used by CLR.
-#   * HIP on Windows uses the PAL runtime included directly as part of CLR.
-#     The ROCR-Runtime/rocminfo payload in core-runtime can be enabled
-#     experimentally with THEROCK_FLAG_HSA_WINDOWS_SHARED_RUNTIME.
-# https://rocm.docs.amd.com/projects/install-on-windows/en/latest/reference/component-support.html
-# Platform-specific dependencies are handled automatically by therock_add_feature().
-
-# Optional sub-features that control behavior within artifacts
-cmake_dependent_option(THEROCK_MIOPEN_USE_COMPOSABLE_KERNEL
-  "Enables composable kernel in MIOpen" ON
-  "THEROCK_ENABLE_COMPOSABLE_KERNEL" OFF)
-
-cmake_dependent_option(THEROCK_ROCWMMA_ENABLE_BENCHMARKS
-  "Enables building rocWMMA benchmarks" ON
-  "THEROCK_ENABLE_ROCWMMA;THEROCK_BUILD_TESTING;NOT WIN32" OFF)
-
-# Additional manual features that don't map to artifacts
-
-set(THEROCK_ENABLE_EXPERIMENTAL_RUNTIMES OFF)
-# TODO: Move ROCDDI_RUNTIMES to BUILD_TOPOLOGY.toml once it produces artifacts.
-therock_add_feature(ROCDDI_RUNTIMES
-  GROUP EXPERIMENTAL_RUNTIMES
-  DESCRIPTION "Enables the rocddi runtimes build target"
-  REQUIRES BASE COMPILER
-  DISABLE_PLATFORMS windows
-)
-
-# Finalize all feature flags.
-therock_finalize_features()
-therock_report_features()
 
 ################################################################################
 # GPU target selection
@@ -657,6 +710,8 @@ endif()
 ################################################################################
 # Testing
 ################################################################################
+
+therock_test_validate_windows_driver()
 
 if(THEROCK_BUILD_TESTING)
   if(NOT WIN32)
