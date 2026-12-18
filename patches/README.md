@@ -26,6 +26,10 @@ This command:
 1. Looks for patch files in `patches/<patch-tag>/<project>/*.patch`
 1. Applies patches using `git am --whitespace=nowarn` (as user `therockbot`)
 
+Windows driver CI sets `THEROCK_PATCH_TAG=windows-driver` to apply patches
+from `patches/windows-driver/`. Set the same environment variable when
+fetching sources and building locally to reproduce this behavior.
+
 To skip applying patches:
 
 ```bash

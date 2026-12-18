@@ -990,7 +990,7 @@ def main(argv):
     parser.add_argument(
         "--patch-tag",
         type=str,
-        default="amd-mainline",
+        default=os.environ.get("THEROCK_PATCH_TAG", "amd-mainline"),
         help="Patch tag to apply to sources after sync",
     )
     parser.add_argument(
