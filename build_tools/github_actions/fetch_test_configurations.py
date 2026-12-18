@@ -540,8 +540,8 @@ test_matrix = {
         "test_script": f"python {_get_script_path('test_hiptests.py')}",
         # "wsl": the Linux build on a WSL-hosted runner (ci:run-wsl).
         "platform": ["linux", "windows", "wsl"],
-        # Advisory on WSL until its results are stable.
-        "expect_failure": {"wsl": ["gfx110X-all"]},
+        # Advisory on WSL until its results are stable, and on gfx125X during MI455 bringup.
+        "expect_failure": {"wsl": ["gfx110X-all"], "linux": ["gfx125X-dcgpu"]},
         "total_shards_dict": {
             "linux": 4,
             "windows": 4,
@@ -1523,8 +1523,8 @@ test_matrix = {
         "timeout_minutes": 15,
         "test_script": f"python {_get_script_path('test_runner.py')}",
         "platform": ["linux", "wsl"],
-        # Advisory on WSL until its results are stable.
-        "expect_failure": {"wsl": ["gfx110X-all"]},
+        # Advisory on WSL until its results are stable, and on gfx125X during MI455 bringup.
+        "expect_failure": {"wsl": ["gfx110X-all"], "linux": ["gfx125X-dcgpu"]},
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
