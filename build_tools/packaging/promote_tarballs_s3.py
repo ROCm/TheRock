@@ -11,7 +11,7 @@ downloaded or uploaded. The RC objects are left in place.
   s3://therock-repo-amd-rc-core/v5/rocm/core/{tarball,tarball-asan}/
   -> s3://therock-repo-amd-stable-staging-core/ (same prefixes)
 
-Exit codes: 0 success, 1 plan/validation error (nothing copied), 2 some copies failed.
+Exit codes: 0 success, 1 error before copying, 2 copy or reporting failure (S3 may have changed).
 
 PREREQUISITES:
   - pip install -r ./build_tools/packaging/requirements.txt
@@ -40,8 +40,10 @@ import argparse
 import dataclasses
 import enum
 import json
+import os
 import queue
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -73,8 +75,8 @@ FOLDER_PREFIXES = {
 TARBALL_PREFIX = "therock-dist-"
 TARBALL_SUFFIX = ".tar.gz"
 FIRST_SUPPORTED_ROCM_MAJOR = 10
-# Timed on 75 GiB / 24 objects: 16 threads 62-71s, 64 threads 24-42s, 128 threads 17s; chunk size 128-256 MiB made no difference.
-DEFAULT_MAX_CONCURRENCY = 128
+# Limit threads for smaller runners; 32 copied 74.9 GiB in 39 s with 256 MiB parts on a workstation.
+DEFAULT_MAX_CONCURRENCY = 32
 BYTES_PER_MIB = 1024**2
 BYTES_PER_GIB = 1024**3
 DEFAULT_CHUNK_SIZE_MIB = 256
@@ -186,7 +188,7 @@ class TarballPlan:
         promoted_version: Final version, e.g. "10.2.0".
         folders: Folders in scope, e.g. ["tarball", "tarball-asan"].
         status: "planning", "dry_run", "executing", "complete", "partial_failure", or "failed".
-        error: Why the run failed when status is "failed", else None.
+        error: Run-level failure or interruption, if any.
     """
 
     started_at: datetime
@@ -203,6 +205,10 @@ class TarballPlan:
     error: str | None = None
     completed_at: datetime | None = None
 
+    @property
+    def copies_started(self) -> bool:
+        return any(entry.started_at is not None for entry in self.entries)
+
 
 def now_utc() -> datetime:
     return datetime.now(timezone.utc)
@@ -214,10 +220,10 @@ def parse_source_version(version: str) -> str:
         parsed = Version(version)
     except InvalidVersion as exc:
         raise ValueError(f"Invalid version {version!r}: {exc}") from exc
+    # S3 keys use the literal input, so reject spellings that Version normalizes.
     is_plain_rc = (
         parsed.pre is not None
-        and parsed.pre[0] == "rc"
-        and not (parsed.local or parsed.dev is not None or parsed.post is not None)
+        and version == f"{parsed.major}.{parsed.minor}.{parsed.micro}rc{parsed.pre[1]}"
     )
     if not is_plain_rc:
         raise ValueError(f"{version!r} must be exactly X.Y.ZrcN, e.g. 10.2.0rc2")
@@ -248,8 +254,10 @@ def list_keys(client, bucket: str, prefix: str) -> list[str]:
     return sorted(keys)
 
 
-def snapshot_object(client, bucket: str, key: str) -> ObjectSnapshot | None:
-    """Returns the object's identity and copyable properties, or None if absent."""
+def snapshot_object(
+    client, bucket: str, key: str, *, copied_entry: TarballEntry | None = None
+) -> ObjectSnapshot | None:
+    """Reads an object, recording the new version for rollback before fetching tags."""
     try:
         response = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
     except ClientError as exc:
@@ -257,6 +265,11 @@ def snapshot_object(client, bucket: str, key: str) -> ObjectSnapshot | None:
             return None
         raise
     version_id = response.get("VersionId")
+    if copied_entry is not None:
+        before = copied_entry.dest_before
+        if not version_id or (before is not None and version_id == before.version_id):
+            raise RuntimeError(f"No new destination version at s3://{bucket}/{key}")
+        copied_entry.dest_version_id_after = version_id
     tag_args = {"Bucket": bucket, "Key": key}
     if version_id:
         tag_args["VersionId"] = version_id
@@ -284,8 +297,8 @@ def snapshot_object(client, bucket: str, key: str) -> ObjectSnapshot | None:
 
 
 def _checksum_algorithm(snapshot: ObjectSnapshot) -> str | None:
-    """Algorithm to request on the copy; composite checksums cannot be requested."""
-    if snapshot.checksum_type == "COMPOSITE":
+    """Request only full-object checksums; older SDKs can omit required part checksums."""
+    if snapshot.checksum_type != "FULL_OBJECT":
         return None
     for field, algorithm in _CHECKSUM_FIELDS:
         if field in snapshot.checksums:
@@ -295,10 +308,7 @@ def _checksum_algorithm(snapshot: ObjectSnapshot) -> str | None:
 
 def _needs_promotion_source(source: ObjectSnapshot) -> bool:
     """True unless full-object CRC64NVME, the one checksum a multipart copy reproduces, proves identity."""
-    return not (
-        source.checksum_type == "FULL_OBJECT"
-        and _checksum_algorithm(source) == "CRC64NVME"
-    )
+    return _checksum_algorithm(source) != "CRC64NVME"
 
 
 def _promotion_source_metadata(source: ObjectSnapshot) -> dict[str, str]:
@@ -516,6 +526,30 @@ class _PromotionSubscriber(BaseSubscriber):
         self._done.put((self._entry, future))
 
 
+def _finish_copy(
+    client, bucket: str, entry: TarballEntry, future: TransferFuture | None = None
+) -> None:
+    """Verifies the destination even when cancellation interrupted the completion queue."""
+    dest_uri = f"s3://{bucket}/{entry.dest_key}"
+    try:
+        if future is not None:
+            future.result()
+        dest = snapshot_object(client, bucket, entry.dest_key, copied_entry=entry)
+        if dest is None:
+            raise RuntimeError(f"{dest_uri} missing after copy")
+        method = identity_method(entry.source, dest)
+        if method is None:
+            reason = describe_mismatch(entry.source, dest)
+            raise RuntimeError(f"{dest_uri} does not match its source: {reason}")
+    except Exception as exc:
+        _record_failure(entry, exc)
+    else:
+        entry.verification = method
+        entry.finished_at = now_utc()
+        entry.status = "copied"
+        print(f"[OK] {entry.dest_key} (verified by {method})")
+
+
 def execute_plan(
     client,
     plan: TarballPlan,
@@ -553,26 +587,7 @@ def execute_plan(
 
     for _ in range(submitted):
         entry, future = done.get()
-        dest_uri = f"s3://{plan.dest_bucket}/{entry.dest_key}"
-        try:
-            future.result()
-            # Re-read the destination: a finished copy is only trusted once it matches the source.
-            dest = snapshot_object(client, plan.dest_bucket, entry.dest_key)
-            if dest is None:
-                raise RuntimeError(f"{dest_uri} missing after copy")
-            # Recorded before the identity check so a failed copy can still be rolled back.
-            entry.dest_version_id_after = dest.version_id
-            method = identity_method(entry.source, dest)
-            if method is None:
-                reason = describe_mismatch(entry.source, dest)
-                raise RuntimeError(f"{dest_uri} does not match its source: {reason}")
-        except Exception as exc:
-            _record_failure(entry, exc)
-        else:
-            entry.status = "copied"
-            entry.verification = method
-            entry.finished_at = now_utc()
-            print(f"[OK] {entry.dest_key} (verified by {method})")
+        _finish_copy(client, plan.dest_bucket, entry, future)
         write_report(plan, report_path)
 
 
@@ -610,13 +625,25 @@ def summarize(plan: TarballPlan) -> dict:
 
 
 def write_report(plan: TarballPlan, path: Path) -> None:
-    """Writes the plan and results as JSON; called on every run, including failures."""
+    """Atomically replaces the last rollback report only after the new one is on disk."""
     report = {
         **dataclasses.asdict(plan),
         "src_prefixes": {f: FOLDER_PREFIXES[f] for f in plan.folders},
         "summary": summarize(plan),
     }
-    path.write_text(json.dumps(report, indent=2, default=_json_value) + "\n")
+    tmp = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False
+    )
+    tmp_path = Path(tmp.name)
+    try:
+        with tmp:
+            json.dump(report, tmp, indent=2, default=_json_value)
+            tmp.write("\n")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        tmp_path.replace(path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def print_plan(plan: TarballPlan) -> None:
@@ -785,14 +812,33 @@ def run(argv: Sequence[str] | None = None) -> TarballPlan:
                 execute_plan(client, plan, manager, report_path)
             failed = any(e.status == "failed" for e in plan.entries)
             plan.status = "partial_failure" if failed else "complete"
+    except (KeyboardInterrupt, OSError) as exc:
+        interrupted = isinstance(exc, KeyboardInterrupt)
+        plan.status = "partial_failure" if plan.copies_started else "failed"
+        plan.error = "Interrupted by user" if interrupted else str(exc)
+        # After shutdown, S3 may have finished copies whose callbacks we never processed.
+        for entry in plan.entries:
+            if entry.started_at is not None and entry.status == "planned":
+                _finish_copy(client, plan.dest_bucket, entry)
+        if interrupted or not plan.copies_started:
+            raise
     except (ValueError, RuntimeError, BotoCoreError, ClientError) as exc:
         plan.status = "failed"
         plan.error = str(exc)
         raise
     finally:
         plan.completed_at = now_utc()
-        write_report(plan, report_path)
-        print(f"Report: {report_path}")
+        try:
+            write_report(plan, report_path)
+        except OSError as exc:
+            if not plan.copies_started:
+                raise
+            plan.status = "partial_failure"
+            plan.error = f"Could not update {report_path}: {exc}"
+        else:
+            print(f"Report: {report_path}")
+        if plan.status == "partial_failure" and plan.error:
+            print(f"[ERROR] {plan.error}. S3 may have changed.", file=sys.stderr)
     summary = summarize(plan)
     statuses = summary["by_status"]
     counts = ", ".join(
@@ -808,7 +854,7 @@ def run(argv: Sequence[str] | None = None) -> TarballPlan:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry point: returns 0 on success, 1 on plan/validation errors, 2 if some copies failed."""
+    """Returns 0 on success, 1 before copying, or 2 if S3 may have changed on failure."""
     try:
         plan = run(argv)
     except (ValueError, RuntimeError, OSError, BotoCoreError, ClientError) as exc:

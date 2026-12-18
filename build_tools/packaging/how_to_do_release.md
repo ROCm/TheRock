@@ -2,10 +2,10 @@
 
 The steps for the release are:
 
-1. Download prerelease candidates (e.g. 7.10.0rc2) that need promotion (ROCm and PyTorch packages containing rocm version), and tarballs
-1. Promote those packages to release (7.10.0rc2 → 7.10.0)
-1. Upload the release packages to S3 release buckets
-1. Update index files for release bucket (for PyPI compatibility)
+[1. Download prerelease candidates](#1-download-prerelease-candidate) (e.g. 7.10.0rc2), including ROCm and PyTorch packages and tarballs.\
+[2. Promote the packages to release](#2-promote-prerelease-candidates-to-release) (7.10.0rc2 → 7.10.0).\
+[3. Upload the release packages](#3-upload-release-packages) to the S3 release buckets.\
+[4. Regenerate the release bucket indexes](#4-update-index-files-for-the-release-bucket) for ROCm 7.14 and earlier.
 
 > [!NOTE]
 > For ROCm 10.x and later, promote RC tarballs (`tarball/` and `tarball-asan/`) with the server-side S3 copy in
@@ -380,7 +380,7 @@ For `X.Y.ZrcN` tarballs in the structured `rc` bucket, `promote_tarballs_s3.py` 
 download, promote and upload steps above: it copies `tarball/` and `tarball-asan/` from
 `therock-repo-amd-rc-core` to `therock-repo-amd-stable-staging-core` under the final version
 name (`therock-dist-linux-gfx110X-all-10.2.0rc2.tar.gz` -> `therock-dist-linux-gfx110X-all-10.2.0.tar.gz`)
-without downloading anything. The RC objects are left in place. `unsigned/` is ignored, and `index.html` is not copied (regenerate it in step 4).
+without downloading anything. The RC objects are left in place. `unsigned/` is ignored.
 
 Need:
 
@@ -425,3 +425,6 @@ export S3_BUCKET_PY="therock-release-python"
 ```
 
 ### Update tarball bucket index
+
+For ROCm 7.14 and earlier, regenerate `index.html` in the release tarball bucket.
+For ROCm 10.x and later, the release index is generated server-side.
