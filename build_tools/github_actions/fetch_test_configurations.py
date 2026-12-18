@@ -1371,6 +1371,7 @@ test_matrix = {
                 "gfx1103",
             ],
         },
+        "container_options": ["--cap-add=SYS_PTRACE"],
     },
     "rocprofiler-systems": {
         "job_name": "rocprofiler-systems",
