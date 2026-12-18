@@ -72,6 +72,11 @@ on:
         required: false
         type: boolean
         default: true
+      run_rocm_tests:
+        description: "Run rocm-tests smoke suite against the installed prefix (opt-in)."
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       package_install_url:
@@ -139,6 +144,11 @@ on:
         default: ""
       run_uninstall:
         description: "Enable uninstall verification: remove installed ROCm metapackages and assert clean teardown (sanity/full only). Disabled by default."
+        required: false
+        type: boolean
+        default: false
+      run_rocm_tests:
+        description: "Run rocm-tests smoke suite against the installed prefix (opt-in)."
         required: false
         type: boolean
         default: false
@@ -239,6 +249,7 @@ jobs:
       INSTALL_PREFIX: ${{ inputs.install_prefix || '/opt/rocm/core' }}
       TEST_TYPE: ${{ inputs.test_type }}
       BUILD_VARIANT: ${{ inputs.build_variant }}
+      ROCM_TESTS_REF: "b6388d0db737ce5be49195ef47a7001a7df99f87"
     steps:
       - name: Install System Prerequisites
         run: |
@@ -308,6 +319,16 @@ jobs:
           repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.ref || '' }}
 
+      - name: Checkout rocm-tests
+        if: ${{ inputs.run_rocm_tests }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 10
+        with:
+          persist-credentials: false
+          repository: ROCm/rocm-tests
+          ref: ${{ env.ROCM_TESTS_REF }}
+          path: rocm-tests
+
       - name: Setup Python and install runtime
         run: |
           bash build_tools/packaging/linux/setup_python_cmd.sh \
@@ -340,6 +361,33 @@ jobs:
             --prefix "${INSTALL_PREFIX}" \
             --binary-dir "${RUNNER_TEMP}/cpp-sdk-user" \
             --artifact-group "${ARTIFACT_GROUP}"
+
+      - name: Run rocm-tests smoke
+        if: ${{ inputs.run_rocm_tests }}
+        timeout-minutes: 20
+        working-directory: rocm-tests
+        run: |
+          set -euo pipefail
+          "${PYTHON_CMD}" -m venv /tmp/rocm-tests-venv
+          /tmp/rocm-tests-venv/bin/python -m pip install --quiet -r requirements.txt
+          mkdir -p /tmp/rocm-tests-results
+          /tmp/rocm-tests-venv/bin/python -m pytest tests/e2e/system_tools/cmake_path_verifier \
+            -m "hw.cpu_only and ci.nightly" \
+            --rock-dir="${INSTALL_PREFIX}" \
+            -p no:cacheprovider -v --tb=short \
+            --md-report --md-report-verbose=1 --md-report-color=never \
+            --md-report-flavor gfm \
+            --md-report-output=/tmp/rocm-tests-results/summary.md
+
+      - name: Publish rocm-tests summary
+        if: ${{ always() && inputs.run_rocm_tests }}
+        run: |
+          set -euo pipefail
+          printf -- '## rocm-tests smoke\n\n- rocm-tests ref: `%s`\n- ROCm source: native %s (%s)\n\n' \
+            "${ROCM_TESTS_REF}" "${OS_PROFILE}" "${INSTALL_PREFIX}" >> "${GITHUB_STEP_SUMMARY}"
+          if [[ -f /tmp/rocm-tests-results/summary.md ]]; then
+            cat /tmp/rocm-tests-results/summary.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
 
       - name: Package Uninstall Test
         # Gated by workflow input only; no RUN_UNINSTALL env (reuses job env from install step).
