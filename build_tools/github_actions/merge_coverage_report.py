@@ -17,6 +17,13 @@ Pass --artifact-only when the sources at the paths embedded in the binaries
 are not available. This disables LCOV exclusion-marker scanning on llvm-cov
 versions that support it. Source-backed runs retain llvm-cov's defaults.
 
+The script fails instead of writing a report that would hide missing coverage:
+1. An object glob matches nothing, so that binary is missing from the install.
+2. A matched object has no coverage mapping. llvm-cov would leave it out of
+   the report without an error.
+3. The report covers no lines, because the profiles hold no counts for the
+   objects.
+
 Preconditions:
 1. The instrumented build is installed at `--rocm-dir`, for example with
    `build_tools/install_rocm_from_artifacts.py --output-dir build`.
@@ -53,6 +60,7 @@ from pathlib import Path
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 EXCLUSION_MARKERS_OPTION = "--respect-coverage-exclusion-markers"
+COVERAGE_MAPPING_SECTION = "__llvm_covmap"
 
 
 def run_command(command: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -81,12 +89,15 @@ def resolve_objects(rocm_dir: Path, object_globs: list[str]) -> list[Path]:
     Globs typically match a versioned family of symlinks (libfoo.so,
     libfoo.so.1, ...) that all resolve to one file, so results are deduplicated
     by real path to avoid handing llvm-cov the same object several times.
+
+    Raises ValueError for a glob that matches nothing, so a missing binary
+    can't drop out of the report unnoticed.
     """
     objects: dict[Path, Path] = {}
     for pattern in object_globs:
         matches = sorted(rocm_dir.glob(pattern))
         if not matches:
-            logging.warning(
+            raise ValueError(
                 f"No files matched object glob '{pattern}' under '{rocm_dir}'"
             )
         for match in matches:
@@ -94,6 +105,24 @@ def resolve_objects(rocm_dir: Path, object_globs: list[str]) -> list[Path]:
                 continue
             objects.setdefault(match.resolve(), match)
     return sorted(objects.values())
+
+
+def find_uninstrumented(llvm_readelf: Path, objects: list[Path]) -> list[Path]:
+    """Returns the objects that were built without coverage mapping.
+
+    llvm-cov leaves such an object out of a multi-object report without an
+    error, and fails with a generic message when it is the only object.
+    """
+    uninstrumented = []
+    for obj in objects:
+        sections = run_command(
+            [str(llvm_readelf), "--section-headers", str(obj)],
+            capture_output=True,
+            text=True,
+        ).stdout
+        if COVERAGE_MAPPING_SECTION not in sections:
+            uninstrumented.append(obj)
+    return uninstrumented
 
 
 def merge_profraw(llvm_profdata: Path, profraw_files: list[Path], output: Path) -> None:
@@ -142,6 +171,18 @@ def export_lcov(
     logging.info(f"Exporting lcov for {len(objects)} object(s) to '{output}'")
     with open(output, "w") as lcov_file:
         run_command(command, stdout=lcov_file)
+
+
+def count_covered_lines(lcov: Path) -> tuple[int, int]:
+    """Returns the number of source files and of covered lines in lcov."""
+    files = covered = 0
+    with open(lcov) as lcov_file:
+        for line in lcov_file:
+            if line.startswith("SF:"):
+                files += 1
+            elif line.startswith("LH:"):
+                covered += int(line[3:])
+    return files, covered
 
 
 def write_summary(
@@ -195,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
         "--llvm-bin-dir",
         type=Path,
         default=None,
-        help="Directory holding llvm-profdata and llvm-cov "
+        help="Directory holding llvm-profdata, llvm-cov and llvm-readelf "
         "(default: <rocm-dir>/lib/llvm/bin)",
     )
     parser.add_argument(
@@ -243,13 +284,27 @@ def main(argv: list[str] | None = None) -> int:
     llvm_bin_dir = args.llvm_bin_dir or (args.rocm_dir / "lib" / "llvm" / "bin")
     llvm_profdata = llvm_bin_dir / "llvm-profdata"
     llvm_cov = llvm_bin_dir / "llvm-cov"
+    llvm_readelf = llvm_bin_dir / "llvm-readelf"
 
     object_globs = [g.strip() for g in args.object_globs.split(",") if g.strip()]
-    objects = resolve_objects(args.rocm_dir, object_globs)
+    try:
+        objects = resolve_objects(args.rocm_dir, object_globs)
+    except ValueError as e:
+        logging.error(e)
+        return 1
     if not objects:
         logging.error(
             f"None of the object globs ({', '.join(object_globs)}) matched "
             f"anything under '{args.rocm_dir}'"
+        )
+        return 1
+
+    uninstrumented = find_uninstrumented(llvm_readelf, objects)
+    if uninstrumented:
+        logging.error(
+            f"Built without coverage: {', '.join(map(str, uninstrumented))}. "
+            "Check that the project reads <PROJECT>_ENABLE_COVERAGE and that "
+            "object_globs match its instrumented binaries."
         )
         return 1
 
@@ -261,6 +316,14 @@ def main(argv: list[str] | None = None) -> int:
         args.lcov_output,
         artifact_only=args.artifact_only,
     )
+    files, covered_lines = count_covered_lines(args.lcov_output)
+    if not covered_lines:
+        logging.error(
+            f"'{args.lcov_output}' covers no lines in {files} source file(s). "
+            "The profiles hold no counts for these objects: the tests loaded "
+            "other copies of them, or never called into them."
+        )
+        return 1
     logging.info(f"Wrote coverage report to '{args.lcov_output}'")
 
     if args.summary_output:

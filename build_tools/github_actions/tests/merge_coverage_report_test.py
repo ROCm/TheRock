@@ -87,10 +87,54 @@ class ResolveObjectsTest(TempDirTestBase):
             merge_coverage_report.resolve_objects(self.root, ["lib/libhiprand.so*"]), []
         )
 
-    def test_unmatched_glob_yields_nothing(self):
+    def test_any_unmatched_glob_raises(self):
+        self.touch("lib/libhiprand.so")
+
+        with self.assertRaisesRegex(ValueError, "lib/nothing"):
+            merge_coverage_report.resolve_objects(
+                self.root, ["lib/libhiprand.so*", "lib/nothing*"]
+            )
+
+
+class FindUninstrumentedTest(TempDirTestBase):
+    def test_reports_objects_without_a_coverage_mapping(self):
+        instrumented = self.touch("lib/libhiprand.so")
+        plain = self.touch("lib/libamdhip64.so")
+        llvm_readelf = Path("/llvm/llvm-readelf")
+        sections = {
+            str(instrumented): "  [24] __llvm_covfun\n  [25] __llvm_covmap\n",
+            str(plain): "  [12] .text\n",
+        }
+
+        with mock.patch(
+            "subprocess.run",
+            side_effect=lambda command, **_: mock.Mock(stdout=sections[command[-1]]),
+        ) as run:
+            uninstrumented = merge_coverage_report.find_uninstrumented(
+                llvm_readelf, [instrumented, plain]
+            )
+
+        self.assertEqual(uninstrumented, [plain])
         self.assertEqual(
-            merge_coverage_report.resolve_objects(self.root, ["lib/nothing*"]), []
+            run.call_args.args[0][:2], [str(llvm_readelf), "--section-headers"]
         )
+
+
+class CountCoveredLinesTest(TempDirTestBase):
+    def test_sums_covered_lines_across_files(self):
+        lcov = self.root / "coverage.info"
+        lcov.write_text(
+            "SF:a.cpp\nLF:10\nLH:4\nend_of_record\n"
+            "SF:b.cpp\nLF:5\nLH:0\nend_of_record\n"
+        )
+
+        self.assertEqual(merge_coverage_report.count_covered_lines(lcov), (2, 4))
+
+    def test_empty_report_has_no_files(self):
+        lcov = self.root / "coverage.info"
+        lcov.write_text("")
+
+        self.assertEqual(merge_coverage_report.count_covered_lines(lcov), (0, 0))
 
 
 class CommandConstructionTest(TempDirTestBase):
@@ -136,6 +180,19 @@ class CommandConstructionTest(TempDirTestBase):
 
 
 class MainTest(TempDirTestBase):
+    def setUp(self):
+        super().setUp()
+        # llvm is mocked out, so stub the checks that read its output.
+        for name, result in (
+            ("find_uninstrumented", []),
+            ("count_covered_lines", (1, 1)),
+        ):
+            patcher = mock.patch.object(
+                merge_coverage_report, name, return_value=result
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def _argv(self, *extra: str) -> list[str]:
         return [
             "--profraw-dir",
@@ -200,6 +257,32 @@ class MainTest(TempDirTestBase):
         self.touch("profraw/a.profraw")
 
         self.assertEqual(merge_coverage_report.main(self._argv()), 1)
+
+    def test_uninstrumented_objects_fail_before_merging(self):
+        self.touch("profraw/a.profraw")
+        obj = self.touch("rocm/lib/libhiprand.so")
+
+        with mock.patch.object(
+            merge_coverage_report, "find_uninstrumented", return_value=[obj]
+        ), mock.patch("subprocess.run") as run:
+            self.assertEqual(merge_coverage_report.main(self._argv()), 1)
+
+        run.assert_not_called()
+
+    def test_report_without_covered_lines_fails(self):
+        self.touch("profraw/a.profraw")
+        self.touch("rocm/lib/libhiprand.so")
+        argv = self._argv(
+            "--profdata-output",
+            os.fspath(self.root / "out" / "coverage.profdata"),
+            "--lcov-output",
+            os.fspath(self.root / "out" / "coverage.info"),
+        )
+
+        with mock.patch.object(
+            merge_coverage_report, "count_covered_lines", return_value=(232, 0)
+        ), mock.patch("subprocess.run"):
+            self.assertEqual(merge_coverage_report.main(argv), 1)
 
     def test_happy_path_invokes_both_llvm_tools(self):
         self.touch("profraw/shard0/a.profraw")
