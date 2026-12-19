@@ -67,6 +67,7 @@ CI_LABELS: list[Label] = [
     Label("ci:windows-driver", COLOR_CI_GENERAL, "Opt-in to building Windows driver Comgr and runtimes"),
     Label("ci:run-multi-gpu", COLOR_CI_GENERAL, "Opt-in to running multi-GPU tests"),
     Label("ci:run-wsl", COLOR_CI_GENERAL, "Opt-in to also running WSL-capable Linux tests on WSL GPU runners (non-blocking)"),
+    Label("ci:run-rocjitsu", COLOR_CI_GENERAL, "Opt-in to also running emulated (rocjitsu) tests on CPU runners, for gfx125x and the families named by arch labels (non-blocking)"),
     Label("ci:cpu-test-only", COLOR_CI_GENERAL, "Run only CPU tests (skip GPU tests)"),
     Label("ci:no-downstream-test", COLOR_CI_GENERAL, "Test only changed components, skip downstream consumer tests"),
     Label("ci:artifact-cache", COLOR_CI_GENERAL, "Opt-in to reusing artifacts from the artifact cache instead of building them (experimental)"),

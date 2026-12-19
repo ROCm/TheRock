@@ -19,6 +19,7 @@ Requires: gh (authenticated) for --pr and for the repository's labels.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -134,6 +135,36 @@ def local_changed_files(base: str) -> list[str] | None:
     return [line for line in out.splitlines() if line] if code == 0 else None
 
 
+def emulation_facts() -> dict | None:
+    """rocjitsu emulation in this TheRock checkout, for ci:run-rocjitsu.
+
+    Returns {"families": [...], "default_families": [...], "entries": {entry: project}}:
+    the families rocjitsu can emulate, the ones ci:run-rocjitsu always emulates, and the
+    emulated test entries with the project that selects each. None if unknown.
+    """
+    sys.path.insert(0, str(THEROCK_ROOT / "build_tools" / "github_actions"))
+    try:
+        # Keep any import-time output off stdout, which may carry --json.
+        with contextlib.redirect_stdout(sys.stderr):
+            import amdgpu_family_matrix
+            import fetch_test_configurations
+    except Exception:  # TheRock code, not ours; any failure means unknown
+        return None
+    families, defaults = [], []
+    for family, platforms in amdgpu_family_matrix.amdgpu_family_info_matrix.items():
+        linux = platforms.get("linux")
+        if isinstance(linux, dict) and linux.get("rocjitsu_enabled"):
+            families.append(family)
+            if linux.get("rocjitsu_default"):
+                defaults.append(family)
+    entries = {
+        name: job.get("base_project", name)
+        for name, job in fetch_test_configurations.test_matrix.items()
+        if job.get("rocjitsu")
+    }
+    return {"families": families, "default_families": defaults, "entries": entries}
+
+
 def build_facts(
     repo: str,
     files: list[str] | None,
@@ -142,6 +173,7 @@ def build_facts(
     pr: dict | None = None,
     labels_in_repo: list[str] | None = None,
     families: dict[str, list[str]] | None = None,
+    emulation: dict | None = None,
 ) -> dict:
     """Assemble the report from already-fetched inputs (kept separate so it can be tested)."""
     pr = pr or {}
@@ -173,6 +205,13 @@ def build_facts(
         "default_tests": tests,
         "default_tests_note": tests_note,
         "pr_ci_families": families,
+        "emulation": emulation,
+        # Emulated entries the touched projects would run under ci:run-rocjitsu.
+        "emulated_entries_touched": sorted(
+            name
+            for name, project in (emulation or {}).get("entries", {}).items()
+            if any(p.split("/")[-1] == project for p in projects)
+        ),
         "repo_ci_labels": labels_in_repo,
     }
 
@@ -209,6 +248,18 @@ def print_facts(facts: dict) -> None:
         print("PR CI GPU families by default (from this TheRock checkout):")
         print(f"  build and test: {', '.join(families['build_and_test']) or 'none'}")
         print(f"  build only: {', '.join(families['build_only']) or 'none'}")
+    emulation = facts.get("emulation")
+    if emulation is None:
+        print("rocjitsu emulation: unknown (could not load TheRock's CI config)")
+    else:
+        print(
+            f"rocjitsu emulation: families {', '.join(emulation['families']) or 'none'}"
+            f" (ci:run-rocjitsu default: {', '.join(emulation['default_families']) or 'none'})"
+        )
+        entries = ", ".join(f"{e} ({p})" for e, p in emulation["entries"].items())
+        print(f"  emulated test entries: {entries or 'none'}")
+        touched = ", ".join(facts["emulated_entries_touched"]) or "none"
+        print(f"  for the touched projects: {touched}")
     labels = facts["repo_ci_labels"]
     if labels is None:
         print("CI labels in the repo: unknown (gh label list failed)")
@@ -300,7 +351,14 @@ def main() -> None:
         repo, (pr or {}).get("baseRefName"), args.repo_path
     )
     facts = build_facts(
-        repo, files, patterns, method, pr, repo_ci_labels(repo), presubmit_families()
+        repo,
+        files,
+        patterns,
+        method,
+        pr,
+        repo_ci_labels(repo),
+        presubmit_families(),
+        emulation_facts(),
     )
     if args.json:
         print(json.dumps(facts, indent=2))

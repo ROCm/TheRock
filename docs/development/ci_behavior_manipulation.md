@@ -33,6 +33,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:windows-driver`        | Enable Windows driver CI, which builds Comgr and the HIP/OpenCL runtimes with the `windows-release-driver` preset. Skipped by default on PRs unless this label is present.                        |
 | `ci:run-multi-gpu`         | Opt-in to running multi-GPU tests.                                                                                                                                                                |
 | `ci:run-wsl`               | Also test the Linux build on the WSL GPU runner (`test-runs-on-wsl`), as non-blocking `Test <family> (WSL)` jobs for WSL-capable components (hip-tests, rocrtst). Adds to native tests.           |
+| `ci:run-rocjitsu`          | Also run non-blocking emulated tests (rocjitsu) on CPU runners for gfx125x and emulatable families named by arch labels. See [Emulated tests](#emulated-tests-rocjitsu).                          |
 | `ci:cpu-test-only`         | Run only CPU tests (skip GPU tests). Useful for changes that don't require GPU testing.                                                                                                           |
 | `ci:no-downstream-test`    | Test only changed components, skip downstream consumer tests. Useful for submodule bumps where you only want to validate the changed project itself without testing its dependents.               |
 | `ci:artifact-cache`        | Experimental: reuse artifacts from the artifact cache instead of building them. See [artifact_cache](/build_tools/artifact_cache/README.md).                                                      |
@@ -198,11 +199,38 @@ and `ci:test:gfx...` labels the complete architecture selection.
 | `ci:exactly` (alone)                               | **Error**: no architecture would build |
 | `ci:exactly` + `ci:test:gfx950`                    | **Error**: no build label              |
 | `ci:exactly` + `ci:gfx94x` + `ci:platform:windows` | **Error**: gfx94x has no Windows build |
+| `ci:exactly` + `ci:run-rocjitsu`                   | gfx125x only, emulated tests only      |
 
 Only the architecture selection is narrowed. Package builds, `test:...`,
 `test_filter:...`, and `ci:platform:...` keep their usual meaning. `ci:exactly`
 also works on `workflow_dispatch` through the `pr_labels` input, where it drops
 the caller-supplied `linux_amdgpu_families` / `windows_amdgpu_families`.
+
+#### Emulated tests (rocjitsu)
+
+`ci:run-rocjitsu` also runs emulated tests: a family's Linux build, tested on CPU
+runners under the rocjitsu GPU emulator. They run beside the usual jobs and do
+not change the real-hardware tests, so they can cover architectures whose GPUs
+are scarce or not in CI. They are advisory. The label emulates:
+
+- the default emulated families (gfx125x today), adding their Linux build if
+  needed, and
+- any emulatable family the PR names with an architecture label (`ci:gfx...`,
+  `ci:build:gfx...` or `ci:test:gfx...`).
+
+A family is emulatable when its entry in `amdgpu_family_matrix.py` sets
+`rocjitsu_enabled`. Only components with a `<component>-rocjitsu` test entry run,
+and the usual changed-project and `test:` selection applies.
+
+| Labels                                                | Result                                                     |
+| ----------------------------------------------------- | ---------------------------------------------------------- |
+| `ci:run-rocjitsu`                                     | Usual CI plus emulated gfx125x tests                       |
+| `ci:gfx950` + `ci:run-rocjitsu`                       | Usual CI, real gfx950 tests, and emulated gfx125x tests    |
+| `ci:build:gfx103x` + `ci:run-rocjitsu`                | Also emulates gfx103x, once it is emulatable               |
+| `ci:exactly` + `ci:build:gfx125x` + `ci:run-rocjitsu` | gfx125x emulated tests only, without using the GPU runners |
+
+How emulated tests work, and how to add a component or an architecture, is in
+[Emulated (rocjitsu) Tests](rocjitsu_emulated_tests.md).
 
 #### Disabling ROCm tests (`run_rocm_tests`)
 
