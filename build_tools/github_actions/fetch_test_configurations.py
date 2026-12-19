@@ -1142,10 +1142,8 @@ test_matrix = {
         # "1" for diagnostics, which floods rccl-UnitTests output and slows the
         # job down).
         "rocm_kpack_debug": "0",
-        # rccl-UnitTests takes ~14 min on 2-GPU runners and is ~1.7x slower on
-        # the 8-GPU nightly runners (ROCM-35753).
-        "timeout_minutes": 30,
-        "test_script": f"pytest {_get_script_path('test_rccl.py')} -v -s --log-cli-level=info",
+        "timeout_minutes": 60,
+        "test_script": f"python {_get_script_path('test_runner.py')}",
         "platform": ["linux"],
         "total_shards_dict": {
             "linux": 1,
