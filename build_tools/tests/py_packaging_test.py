@@ -1068,6 +1068,39 @@ class DevicePackagingTest(TmpDirTestCase):
             core_artifact_filter(ArtifactName("rocjitsu", "run", "generic"))
         )
 
+    def test_core_package_includes_kpack_license(self):
+        """Keep the license with the runtime library in the core wheel."""
+        from build_python_packages import core_artifact_filter
+
+        artifact_dir = self.temp_dir / "artifacts"
+        library = "lib/librocm_kpack.so.0"
+        license_path = "share/doc/rocm-kpack/LICENSE"
+        self._add_artifact(
+            artifact_dir, "core-kpack", "lib", "generic", {library: "kpack runtime"}
+        )
+        self._add_artifact(
+            artifact_dir,
+            "core-kpack",
+            "doc",
+            "generic",
+            {license_path: "kpack license"},
+        )
+        self._add_artifact(
+            artifact_dir,
+            "core-hip",
+            "doc",
+            "generic",
+            {"share/doc/unrelated/LICENSE": "unrelated license"},
+        )
+
+        params = self._make_params(artifact_dir)
+        core = PopulatedDistPackage(params, logical_name="core")
+        core.populate_runtime_files(params.filter_artifacts(core_artifact_filter))
+
+        self.assertTrue(core.files.has(library))
+        self.assertTrue(core.files.has(license_path))
+        self.assertFalse(core.files.has("share/doc/unrelated/LICENSE"))
+
     def test_device_dist_info_has_libraries_py_package_name(self):
         """Device package _dist_info.py must contain LIBRARIES_PY_PACKAGE_NAME."""
         artifact_dir = self._setup_kpack_split_artifacts()
