@@ -340,8 +340,12 @@
     "consumers": [
       "miopen",
       "rccl-translate",
+      "rocjitsu-embed",
       "rocjitsu-hotswap"
     ]
+  },
+  "rocjitsu-embed": {
+    "consumers": []
   },
   "rocjitsu-hotswap": {
     "consumers": [
@@ -874,6 +878,9 @@
       "profiler-hub",
       "rdc",
       "rocgdb",
+      "rocjitsu",
+      "rocjitsu-embed",
+      "rocjitsu-hotswap",
       "rocprofiler-compute",
       "rocr-runtime",
       "therock-elfutils",
@@ -886,6 +893,9 @@
       "amd-llvm",
       "kfdtest",
       "rocgdb",
+      "rocjitsu",
+      "rocjitsu-embed",
+      "rocjitsu-hotswap",
       "rocm-kpack",
       "rocr-runtime",
       "therock-elfutils"

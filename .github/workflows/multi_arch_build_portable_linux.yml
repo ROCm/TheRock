@@ -5,7 +5,7 @@
 #
 # This workflow builds TheRock in stages:
 # 1. compiler-runtime (generic) - sysdeps, base, compiler, runtimes, profiler-core
-# 2. emulation (generic) - rocjitsu, rocjitsu-hotswap, mirage (independent)
+# 2. emulation (generic) - rocjitsu, rocjitsu-hotswap, mirage (after compiler-runtime)
 # 3. runtime-tests (generic) - hip-tests, rocrtst (parallel to math-libs)
 # 4. wsl-rocdxg (generic) - WSL-only ROCDXG bridge library (after compiler-runtime)
 # 5. math-libs (per-arch) - BLAS, FFT, etc.
@@ -150,6 +150,7 @@ jobs:
   # STAGE: emulation (generic)
   # ==========================================================================
   emulation:
+    needs: compiler-runtime
     if: >-
       ${{
         !cancelled() && !failure() &&

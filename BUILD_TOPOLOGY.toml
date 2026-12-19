@@ -994,10 +994,17 @@ disable_platforms_if_flags_not_set = { windows = "ROCGDB_WINDOWS" }
 [artifacts.rocjitsu]
 artifact_group = "rocjitsu"
 type = "target-neutral"
-artifact_deps = []
+artifact_deps = ["sysdeps"]
 feature_group = "EMULATION"
 disable_platforms = ["windows"]
 source_paths = ["rocjitsu", "machine-readable-isa"]
+
+[artifacts.rocjitsu-embed]
+artifact_group = "rocjitsu"
+type = "target-neutral"
+artifact_deps = ["rocjitsu"]
+feature_group = "EMULATION"
+disable_platforms = ["windows"]
 
 [artifacts.rocjitsu-hotswap]
 artifact_group = "rocjitsu"
