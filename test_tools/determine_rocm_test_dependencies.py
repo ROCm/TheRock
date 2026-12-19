@@ -153,6 +153,10 @@ _CI_TEST_SELECTOR_ALIASES = {
     # test_every_test_job_is_selectable guards the set.
     "hipthreads": ["hipthreads", "hipthreads_examples"],
     "libhipcxx": ["libhipcxx", "libhipcxx_amdclang", "libhipcxx_hiprtc"],
+    # Reachable from rocm-libraries (its jobs fetch `--libhipcxx --tests`, which
+    # pulls the prim stack) while libhipcxx itself is owned by no monorepo and
+    # drops. Without this the run selects a name no job answers to.
+    "libhipcxx_tests": ["libhipcxx_amdclang", "libhipcxx_hiprtc"],
     "miopen": ["miopen", "miopen-dbsync"],
     "rocgdb": ["rocgdb-cpu", "rocgdb-gpu"],
     "rocr-debug-agent-tests": ["rocr-debug-agent"],
@@ -228,10 +232,10 @@ def load_superrepo_map(therock_dir: Path | None = None) -> dict[str, list[str]]:
     """Derive { graph key -> external monorepo(s) } from the super-project CMake.
 
     Parsed on demand (no configure, no submodules, ~0.5s) so attribution cannot
-    go stale against the CMake it describes. A key is absent when its sources do
-    not statically resolve under a monorepo root (third-party, separately
-    submoduled such as amd-llvm, synthetic nodes such as tensilelite); absent
-    means *unknown*, not *unaffected*.
+    go stale against the CMake it describes. An empty list means no monorepo
+    owns the key (third-party, separately submoduled such as amd-llvm/rocgdb);
+    absent means nothing resolved (synthetic nodes such as tensilelite) and is
+    *unknown*, not *unaffected*. Callers test membership, not truthiness.
 
     Requires the `cmake-parser` dependency (see requirements-test.txt); raises
     ImportError if it is missing rather than guessing at an attribution.
@@ -441,7 +445,8 @@ def get_superrepo_subprojects_to_test(
     Such a bump carries no project-level detail, so start from everything and
     drop only what the graph proves it cannot reach: a key goes only if it is
     attributed solely to monorepos that were *not* bumped, and no consumer edge
-    reaches it. Unattributed keys always stay (absent means unknown, not safe).
+    reaches it. A key no monorepo owns is attributed too, so it can also drop;
+    only keys the map could not resolve stay unconditionally.
 
     The asymmetry CI wants therefore comes from the graph, not a hardcoded rule:
     nothing in rocm-systems consumes rocm-libraries (an invariant asserted by
@@ -462,7 +467,8 @@ def get_superrepo_subprojects_to_test(
     ]
     # Unbounded, so this covers every per-component walk level a policy could set.
     reachable = set().union(*(_walk_consumers(graph, k, None) for k in own), set())
-    selected = {key for key in graph if key in reachable or not superrepo_map.get(key)}
+    # Membership, not truthiness: an empty list is droppable, absent is not.
+    selected = {key for key in graph if key in reachable or key not in superrepo_map}
 
     # Policies encode couplings the graph cannot prove, so a whole-repo bump owes
     # at least the union of what its own components would have included. Excludes
@@ -760,8 +766,18 @@ def main():
     result: set[str] | None = None
     if superrepos:
         # A submodule bump, or an external-repo run that reported no projects.
-        result = get_superrepo_subprojects_to_test(superrepos, therock_dir)
-        if result >= set(_load_consumer_graph(therock_dir)):
+        superrepo_map = load_superrepo_map(therock_dir)
+        result = get_superrepo_subprojects_to_test(
+            superrepos, therock_dir, superrepo_map
+        )
+        # Keys no monorepo owns carry no test jobs, so dropping them does not
+        # narrow the run and the selection is still unscoped. "*" also tells
+        # fetch_test_configurations.py no scope was computed, which is what lets
+        # a `test:` label be the whole selection rather than widen it.
+        monorepo_owned = {
+            key for key in _load_consumer_graph(therock_dir) if superrepo_map.get(key)
+        }
+        if result >= monorepo_owned:
             # Nothing was dropped, so keep "*" rather than an explicit list an
             # alias gap could silently shorten.
             result = None
