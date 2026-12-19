@@ -30,6 +30,12 @@ Windows driver CI sets `THEROCK_PATCH_TAG=windows-driver` to apply patches
 from `patches/windows-driver/`. Set the same environment variable when
 fetching sources and building locally to reproduce this behavior.
 
+The [Windows driver LLVM series](windows-driver/llvm-project/) keeps the SCEV
+multiply cost, AMDGPU loop strength reduction cost model, and convergent-loop
+unrolling policy used by the 10.3 driver. When updating `compiler/amd-llvm`,
+check whether the new pin already provides each behavior. Before dropping a
+workaround, compare the Windows OpenCL benchmark results with and without it.
+
 To skip applying patches:
 
 ```bash
