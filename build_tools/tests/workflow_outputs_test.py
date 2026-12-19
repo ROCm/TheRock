@@ -194,6 +194,84 @@ class TestWorkflowOutputRootLocations(unittest.TestCase):
         loc = self.root.native_linux_packages_log_index("deb")
         self._assert_relative_path(loc, "99999-linux/logs/packaging/deb/index.html")
 
+    # -- Test outputs --
+
+    def test_test_outputs_root(self):
+        loc = self.root.test_outputs_root()
+        self._assert_relative_path(loc, "99999-linux/logs/tests")
+
+    def test_test_outputs_dir(self):
+        loc = self.root.test_outputs_dir(
+            artifact_group="multi-arch-release",
+            amdgpu_family="gfx94X-dcgpu",
+            test_platform="linux",
+            component="hipkernelprovider",
+            test_type="standard",
+            attempt=1,
+            shard=2,
+        )
+        self._assert_relative_path(
+            loc,
+            "99999-linux/logs/tests/multi-arch-release/gfx94X-dcgpu/linux/"
+            "hipkernelprovider/standard/attempt-1/shard-2",
+        )
+
+    def test_test_outputs_dir_wsl_under_linux_build_prefix(self):
+        loc = self.root.test_outputs_dir(
+            artifact_group="multi-arch-release",
+            amdgpu_family="gfx110X-all",
+            test_platform="wsl",
+            component="hipdnn-integration-tests",
+            test_type="quick",
+            attempt="2",
+            shard="1",
+        )
+        self._assert_relative_path(
+            loc,
+            "99999-linux/logs/tests/multi-arch-release/gfx110X-all/wsl/"
+            "hipdnn-integration-tests/quick/attempt-2/shard-1",
+        )
+
+    def test_test_outputs_index(self):
+        loc = self.root.test_outputs_index(
+            artifact_group="multi-arch-release",
+            amdgpu_family="gfx94X-dcgpu",
+            test_platform="linux",
+            component="hipkernelprovider",
+            test_type="standard",
+            attempt=1,
+            shard=4,
+        )
+        self._assert_relative_path(
+            loc,
+            "99999-linux/logs/tests/multi-arch-release/gfx94X-dcgpu/linux/"
+            "hipkernelprovider/standard/attempt-1/shard-4/index.html",
+        )
+
+    def test_test_outputs_dir_rejects_invalid_segments(self):
+        base_kwargs = dict(
+            artifact_group="multi-arch-release",
+            amdgpu_family="gfx94X-dcgpu",
+            test_platform="linux",
+            component="hipkernelprovider",
+            test_type="standard",
+            attempt=1,
+            shard=1,
+        )
+        for field, bad_value in [
+            ("artifact_group", ""),
+            ("amdgpu_family", "gfx94X/dcgpu"),
+            ("test_platform", "linux\\wsl"),
+            ("component", ".."),
+            ("test_type", "."),
+            ("attempt", ""),
+            ("shard", "1/2"),
+        ]:
+            with self.subTest(field=field, bad_value=bad_value):
+                kwargs = {**base_kwargs, field: bad_value}
+                with self.assertRaises(ValueError):
+                    self.root.test_outputs_dir(**kwargs)
+
 
 class TestWorkflowOutputRootLocationsExternalRepo(unittest.TestCase):
     """Verify external_repo prefix propagates through location methods."""
@@ -226,6 +304,29 @@ class TestWorkflowOutputRootLocationsExternalRepo(unittest.TestCase):
         self.assertEqual(
             loc.relative_path,
             "Fork-TheRock/12345-linux/logs/gfx94X-dcgpu",
+        )
+
+    def test_test_outputs_dir_with_external_repo(self):
+        root = WorkflowOutputRoot(
+            bucket="therock-ci-artifacts-external",
+            external_repo="ROCm-rocm-libraries/",
+            run_id="12345",
+            platform="linux",
+        )
+        loc = root.test_outputs_dir(
+            artifact_group="multi-arch-release",
+            amdgpu_family="gfx94X-dcgpu",
+            test_platform="linux",
+            component="hipkernelprovider",
+            test_type="quick",
+            attempt=1,
+            shard=1,
+        )
+        self.assertEqual(
+            loc.s3_uri,
+            "s3://therock-ci-artifacts-external/ROCm-rocm-libraries/12345-linux/"
+            "logs/tests/multi-arch-release/gfx94X-dcgpu/linux/hipkernelprovider/"
+            "quick/attempt-1/shard-1",
         )
 
 

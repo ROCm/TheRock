@@ -54,6 +54,15 @@ from _therock_utils.storage_location import StorageLocation
 from _therock_utils.s3_buckets import get_artifacts_bucket_config_for_workflow_run
 
 
+def _validate_path_segment(name: str, value: str) -> str:
+    """Validate that *value* is a single non-empty S3 key segment."""
+    if not value or "/" in value or "\\" in value or value in (".", ".."):
+        raise ValueError(
+            f"{name} must be a single non-empty path segment, got {value!r}"
+        )
+    return value
+
+
 # ---------------------------------------------------------------------------
 # WorkflowOutputRoot
 # ---------------------------------------------------------------------------
@@ -174,6 +183,75 @@ class WorkflowOutputRoot:
             self.bucket,
             f"{self.prefix}/logs/{artifact_group}/build_observability.html",
         )
+
+    def test_outputs_root(self) -> StorageLocation:
+        """Location for the root directory of machine-readable test outputs.
+
+        Returns ``StorageLocation`` at ``{prefix}/logs/tests``. Listing this
+        prefix retrieves all uploaded test output files and provenance records
+        across GPU families, test platforms, components, attempts, and shards
+        for the workflow run.
+        """
+        return StorageLocation(self.bucket, f"{self.prefix}/logs/tests")
+
+    def test_outputs_dir(
+        self,
+        *,
+        artifact_group: str,
+        amdgpu_family: str,
+        test_platform: str,
+        component: str,
+        test_type: str,
+        attempt: int | str,
+        shard: int | str,
+    ) -> StorageLocation:
+        """Location for a single test job shard's uploaded output directory.
+
+        Returns ``StorageLocation`` at::
+
+            {prefix}/logs/tests/{artifact_group}/{amdgpu_family}/{test_platform}/
+                {component}/{test_type}/attempt-{attempt}/shard-{shard}
+
+        ``amdgpu_family`` and ``test_platform`` are separate from
+        ``artifact_group`` and ``self.platform`` because multiple GPU families
+        share ``artifact_group`` in multi-arch Linux CI, and WSL test jobs
+        test the ``linux`` build on ``wsl`` runners.
+        """
+        group = _validate_path_segment("artifact_group", artifact_group)
+        family = _validate_path_segment("amdgpu_family", amdgpu_family)
+        plat = _validate_path_segment("test_platform", test_platform)
+        comp = _validate_path_segment("component", component)
+        tier = _validate_path_segment("test_type", test_type)
+        attempt_seg = _validate_path_segment("attempt", str(attempt))
+        shard_seg = _validate_path_segment("shard", str(shard))
+        return StorageLocation(
+            self.bucket,
+            f"{self.test_outputs_root().relative_path}/{group}/{family}/{plat}/"
+            f"{comp}/{tier}/attempt-{attempt_seg}/shard-{shard_seg}",
+        )
+
+    def test_outputs_index(
+        self,
+        *,
+        artifact_group: str,
+        amdgpu_family: str,
+        test_platform: str,
+        component: str,
+        test_type: str,
+        attempt: int | str,
+        shard: int | str,
+    ) -> StorageLocation:
+        """Location for a test shard output directory's index HTML (server-side generated)."""
+        dir_loc = self.test_outputs_dir(
+            artifact_group=artifact_group,
+            amdgpu_family=amdgpu_family,
+            test_platform=test_platform,
+            component=component,
+            test_type=test_type,
+            attempt=attempt,
+            shard=shard,
+        )
+        return StorageLocation(self.bucket, f"{dir_loc.relative_path}/index.html")
 
     # -- Manifests --------------------------------------------------------------
 

@@ -132,3 +132,48 @@ The installer passes these paths unchanged to `uv`, running from the repository
 root. The test workflow installs these files into the common test virtual
 environment after fetching the component's artifacts. A test can register more
 than one requirements file when necessary.
+
+#### 2c. Uploading structured test outputs to S3
+
+[`test_component.yml`](/.github/workflows/test_component.yml) creates an empty
+per-shard directory before running tests and exports its path as
+`THEROCK_TEST_OUTPUT_DIR`. After the test step finishes (pass or fail), any
+regular files written under `THEROCK_TEST_OUTPUT_DIR` are staged alongside a
+`provenance.json` manifest and uploaded by
+[`test_artifacts.yml`](/.github/workflows/test_artifacts.yml) to S3 under
+`{run_id}-{platform}/logs/tests/...` (see
+[`workflow_outputs.md`](./workflow_outputs.md) for the full S3 path layout). If
+the directory stays empty, the upload steps are skipped.
+
+Component binaries in subproject repositories (`rocm-libraries`,
+`rocm-systems`, etc.) should **not** read `THEROCK_TEST_OUTPUT_DIR` directly.
+Instead, translate `THEROCK_TEST_OUTPUT_DIR` inside TheRock's test runner layer:
+
+- **CTest components using `test_runner.py`:** have the component read a
+  project-owned environment variable (such as `<PROJECT>_TEST_OUTPUT_DIR`), and
+  map it via `env_from_env` in `COMPONENT_OVERRIDES` in
+  [`test_runner.py`](/build_tools/github_actions/test_executable_scripts/test_runner.py):
+
+  ```python
+  "mycomponent": {
+      "env_from_env": {
+          "MYCOMPONENT_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR",
+      },
+  },
+  ```
+
+- **Components with a dedicated `test_<component>.py` script in TheRock:** read
+  `os.getenv("THEROCK_TEST_OUTPUT_DIR")` in that script and forward it to the
+  component's own CLI flag (for example `--output-json`) or environment
+  variable when set.
+
+Guidelines for component producers:
+
+- **Avoid filename collisions within a shard:** if CTest invokes the binary
+  multiple times per shard (for example once per engine or suite) or retries on
+  failure, reserve a unique filename per invocation rather than overwriting a
+  fixed filename.
+- **No symlinks:** `upload_test_outputs.py` rejects symbolic links inside the
+  staged directory.
+- **Non-fatal writes:** treat report-write I/O errors as warnings so a
+  reporting issue never turns a passing test run red.

@@ -216,6 +216,10 @@ jobs:
             echo "KUBE_CPU_REQUEST not set, thread limits not configured"
           fi
 
+      - name: Prepare test output directory
+        continue-on-error: true
+        run: python ./build_tools/github_actions/upload_test_outputs.py prepare
+
       - name: Test
         id: test
         timeout-minutes: ${{ fromJSON(inputs.component).timeout_minutes }}
@@ -277,6 +281,52 @@ jobs:
             --print-cmd \
             --fetch-artifact-args="${COMPONENT_FETCH_ARTIFACT_ARGS}" \
             --additional-requirements-files="${REQUIREMENTS_FILES}"
+
+
+      - name: Stage test outputs
+        id: stage_test_outputs
+        if: ${{ always() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
+        continue-on-error: true
+        env:
+          TEST_OUTPUT_DIR: ${{ env.THEROCK_TEST_OUTPUT_DIR }}
+          INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          TEST_COMPONENT_NAME: ${{ fromJSON(inputs.component).job_name }}
+          TEST_TYPE_VALUE: ${{ fromJSON(inputs.component).test_type }}
+          MATRIX_SHARD: ${{ matrix.shard }}
+          TOTAL_SHARDS: ${{ fromJSON(inputs.component).total_shards }}
+          TEST_STEP_OUTCOME: ${{ steps.test.outcome }}
+        run: |
+          python ./build_tools/github_actions/upload_test_outputs.py stage \
+            --input-dir "${TEST_OUTPUT_DIR}" \
+            --run-id "${ARTIFACT_RUN_ID}" \
+            --test-run-id "${GITHUB_RUN_ID}" \
+            --release-type "${INPUT_RELEASE_TYPE}" \
+            --artifact-group "${ARTIFACT_GROUP}" \
+            --amdgpu-family "${AMDGPU_FAMILIES}" \
+            --amdgpu-targets "${AMDGPU_TARGETS}" \
+            --build-variant "${BUILD_VARIANT}" \
+            --test-platform "${INPUT_PLATFORM}" \
+            --component "${TEST_COMPONENT_NAME}" \
+            --test-type "${TEST_TYPE_VALUE}" \
+            --attempt "${GITHUB_RUN_ATTEMPT}" \
+            --shard "${MATRIX_SHARD}" \
+            --total-shards "${TOTAL_SHARDS}" \
+            --test-outcome "${TEST_STEP_OUTCOME}"
+
+      # Two-hop handoff (#10152): test shards run with contents: read only and
+      # upload a temporary workflow artifact; test_artifacts.yml's collector job
+      # validates and pushes staged outputs to S3 from a CPU runner.
+      - name: Upload staged test outputs artifact
+        if: ${{ always() && steps.stage_test_outputs.outputs.has_outputs == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.stage_test_outputs.outputs.artifact_name }}
+          path: ${{ env.THEROCK_TEST_OUTPUT_DIR }}
+          include-hidden-files: false
+          if-no-files-found: warn
+          retention-days: 3
 
       - name: Post-job cleanup GPU processes on Linux
         if: ${{ always() && runner.os == 'Linux' }}
