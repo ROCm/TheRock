@@ -57,6 +57,9 @@ def build_matrix(
     for config in test_configs:
         num_shards = SHARDS_PER_CONFIG.get(config, DEFAULT_SHARDS)
         runner = multi_gpu_runner if config in MULTI_GPU_CONFIGS else default_runner
+        if not runner:
+            print(f"Skipping {config}: no runner configured")
+            continue
         for shard in range(1, num_shards + 1):
             includes.append(
                 {
