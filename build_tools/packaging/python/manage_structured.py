@@ -605,7 +605,8 @@ def generate_structured_index(
             root without clobbering it).
         upload: If True, upload to S3; otherwise save pages to local disk.
         skip_checksum: If True (default), omit the #sha256 fragment from
-            artifact links. Pass False (via --include-checksums) to include.
+            artifact links and skip the per-artifact metadata HEAD requests.
+            Pass False (via --include-checksums) to include.
         root_only: If True, regenerate only the product-local root index from
             the package directories whose package index.html exists. This
             mode does not list package contents or fetch artifact metadata;
@@ -637,7 +638,9 @@ def generate_structured_index(
     packages = discover_packages(keys, root=root, package=package)
 
     all_files = [file for pkg in packages for file in pkg.files]
-    fetch_metadata(client, bucket_name, all_files)
+    # Artifact metadata is only used for the #sha256 fragment in links.
+    if not skip_checksum:
+        fetch_metadata(client, bucket_name, all_files)
     fetch_pep658(client, bucket_name, all_files)
 
     pages = build_index_pages(
