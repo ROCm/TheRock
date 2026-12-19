@@ -32,6 +32,9 @@ from _therock_utils.cmake_amdgpu_targets import amdgpu_family_map, expand_famili
 from _therock_utils.py_packaging import Parameters, PopulatedDistPackage, build_packages
 from _therock_utils.sdk_targets import group_package_targets, package_owner
 
+MLIR_PYTHON_PREFIX = "lib/llvm/python_packages/mlir_core/mlir"
+MLIR_PYTHON_EXCLUDES = [f"{MLIR_PYTHON_PREFIX}/**"]
+
 
 def _amdgpu_families_arg(value: str) -> list[str] | None:
     """Argparse type for --linux/windows-amdgpu-families CLI flags.
@@ -322,6 +325,7 @@ def run(args: argparse.Namespace):
                 "lib/librocprof-sys*",
                 "lib/python/site-packages/rocprofsys/**",
                 "lib/python*/site-packages/rocprof_trace_decoder/**",
+                *MLIR_PYTHON_EXCLUDES,
                 "lib/rocprofiler-systems/**",
                 "libexec/rocprofiler-systems/**",
                 "share/**/rocprofiler-systems/**",
@@ -329,6 +333,8 @@ def run(args: argparse.Namespace):
         ),
     )
     mark_amdsmi_rocm_sdk_core(core.platform_dir)
+
+    populate_mlir_python(params, core, host_triple)
 
     profiler_artifacts = params.filter_artifacts(
         profiler_artifact_filter,
@@ -393,6 +399,26 @@ def run(args: argparse.Namespace):
 def _artifact_catalog_has_matches(artifacts: ArtifactCatalog) -> bool:
     """Return whether an artifact catalog has at least one included file."""
     return any(True for _ in artifacts.pm.matches())
+
+
+def populate_mlir_python(
+    params: Parameters, core: PopulatedDistPackage, host_triple: str | None
+) -> None:
+    """Stage the compiler's MLIR Python bindings in their own wheel."""
+    artifacts = params.filter_artifacts(
+        lambda an: an.name == "amd-llvm" and an.component in ("lib", "run", "dev"),
+        includes=[f"{MLIR_PYTHON_PREFIX}/**"],
+    )
+    if _artifact_catalog_has_matches(artifacts):
+        mlir = PopulatedDistPackage(params, logical_name="mlir_python")
+        mlir.rpath_dep(core, "lib/llvm/lib")
+        if host_triple:
+            mlir.rpath_dep(core, f"lib/llvm/lib/{host_triple}")
+        mlir.populate_runtime_files(
+            artifacts,
+            source_prefix=Path(MLIR_PYTHON_PREFIX),
+            destination_relpath=Path("src/mlir"),
+        )
 
 
 def _run_kpack_split(
@@ -485,6 +511,7 @@ def _run_kpack_split(
             "mirage",
         ],
         exclude_components=["test"],
+        exclude_paths=MLIR_PYTHON_EXCLUDES,
     )
     if args.build_packages:
         build_packages(
@@ -586,6 +613,7 @@ def _run_legacy(
                 "rocjitsu",
                 "mirage",
             ],
+            exclude_paths=MLIR_PYTHON_EXCLUDES,
         )
         if args.build_packages:
             build_packages(
@@ -763,7 +791,10 @@ def main(argv: list[str]):
         "--wheel-compression",
         default=True,
         action=argparse.BooleanOptionalAction,
-        help="Apply compression when building wheels (disable for faster iteration or prior to recompression activities)",
+        help=(
+            "Apply compression when building wheels (disable for faster "
+            "iteration or prior to recompression activities)"
+        ),
     )
     p.add_argument(
         "--wheel-build-workers",
