@@ -73,31 +73,20 @@ skip_tests = {
             "test_idiv_and_ifloordiv_vs_python_cuda",
         ],
         "cuda": [
-            # RuntimeError: miopenStatusUnknownError
-            "test_autocast_rnn",
             # On some test runners
             #   AssertionError: False is not true
             #   self.assertTrue(abs(check_workspace_size(a) - default_workspace_size) < 524288)
             "test_cublas_workspace_explicit_allocation",
-            # For Python 3.11, this fails with
-            #   torch.AcceleratorError: HIP error: operation not permitted when stream is capturing
-            "test_cuda_graph_tensor_item_not_allowed",
             # JIT-compiles dummy_allocator, but the runners have no MSVC (cl), so
             # the extension is never built and loading it fails:
             #   OSError: Could not load this library: ...\dummy_allocator.pyd
             # Passes on Linux. See #10600.
             "test_deleted_mempool_not_used_on_oom",
-            # *** Test hang (see above) ***
-            "test_graph_error",
             # This test conflicts with how our test script and runners are
             # configured.
             "test_hip_device_count",
             # Multi-processing forking code that may not work on Windows?
             "test_is_pinned_no_context",
-            # Bug, needs triage:
-            #   AssertionError: Scalars are not equal!
-            #   Expected 0 but got 2173342911312.
-            "test_streams",
             # Device-side assert() does not propagate to the host on Windows ROCm:
             # the KMD has no trap handler, so the faulted queue never reports an
             # error and torch.cuda.synchronize() hangs until the CI job timeout.
@@ -148,18 +137,6 @@ skip_tests = {
         "torch": [
             # Large test that isn't very CI-friendly (takes 1-180 seconds depending on runner and torch version)
             "test_conv_transposed_large_cuda",
-            # *** Test hang (see above) ***
-            # The callstack for this one points to _fill_mem_eff_dropout_mask, so it may be related to aotriton?
-            "test_cublas_config_nondeterministic_alert_cuda",
-            # Large test that isn't very CI-friendly (takes ~2 seconds, possibly hanging)
-            "test_memory_format_operators_cuda",
-            # Flaky tests hanging on some gfx1151 machines...
-            # Maybe memory pressure? Tests use some large tensors:
-            #   v = torch.FloatTensor([64000., 32., 64000.])
-            # Move to gfx1151-specific skip list? Check if passing on Linux.
-            # We could also skip all test_grad_*.
-            "test_grad_scale_will_not_overflow_cuda",
-            "test_grad_scaling_unscale_sparse_cuda_float32",
         ],
     },
     "windows-gfx1151": {
