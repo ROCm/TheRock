@@ -128,6 +128,20 @@ class BuildCtestCommandTest(unittest.TestCase):
         self.assertIn("-V", cmd)
         self.assertIn("--tests-information", cmd)
 
+    def test_default_timeout_scaled_by_multiplier(self):
+        def timeout(**env):
+            with patch.dict(os.environ, env):
+                if not env:
+                    os.environ.pop("ROCM_TEST_TIMEOUT_MULTIPLIER", None)
+                cmd = self._build("quick", "", set())
+            return int(cmd[cmd.index("--timeout") + 1])
+
+        base = test_runner.ctest_timeout_seconds
+        self.assertEqual(timeout(), base)
+        self.assertEqual(timeout(ROCM_TEST_TIMEOUT_MULTIPLIER="20"), 20 * base)
+        self.assertEqual(timeout(ROCM_TEST_TIMEOUT_MULTIPLIER="0"), base)
+        self.assertEqual(timeout(ROCM_TEST_TIMEOUT_MULTIPLIER="1.5"), base)
+
     def test_gtest_only_sharding_runs_every_entry(self):
         """GTEST_ONLY_SHARDING_COMPONENTS shard by gtest case, not by ctest entry."""
         with patch.object(test_runner, "use_gtest_only_sharding", True):
