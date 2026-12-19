@@ -36,6 +36,9 @@ skip_tests = {
             "test_mempool_limited_memory_with_allocator",
             "test_mempool_with_allocator",
             "test_tensor_delete_after_allocator_delete",
+            # Nightly only (pytorch#207830); fails the same way on gfx94X,
+            # gfx950 and gfx90a since the 2026-12-17 nightly.
+            "test_mempool_no_grow_custom_allocator",
             # These nightly-only tests JIT-compile throwing_free_allocator, and
             # the link step fails because the runtime wheel ships
             # libamdhip64.so.7 and not libamdhip64.so:
