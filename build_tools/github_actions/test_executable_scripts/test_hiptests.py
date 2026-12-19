@@ -105,6 +105,13 @@ TEST_TO_IGNORE = {
             "Contract_MemBatchDiscard_HipMemPrefetchBatchAsync_PrefetchBatch_IsAcceptedOrUnsupported",
         ],
     },
+    "gfx1151": {
+        "linux": [
+            # TODO: Re-enable after the affected runners' driver/kernel is fixed.
+            # https://github.com/ROCm/rocm-systems/issues/14459
+            "Unit_hipMemImportFromShareableHandle_SelfImportReleaseAcrossRecycledVa",
+        ]
+    },
     "gfx125X-dcgpu": {
         "linux": [
             "Unit_hipGraphAddMemcpyNode1D_Positive_Basic",
