@@ -64,8 +64,10 @@ jobs:
     # and exits cleanly when none exists, so this just avoids a no-op job.
     if: >-
       github.event_name != 'workflow_run' ||
-      github.event.workflow_run.event == 'pull_request'
-    uses: ROCm/TheRock-PR-Bot/.github/workflows/rocm-pr-bot.yml@2b9e549cec5b0c4c1974af40a1ef9e27d543a386 # 2026-12-01
+      (github.event.workflow_run.event == 'pull_request' &&
+       (github.event.workflow_run.pull_requests[0].base.ref == 'main' ||
+        github.event.workflow_run.pull_requests[0].base.ref == ''))
+    uses: ROCm/TheRock-PR-Bot/.github/workflows/rocm-pr-bot.yml@d47f530f55fdb05d3293bddd509de40e3dc6e977 #2026-12-02
     with:
       pr_number_override: ${{ github.event.inputs.pr_number }}
     secrets:
