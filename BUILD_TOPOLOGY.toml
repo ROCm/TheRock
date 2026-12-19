@@ -522,7 +522,7 @@ disable_platforms = ["windows"]
 [artifacts.host-blas]
 artifact_group = "third-party-libs"
 type = "target-neutral"
-artifact_deps = []
+artifact_deps = ["amd-llvm"]  # Linux: built with amdclang, links its libomp
 feature_group = "HOST_MATH"  # Controlled by THEROCK_ENABLE_HOST_MATH (OFF by default)
 
 [artifacts.host-suite-sparse]
