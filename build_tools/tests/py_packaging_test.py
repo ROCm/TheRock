@@ -2320,6 +2320,204 @@ class PerTargetExtrasTest(TmpDirTestCase):
 
 
 # ---------------------------------------------------------------------------
+# Tests for generic `device` extra selection and sdist pip resolution
+# ---------------------------------------------------------------------------
+
+
+class DeviceExtraSelectionTest(TmpDirTestCase):
+    """Tests for generic `device` extra gating in `_dist_info.py` and `setup.py`.
+
+    For sdists with multiple device packages, fallback omits `device` so
+    callers do not silently pull a default device wheel (ROCm/TheRock#10557).
+    Sdists with one device package (e.g. `gfx1250` + `gfx1250-strict`) keep it.
+    """
+
+    def _make_params(self, families: list[str]) -> Parameters:
+        artifact_dir = self.temp_dir / "artifacts"
+        artifact_dir.mkdir(exist_ok=True)
+        dest_dir = self.temp_dir / "packages"
+        dest_dir.mkdir(exist_ok=True)
+        return Parameters(
+            dest_dir=dest_dir,
+            version="10.2.0",
+            version_suffix="",
+            artifacts=ArtifactCatalog(artifact_dir),
+            kpack_split=True,
+            linux_target_families=families,
+        )
+
+    def _clean_env(self, target_env: str | None = None) -> dict[str, str]:
+        env = {k: v for k, v in os.environ.items() if k != "ROCM_SDK_TARGET_FAMILY"}
+        if target_env is not None:
+            env["ROCM_SDK_TARGET_FAMILY"] = target_env
+        return env
+
+    def _write_dummy_wheel(
+        self, dist_dir: Path, name: str, version: str = "10.2.0"
+    ) -> None:
+        dist = name.replace("-", "_")
+        wheel = dist_dir / f"{dist}-{version}-py3-none-any.whl"
+        with zipfile.ZipFile(wheel, "w") as zf:
+            zf.writestr(
+                f"{dist}-{version}.dist-info/METADATA",
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+            )
+            zf.writestr(
+                f"{dist}-{version}.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
+                "Tag: py3-none-any\n",
+            )
+            zf.writestr(f"{dist}-{version}.dist-info/RECORD", "")
+
+    def test_device_extra_selection_rules(self):
+        """Selection rules for sdists with multiple vs one device package."""
+        missing = FileNotFoundError("offload-arch")
+        multi = ["gfx1010", "gfx942"]
+        shared = ["gfx1250", "gfx1250-strict"]
+        cases = [
+            # (label, families, env_target, offload_arch, source, expected_pkg)
+            ("multi_missing", multi, None, missing, "default", None),
+            ("multi_unmatched", multi, None, "gfx803\n", "default", None),
+            ("multi_detected", multi, None, "gfx942\n", "detected", "gfx942"),
+            ("multi_detected_default", multi, None, "gfx1010\n", "detected", "gfx1010"),
+            ("multi_explicit_def", multi, "gfx1010", missing, "explicit", "gfx1010"),
+            ("multi_with_shared", [*shared, "gfx942"], None, missing, "default", None),
+            ("one_pkg_single", ["gfx942"], None, missing, "default", "gfx942"),
+            ("one_pkg_shared", shared, None, missing, "default", "gfx1250"),
+        ]
+        for label, families, env_target, offload_arch, source, expected_pkg in cases:
+            with self.subTest(case=label):
+                dist_info = self._make_params(families).dist_info
+                patch_kwargs = (
+                    {"side_effect": offload_arch}
+                    if isinstance(offload_arch, Exception)
+                    else {"return_value": offload_arch}
+                )
+                env = self._clean_env(env_target)
+                with (
+                    mock.patch.dict(os.environ, env, clear=True),
+                    mock.patch.object(
+                        dist_info.subprocess, "check_output", **patch_kwargs
+                    ),
+                ):
+                    if source == "default":
+                        # Strict check fails without poisoning the cache, and a
+                        # warmed fallback cache still retains default provenance.
+                        with self.assertRaises(LookupError):
+                            dist_info.determine_target_family(allow_default=False)
+                        self.assertIsNone(dist_info.CACHED_TARGET_FAMILY)
+                        self.assertEqual(
+                            dist_info.determine_target_family(),
+                            dist_info.DEFAULT_TARGET_FAMILY,
+                        )
+                        with self.assertRaises(LookupError):
+                            dist_info.determine_target_family(allow_default=False)
+                    resolution = dist_info.resolve_target_family()
+                    self.assertEqual(resolution.source, source)
+                    if source != "default":
+                        self.assertEqual(
+                            dist_info.determine_target_family(allow_default=False),
+                            resolution.target_family,
+                        )
+                    extras = dist_info.build_extras_require()
+                    if expected_pkg is None:
+                        self.assertNotIn("device", extras)
+                    else:
+                        self.assertEqual(
+                            extras["device"],
+                            [f"rocm-sdk-device-{expected_pkg}==10.2.0"],
+                        )
+
+    def test_pip_sdist_device_extra_resolution(self):
+        """pip resolving a generated rocm sdist checks resolved device deps."""
+        if importlib.util.find_spec("pip") is None:
+            self.skipTest("pip is not available")
+
+        meta = PopulatedDistPackage(
+            self._make_params(["gfx1010", "gfx942"]), logical_name="meta"
+        )
+        dist_dir = self.temp_dir / "dist"
+        dist_dir.mkdir()
+        for suffix in ("core", "device-gfx1010", "device-gfx942"):
+            self._write_dummy_wheel(dist_dir, f"rocm-sdk-{suffix}")
+
+        shim_dir = self.temp_dir / "shim"
+        shim_dir.mkdir()
+        (shim_dir / "sitecustomize.py").write_text(
+            "import os, subprocess\n"
+            "_orig = subprocess.check_output\n"
+            "def _check_output(cmd, *args, **kwargs):\n"
+            "    if cmd == ['offload-arch']:\n"
+            "        out = os.environ.get('_ROCM_TEST_OFFLOAD_ARCH')\n"
+            "        if not out:\n"
+            "            raise FileNotFoundError('offload-arch')\n"
+            "        return out\n"
+            "    return _orig(cmd, *args, **kwargs)\n"
+            "subprocess.check_output = _check_output\n"
+        )
+
+        def make_env(*, target_env: str | None = None, offload_arch: str = ""):
+            env = self._clean_env(target_env)
+            existing_pp = env.get("PYTHONPATH")
+            env["PYTHONPATH"] = (
+                f"{shim_dir}{os.pathsep}{existing_pp}" if existing_pp else str(shim_dir)
+            )
+            env["_ROCM_TEST_OFFLOAD_ARCH"] = offload_arch
+            return env
+
+        subprocess.run(
+            [sys.executable, "setup.py", "sdist", "-d", str(dist_dir)],
+            cwd=meta.path,
+            env=make_env(),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        cases = [
+            # (label, requirement, target_env, offload_arch, expected_device_pkg)
+            ("fallback_device", "rocm[device]", None, "", None),
+            ("fallback_explicit_extra", "rocm[device-gfx942]", None, "", "gfx942"),
+            ("detected_device", "rocm[device]", None, "gfx942\n", "gfx942"),
+            ("explicit_env_default", "rocm[device]", "gfx1010", "", "gfx1010"),
+        ]
+        for label, req, target_env, offload_arch, expected_device in cases:
+            with self.subTest(case=label):
+                report_path = self.temp_dir / f"report_{label}.json"
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "pip",
+                        "install",
+                        "--dry-run",
+                        "--ignore-installed",
+                        "--no-index",
+                        "--no-build-isolation",
+                        "--no-cache-dir",
+                        "--find-links",
+                        str(dist_dir),
+                        "--report",
+                        str(report_path),
+                        req,
+                    ],
+                    env=make_env(target_env=target_env, offload_arch=offload_arch),
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                resolved = {
+                    item["metadata"]["name"]
+                    for item in json.loads(report_path.read_text())["install"]
+                }
+                expected = {"rocm", "rocm-sdk-core"}
+                if expected_device is not None:
+                    expected.add(f"rocm-sdk-device-{expected_device}")
+                self.assertEqual(resolved, expected)
+
+
+# ---------------------------------------------------------------------------
 # rocm-profiler wheel allowlist. Includes the AIPROFSYST-669 regression,
 # where libprofiler-hub.so* was silently dropped.
 # ---------------------------------------------------------------------------

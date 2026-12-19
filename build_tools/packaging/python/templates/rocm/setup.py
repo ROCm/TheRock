@@ -48,34 +48,31 @@ print(
 )
 
 
-TARGET_FAMILY = dist_info.determine_target_family()
+TARGET_RESOLUTION = dist_info.resolve_target_family()
+TARGET_FAMILY = TARGET_RESOLUTION.target_family
 INSTALL_REQUIRES = dist_info.build_install_requires(target_family=TARGET_FAMILY)
 print(f"install_requires={INSTALL_REQUIRES}")
-EXTRAS_REQUIRE = {
-    pkg.logical_name: [pkg.get_dist_package_require(target_family=TARGET_FAMILY)]
-    for pkg in dist_info.ALL_PACKAGES.values()
-    if not pkg.required
-}
-# Per-target extras for target-specific packages with multiple available
-# targets (e.g. device wheels in kpack-split mode): explicit pip install
-# rocm[device-gfx942] plus a device-all aggregate. Cross-platform multi-arch
-# builds attach PEP 508 sys_platform markers to platform-exclusive targets
-# so `pip install rocm[device-all]` only pulls device wheels published for
-# the user's OS.
-EXTRAS_REQUIRE.update(dist_info.build_per_target_extras())
-
-# Drop the generic 'device' extra when target resolution would silently fall
-# back to DEFAULT_TARGET_FAMILY - e.g. kpack-split CI installs on GPU-less
-# runners where offload-arch is not yet available. Callers can still name a
-# specific ISA via the per-target extras emitted above. Keep the generic
-# 'device' extra when target resolution succeeds (normal install on a GPU
-# machine).
-device_entry = dist_info.ALL_PACKAGES.get("device")
-if device_entry and device_entry.is_target_specific:
-    try:
-        dist_info.determine_target_family()
-    except Exception:
-        EXTRAS_REQUIRE.pop("device", None)
+# Build optional extras, including per-target `device-<target>` and `device-all`
+# extras (with cross-platform `sys_platform` markers where needed). For sdists
+# with multiple device packages, the generic `device` extra is omitted when
+# target resolution falls back to `DEFAULT_TARGET_FAMILY` (e.g. fresh venvs or
+# GPU-less runners where `offload-arch` is not yet available) so callers do not
+# silently get an unrelated default device wheel. Sdists with one device package
+# (including targets like `gfx1250` and `gfx1250-strict` that share one device
+# package) keep the generic `device` extra because no per-target alternatives
+# exist.
+EXTRAS_REQUIRE = dist_info.build_extras_require(target_resolution=TARGET_RESOLUTION)
+if (
+    TARGET_RESOLUTION.source == "default"
+    and "device" not in EXTRAS_REQUIRE
+    and "device-all" in EXTRAS_REQUIRE
+):
+    print(
+        "Omitting generic 'device' extra because target GPU was not detected "
+        "and ROCM_SDK_TARGET_FAMILY is not set; install a specific "
+        "rocm[device-<target>] extra, rocm[device-all], or set "
+        "ROCM_SDK_TARGET_FAMILY."
+    )
 
 print(f"extras_require={EXTRAS_REQUIRE}")
 packages = find_packages(where="./src")
