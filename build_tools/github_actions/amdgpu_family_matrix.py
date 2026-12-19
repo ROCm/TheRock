@@ -687,7 +687,7 @@ amdgpu_family_info_matrix = {
         "linux": {
             "test-runs-on": "linux-gfx1030-gpu-rocm",
             "family": "gfx103X-all",
-            "fetch-gfx-targets": ["gfx1030"],
+            "fetch-gfx-targets": ["gfx1030", "gfx1031", "gfx1032"],
             "build_variants": ["release"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": ["nightly"],
