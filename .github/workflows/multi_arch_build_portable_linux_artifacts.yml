@@ -100,7 +100,7 @@ permissions:
 
 jobs:
   build_stage:
-    name: ${{ inputs.stage_display_name }}
+    name: &job_display_name ${{ inputs.stage_display_name }}
     runs-on: ${{ inputs.build_runs_on }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
@@ -111,6 +111,7 @@ jobs:
     container:
       image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
     env:
+      JOB_DISPLAY_NAME: *job_display_name
       QUARTZ_REPORTING_WORKFLOW: multi_arch_build_portable_linux_artifacts.yml
       QUARTZ_WORKFLOW_POSTFIX: "- build ROCm artifacts"
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
@@ -243,6 +244,9 @@ jobs:
             --fingerprints "${REUSED_FINGERPRINTS}"
 
       - name: Build stage
+        id: build_stage
+        env:
+          GITHUB_JOB_ID: ${{ job.check_run_id }}
         run: |
           cmake --build "${BUILD_DIR}" --target stage-${STAGE_NAME} therock-artifacts -- -k 0
 

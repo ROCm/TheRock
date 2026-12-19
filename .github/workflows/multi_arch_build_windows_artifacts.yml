@@ -97,7 +97,7 @@ permissions:
 
 jobs:
   build_stage:
-    name: ${{ inputs.stage_display_name }}
+    name: &job_display_name ${{ inputs.stage_display_name }}
     runs-on: ${{ inputs.build_runs_on_large }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
@@ -109,6 +109,7 @@ jobs:
       run:
         shell: bash
     env:
+      JOB_DISPLAY_NAME: *job_display_name
       QUARTZ_REPORTING_WORKFLOW: multi_arch_build_windows_artifacts.yml
       QUARTZ_WORKFLOW_POSTFIX: "- build ROCm artifacts"
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
@@ -267,6 +268,9 @@ jobs:
             --fingerprints "${REUSED_FINGERPRINTS}"
 
       - name: Build stage
+        id: build_stage
+        env:
+          GITHUB_JOB_ID: ${{ job.check_run_id }}
         run: |
           cmake --build "${BUILD_DIR}" --target stage-${STAGE_NAME} therock-artifacts -- -k 0
 
