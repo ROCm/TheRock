@@ -2,23 +2,22 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Test that a subproject's CMake arguments are part of its fingerprint.
+"""Test that configure arguments prevent reuse of incompatible cached artifacts.
 
-A subproject is configured with the arguments in its `CMAKE_ARGS`, plus any
-`<name>_CMAKE_ARGS` override. Those arguments change what is built, so a
-change to them must change the fingerprint of the subproject and of the
-subprojects that depend on it.
+Changing a subproject's arguments must change its fingerprint and those of its
+dependents, while leaving unrelated subprojects unaffected. The tests also run
+child configuration to check that the requested values actually take effect.
+Strings that happen to contain build-directory paths remain meaningful inputs;
+they must not be silently rewritten just to make fingerprints match.
 
-A generator expression (`$<...>`) in an argument is evaluated after the
-fingerprint is computed, so its text may not identify its value. Generator
-expressions are not supported yet: an argument containing one makes the
-fingerprint invalid (empty).
+Coverage includes declared `CMAKE_ARGS`, per-subproject overrides, argument
+ordering, and empty values. Generator expressions cannot yet be fingerprinted
+reliably because their values are evaluated later, so they invalidate the
+fingerprint instead.
 
-The fixture has three subprojects: `args_source` gets the arguments,
-`args_consumer` has a runtime dependency on it, and `args_control` is
-unrelated. The tests drive `cmake/therock_subproject.cmake` through this small
-superproject, using the shared setup in `therock_fingerprint_test_utils.py`, so
-they need no submodules and no compiler.
+A small CMake project supplies an argument recipient, a dependent, and an
+unrelated control. It uses the real build-system code and shared test helpers,
+without a compiler or ROCm submodules.
 """
 
 import unittest
@@ -177,6 +176,25 @@ class CMakeArgumentFingerprintTest(FingerprintTestCase):
         self.assertEqual(self.configured_output(), "first\n")
         self.assert_propagation(baseline, changed)
         self.assertEqual(baseline, self.configure(first))
+
+    def test_build_path_literals_are_not_normalized(self) -> None:
+        """Opaque arguments remain distinct even when they resemble build paths."""
+        values = (
+            self.build.as_posix() + "/literal",
+            "BUILD:literal",
+            self.build.as_posix() + "-external/literal",
+            "BUILD:-external/literal",
+        )
+        fingerprints = []
+        for value in values:
+            with self.subTest(value=value):
+                fingerprints.append(self.configure((f"-DVALUE={value}",)))
+                self.assertEqual(self.configured_output(), value + "\n")
+        for name in ("args_source", "args_consumer"):
+            self.assertEqual(
+                len({result[name] for result in fingerprints}), len(values)
+            )
+        self.assertEqual(len({result["args_control"] for result in fingerprints}), 1)
 
     def test_argument_removal_and_restoration(self) -> None:
         """Adding an argument changes fingerprints; removing it restores them."""

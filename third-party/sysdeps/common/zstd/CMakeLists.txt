@@ -4,6 +4,7 @@
 if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # When included in TheRock, we download sources and set up the sub-project.
     set(_source_dir "${CMAKE_CURRENT_BINARY_DIR}/source")
+    cmake_path(RELATIVE_PATH _source_dir BASE_DIRECTORY "${THEROCK_BINARY_DIR}" OUTPUT_VARIABLE _source_dir_arg)
     set(_download_stamp "${_source_dir}/download.stamp")
 
     therock_subproject_fetch(therock-zstd-sources
@@ -27,7 +28,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       BACKGROUND_BUILD
       OUTPUT_ON_FAILURE
       CMAKE_ARGS
-        "-DSOURCE_DIR=${_source_dir}"
+        "-DSOURCE_DIR=${_source_dir_arg}"
         "-DPATCHELF=${PATCHELF}"
         "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}"
       INSTALL_DESTINATION
@@ -56,6 +57,10 @@ endif()
 # Otherwise, this is the sub-project build.
 cmake_minimum_required(VERSION 3.25)
 project(ZSTD_BUILD)
+
+if(THEROCK_BINARY_DIR AND NOT IS_ABSOLUTE "${SOURCE_DIR}")
+  cmake_path(ABSOLUTE_PATH SOURCE_DIR BASE_DIRECTORY "${THEROCK_BINARY_DIR}" NORMALIZE)
+endif()
 include(ProcessorCount)
 ProcessorCount(PAR_JOBS)
 
