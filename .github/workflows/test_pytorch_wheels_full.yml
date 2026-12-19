@@ -355,6 +355,13 @@ jobs:
           echo "CC=${ROCM_HOME}/lib/llvm/bin/clang" >> "${GITHUB_ENV}"
           echo "CXX=${ROCM_HOME}/lib/llvm/bin/clang++" >> "${GITHUB_ENV}"
 
+      # Put rocm-sdk-core's amdsmi module on sys.path so torch can use it for
+      # device counting (needed by test_cuda_nvml_based_avail).
+      - name: (Linux) Make amdsmi importable
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          python external-builds/pytorch/setup_amdsmi.py
+
       # export_test_times.py must run from the PyTorch repo root with
       # PYTHONPATH=. because it imports internal PyTorch modules (e.g.
       # tools.stats.*) that expect the repo root on sys.path.
