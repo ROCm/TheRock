@@ -539,6 +539,7 @@
       "miopen",
       "rccl",
       "rocblas",
+      "rocprofiler-systems",
       "rocroller",
       "rocsparse"
     ]

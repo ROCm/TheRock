@@ -506,6 +506,7 @@ if(THEROCK_ENABLE_ROCPROFSYS)
       ${_rocprofsys_profiler_hub_dep}
       rocprofiler-register
       rocprofiler-sdk
+      roctracer
       ${THEROCK_BUNDLED_LIBIBERTY}
       ${THEROCK_BUNDLED_ELFUTILS}
       ${THEROCK_BUNDLED_LIBDRM}
@@ -534,6 +535,7 @@ if(THEROCK_ENABLE_ROCPROFSYS)
       amdsmi
       rocprofiler-sdk
       rocprofiler-systems
+      roctracer
       ${_rocprofiler_systems_hipfile_dep}
     )
 
