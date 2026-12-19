@@ -23,8 +23,8 @@ name: Compiler Daily Bump
 
 on:
   schedule:
-    # Run daily at 1:30 AM ET (5:30 AM UTC, or 6:30 AM UTC during DST)
-    # Using 5:30 AM UTC which is 1:30 AM ET during standard time
+    # Run daily at 5:30 AM UTC. Cron schedules use UTC, so this is
+    # 12:30 AM ET during standard time and 1:30 AM ET during daylight time.
     - cron: "30 5 * * *"
   workflow_dispatch:
     inputs:
