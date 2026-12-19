@@ -1031,6 +1031,17 @@ class BuildConfig:
     # Families whose Linux build is also tested on WSL (ci:run-wsl). Same shape
     # as per_family_info, with the WSL runner as test-runs-on.
     wsl_per_family_info: list[dict] = field(default_factory=list)
+    # per_family_info keyed by amdgpu_family, for callers that need a single
+    # family's info (e.g. XLA testing, which only supports gfx950-dcgpu) and
+    # would otherwise have to search per_family_info themselves. per_family_info
+    # remains the source of truth for matrix expansion (strategy.matrix.include
+    # needs an array); this is a secondary, derived view over the same data.
+    per_family_info_by_dict: dict[str, dict] = field(default_factory=dict)
+    # Whether the test_xla job should run: build_jax is enabled and
+    # gfx950-dcgpu has a runner (per_family_info_by_dict['gfx950-dcgpu']
+    # ['test-runs-on']). The whole decision lives here so the workflow YAML
+    # only has to check this one boolean.
+    run_xla_tests: bool = False
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -1297,8 +1308,7 @@ def _validate_family_names(
     unknown = [name for name in names if name not in known]
     if unknown:
         raise ValueError(
-            f"Unknown GPU families: {unknown}. "
-            f"Known families: {sorted(known.keys())}"
+            f"Unknown GPU families: {unknown}. Known families: {sorted(known.keys())}"
         )
 
 
@@ -2391,6 +2401,8 @@ def _expand_build_config_for_platform(
     dist_amdgpu_families = ";".join(family_names)
     suffix = variant_config.get("build_variant_suffix", "")
 
+    per_family_info_by_dict = {f["amdgpu_family"]: f for f in per_family_info}
+
     # Select build runner using weighted distribution.
     # Pass active triggers so submodule_bump PRs route to the bump runner pool.
     triggers = _get_current_triggers(ci_inputs, git_context)
@@ -2548,9 +2560,19 @@ def _expand_build_config_for_platform(
         and "compiler-runtime" not in jobs.build_rocm.skipped_stages
     )
 
+    # gfx950-dcgpu is the only family test_multi_arch_linux_xla.yml supports
+    # today. XLA tests only run when JAX is being built and that family has a
+    # runner.
+    xla_runs_on = per_family_info_by_dict.get("gfx950-dcgpu", {}).get(
+        "test-runs-on", ""
+    )
+    run_xla_tests = build_jax and bool(xla_runs_on)
+
     return BuildConfig(
         per_family_info=per_family_info,
         wsl_per_family_info=wsl_per_family_info,
+        per_family_info_by_dict=per_family_info_by_dict,
+        run_xla_tests=run_xla_tests,
         dist_amdgpu_families=dist_amdgpu_families,
         artifact_group=f"multi-arch-{suffix or 'release'}",
         build_variant_label=variant_config["build_variant_label"],
