@@ -96,6 +96,7 @@ class PackageConfig:
     version_suffix: str
     install_prefix: str
     gfx_arch: str
+    arch: str = ""
     versioned_pkg: bool = True
     gfxarch_list: tuple = field(default_factory=tuple)
     build_variant: str = ""

@@ -5,7 +5,9 @@
 
 """Debian package creation functions for ROCm packaging."""
 
+import functools
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -341,6 +343,35 @@ def generate_rules_file(pkg_info, deb_dir, config: PackageConfig):
     rules_file.chmod(0o755)
 
 
+_MACHINE_TO_DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64", "ppc64le": "ppc64el"}
+
+
+def _debian_arch(machine: str) -> str:
+    """Map a `uname -m` machine name to its Debian architecture name."""
+    return _MACHINE_TO_DEB_ARCH.get(machine, machine)
+
+
+@functools.cache
+def _deb_host_arch() -> str:
+    """Debian architecture of the build host (e.g. amd64, ppc64el, arm64).
+
+    Used for the control file's Architecture field instead of the value
+    hardcoded per package in package.json, so non-amd64 hosts build.
+    """
+    try:
+        return subprocess.run(
+            ["dpkg", "--print-architecture"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        # dpkg is unavailable (non-Debian host, or Windows CI running the unit
+        # tests): derive the Debian arch name from the machine arch instead of
+        # failing.
+        return _debian_arch(platform.machine())
+
+
 def generate_control_file(pkg_info, deb_dir, config: PackageConfig):
     """Generate a Debian control file entry in `debian/control`.
 
@@ -390,7 +421,11 @@ def generate_control_file(pkg_info, deb_dir, config: PackageConfig):
         "source": pkg_name,
         "depends": depends,
         "pkg_name": pkg_name,
-        "arch": pkg_info.get("Architecture"),
+        "arch": (
+            "all"
+            if pkg_info.get("Architecture") == "all"
+            else (_debian_arch(config.arch) if config.arch else _deb_host_arch())
+        ),
         "description_short": pkg_info.get("Description_Short"),
         "description_long": pkg_info.get("Description_Long"),
         "homepage": pkg_info.get("Homepage"),
