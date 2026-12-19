@@ -8,9 +8,13 @@ Fails if any wheels that were expected for the platform were not set.
 Currently,
 * Windows expects torch, torchaudio, and torchvision
 * Linux expects torch, torchaudio, torchvision, triton, and apex
+
+A build variant that does not build every companion names the ones to skip with
+--skip-wheels. --torch-only skips all four.
 """
 
 import argparse
+from collections.abc import Collection
 import os
 import glob
 import platform
@@ -47,10 +51,14 @@ def get_wheel_version(package_dist_dir: Path, wheel_name: str) -> str | None:
     return wheel_version
 
 
+COMPANION_WHEELS = ("torchaudio", "torchvision", "triton", "apex")
+
+
 def get_all_wheel_versions(
     package_dist_dir: Path,
     os: str = platform.system(),
     torch_only: bool = False,
+    skip_wheels: Collection[str] = (),
 ) -> Mapping[str, str | Path]:
     _log(f"Looking for wheels in '{package_dist_dir}'")
     all_files = list(package_dist_dir.glob("*"))
@@ -72,27 +80,37 @@ def get_all_wheel_versions(
     else:
         raise FileNotFoundError("Did not find torch wheel")
 
-    if torch_only:
-        return all_versions
+    skipped = set(COMPANION_WHEELS) if torch_only else set(skip_wheels)
+    unknown = skipped - set(COMPANION_WHEELS)
+    if unknown:
+        raise ValueError(f"Unknown companion wheels to skip: {sorted(unknown)}")
 
-    if torchaudio_version:
+    if "torchaudio" in skipped:
+        _log("Skipping torchaudio (not built by this build variant)")
+    elif torchaudio_version:
         all_versions = all_versions | {"torchaudio_version": torchaudio_version}
     else:
         raise FileNotFoundError("Did not find torchaudio wheel")
 
-    if torchvision_version:
+    if "torchvision" in skipped:
+        _log("Skipping torchvision (not built by this build variant)")
+    elif torchvision_version:
         all_versions = all_versions | {"torchvision_version": torchvision_version}
     else:
         raise FileNotFoundError("Did not find torchvision wheel")
 
-    if triton_version:
+    if "triton" in skipped:
+        _log("Skipping triton (not built by this build variant)")
+    elif triton_version:
         all_versions = all_versions | {"triton_version": triton_version}
     elif os.lower() == "windows":
         _log("Did not find triton (that's okay, is not currently built on Windows)")
     else:
         raise FileNotFoundError("Did not find triton wheel")
 
-    if apex_version:
+    if "apex" in skipped:
+        _log("Skipping apex (not built by this build variant)")
+    elif apex_version:
         all_versions = all_versions | {"apex_version": apex_version}
     elif os.lower() == "windows":
         _log("Did not find apex (that's okay, is not currently built on Windows)")
@@ -115,8 +133,16 @@ def main(argv: list[str]):
         "--torch-only",
         action="store_true",
         default=False,
-        help="Require only the torch wheel. Used by ASAN builds, which do not "
-        "produce torchaudio, torchvision, triton, or apex.",
+        help="Require only the torch wheel. Same as --skip-wheels with every "
+        "companion.",
+    )
+    p.add_argument(
+        "--skip-wheels",
+        nargs="+",
+        choices=COMPANION_WHEELS,
+        default=[],
+        help="Companion wheels this build variant does not produce. Used by "
+        "ASAN builds, which build only some companions.",
     )
 
     args = p.parse_args(argv)
@@ -130,7 +156,9 @@ def main(argv: list[str]):
 
     if not args.dist_dir.exists():
         raise FileNotFoundError(f"Dist dir '{args.dist_dir}' does not exist")
-    all_versions = get_all_wheel_versions(args.dist_dir, torch_only=args.torch_only)
+    all_versions = get_all_wheel_versions(
+        args.dist_dir, torch_only=args.torch_only, skip_wheels=args.skip_wheels
+    )
     _log("")
     gha_set_output(all_versions)
 

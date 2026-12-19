@@ -35,6 +35,53 @@ class WriteTorchVersionsTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 write_pytorch_versions.get_all_wheel_versions(dist_dir, os="Linux")
 
+    def test_skip_wheels_requires_only_the_companions_that_are_built(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp)
+            for name in (
+                "torch-2.14.0+rocm10.1.0rc3.asan-cp312-cp312-linux_x86_64.whl",
+                "torchaudio-2.9.0+rocm10.1.0rc3.asan-cp312-cp312-linux_x86_64.whl",
+            ):
+                (dist_dir / name).write_bytes(b"wheel")
+            versions = write_pytorch_versions.get_all_wheel_versions(
+                dist_dir,
+                os="Linux",
+                skip_wheels=["torchvision", "triton", "apex"],
+            )
+
+        self.assertEqual(
+            versions,
+            {
+                "torch_version": "2.14.0+rocm10.1.0rc3.asan",
+                "torchaudio_version": "2.9.0+rocm10.1.0rc3.asan",
+            },
+        )
+
+    def test_skip_wheels_still_requires_a_companion_that_is_built(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp)
+            (
+                dist_dir
+                / "torch-2.14.0+rocm10.1.0rc3.asan-cp312-cp312-linux_x86_64.whl"
+            ).write_bytes(b"wheel")
+            with self.assertRaisesRegex(FileNotFoundError, "torchaudio"):
+                write_pytorch_versions.get_all_wheel_versions(
+                    dist_dir,
+                    os="Linux",
+                    skip_wheels=["torchvision", "triton", "apex"],
+                )
+
+    def test_skip_wheels_rejects_an_unknown_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp)
+            (dist_dir / "torch-2.14.0-cp312-cp312-linux_x86_64.whl").write_bytes(
+                b"wheel"
+            )
+            with self.assertRaises(ValueError):
+                write_pytorch_versions.get_all_wheel_versions(
+                    dist_dir, os="Linux", skip_wheels=["torchvison"]
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

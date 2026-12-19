@@ -347,9 +347,11 @@ x86_64 only. Install an AddressSanitizer build of the `rocm` packages first
 index or find-links page). The variant does not choose the GPU list or the
 ROCm version; pass those the same way as a normal build.
 
-Triton, torchaudio, torchvision, and apex are not built. An explicit
-`--build-triton`, `--build-pytorch-audio`, `--build-pytorch-vision`, or
-`--build-apex` is an error. `--no-build-*` is accepted.
+Torchaudio is built with AddressSanitizer only when `--build-pytorch-audio`
+is passed. Triton, torchvision, and apex are not built. An explicit
+`--build-triton`, `--build-pytorch-vision`, or `--build-apex` is an error.
+`--no-build-*` is accepted. A companion that is not named stays off even if its
+source checkout exists.
 
 ```bash
 python build_prod_wheels.py build \

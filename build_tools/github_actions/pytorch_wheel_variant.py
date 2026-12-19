@@ -5,7 +5,8 @@
 """Decide how a PyTorch wheel job treats a release build variant.
 
 ``asan``, ``asan-debug``, ``host-asan``, and ``host-asan-debug`` build torch
-with AddressSanitizer and skip companion projects. ``release`` and an empty
+with AddressSanitizer. They build only the companion projects that have been
+brought up under the sanitizer and skip the rest. ``release`` and an empty
 value keep the normal checkouts, torchvision split, and tests. Any other
 name, including ``tsan`` and ``lsan``, is rejected before the PyTorch
 checkout starts.
@@ -37,14 +38,52 @@ _SUPPORTED_VARIANTS = frozenset(
 )
 
 
+# Companion projects, in checkout order, with the build_prod_wheels.py flag
+# that builds each one.
+_COMPANION_FLAGS = {
+    "torchaudio": "--build-pytorch-audio",
+    "torchvision": "--build-pytorch-vision",
+    "triton": "--build-triton",
+    "apex": "--build-apex",
+}
+
+# Companions the asan variants build. Keep this in step with
+# SanitizerSpec.companions in external-builds/pytorch/setup_pytorch_sanitizer.py,
+# which rejects any other explicit companion build. A test compares the two.
+_ASAN_COMPANIONS = frozenset({"torchaudio"})
+
+
 @dataclass(frozen=True)
 class TorchWheelPlan:
     """What the wheel workflow should do for one build variant."""
 
-    build_torch_only: bool
+    companions: frozenset[str]
     build_variant_arg: str
-    split_torchvision: bool
-    torch_only_arg: str
+
+    @property
+    def split_torchvision(self) -> bool:
+        return "torchvision" in self.companions
+
+    @property
+    def companion_args(self) -> str:
+        """Explicit ``--build-*`` flags. A sanitizer build needs them: an unset
+        flag is forced off. A normal build builds every checked-out companion."""
+        if not self.build_variant_arg:
+            return ""
+        return " ".join(
+            flag for name, flag in _COMPANION_FLAGS.items() if name in self.companions
+        )
+
+    @property
+    def versions_args(self) -> str:
+        """Arguments that keep write_pytorch_versions.py from requiring a wheel
+        this variant does not build."""
+        skipped = [name for name in _COMPANION_FLAGS if name not in self.companions]
+        if not skipped:
+            return ""
+        if not self.companions:
+            return "--torch-only"
+        return "--skip-wheels " + " ".join(skipped)
 
 
 def plan_for(variant: str) -> TorchWheelPlan:
@@ -70,29 +109,32 @@ def plan_for(variant: str) -> TorchWheelPlan:
         )
     if "asan" in variant:
         return TorchWheelPlan(
-            build_torch_only=True,
+            companions=_ASAN_COMPANIONS,
             build_variant_arg=f"--build-variant={variant}",
-            split_torchvision=False,
-            torch_only_arg="--torch-only",
         )
     return TorchWheelPlan(
-        build_torch_only=False,
+        companions=frozenset(_COMPANION_FLAGS),
         build_variant_arg="",
-        split_torchvision=True,
-        torch_only_arg="",
     )
 
 
 def github_env_lines(plan: TorchWheelPlan) -> list[str]:
     """Environment lines later workflow steps read."""
-    torch_only = "true" if plan.build_torch_only else "false"
-    split = "true" if plan.split_torchvision else "false"
-    return [
-        f"PYTORCH_BUILD_TORCH_ONLY={torch_only}",
+
+    def flag(value: bool) -> str:
+        return "true" if value else "false"
+
+    lines = [
         f"PYTORCH_BUILD_VARIANT_ARG={plan.build_variant_arg}",
-        f"PYTORCH_SPLIT_TORCHVISION={split}",
-        f"PYTORCH_TORCH_ONLY_ARG={plan.torch_only_arg}",
+        f"PYTORCH_COMPANION_ARGS={plan.companion_args}",
+        f"PYTORCH_SPLIT_TORCHVISION={flag(plan.split_torchvision)}",
+        f"PYTORCH_VERSIONS_ARGS={plan.versions_args}",
     ]
+    lines.extend(
+        f"PYTORCH_BUILD_{name.upper()}={flag(name in plan.companions)}"
+        for name in _COMPANION_FLAGS
+    )
+    return lines
 
 
 def write_github_env(plan: TorchWheelPlan, env_file: Path) -> None:
