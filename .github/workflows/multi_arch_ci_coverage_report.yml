@@ -198,7 +198,8 @@ jobs:
             --object-globs="${OBJECT_GLOBS}" \
             --profdata-output="${REPORT_DIR}/coverage.profdata" \
             --lcov-output="${REPORT_DIR}/coverage.info" \
-            --summary-output="${REPORT_DIR}/coverage_summary.txt"
+            --summary-output="${REPORT_DIR}/coverage_summary.txt" \
+            --artifact-only
 
       - name: Print the coverage summary
         run: cat "${REPORT_DIR}/coverage_summary.txt"
