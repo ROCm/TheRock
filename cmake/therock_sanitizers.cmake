@@ -97,6 +97,7 @@ function(therock_sanitizer_configure
       endif()
     endif()
     string(JOIN " " _compile_flags_string ${_compile_flags})
+    message(STATUS "Sanitizer ${_sanitizer} flags for ${subproject_name}: ${_compile_flags_string}")
     string(APPEND _stanza "string(APPEND CMAKE_CXX_FLAGS_INIT \" ${_compile_flags_string}\")\n")
     string(APPEND _stanza "string(APPEND CMAKE_C_FLAGS_INIT \" ${_compile_flags_string}\")\n")
     string(APPEND _stanza "string(APPEND CMAKE_HIP_FLAGS_INIT \" ${_compile_flags_string}\")\n")

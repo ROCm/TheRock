@@ -221,6 +221,12 @@ class SanitizerConfigureTest(unittest.TestCase):
         self.assertEqual(result.amdgpu_targets, gpu_targets)
         self.assertEqual(result.hip_architectures, gpu_targets)
         self.assertIn("UBSAN enabled - GPU_TARGETS unchanged", result.output)
+        self.assertIn(
+            "Sanitizer UBSAN flags for testproj: "
+            "-fsanitize=undefined -fno-omit-frame-pointer "
+            "-fno-sanitize-recover=all -fno-sanitize=vptr",
+            result.output,
+        )
         self.assertNotIn("list(TRANSFORM GPU_TARGETS", result.stanza)
         self.assertEqual(result.resource_rpath, "ON")
 
@@ -247,6 +253,12 @@ class SanitizerConfigureTest(unittest.TestCase):
         self.assertEqual(result.amdgpu_targets, gpu_targets)
         self.assertEqual(result.hip_architectures, gpu_targets)
         self.assertIn("HOST_UBSAN enabled - GPU_TARGETS unchanged", result.output)
+        self.assertIn(
+            "Sanitizer HOST_UBSAN flags for testproj: "
+            "-Xarch_host -fsanitize=undefined -Xarch_host -fno-omit-frame-pointer "
+            "-Xarch_host -fno-sanitize-recover=all -Xarch_host -fno-sanitize=vptr",
+            result.output,
+        )
         self.assertNotIn("list(TRANSFORM GPU_TARGETS", result.stanza)
         self.assertEqual(result.resource_rpath, "ON")
 
