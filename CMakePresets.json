@@ -66,6 +66,50 @@
       "description": "Hidden base for host-only ASAN variants. Like linux-asan-base but scopes instrumentation to host code only (no device-side, no xnack+ required)."
     },
     {
+      "name": "linux-ubsan-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "cacheVariables": {
+        "amd-llvm_BUILD_TYPE": "Release",
+        "therock-host-blas_BUILD_TYPE": "Release",
+        "therock-SuiteSparse_BUILD_TYPE": "Release",
+        "THEROCK_SANITIZER": "UBSAN",
+        "amd-llvm_SANITIZER": "OFF",
+        "amd-llvm_GENERATE_DEBUG_INFO": "OFF",
+        "amd-comgr_SANITIZER": "UBSAN",
+        "hipcc_SANITIZER": "OFF",
+        "hipify_SANITIZER": "OFF",
+        "aqlprofile_SANITIZER": "OFF",
+        "rocprof-trace-decoder_SANITIZER": "OFF",
+        "roctracer_SANITIZER": "OFF",
+        "miopen-hipconv_SANITIZER": "OFF",
+        "THEROCK_FLAG_STAMP_LIBRARY_GIT_VERSIONS": "ON"
+      },
+      "description": "Hidden base for full UBSAN variants. Sets all sanitizer flags and per-subproject overrides. Variants inherit this and only set CMAKE_BUILD_TYPE (and optionally debug flags). UBSAN hardens reports with -fno-sanitize-recover=all -fno-sanitize=vptr and leaves GPU_TARGETS unchanged. miopen-hipconv_SANITIZER (matching the <comp_name>_SANITIZER convention above) disables UBSAN on MIOpen's statically-linked hipconv kernel-launcher code only; ml-libs/CMakeLists.txt translates it into hipconv's own HIPCONV_DISABLE_ASAN option. The ASAN presets' 2GB PC-relative relocation-limit rationale for that override is specific to ASAN's stack instrumentation, but the override is kept for parity with the ASAN presets."
+    },
+    {
+      "name": "linux-host-ubsan-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "cacheVariables": {
+        "amd-llvm_BUILD_TYPE": "Release",
+        "therock-host-blas_BUILD_TYPE": "Release",
+        "therock-SuiteSparse_BUILD_TYPE": "Release",
+        "THEROCK_SANITIZER": "HOST_UBSAN",
+        "amd-llvm_SANITIZER": "OFF",
+        "amd-llvm_GENERATE_DEBUG_INFO": "OFF",
+        "amd-comgr_SANITIZER": "HOST_UBSAN",
+        "hipcc_SANITIZER": "OFF",
+        "hipify_SANITIZER": "OFF",
+        "aqlprofile_SANITIZER": "OFF",
+        "rocprof-trace-decoder_SANITIZER": "OFF",
+        "roctracer_SANITIZER": "OFF",
+        "miopen-hipconv_SANITIZER": "OFF",
+        "THEROCK_FLAG_STAMP_LIBRARY_GIT_VERSIONS": "ON"
+      },
+      "description": "Hidden base for host-only UBSAN variants. Like linux-ubsan-base but scopes instrumentation to host code only (-Xarch_host, no device-side instrumentation). GPU_TARGETS are left unchanged."
+    },
+    {
       "name": "linux-release-asan",
       "displayName": "Linux release ASAN build (no debug info)",
       "description": "CI builds: Release + full ASAN, no debug info. Inherits linux-asan-base.",
@@ -100,6 +144,48 @@
       "displayName": "Linux release host-only ASAN build with debug info",
       "description": "Nightly/release builds: RelWithDebInfo + host-only ASAN + -g1 -gdwarf-4 for stack traces. Inherits linux-host-asan-base.",
       "inherits": "linux-host-asan-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g1 -gdwarf-4",
+        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -g1 -gdwarf-4",
+        "THEROCK_DEBUG_INFO_FLAGS": "-g1 -gdwarf-4"
+      }
+    },
+    {
+      "name": "linux-release-ubsan",
+      "displayName": "Linux release UBSAN build (no debug info)",
+      "description": "CI builds: Release + full UBSAN, no debug info. Inherits linux-ubsan-base.",
+      "inherits": "linux-ubsan-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "linux-release-ubsan-debug",
+      "displayName": "Linux release UBSAN build with debug info",
+      "description": "Nightly/release builds: RelWithDebInfo + full UBSAN + -g1 -gdwarf-4 for stack traces. Inherits linux-ubsan-base.",
+      "inherits": "linux-ubsan-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g1 -gdwarf-4",
+        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -g1 -gdwarf-4",
+        "THEROCK_DEBUG_INFO_FLAGS": "-g1 -gdwarf-4"
+      }
+    },
+    {
+      "name": "linux-release-host-ubsan",
+      "displayName": "Linux release host-only UBSAN build (no debug info)",
+      "description": "CI builds: Release + host-only UBSAN, no debug info. Inherits linux-host-ubsan-base.",
+      "inherits": "linux-host-ubsan-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "linux-release-host-ubsan-debug",
+      "displayName": "Linux release host-only UBSAN build with debug info",
+      "description": "Nightly/release builds: RelWithDebInfo + host-only UBSAN + -g1 -gdwarf-4 for stack traces. Inherits linux-host-ubsan-base.",
+      "inherits": "linux-host-ubsan-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g1 -gdwarf-4",

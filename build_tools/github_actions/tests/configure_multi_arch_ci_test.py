@@ -24,10 +24,11 @@ import fetch_test_configurations
 import configure_pytorch_release_matrix as pytorch_release_matrix
 from amdgpu_family_matrix import (
     MULTI_GPU_RUNNER_KEYS,
+    amdgpu_family_info_matrix,
     get_all_families_for_trigger_types,
 )
 from configure_multi_arch_ci_summary import format_summary
-from workflow_utils import WORKFLOWS_DIR
+from workflow_utils import WORKFLOWS_DIR, get_workflow_job, load_workflow
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1058,6 +1059,14 @@ class TestShouldSkipCI(unittest.TestCase):
             # The asan variant label check applies when no opt-in input is set.
             ("asan", "", "", [], True),
             ("asan", "", "", ["ci:asan"], False),
+            # UBSAN uses its own per-workflow opt-in label and has no global
+            # variant label gate.
+            ("ubsan", "ci:ubsan", "", [], True),
+            ("ubsan", "ci:ubsan", "", ["ci:ubsan"], False),
+            ("host-ubsan", "ci:ubsan", "", ["ci:ubsan"], False),
+            ("ubsan-debug", "ci:ubsan", "", ["ci:asan"], True),
+            ("host-ubsan-debug", "ci:ubsan", "", ["ci:ubsan"], False),
+            ("ubsan", "", "", [], False),
             # Opt-out wins over opt-in.
             ("host-asan", "ci:a", "ci:b", ["ci:a", "ci:b"], True),
             ("host-asan", "", "ci:b", ["ci:b", "ci:asan"], True),
@@ -3504,6 +3513,69 @@ class TestExpandBuildConfigs(unittest.TestCase):
         # Windows has no asan variant config at all.
         self.assertIsNone(result.windows)
 
+    def test_ubsan_variants_expand_from_family_matrix(self):
+        """UBSAN variants use their preset, suffix, artifact group, and runner."""
+        matrix_family = amdgpu_family_info_matrix["gfx94x"]["linux"]
+        regular_runner = matrix_family["test-runs-on"]
+        sandbox_runner = matrix_family["test-runs-on-sandbox"]
+        cases = {
+            "ubsan": (
+                "linux-release-ubsan",
+                "ubsan",
+                "multi-arch-ubsan",
+            ),
+            "host-ubsan": (
+                "linux-release-host-ubsan",
+                "host-ubsan",
+                "multi-arch-host-ubsan",
+            ),
+            "ubsan-debug": (
+                "linux-release-ubsan-debug",
+                "ubsan",
+                "multi-arch-ubsan",
+            ),
+            "host-ubsan-debug": (
+                "linux-release-host-ubsan-debug",
+                "host-ubsan",
+                "multi-arch-host-ubsan",
+            ),
+        }
+        for variant, (preset, suffix, artifact_group) in cases.items():
+            with self.subTest(variant=variant):
+                result = cm.expand_build_configs(
+                    ci_inputs=self._inputs(
+                        event_name="workflow_dispatch",
+                        build_variant=variant,
+                    ),
+                    git_context=cm.GitContext.empty(),
+                    targets=cm.TargetSelection(linux_families=["gfx94x"]),
+                    jobs=_jobs(build_pytorch=False),
+                )
+                self.assertIsNotNone(result.linux)
+                self.assertIsNone(result.windows)
+                linux = result.linux
+                self.assertEqual(linux.build_variant_label, variant)
+                self.assertEqual(linux.build_variant_cmake_preset, preset)
+                self.assertEqual(linux.build_variant_suffix, suffix)
+                self.assertEqual(linux.artifact_group, artifact_group)
+                entry = linux.per_family_info[0]
+                self.assertEqual(entry["amdgpu_family"], "gfx94X-dcgpu")
+                self.assertEqual(entry["test-runs-on"], regular_runner)
+                self.assertNotEqual(entry["test-runs-on"], sandbox_runner)
+
+    def test_ubsan_variants_not_available_on_windows(self):
+        result = cm.expand_build_configs(
+            ci_inputs=self._inputs(
+                event_name="workflow_dispatch",
+                build_variant="ubsan",
+            ),
+            git_context=cm.GitContext.empty(),
+            targets=cm.TargetSelection(windows_families=["gfx110x"]),
+            jobs=_jobs(build_pytorch=False),
+        )
+        self.assertIsNone(result.linux)
+        self.assertIsNone(result.windows)
+
     @patch("configure_multi_arch_ci.get_latest_python_package_version")
     def test_asan_python_packages_follow_requests_and_pytorch(self, lookup):
         """ASan builds Python packages when requested or when PyTorch needs them.
@@ -4062,6 +4134,15 @@ class TestExpandBuildConfigs(unittest.TestCase):
     def test_non_asan_variant_ignores_sandbox_runner(self):
         entry = self._expand_mock_family("tsan", sandbox="linux-sandbox-runner")
         self.assertEqual(entry["test-runs-on"], "linux-regular-runner")
+
+    def test_ubsan_variants_ignore_sandbox_runner(self):
+        """UBSAN needs no ASAN sandbox pool and uses the regular runner."""
+        for variant in ("ubsan", "host-ubsan", "ubsan-debug", "host-ubsan-debug"):
+            with self.subTest(variant=variant):
+                entry = self._expand_mock_family(
+                    variant, sandbox="linux-sandbox-runner"
+                )
+                self.assertEqual(entry["test-runs-on"], "linux-regular-runner")
 
     def test_test_rocm_skip_disables_tests(self):
         entry = self._expand_mock_family(
@@ -4818,6 +4899,30 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
             f"  In YAML but not Python: {yaml_fields - python_fields}\n"
             f"  In Python but not YAML: {python_fields - yaml_fields - unused_fields}",
         )
+
+    def test_ubsan_workflow_forwards_thin_wrapper_policy(self):
+        """multi_arch_ci_ubsan.yml forwards UBSAN variant and build-only policy."""
+        workflow = load_workflow(WORKFLOWS_DIR / "multi_arch_ci_ubsan.yml")
+        job = get_workflow_job(workflow, "ubsan")
+        self.assertEqual(job["uses"], "./.github/workflows/multi_arch_ci.yml")
+        with_ = job["with"]
+        self.assertEqual(with_["pull_request_opt_in_label"], "ci:ubsan")
+        self.assertEqual(with_["windows_amdgpu_families"], "")
+        for flag in (
+            "build_python_packages",
+            "build_pytorch",
+            "build_jax",
+            "build_native_linux",
+            "build_native_windows",
+        ):
+            with self.subTest(flag=flag):
+                self.assertIs(with_[flag], False)
+        self.assertIn("inputs.build_variant", with_["build_variant"])
+        self.assertIn("inputs.linux_amdgpu_families", with_["linux_amdgpu_families"])
+        self.assertIn("'gfx94x'", with_["linux_amdgpu_families"])
+        self.assertIn("inputs.run_rocm_tests", with_["run_rocm_tests"])
+        self.assertIn("pull_request", with_["run_rocm_tests"])
+        self.assertIn("pull_request", with_["force_build_only"])
 
 
 class TestTriggerBasedTestFiltering(unittest.TestCase):

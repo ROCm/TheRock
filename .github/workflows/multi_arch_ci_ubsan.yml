@@ -1,0 +1,157 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Per-variant UBSAN workflow: manual dispatch, plus pull requests labeled
+# ci:ubsan.
+#
+# This is a thin entry point: it forwards to multi_arch_ci.yml so the setup,
+# Linux build/test and summary jobs stay defined in exactly one place. All this
+# file owns is the UBSAN policy (variant, default GPU families, build-only
+# package surface) and the dispatch, workflow_call and pull request surface.
+#
+# Pull requests run only with the ci:ubsan label. They build gfx94x plus any
+# families added by arch labels (e.g. ci:run-all-archs) and test gfx94x plus
+# any family a ci:gfx* label names.
+#
+# UBSAN variants instrument host code (`-Xarch_host -fsanitize=undefined`) and,
+# for the non-host variants, device code too. The sanitizer flags live in
+# cmake/therock_sanitizers.cmake. Unlike ASAN, UBSAN needs no dedicated sandbox
+# runner pool, so each family's regular test runner is used.
+#
+# UBSAN CI is build-only for packages: Python, PyTorch, JAX and native Linux and
+# Windows packages are disabled, and nothing is published from this workflow.
+#
+# Notes on security:
+#   * Runs from the higher-trust `workflow_dispatch` event and from lower
+#     trust `pull_request` events, so no secrets are forwarded to child
+#     workflows.
+
+name: Multi-Arch CI UBSAN
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_variant:
+        type: choice
+        description: "UBSAN variant: ubsan/host-ubsan (host-only instrumentation for host-*), or their -debug forms with debug info."
+        options:
+          - ubsan
+          - host-ubsan
+          - ubsan-debug
+          - host-ubsan-debug
+        default: ubsan
+      linux_amdgpu_families:
+        type: string
+        description: "Insert comma-separated list of Linux GPU families to build and test. ex: gfx94X, gfx950"
+        default: "gfx94x"
+      pr_labels:
+        type: string
+        description: "Comma-separated PR labels (e.g. test:rocprim,test_filter:quick)."
+        default: ""
+      build_stages:
+        type: string
+        default: ""
+        description: "Comma-separated allowlist of build stages (empty = build all). Stages outside this list are skipped entirely."
+      changed_projects:
+        type: string
+        default: ""
+        description: >-
+          Comma-separated list of changed project paths (e.g., 'projects/rocprim')
+          used to scope test selection (empty = derive from the event).
+      prebuilt_stages:
+        type: string
+        default: ""
+        description: "Comma-separated build stages to skip (or 'all' for all stages); artifacts are copied from baseline_run_id instead"
+      baseline_run_id:
+        type: string
+        default: ""
+        description: "Workflow run ID to copy prebuilt stage artifacts from; required when prebuilt_stages is set"
+      ref:
+        type: string
+        default: ""
+        description: "Branch, tag, or SHA of the source to build (empty = the ref this workflow was dispatched from)"
+      run_rocm_tests:
+        type: string
+        default: ""
+        description: "'true'/'false' to force test jobs on or off; empty runs tests on everything except pull requests"
+  workflow_call:
+    inputs:
+      build_variant:
+        type: string
+        default: "ubsan"
+      linux_amdgpu_families:
+        type: string
+        default: "gfx94x"
+      pr_labels:
+        type: string
+        default: ""
+      build_stages:
+        type: string
+        default: ""
+      changed_projects:
+        type: string
+        default: ""
+      prebuilt_stages:
+        type: string
+        default: ""
+      baseline_run_id:
+        type: string
+        default: ""
+      ref:
+        type: string
+        default: ""
+      run_rocm_tests:
+        type: string
+        default: ""
+  pull_request:
+    types:
+      - labeled
+      - opened
+      - synchronize
+      - ready_for_review
+      - converted_to_draft
+
+permissions:
+  contents: read
+  actions: read # Required for stage reuse feature to query workflow runs
+
+concurrency:
+  # One UBSAN run at a time per ref; a newer run supersedes an in-flight
+  # one so a manual dispatch is not queued behind an earlier run.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ubsan:
+    uses: ./.github/workflows/multi_arch_ci.yml
+    with:
+      build_variant: ${{ inputs.build_variant || 'ubsan' }}
+      # PRs run UBSAN CI only with this label.
+      pull_request_opt_in_label: "ci:ubsan"
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx94x' }}
+      windows_amdgpu_families: ""
+      pr_labels: ${{ inputs.pr_labels || '' }}
+      build_stages: ${{ inputs.build_stages || '' }}
+      changed_projects: ${{ inputs.changed_projects || '' }}
+      prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
+      baseline_run_id: ${{ inputs.baseline_run_id || '' }}
+      # 'true'/'false' force tests on/off; empty runs tests on everything
+      # except pull requests.
+      run_rocm_tests: >-
+        ${{ fromJSON((inputs.run_rocm_tests == 'true' || inputs.run_rocm_tests == 'false')
+            && inputs.run_rocm_tests
+            || (github.event_name != 'pull_request' && 'true' || 'false')) }}
+      # Pull requests are build-only; multi_arch_ci.yml otherwise ignores
+      # run_rocm_tests=false on pull_request events.
+      force_build_only: ${{ github.event_name == 'pull_request' }}
+      # Build-only package surface: no Python, PyTorch, JAX or native packages.
+      build_python_packages: false
+      build_pytorch: false
+      build_jax: false
+      build_native_linux: false
+      build_native_windows: false
+      ref: ${{ inputs.ref || '' }}
+    permissions:
+      contents: read
+      actions: read # Required by multi_arch_ci.yml
+      id-token: write # Authenticate to AWS for build artifacts

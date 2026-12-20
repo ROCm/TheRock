@@ -27,6 +27,7 @@ from amdgpu_family_matrix import (
     get_build_runner_labels,
     get_wsl_test_runner,
     is_framework_test_disabled_for_family,
+    is_ubsan,
     load_external_runner_config,
     select_build_runner,
 )
@@ -288,6 +289,75 @@ class TestBuildVariantDataFlow(unittest.TestCase):
         self.assertEqual(
             result["mock-family"]["linux"]["build_variants"], self.VARIANTS
         )
+
+
+class TestUBSANVariants(unittest.TestCase):
+    """UBSAN build variants and family enablement mirror ASAN support."""
+
+    UBSAN_VARIANTS = {
+        "ubsan": ("ubsan", "ubsan", "linux-release-ubsan"),
+        "host-ubsan": ("host-ubsan", "host-ubsan", "linux-release-host-ubsan"),
+        "ubsan-debug": ("ubsan-debug", "ubsan", "linux-release-ubsan-debug"),
+        "host-ubsan-debug": (
+            "host-ubsan-debug",
+            "host-ubsan",
+            "linux-release-host-ubsan-debug",
+        ),
+    }
+
+    def test_ubsan_variants_defined_for_linux_only(self):
+        variants = amdgpu_family_matrix.all_build_variants
+        for name, (label, suffix, preset) in self.UBSAN_VARIANTS.items():
+            with self.subTest(variant=name):
+                config = variants["linux"][name]
+                self.assertEqual(config["build_variant_label"], label)
+                self.assertEqual(config["build_variant_suffix"], suffix)
+                self.assertEqual(config["build_variant_cmake_preset"], preset)
+                self.assertNotIn(name, variants["windows"])
+
+        for family_name, family in ALL_FAMILIES.items():
+            if "windows" not in family:
+                continue
+            with self.subTest(family=family_name):
+                self.assertFalse(
+                    set(family["windows"]["build_variants"])
+                    & set(self.UBSAN_VARIANTS)
+                )
+
+    def test_family_ubsan_enablement(self):
+        expected = {
+            "gfx94x": set(self.UBSAN_VARIANTS),
+            "gfx950": set(self.UBSAN_VARIANTS),
+            "gfx125x": {"host-ubsan", "host-ubsan-debug"},
+            "gfx90a": {"ubsan-debug", "host-ubsan"},
+        }
+        matrix = amdgpu_family_matrix.amdgpu_family_info_matrix
+        for family_name, family in matrix.items():
+            if "linux" not in family:
+                continue
+            with self.subTest(family=family_name):
+                self.assertEqual(
+                    set(family["linux"]["build_variants"])
+                    & set(self.UBSAN_VARIANTS),
+                    expected.get(family_name, set()),
+                )
+
+    def test_is_ubsan(self):
+        cases = [
+            ("ubsan", True),
+            ("host-ubsan", True),
+            ("ubsan-debug", True),
+            ("host-ubsan-debug", True),
+            ("release", False),
+            ("asan", False),
+            ("host-asan-debug", False),
+            ("", False),
+        ]
+        for variant, expected in cases:
+            with self.subTest(variant=variant), patch.dict(
+                os.environ, {"BUILD_VARIANT": variant}
+            ):
+                self.assertEqual(is_ubsan(), expected)
 
 
 class TestExternalConfig(unittest.TestCase):
@@ -668,6 +738,9 @@ class TestBuildRunnerSelection(unittest.TestCase):
             ("linux", "release", "native_package", "aws-linux-scale-rocm-small"),
             ("linux", "asan", "native_package", "aws-linux-scale-rocm-medium"),
             ("linux", "tsan", "native_package", "aws-linux-scale-rocm-medium"),
+            ("linux", "ubsan", "large", "aws-linux-scale-rocm-large"),
+            ("linux", "host-ubsan", "small", "aws-linux-scale-rocm-small"),
+            ("linux", "ubsan-debug", "native_package", "aws-linux-scale-rocm-medium"),
         ]
         with patch("random.SystemRandom.random", return_value=0.5):
             for platform, variant, size, expected in cases:
@@ -707,6 +780,7 @@ class TestWslTestRunnerSelection(unittest.TestCase):
             # Follows the family's Linux GPU test decision.
             ([], "nightly", "", "release", wsl_family, ""),
             ([], "nightly", "linux-runner", "asan", wsl_family, ""),
+            ([], "nightly", "linux-runner", "ubsan", wsl_family, ""),
             ([], "nightly", "linux-runner", "release", {}, ""),
         ]
         for labels, release_type, test_runs_on, variant, info, expected in cases:

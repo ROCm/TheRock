@@ -30,6 +30,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:exactly`               | Build and test only the architectures named by the `ci:gfx...` labels, dropping the defaults. See [Running exactly the architectures you label](#running-exactly-the-architectures-you-label).    |
 | `ci:asan`                  | Enable ASAN CI builds and tests. ASAN CI is skipped by default on PRs unless this label is present.                                                                                               |
 | `ci:host-asan`             | Run host-ASAN CI (`multi_arch_ci_host_asan.yml`): build and test gfx90a.                                                                                                                          |
+| `ci:ubsan`                 | Run UBSAN CI (`multi_arch_ci_ubsan.yml`): build gfx94x by default (PRs are build-only; dispatch also offers `host-ubsan` and debug variants and can run tests).                                  |
 | `ci:windows-driver`        | Enable Windows driver CI, which builds Comgr and the HIP/OpenCL runtimes with the `windows-release-driver` preset. Skipped by default on PRs unless this label is present.                        |
 | `ci:run-multi-gpu`         | Opt-in to running multi-GPU tests.                                                                                                                                                                |
 | `ci:run-wsl`               | Also test the Linux build on the WSL GPU runner (`test-runs-on-wsl`), as non-blocking `Test <family> (WSL)` jobs for WSL-capable components (hip-tests, rocrtst). Adds to native tests.           |
@@ -149,6 +150,15 @@ TheRock's own workflows set the inputs as follows:
   pull request. Because the opt-in check runs before the `asan` variant check, a
   pull request with only `ci:host-asan` is skipped by a caller that keeps the
   `ci:asan` default. Add `ci:asan` to run it.
+- [`multi_arch_ci_ubsan.yml`](../../.github/workflows/multi_arch_ci_ubsan.yml)
+  calls main CI with `pull_request_opt_in_label: "ci:ubsan"` and the UBSAN
+  build variants (`ubsan`, `host-ubsan`, `ubsan-debug`, and
+  `host-ubsan-debug`), defaulting `linux_amdgpu_families` to `gfx94x`. UBSAN
+  builds are build-only for packages: Python, PyTorch, JAX, and native Linux
+  and Windows packages are disabled. Pull requests are build-only for tests as
+  well (`force_build_only`); manual dispatches run tests unless
+  `run_rocm_tests: false`. UBSAN needs no ASAN sandbox runner, so tests use each
+  family's regular runner.
 
 #### Build/Test-specific architecture labels
 
@@ -217,9 +227,10 @@ family, and builds are unaffected.
 
 With the default (`true`):
 
-- The sanitizer nightly-only test gates no longer exist. `asan`, `host-asan` and
-  their `-debug` variants run tests on pull request, push, schedule and
-  `workflow_dispatch` events wherever `tests_on_trigger` and runners allow.
+- The sanitizer nightly-only test gates no longer exist. `asan`, `host-asan`,
+  `ubsan`, `host-ubsan` and their `-debug` variants run tests on pull request,
+  push, schedule and `workflow_dispatch` events wherever `tests_on_trigger` and
+  runners allow.
 - `tests_on_trigger`, `ci:test:gfx...`, `ci:build:gfx...`, `ci:cpu-test-only`
   and `run-full-tests-only` behave as described elsewhere in this document.
 
