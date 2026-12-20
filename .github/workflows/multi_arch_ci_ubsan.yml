@@ -29,6 +29,11 @@
 name: Multi-Arch CI UBSAN
 
 on:
+  # Temporary dev-branch trigger so the UBSAN workflow can run before it is on
+  # the default branch (workflow_dispatch requires the workflow on main).
+  push:
+    branches:
+      - users/sa-faizal/ubsan
   workflow_dispatch:
     inputs:
       build_variant:
