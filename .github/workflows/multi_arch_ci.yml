@@ -128,10 +128,6 @@ on:
       run_rocm_tests:
         type: boolean
         default: true
-      force_build_only:
-        description: "Force build-only behavior on every event, including pull requests: disables ROCm tests and package/framework builds."
-        type: boolean
-        default: false
       build_python_packages:
         type: boolean
         default: true
@@ -218,12 +214,12 @@ jobs:
       stage_reuse_mode: ${{ inputs.stage_reuse_mode || 'dry-run' }}
       stage_reuse_max_age_hours: ${{ inputs.stage_reuse_max_age_hours || '72' }}
       stage_reuse_commit_history: ${{ inputs.stage_reuse_commit_history || '50' }}
-      run_rocm_tests: ${{ !inputs.force_build_only && (github.event_name != 'workflow_dispatch' || inputs.run_rocm_tests) }}
-      build_python_packages: ${{ !inputs.force_build_only && (github.event_name != 'workflow_dispatch' || inputs.build_python_packages) }}
-      build_pytorch: ${{ !inputs.force_build_only && (github.event_name != 'workflow_dispatch' || inputs.build_pytorch) }}
-      build_jax: ${{ !inputs.force_build_only && (github.event_name != 'workflow_dispatch' || inputs.build_jax) }}
-      build_native_linux: ${{ !inputs.force_build_only && (github.event_name != 'workflow_dispatch' || inputs.build_native_linux) }}
-      build_native_windows: ${{ !inputs.force_build_only && (github.event_name != 'workflow_dispatch' || inputs.build_native_windows) }}
+      run_rocm_tests: ${{ github.event_name != 'workflow_dispatch' || inputs.run_rocm_tests }}
+      build_python_packages: ${{ github.event_name != 'workflow_dispatch' || inputs.build_python_packages }}
+      build_pytorch: ${{ github.event_name != 'workflow_dispatch' || inputs.build_pytorch }}
+      build_jax: ${{ github.event_name != 'workflow_dispatch' || inputs.build_jax }}
+      build_native_linux: ${{ github.event_name != 'workflow_dispatch' || inputs.build_native_linux }}
+      build_native_windows: ${{ github.event_name != 'workflow_dispatch' || inputs.build_native_windows }}
       build_stages: ${{ inputs.build_stages || '' }}
       changed_projects: ${{ inputs.changed_projects || '' }}
 

@@ -9,8 +9,8 @@ Sanitizers can be enabled via the `THEROCK_SANITIZER` variable. We will be exten
   - You don't have xnack-capable hardware (gfx942, gfx950)
   - You want faster builds (no xnack+ kernel variants)
   - You only need to catch host-side memory errors
-- `UBSAN` : Enables UndefinedBehaviorSanitizer for host and device code (`-fsanitize=undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -fno-sanitize=vptr`). GPU targets are left unchanged (no xnack+ munging) and no xnack-capable hardware is required.
-- `HOST_UBSAN` : Enables host-side UBSAN only, using host-scoped flags (`-Xarch_host -fsanitize=undefined -Xarch_host -fno-omit-frame-pointer -Xarch_host -fno-sanitize-recover=all -Xarch_host -fno-sanitize=vptr`) without device-side instrumentation. GPU targets are left unchanged.
+- `UBSAN` : Enables UndefinedBehaviorSanitizer on host and device (`-fsanitize=undefined`). GPU targets stay unchanged.
+- `HOST_UBSAN` : Enables host-side UBSAN only (`-Xarch_host -fsanitize=undefined`).
 - `OFF` : Explicitly disable sanitizers.
 
 The sanitizer selection can be controlled per project by using a variable of the form `{subproject}_SANITIZER={VALUE}`. This is most commonly used to disable santiziers for specific projects once enabled globally.
@@ -23,24 +23,18 @@ In order to simplify use, the following presets are available for setting up spe
 
 - `--preset linux-release-asan`: Full ASAN build with both host and device instrumentation. Enables ASAN globally and selectively disables it for the compiler and certain system libraries that are not yet ready for generic sanitizer builds. Requires xnack-capable hardware (gfx942, gfx950) at runtime.
 - `--preset linux-release-host-asan`: Host-only ASAN build without device-side instrumentation. Same as above but GPU_TARGETS are not modified to include xnack+ variants. Can run on any GPU hardware.
-- `--preset linux-release-ubsan`: Full UBSAN build with host and device instrumentation, using the same per-subproject overrides as the ASAN presets. GPU_TARGETS are not modified to include xnack+ variants. `hip-tests` is overridden to `HOST_UBSAN` (`hip-tests_SANITIZER=HOST_UBSAN`) because its standalone `--cuda-device-only` `.code` compile commands do not link the device UBSAN runtime.
-- `--preset linux-release-ubsan-debug`: Same as `linux-release-ubsan`, but `RelWithDebInfo` with `-O2 -g1 -gdwarf-4` for symbolized stack traces.
-- `--preset linux-release-host-ubsan`: Host-only UBSAN build without device-side instrumentation (`-Xarch_host`). GPU_TARGETS are unchanged.
-- `--preset linux-release-host-ubsan-debug`: Same as `linux-release-host-ubsan`, but `RelWithDebInfo` with `-O2 -g1 -gdwarf-4`.
+- `--preset linux-release-ubsan`: Full UBSAN build. The `hip-tests` standalone device builds do not link the UBSAN runtime, so this preset uses `HOST_UBSAN` for that project.
+- `--preset linux-release-host-ubsan`: Host-only UBSAN build without device-side instrumentation.
 - TODO: compiler-asan preset: We will enable a build mode such that the compiler and base libraries can also be instrumented. We will use this for qualifying compiler builds but not generally for *using* the compiler.
-
-The UBSAN presets are driven by the [`Multi-Arch CI UBSAN`](../../.github/workflows/multi_arch_ci_ubsan.yml) workflow (`multi_arch_ci_ubsan.yml`) and `.github/workflows/multi_arch_ci.yml` through the `ubsan` build variant family.
 
 ## Sanitizer Aware Project Development
 
-### GFX Target Munging (ASAN and TSAN only)
+### GFX Target Munging (ASAN only)
 
 When using full `ASAN` mode (not `HOST_ASAN`), certain GFX targets have special hardware support for device-side ASAN. This is enabled transparently where available by changing the `GPU_TARGETS` variable propagated to sub-projects:
 
 - `gfx942` -> `gfx942:xnack+`
 - `gfx950` -> `gfx950:xnack+`
-
-`UBSAN` and `HOST_UBSAN` leave `GPU_TARGETS` unchanged; no xnack+ target munging is performed. Sub-projects receive a status message stating that the sanitizer is enabled with `GPU_TARGETS` unchanged.
 
 Some sub-projects have strict gfx target checks that do not allow these extends target specifiers. In general, sub-projects should take targets as given vs trying to guess whether some should be ASAN enabled.
 
@@ -48,8 +42,8 @@ Some sub-projects have strict gfx target checks that do not allow these extends 
 
 When a project is configured for sanitizers, it will have certain variables injected into it. While it is often possible to not require projects to have any special knowledge of what sanitizer they were compiled for, some do need to know. For these cases, it can be necessary to use these special variables so injected.
 
-- `THEROCK_SANITIZER={ASAN|HOST_ASAN|UBSAN|HOST_UBSAN|TSAN}` : Set if a sanitizer is active for the project and indicates which one. `ASAN` and `UBSAN` enable both host and device instrumentation; `HOST_ASAN` and `HOST_UBSAN` enable host-only instrumentation.
-- `THEROCK_SANITIZER_LAUNCHER` : If invoking certain tools at build time that dynamically link to a shared library compiled with a sanitizer, you need to prefix it with this value as `${THEROCK_SANITIZER_LAUNCHER}` (not surrounded in quotes so it can expand to multiple terms). This is most commonly needed for invoking system-python and importing native extensions that were built in the project with ASAN. This is set for `ASAN`, `HOST_ASAN`, `UBSAN`, `HOST_UBSAN` and `TSAN` modes; the UBSAN runtime is resolved as `libclang_rt.ubsan_standalone.so` (or the legacy `libclang_rt.ubsan_standalone-<arch>.so`).
+- `THEROCK_SANITIZER={ASAN|HOST_ASAN|UBSAN|HOST_UBSAN}` : Set if a sanitizer is active for the project and indicates which one. The `HOST_` variants instrument only host code.
+- `THEROCK_SANITIZER_LAUNCHER` : If invoking certain tools at build time that dynamically link to a shared library compiled with a sanitizer, you need to prefix it with this value as `${THEROCK_SANITIZER_LAUNCHER}` (not surrounded in quotes so it can expand to multiple terms). This is most commonly needed for invoking system-python and importing native extensions that were built in the project with ASAN. This is set for both full and host-only builds.
 
 You are recommended to code defensively with patterns like:
 
@@ -188,39 +182,6 @@ export LD_PRELOAD="${ASAN_LIB_PATH%/*}/$ASAN_LIB_NAME:${ROCM_ASAN_PATH}/lib/liba
 > not a full path — that is why `ASAN_LIB_PATH` (derived from the host variant
 > in Step 2) is used to supply the directory. Add or remove libraries from
 > `LD_PRELOAD` depending on which ROCm components you need to instrument.
-
-## Using UBSan-Instrumented Libraries
-
-UBSAN builds use the same build and test plumbing as ASAN, with a few important
-differences:
-
-- **No xnack munging or `HSA_XNACK` requirement.** Both `UBSAN` and
-  `HOST_UBSAN` leave `GPU_TARGETS` unchanged. Full `UBSAN` still passes
-  `-fsanitize=undefined` to HIP/C/C++ compilation, while `HOST_UBSAN` scopes
-  the flags with `-Xarch_host`.
-- **Hardened reporting.** UBSAN compiles and links with
-  `-fno-sanitize-recover=all` and `-fno-sanitize=vptr`, so the first report
-  aborts the process instead of recovering. The link line uses
-  `-fsanitize=undefined` and clang's `-shared-libsan`.
-- **Runtime library.** The shared runtime is
-  `<clang-resource-dir>/lib/<triple>/libclang_rt.ubsan_standalone.so` or the
-  legacy `<clang-resource-dir>/lib/linux/libclang_rt.ubsan_standalone-<arch>.so`.
-  Instrumented libraries carry an RPATH to it, and unlike ASAN, uninstrumented
-  binaries that merely load UBSAN-instrumented libraries do not abort on a
-  runtime link-order check, so preloading is optional. The
-  `THEROCK_SANITIZER_LAUNCHER` for UBSAN prefixes build-time tools with
-  `LD_PRELOAD` using this runtime.
-- **Test environment.** No LeakSanitizer suppressions are needed for UBSAN.
-  Resolve `llvm-symbolizer` and the runtime for test jobs (the
-  `build_tools/github_actions/configure_ubsan_env.py` helper exports
-  `UBSAN_RUNTIME_PATH`, `UBSAN_SYMBOLIZER_PATH` and an appropriate
-  `LD_LIBRARY_PATH`). Typical UBSAN test settings are
-  `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`.
-- **CI workflow.** UBSAN CI is defined in
-  `.github/workflows/multi_arch_ci_ubsan.yml` (`multi_arch_ci_ubsan.yml`),
-  which forwards to `multi_arch_ci.yml` with the `ubsan`/`host-ubsan` and
-  `-debug` build variants. It runs for manual dispatches and for pull requests
-  labeled `ci:ubsan`.
 
 ## Troubleshooting
 

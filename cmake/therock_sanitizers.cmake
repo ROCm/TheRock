@@ -37,35 +37,21 @@ function(therock_sanitizer_configure
   # ASAN: Full host+device address sanitizer (xnack+ GPU targets for gfx942, gfx950)
   # HOST_ASAN: Host-only address sanitizer (no device-side instrumentation)
   # TSAN: Thread sanitizer.
-  # UBSAN: Full undefined behavior sanitizer.
-  # HOST_UBSAN: Host-only undefined behavior sanitizer (no device-side instrumentation)
   set(_stanza)
-  if(_sanitizer STREQUAL "ASAN" OR
-     _sanitizer STREQUAL "HOST_ASAN" OR
-     _sanitizer STREQUAL "TSAN" OR
-     _sanitizer STREQUAL "UBSAN" OR
-     _sanitizer STREQUAL "HOST_UBSAN")
+  if(_sanitizer STREQUAL "ASAN" OR _sanitizer STREQUAL "HOST_ASAN" OR
+     _sanitizer STREQUAL "UBSAN" OR _sanitizer STREQUAL "HOST_UBSAN" OR
+     _sanitizer STREQUAL "TSAN")
     string(APPEND _stanza "set(THEROCK_SANITIZER \"${_sanitizer}\")\n")
 
     # Set the compiler sanitizer string for the command line.
     set(_sanitizer_string "address")
-    if(_sanitizer STREQUAL "TSAN")
-      set(_sanitizer_string "thread")
-    elseif(_sanitizer STREQUAL "UBSAN" OR _sanitizer STREQUAL "HOST_UBSAN")
-      set(_sanitizer_string "undefined")
-    endif()
-
-    set(_host_scoped FALSE)
-    if(_sanitizer STREQUAL "HOST_ASAN" OR _sanitizer STREQUAL "HOST_UBSAN")
-      set(_host_scoped TRUE)
-    endif()
-    set(_is_ubsan FALSE)
     if(_sanitizer STREQUAL "UBSAN" OR _sanitizer STREQUAL "HOST_UBSAN")
-      set(_is_ubsan TRUE)
+      set(_sanitizer_string "undefined")
+    elseif(_sanitizer STREQUAL "TSAN")
+      set(_sanitizer_string "thread")
     endif()
 
-    set(_compile_flags)
-    if(_host_scoped)
+    if(_sanitizer STREQUAL "HOST_ASAN" OR _sanitizer STREQUAL "HOST_UBSAN")
       # Scope to host arch only so HIP device -cc1 never sees -fsanitize=*.
       # Avoids: (1) -Woption-ignored on gfx942 without :xnack+ (MIOpen failure due to -Werror)
       #         (2) handleSanitizeOption dropping all device -I/-D with -fno-gpu-sanitize (Bug in Driver)
@@ -75,32 +61,16 @@ function(therock_sanitizer_configure
       # via CMake's native HIP language support, which reads CMAKE_HIP_FLAGS
       # (seeded from CMAKE_HIP_FLAGS_INIT), not CMAKE_CXX_FLAGS. Without this,
       # such .hip sources silently get zero sanitizer instrumentation.
-      list(APPEND _compile_flags
-        "-Xarch_host" "-fsanitize=${_sanitizer_string}"
-        "-Xarch_host" "-fno-omit-frame-pointer")
-      if(_is_ubsan)
-        # Standard ROCm UBSAN hardening: abort on the first report instead of
-        # recovering, and ignore vptr checks (mostly triggered by LLVM RTTI use).
-        list(APPEND _compile_flags
-          "-Xarch_host" "-fno-sanitize-recover=all"
-          "-Xarch_host" "-fno-sanitize=vptr")
-      endif()
+      string(APPEND _stanza "string(APPEND CMAKE_CXX_FLAGS_INIT \" -Xarch_host -fsanitize=${_sanitizer_string} -Xarch_host -fno-omit-frame-pointer\")\n")
+      string(APPEND _stanza "string(APPEND CMAKE_C_FLAGS_INIT \" -Xarch_host -fsanitize=${_sanitizer_string} -Xarch_host -fno-omit-frame-pointer\")\n")
+      string(APPEND _stanza "string(APPEND CMAKE_HIP_FLAGS_INIT \" -Xarch_host -fsanitize=${_sanitizer_string} -Xarch_host -fno-omit-frame-pointer\")\n")
     else()
       # TODO: Support ASAN_STATIC/TSAN_STATIC to use static sanitizer linkage. Shared is almost always the right thing,
       # so make the sanitizer imply shared linkage.
-      list(APPEND _compile_flags
-        "-fsanitize=${_sanitizer_string}" "-fno-omit-frame-pointer")
-      if(_is_ubsan)
-        # Standard ROCm UBSAN hardening: abort on the first report instead of
-        # recovering, and ignore vptr checks (mostly triggered by LLVM RTTI use).
-        list(APPEND _compile_flags "-fno-sanitize-recover=all" "-fno-sanitize=vptr")
-      endif()
+      string(APPEND _stanza "string(APPEND CMAKE_CXX_FLAGS_INIT \" -fsanitize=${_sanitizer_string} -fno-omit-frame-pointer\")\n")
+      string(APPEND _stanza "string(APPEND CMAKE_C_FLAGS_INIT \" -fsanitize=${_sanitizer_string} -fno-omit-frame-pointer\")\n")
+      string(APPEND _stanza "string(APPEND CMAKE_HIP_FLAGS_INIT \" -fsanitize=${_sanitizer_string} -fno-omit-frame-pointer\")\n")
     endif()
-    string(JOIN " " _compile_flags_string ${_compile_flags})
-    message(STATUS "Sanitizer ${_sanitizer} flags for ${subproject_name}: ${_compile_flags_string}")
-    string(APPEND _stanza "string(APPEND CMAKE_CXX_FLAGS_INIT \" ${_compile_flags_string}\")\n")
-    string(APPEND _stanza "string(APPEND CMAKE_C_FLAGS_INIT \" ${_compile_flags_string}\")\n")
-    string(APPEND _stanza "string(APPEND CMAKE_HIP_FLAGS_INIT \" ${_compile_flags_string}\")\n")
 
     # Sharp edge: The -shared-libsan flag is compiler frontend specific:
     #   gcc (and gfortran): defaults to shared sanitizer linkage
@@ -118,10 +88,6 @@ function(therock_sanitizer_configure
     # __asan_*/__tsan_* symbols at link time.
     # See https://github.com/ROCm/TheRock/issues/7979
     string(APPEND _stanza "add_link_options($<$<LINK_LANGUAGE:C,CXX,HIP>:-fsanitize=${_sanitizer_string}>\n")
-    if(_is_ubsan)
-      string(APPEND _stanza "  $<$<LINK_LANGUAGE:C,CXX,HIP>:-fno-sanitize-recover=all>\n")
-      string(APPEND _stanza "  $<$<LINK_LANGUAGE:C,CXX,HIP>:-fno-sanitize=vptr>\n")
-    endif()
     string(APPEND _stanza "  $<$<AND:$<LINK_LANGUAGE:C,CXX,HIP>,$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>>:-shared-libsan>)\n")
     # Fix FindThreads detection under ASAN. The threads probe is a try_compile
     # that inherits CMAKE_C/CXX_FLAGS_INIT (-fsanitize) but NOT the directory
@@ -149,7 +115,6 @@ function(therock_sanitizer_configure
       string(APPEND _stanza "set(CMAKE_HIP_ARCHITECTURES \"\${GPU_TARGETS}\")\n")
       string(APPEND _stanza "message(STATUS \"Override ${_sanitizer} GPU_TARGETS = \${GPU_TARGETS}\")\n")
     else()
-      # HOST_ASAN, UBSAN and HOST_UBSAN do not munge GPU_TARGETS.
       string(APPEND _stanza "message(STATUS \"${_sanitizer} enabled - GPU_TARGETS unchanged\")\n")
     endif()
 

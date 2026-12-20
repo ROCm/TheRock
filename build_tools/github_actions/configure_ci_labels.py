@@ -64,7 +64,7 @@ CI_LABELS: list[Label] = [
     Label("ci:run-non-multi-arch", COLOR_CI_GENERAL, "Opt-in to running non-multi-arch CI on a pull request"),
     Label("ci:asan", COLOR_CI_GENERAL, "Opt-in to building ASAN"),
     Label("ci:host-asan", COLOR_CI_GENERAL, "Opt-in to running multi-arch host-asan CI on a pull request"),
-    Label("ci:ubsan", COLOR_CI_GENERAL, "Opt-in to running multi-arch UBSAN CI on a pull request"),
+    Label("ci:ubsan", COLOR_CI_GENERAL, "Opt-in to building UBSAN"),
     Label("ci:windows-driver", COLOR_CI_GENERAL, "Opt-in to building Windows driver Comgr and runtimes"),
     Label("ci:run-multi-gpu", COLOR_CI_GENERAL, "Opt-in to running multi-GPU tests"),
     Label("ci:run-wsl", COLOR_CI_GENERAL, "Opt-in to also running WSL-capable Linux tests on WSL GPU runners (non-blocking)"),
@@ -195,7 +195,6 @@ CI_LABELS: list[Label] = [
     Label("test_runner:oem", COLOR_TEST_RUNNER, "Run tests on a machine configured with `oem` kernel"),
     # build_variant: labels
     Label("build_variant:asan", COLOR_BUILD_VARIANT, "If enabled, the pull request will run ASAN builds"),
-    Label("build_variant:ubsan", COLOR_BUILD_VARIANT, "If enabled, the pull request will run UBSAN builds"),
     # ci:packaging labels (opt-in to specific packaging/build jobs)
     Label("ci:build-python-packages", COLOR_CI_PACKAGING, "Opt-in to building Python packages"),
     Label("ci:build-pytorch", COLOR_CI_PACKAGING, "Opt-in to building PyTorch packages"),

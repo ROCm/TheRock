@@ -82,11 +82,10 @@
         "aqlprofile_SANITIZER": "OFF",
         "rocprof-trace-decoder_SANITIZER": "OFF",
         "roctracer_SANITIZER": "OFF",
-        "miopen-hipconv_SANITIZER": "OFF",
         "hip-tests_SANITIZER": "HOST_UBSAN",
         "THEROCK_FLAG_STAMP_LIBRARY_GIT_VERSIONS": "ON"
       },
-      "description": "Hidden base for full UBSAN variants. Sets all sanitizer flags and per-subproject overrides. Variants inherit this and only set CMAKE_BUILD_TYPE (and optionally debug flags). UBSAN hardens reports with -fno-sanitize-recover=all -fno-sanitize=vptr and leaves GPU_TARGETS unchanged. hip-tests_SANITIZER keeps hip-tests host-only because its standalone device-only (.code) kernel compile commands do not link the device UBSAN runtime. miopen-hipconv_SANITIZER (matching the <comp_name>_SANITIZER convention above) disables UBSAN on MIOpen's statically-linked hipconv kernel-launcher code only; ml-libs/CMakeLists.txt translates it into hipconv's own HIPCONV_DISABLE_ASAN option. The ASAN presets' 2GB PC-relative relocation-limit rationale for that override is specific to ASAN's stack instrumentation, but the override is kept for parity with the ASAN presets."
+      "description": "Hidden base for full UBSAN variants. Standalone hip-tests device builds do not link the UBSAN runtime."
     },
     {
       "name": "linux-host-ubsan-base",
@@ -105,10 +104,9 @@
         "aqlprofile_SANITIZER": "OFF",
         "rocprof-trace-decoder_SANITIZER": "OFF",
         "roctracer_SANITIZER": "OFF",
-        "miopen-hipconv_SANITIZER": "OFF",
         "THEROCK_FLAG_STAMP_LIBRARY_GIT_VERSIONS": "ON"
       },
-      "description": "Hidden base for host-only UBSAN variants. Like linux-ubsan-base but scopes instrumentation to host code only (-Xarch_host, no device-side instrumentation). GPU_TARGETS are left unchanged."
+      "description": "Hidden base for host-only UBSAN variants. Like linux-ubsan-base but scopes instrumentation to host code only."
     },
     {
       "name": "linux-release-asan",

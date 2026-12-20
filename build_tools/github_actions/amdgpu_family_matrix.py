@@ -128,16 +128,6 @@ def is_asan():
     return "asan" in os.getenv("BUILD_VARIANT", "")
 
 
-def is_ubsan():
-    """Determines if this is a UBSAN-family build using BUILD_VARIANT env var.
-
-    Matches "ubsan", "host-ubsan" and their "-debug" forms, mirroring is_asan().
-    Test scripts use this to apply the sanitizer handling shared by every
-    UBSAN variant, such as environment setup and timeouts.
-    """
-    return "ubsan" in os.getenv("BUILD_VARIANT", "")
-
-
 def select_weighted_label(labels_config: list[dict], context_name: str) -> str:
     """Select a runner label via weighted random pick.
 
@@ -163,7 +153,7 @@ def select_weighted_label(labels_config: list[dict], context_name: str) -> str:
 
 # Build runner configuration for Linux builds
 # Uses weight-based distribution (0.0-1.0 probability)
-# Sanitizer builds (asan/ubsan/tsan) use large runners with ramdisk support
+# Sanitizer builds (asan/tsan) use large runners with ramdisk support
 BUILD_RUNNER_LABELS = {
     "linux": {
         "default": [
@@ -273,21 +263,16 @@ all_build_variants = {
             "build_variant_suffix": "host-asan",
             "build_variant_cmake_preset": "linux-release-host-asan-debug",
         },
-        # Full UBSAN builds instrument both host and device code.
         "ubsan": {
             "build_variant_label": "ubsan",
             "build_variant_suffix": "ubsan",
             "build_variant_cmake_preset": "linux-release-ubsan",
         },
-        # Host UBSAN builds instrument host code only (excluding kernel binaries),
-        # mirroring the host ASAN split.
         "host-ubsan": {
             "build_variant_label": "host-ubsan",
             "build_variant_suffix": "host-ubsan",
             "build_variant_cmake_preset": "linux-release-host-ubsan",
         },
-        # Debug variants: same as ubsan/host-ubsan but with
-        # RelWithDebInfo + -g1 -gdwarf-4.
         "ubsan-debug": {
             "build_variant_label": "ubsan-debug",
             "build_variant_suffix": "ubsan",
@@ -408,8 +393,8 @@ amdgpu_family_info_matrix = {
                 "host-asan",
                 "host-asan-debug",
                 "ubsan",
-                "host-ubsan",
                 "ubsan-debug",
+                "host-ubsan",
                 "host-ubsan-debug",
                 "tsan",
             ],
@@ -614,8 +599,8 @@ amdgpu_family_info_matrix = {
                 "host-asan",
                 "host-asan-debug",
                 "ubsan",
-                "host-ubsan",
                 "ubsan-debug",
+                "host-ubsan",
                 "host-ubsan-debug",
                 "tsan",
             ],
@@ -1135,7 +1120,7 @@ def get_wsl_test_runner(
     WSL reuses the Linux artifacts, so it follows the family's Linux GPU test
     decision (test_runs_on). It is requested by ci:run-wsl, and by nightly releases
     for continuous coverage and dev releases for testing release changes.
-    Sanitizer (ASAN/UBSAN) builds are not tested on WSL.
+    ASAN and UBSAN builds are not tested on WSL.
     """
     requested = WSL_RUN_LABEL in labels or release_type in ("nightly", "dev")
     if (

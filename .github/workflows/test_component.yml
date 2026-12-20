@@ -134,10 +134,10 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Run setup test environment workflow
-        timeout-minutes: ${{ (inputs.build_variant == 'asan' || contains(inputs.build_variant, 'ubsan')) && 60 || 15 }}
+        timeout-minutes: ${{ inputs.build_variant == 'asan' && 60 || 15 }}
         env:
           RETRY_THIS_STEP: "true"
-          STEP_TIMEOUT_MINUTES: ${{ (inputs.build_variant == 'asan' || contains(inputs.build_variant, 'ubsan')) && '60' || '15' }}
+          STEP_TIMEOUT_MINUTES: ${{ inputs.build_variant == 'asan' && '60' || '15' }}
         uses: './.github/actions/setup_test_environment'
         with:
           ARTIFACT_RUN_ID: ${{ env.ARTIFACT_RUN_ID }}
@@ -160,8 +160,7 @@ jobs:
           python ./build_tools/health_status.py
 
         # TODO(#3755): Clean this up after final sanitizer environment variable flags are determined
-        # Must run before sanity check so ASAN_RUNTIME_PATH / UBSAN_RUNTIME_PATH
-        # is available for LD_PRELOAD
+        # Must run before sanity check so ASAN_RUNTIME_PATH is available for LD_PRELOAD
       - name: Enable sanitizer-specific test flags
         # Release test runs pass the GPU family as `artifact_group` (for example
         # `gfx90a`), so the group name alone does not say the build is sanitized.
@@ -183,21 +182,14 @@ jobs:
       - name: Enable UBSAN-specific test flags
         if: ${{ contains(inputs.artifact_group, 'ubsan') || contains(inputs.build_variant, 'ubsan') }}
         run: |
-          # configure_ubsan_env.py asks a compiler on PATH where its UBSAN
-          # runtime lives, the same way docs/development/sanitizers.md does.
-          echo "${{ env.OUTPUT_ARTIFACTS_DIR }}/llvm/bin" >> "${GITHUB_PATH}"
-          PATH="${{ env.OUTPUT_ARTIFACTS_DIR }}/llvm/bin:${PATH}" \
-            python ./build_tools/github_actions/configure_ubsan_env.py \
-              --artifacts-dir "${{ env.OUTPUT_ARTIFACTS_DIR }}"
+          python ./build_tools/github_actions/configure_ubsan_env.py
 
       - name: Driver / GPU sanity check
         if: ${{ !fromJSON(inputs.component).linux_cpu_runner }}
         timeout-minutes: 3
         env:
-          # Preload the sanitizer runtime so Python can load instrumented
-          # libraries. UBSAN does not strictly require the preload, but loading
-          # its shared runtime up front is safe and keeps the probes working.
-          LD_PRELOAD: ${{ (contains(inputs.artifact_group, 'ubsan') || contains(inputs.build_variant, 'ubsan')) && env.UBSAN_RUNTIME_PATH || env.ASAN_RUNTIME_PATH }}
+          # Preload ASAN runtime so Python can load ASAN-instrumented libraries
+          LD_PRELOAD: ${{ env.ASAN_RUNTIME_PATH }}
           # The probes load instrumented ROCm libraries, so LeakSanitizer reports
           # whatever those leak at exit and the probe returns non-zero. This step
           # answers "is the driver and GPU functional", not "is the runtime
