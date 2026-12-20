@@ -23,7 +23,7 @@ In order to simplify use, the following presets are available for setting up spe
 
 - `--preset linux-release-asan`: Full ASAN build with both host and device instrumentation. Enables ASAN globally and selectively disables it for the compiler and certain system libraries that are not yet ready for generic sanitizer builds. Requires xnack-capable hardware (gfx942, gfx950) at runtime.
 - `--preset linux-release-host-asan`: Host-only ASAN build without device-side instrumentation. Same as above but GPU_TARGETS are not modified to include xnack+ variants. Can run on any GPU hardware.
-- `--preset linux-release-ubsan`: Full UBSAN build with host and device instrumentation, using the same per-subproject overrides as the ASAN presets. GPU_TARGETS are not modified to include xnack+ variants.
+- `--preset linux-release-ubsan`: Full UBSAN build with host and device instrumentation, using the same per-subproject overrides as the ASAN presets. GPU_TARGETS are not modified to include xnack+ variants. `hip-tests` is overridden to `HOST_UBSAN` (`hip-tests_SANITIZER=HOST_UBSAN`) because its standalone `--cuda-device-only` `.code` compile commands do not link the device UBSAN runtime.
 - `--preset linux-release-ubsan-debug`: Same as `linux-release-ubsan`, but `RelWithDebInfo` with `-O2 -g1 -gdwarf-4` for symbolized stack traces.
 - `--preset linux-release-host-ubsan`: Host-only UBSAN build without device-side instrumentation (`-Xarch_host`). GPU_TARGETS are unchanged.
 - `--preset linux-release-host-ubsan-debug`: Same as `linux-release-host-ubsan`, but `RelWithDebInfo` with `-O2 -g1 -gdwarf-4`.
