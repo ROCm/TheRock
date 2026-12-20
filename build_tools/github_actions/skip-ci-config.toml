@@ -129,6 +129,7 @@ filenames = [
     "multi_arch_ci_asan.yml",
     "multi_arch_ci_host_asan.yml",
     "multi_arch_ci_linux.yml",
+    "multi_arch_ci_ubsan.yml",
     "multi_arch_ci_windows.yml",
     "multi_arch_ci_windows_driver.yml",
     "multi_arch_ci.yml",

@@ -707,6 +707,7 @@ class TestWslTestRunnerSelection(unittest.TestCase):
             # Follows the family's Linux GPU test decision.
             ([], "nightly", "", "release", wsl_family, ""),
             ([], "nightly", "linux-runner", "asan", wsl_family, ""),
+            ([], "nightly", "linux-runner", "ubsan", wsl_family, ""),
             ([], "nightly", "linux-runner", "release", {}, ""),
         ]
         for labels, release_type, test_runs_on, variant, info, expected in cases:
