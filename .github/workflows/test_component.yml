@@ -179,6 +179,11 @@ jobs:
               --artifacts-dir "${{ env.OUTPUT_ARTIFACTS_DIR }}" \
               --hsa-xnack "${HSA_XNACK}"
 
+      - name: Enable UBSAN-specific test flags
+        if: ${{ contains(inputs.artifact_group, 'ubsan') || contains(inputs.build_variant, 'ubsan') }}
+        run: |
+          python ./build_tools/github_actions/configure_ubsan_env.py
+
       - name: Driver / GPU sanity check
         if: ${{ !fromJSON(inputs.component).linux_cpu_runner }}
         timeout-minutes: 3
