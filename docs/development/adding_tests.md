@@ -173,6 +173,9 @@ Guidelines for component producers:
   multiple times per shard (for example once per engine or suite) or retries on
   failure, reserve a unique filename per invocation rather than overwriting a
   fixed filename.
+- **Reserve `provenance.json` at the output root** for the collector. Nested
+  files with this name are ordinary component data. The collector reports
+  invalid shards after uploading the other shards.
 - **No symlinks:** `upload_test_outputs.py` rejects symbolic links inside the
   staged directory.
 - **Non-fatal writes:** treat report-write I/O errors as warnings so a

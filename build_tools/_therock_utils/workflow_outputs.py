@@ -202,6 +202,7 @@ class WorkflowOutputRoot:
         test_platform: str,
         component: str,
         test_type: str,
+        test_run_id: str,
         attempt: int | str,
         shard: int | str,
     ) -> StorageLocation:
@@ -210,7 +211,10 @@ class WorkflowOutputRoot:
         Returns ``StorageLocation`` at::
 
             {prefix}/logs/tests/{artifact_group}/{amdgpu_family}/{test_platform}/
-                {component}/{test_type}/attempt-{attempt}/shard-{shard}
+                {component}/{test_type}/run-{test_run_id}/attempt-{attempt}/shard-{shard}
+
+        Separate test workflows can reuse this build's artifacts and each
+        start at attempt 1. ``test_run_id`` identifies the workflow testing them.
 
         ``amdgpu_family`` and ``test_platform`` are separate from
         ``artifact_group`` and ``self.platform`` because multiple GPU families
@@ -222,12 +226,13 @@ class WorkflowOutputRoot:
         plat = _validate_path_segment("test_platform", test_platform)
         comp = _validate_path_segment("component", component)
         tier = _validate_path_segment("test_type", test_type)
+        test_run = _validate_path_segment("test_run_id", test_run_id)
         attempt_seg = _validate_path_segment("attempt", str(attempt))
         shard_seg = _validate_path_segment("shard", str(shard))
         return StorageLocation(
             self.bucket,
             f"{self.test_outputs_root().relative_path}/{group}/{family}/{plat}/"
-            f"{comp}/{tier}/attempt-{attempt_seg}/shard-{shard_seg}",
+            f"{comp}/{tier}/run-{test_run}/attempt-{attempt_seg}/shard-{shard_seg}",
         )
 
     def test_outputs_index(
@@ -238,6 +243,7 @@ class WorkflowOutputRoot:
         test_platform: str,
         component: str,
         test_type: str,
+        test_run_id: str,
         attempt: int | str,
         shard: int | str,
     ) -> StorageLocation:
@@ -248,6 +254,7 @@ class WorkflowOutputRoot:
             test_platform=test_platform,
             component=component,
             test_type=test_type,
+            test_run_id=test_run_id,
             attempt=attempt,
             shard=shard,
         )
