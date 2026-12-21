@@ -51,6 +51,8 @@ PKG_DEVELOPER_TOOLS = "amdrocm-developer-tools"
 PKG_RUNTIME = "amdrocm-runtime"
 PKG_DEBUGGER = "amdrocm-debugger"
 PKG_CK = "amdrocm-ck"
+PKG_ROCJITSU_EMBED = "amdrocm-rocjitsu-embed"
+PKG_SYSDEPS = "amdrocm-sysdeps"
 
 FFT_HOST_PACKAGE = "amdrocm-fft-host7.1"
 FFT_DEVICE_PACKAGE = "amdrocm-fft7.1-gfx1100"
@@ -749,6 +751,21 @@ class CreateVersionedDebPackageTest(BuildPackageTestCase):
 
     @patch.object(deb_package, "move_packages_to_destination", return_value=[])
     @patch.object(deb_package, "package_with_dpkg_build")
+    def test_rocjitsu_embed_depends_on_sysdeps(
+        self, _mock_dpkg: object, _mock_move: object
+    ) -> None:
+        cfg = _kpack_config(self.temp_dir)
+        _stage_package_artifacts(PKG_ROCJITSU_EMBED, cfg.artifacts_dir, EMPTY_GFX_ARCH)
+        _stage_package_artifacts(PKG_SYSDEPS, cfg.artifacts_dir, EMPTY_GFX_ARCH)
+        host_cfg = replace(cfg, gfx_arch=EMPTY_GFX_ARCH)
+
+        deb_package.create_versioned_deb_package(PKG_ROCJITSU_EMBED, host_cfg)
+
+        control = _read_control_file(PKG_ROCJITSU_EMBED, host_cfg)
+        self.assertIn(PKG_SYSDEPS, _control_field(control, "Depends"))
+
+    @patch.object(deb_package, "move_packages_to_destination", return_value=[])
+    @patch.object(deb_package, "package_with_dpkg_build")
     def test_rules_file_excludes_code_objects_from_makeshlibs(
         self, _mock_dpkg: object, _mock_move: object
     ) -> None:
@@ -905,6 +922,21 @@ class CreateVersionedRpmPackageTest(BuildPackageTestCase):
 
         spec = _read_spec_file(pkg_name=PKG_FFT, config=device_cfg)
         self.assertEqual(_spec_field(spec, "Name"), FFT_DEVICE_PACKAGE)
+
+    @patch.object(rpm_package, "move_packages_to_destination", return_value=[])
+    @patch.object(rpm_package, "package_with_rpmbuild")
+    def test_rocjitsu_embed_depends_on_sysdeps(
+        self, _mock_rpmbuild: object, _mock_move: object
+    ) -> None:
+        cfg = _kpack_config(self.temp_dir, pkg_type=TEST_PKG_TYPE_RPM)
+        _stage_package_artifacts(PKG_ROCJITSU_EMBED, cfg.artifacts_dir, EMPTY_GFX_ARCH)
+        _stage_package_artifacts(PKG_SYSDEPS, cfg.artifacts_dir, EMPTY_GFX_ARCH)
+        host_cfg = replace(cfg, gfx_arch=EMPTY_GFX_ARCH)
+
+        rpm_package.create_versioned_rpm_package(PKG_ROCJITSU_EMBED, host_cfg)
+
+        spec = _read_spec_file(PKG_ROCJITSU_EMBED, host_cfg)
+        self.assertIn(PKG_SYSDEPS, _spec_field(spec, "Requires"))
 
     @patch.object(rpm_package, "move_packages_to_destination", return_value=[])
     @patch.object(rpm_package, "package_with_rpmbuild")
