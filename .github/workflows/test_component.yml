@@ -252,7 +252,7 @@ jobs:
           # Prolense runners stop the step with exit code 180 on a sanitizer
           # report; runners without Prolense ignore this.
           MONITOR_ALERT_CONDITIONS: |
-            /^(\d+: )?SUMMARY: (AddressSanitizer|ThreadSanitizer): / in stdout:fail_step[message="Sanitizer error detected",exit_code=180]
+            /SUMMARY: (AddressSanitizer|ThreadSanitizer): / in stdout:fail_step[message="Sanitizer error detected",exit_code=180]
         # This input is intentionally a shell program from fetch_test_configurations.py,
         # including command chains and per-command environment assignments. Callers
         # must be trusted to select code, just as they select repository/ref above.
