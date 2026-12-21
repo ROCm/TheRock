@@ -36,6 +36,23 @@ on:
         type: string
         default: ""
         description: "Extra install_rocm_from_artifacts.py args for the report job"
+      build_stage:
+        type: string
+        default: ""
+        description: >-
+          Build stage owning the project. Its sources are fetched so the HTML
+          report can annotate them; lcov and text outputs don't need them.
+          Empty skips the fetch and the HTML.
+      artifact_run_id:
+        type: string
+        default: ""
+        description: >-
+          Run id the instrumented stack was pushed under, which the tests and
+          the report read from. Empty uses github.run_id.
+      codecov_flag:
+        type: string
+        default: ""
+        description: "Codecov flag to file the report under. Empty uses project_name."
       amdgpu_families:
         type: string
         description: "GPU family to test coverage on"
@@ -125,7 +142,8 @@ jobs:
     with:
       # Self-contained: this run's artifacts are both the base install and the
       # instrumented replacement.
-      generic_run_id: ${{ github.run_id }}
+      generic_run_id: ${{ inputs.artifact_run_id || github.run_id }}
+      code_coverage_run_id: ${{ inputs.artifact_run_id }}
       artifact_group: multi-arch-coverage
       amdgpu_families: ${{ inputs.amdgpu_families }}
       amdgpu_targets: ${{ inputs.amdgpu_targets }}
@@ -177,7 +195,7 @@ jobs:
       - name: Download instrumented artifacts
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          ARTIFACT_RUN_ID: ${{ github.run_id }}
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id || github.run_id }}
           RELEASE_TYPE: ${{ inputs.release_type }}
           FETCH_ARTIFACT_ARGS: ${{ inputs.fetch_artifact_args }}
           AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
@@ -188,26 +206,113 @@ jobs:
             --output-dir="${OUTPUT_ARTIFACTS_DIR}" \
             ${FETCH_ARTIFACT_ARGS}
 
+      # Only HTML rendering reads source, so fetch after the artifacts are down:
+      # a failure here (e.g. out of disk) costs only the annotated view, leaving
+      # lcov and the text table.
+      - name: Fetch sources for the annotated report
+        if: ${{ inputs.build_stage != '' }}
+        id: fetch_sources
+        timeout-minutes: 30
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE_NAME: ${{ inputs.build_stage }}
+        run: |
+          gh auth setup-git --hostname github.com
+          ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 12 --depth 1
+
       - name: Merge profraw and generate reports
         env:
           OBJECT_GLOBS: ${{ inputs.object_globs }}
+          PROJECT_TITLE: ${{ inputs.project_name }} (${{ inputs.amdgpu_families }})
+          HTML_ENABLED: ${{ steps.fetch_sources.outcome == 'success' }}
+          # Sources are recorded at the build container's path, not where they
+          # sit here. The HTML and text renderings need to reach them on disk,
+          # so they map the build-time path to this checkout. Codecov instead
+          # matches the lcov against the repository tree, so that export strips
+          # the build-time root to emit repo-relative paths. The layout assumed
+          # is the rocm-libraries nightly's: its repo is checked out one level
+          # below the workspace and holds the rocm-libraries submodule.
+          BUILD_REPO_ROOT: /__w/${{ github.event.repository.name }}/${{ github.event.repository.name }}/${{ github.event.repository.name }}
         run: |
+          html_args=()
+          if [[ "${HTML_ENABLED}" == "true" ]]; then
+            html_args=(
+              --html-output="${REPORT_DIR}/html"
+              --project-title="${PROJECT_TITLE}"
+            )
+          else
+            echo "::warning::Sources unavailable; skipping the annotated HTML report."
+          fi
+
+          # Strip through the submodule root so Codecov SF: paths are relative
+          # to rocm-libraries/ (matching its working-directory).
+          BUILD_SUBMODULE_PATH="${BUILD_REPO_ROOT}/rocm-libraries"
           python ./build_tools/github_actions/merge_coverage_report.py \
             --profraw-dir="${PROFRAW_DIR}" \
             --rocm-dir="${OUTPUT_ARTIFACTS_DIR}" \
             --object-globs="${OBJECT_GLOBS}" \
             --profdata-output="${REPORT_DIR}/coverage.profdata" \
             --lcov-output="${REPORT_DIR}/coverage.info" \
-            --summary-output="${REPORT_DIR}/coverage_summary.txt"
+            --summary-output="${REPORT_DIR}/coverage_summary.txt" \
+            --path-equivalence="${BUILD_SUBMODULE_PATH},${GITHUB_WORKSPACE}" \
+            --lcov-strip-prefix="${BUILD_SUBMODULE_PATH}/" \
+            --ignore-filename-regex=".*/build/.*" \
+            "${html_args[@]}"
 
-      - name: Print the coverage summary
-        run: cat "${REPORT_DIR}/coverage_summary.txt"
+      # Totals on the run summary page, readable without downloading.
+      - name: Publish the coverage summary
+        if: ${{ always() }}
+        env:
+          SUMMARY_TITLE: ${{ inputs.project_name }} (${{ inputs.amdgpu_families }})
+        run: |
+          summary="${REPORT_DIR}/coverage_summary.txt"
+          [[ -f "${summary}" ]] || exit 0
+          cat "${summary}"
+          {
+            echo "## Coverage: ${SUMMARY_TITLE}"
+            echo '```'
+            tail -n 3 "${summary}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
 
+      # Uploaded even if merging failed, so whatever was produced is kept.
       - name: Upload coverage report
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: coverage-report-${{ inputs.project_name }}-${{ inputs.amdgpu_families }}
+          # coverage.info for Codecov, coverage_summary.txt for the numbers, and
+          # html/index.html for the annotated report.
           path: |
             ${{ env.REPORT_DIR }}/coverage.info
             ${{ env.REPORT_DIR }}/coverage_summary.txt
-          if-no-files-found: error
+            ${{ env.REPORT_DIR }}/html
+          if-no-files-found: warn
+
+      # Skipped (not failed) without a Codecov token, so forks and first-time
+      # setups still get the lcov artifact above.
+      - name: Check for a Codecov token
+        id: codecov_token
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        run: |
+          if [[ -n "${CODECOV_TOKEN}" ]]; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::notice::CODECOV_TOKEN is not set; skipping the Codecov upload."
+            echo "present=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Upload report to Codecov
+        if: ${{ steps.codecov_token.outputs.present == 'true' }}
+        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          working-directory: ${{ github.workspace }}/rocm-libraries
+          files: ${{ env.REPORT_DIR }}/coverage.info
+          flags: "${{ inputs.codecov_flag || inputs.project_name }} - Nightly"
+          name: ${{ inputs.project_name }}-${{ inputs.amdgpu_families }}
+          disable_search: true
+          recurse_submodules: true
+          fail_ci_if_error: false

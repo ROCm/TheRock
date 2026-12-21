@@ -19,7 +19,9 @@ Environment variables:
 
 Outputs (written to GITHUB_OUTPUT):
   - coverage_matrix: JSON array with one report job per (project, GPU family).
-    Each job's keys are inputs of multi_arch_ci_coverage_report.yml.
+    Each job's keys are inputs of multi_arch_ci_coverage_report.yml, including
+    the build_stage whose sources the HTML report annotates and the Codecov
+    flag (the subproject name) the lcov is filed under.
   - dist_amdgpu_families: the families, semicolon-separated.
   - families_matrix_json: JSON array of {"amdgpu_family": ...} objects, one
     math-libs build per family.
@@ -60,6 +62,7 @@ HIPCCL_COVERAGE_OFF = "-DHIPCCL_ENABLE_COVERAGE=OFF"
 # directory, matching the instrumented binaries the report covers.
 # multi_arch_ci_coverage_linux.yml only builds compiler-runtime and math-libs,
 # so every project here must be built by the math-libs stage.
+COVERAGE_BUILD_STAGE = "math-libs"
 COVERAGE_PROJECTS: dict[str, tuple[str, ...]] = {
     "hipDNN": ("lib/libhipdnn_backend.so*",),
 }
@@ -122,6 +125,8 @@ def build_outputs(
                     "test_component": test_component,
                     "object_globs": ",".join(COVERAGE_PROJECTS[name]),
                     "fetch_artifact_args": fetch_artifact_args,
+                    "build_stage": COVERAGE_BUILD_STAGE,
+                    "codecov_flag": name,
                     "amdgpu_families": family,
                 }
             )

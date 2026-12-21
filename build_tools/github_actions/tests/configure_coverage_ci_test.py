@@ -51,6 +51,11 @@ class CoverageProjectsTest(unittest.TestCase):
                 with self.subTest(project=job["project_name"], artifact=artifact):
                     self.assertIn("math-libs", producers.get(artifact, []))
 
+    def test_build_stage_is_a_topology_stage(self):
+        producers = get_topology().get_artifact_to_producer_stages()
+        stages = {stage for names in producers.values() for stage in names}
+        self.assertIn(configure_coverage_ci.COVERAGE_BUILD_STAGE, stages)
+
 
 class GroupCmakeOptionsTest(unittest.TestCase):
     def test_options_are_declared_in_cmake_lists(self):
@@ -138,6 +143,8 @@ class BuildOutputsTest(unittest.TestCase):
                     "test_component": "hipdnn",
                     "object_globs": "lib/libhipdnn_backend.so*",
                     "fetch_artifact_args": "--hipdnn",
+                    "build_stage": "math-libs",
+                    "codecov_flag": "hipDNN",
                     "amdgpu_families": family,
                 }
                 for family in ["gfx94X-dcgpu", "gfx950-dcgpu"]
@@ -175,6 +182,8 @@ class BuildOutputsTest(unittest.TestCase):
                 "test_component": "rocsolver",
                 "object_globs": "lib/librocsolver.so*,bin/rocsolver-bench",
                 "fetch_artifact_args": "--solver --blas",
+                "build_stage": "math-libs",
+                "codecov_flag": "rocSOLVER",
                 "amdgpu_families": "gfx94X-dcgpu",
             },
         )

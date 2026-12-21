@@ -79,7 +79,9 @@ python build_tools/github_actions/merge_coverage_report.py \
 This writes the merged profile to `coverage-report/coverage.profdata`, the lcov
 report to `coverage-report/coverage.info` and the per-file table to
 `coverage-report/coverage_summary.txt`. None of them reads source files; they
-work from coverage mappings alone. `llvm-profdata` and `llvm-cov` must match the
+work from coverage mappings alone. Add `--html-output coverage-report/html` for
+an annotated line-by-line report; that one does read the sources, so pass
+`--path-equivalence <build-path>,<local-path>` if they moved since the build. `llvm-profdata` and `llvm-cov` must match the
 compiler that built the objects; the script uses the copies under
 `<rocm-dir>/lib/llvm/bin`, or under `--llvm-bin-dir` if given.
 
@@ -140,23 +142,35 @@ math-libs build's `extra_cmake_options` input, which appends it to that stage's
 configure line only; TheRock then passes each option to its subproject as
 described in
 [Enabling coverage for a local build](#enabling-coverage-for-a-local-build).
-Everything else builds normally. Artifacts publish under `release_type: ci`.
+Everything else builds normally. Artifacts publish under `release_type: ci`,
+in the `<run_id>-coverage` namespace rather than `<run_id>`: a caller that
+builds a regular stack in the same workflow run (such as the rocm-libraries
+nightly) produces artifacts with the same names, and the two would overwrite
+each other. See
+[Variant builds](workflow_outputs.md#variant-builds).
+
+`external_repo_config` is forwarded to both builds, so a caller such as the
+rocm-libraries nightly measures the commit under test rather than TheRock's
+pinned submodules.
 
 ### Test execution
 
 Per shard, `test_code_coverage_component.yml` does three things:
 
-1. **Install this run's stack.** The report workflow passes its own run id as
-   `generic_run_id`, so `install_rocm_code_coverage_build.py` installs the
+1. **Install this run's stack.** The report workflow passes its own
+   `<run_id>-coverage` id as both `generic_run_id` and `code_coverage_run_id`, so `install_rocm_code_coverage_build.py` installs the
    instrumented artifacts as built.
 1. **Set `LLVM_PROFILE_FILE`** to a per-shard path (`%p`/`%m`) so concurrent
    processes don't overwrite each other.
 1. **Run tests and upload profraw** under `always()` — a failing shard still
-   exercised code.
+   exercised code. Device-side profiles (named after the GPU target, with
+   colons that `upload-artifact` rejects) are dropped first with a warning:
+   their presence means kernels were instrumented, which they should not be.
 
-Coverage runs use each component's normal `timeout_minutes` from
-`fetch_test_configurations.py`; nothing extends it for instrumented builds.
-Instrumented tests run slower, so a component close to its limit may time out.
+Instrumented tests run slower, so with `BUILD_VARIANT=coverage`
+`fetch_test_configurations.py` scales each component's `timeout_minutes` by 4,
+capped at 180 minutes so the step stays inside the job's 210-minute limit. A
+timeout already above the cap is never shortened.
 
 #### What scopes a report to one project
 
@@ -172,7 +186,7 @@ one project at a time with the group inputs off.
 
 | Artifact     | Where                               | Purpose                       |
 | ------------ | ----------------------------------- | ----------------------------- |
-| Instrumented | CI bucket, this run                 | Stack under test + LLVM tools |
+| Instrumented | CI bucket, `<run_id>-coverage`      | Stack under test + LLVM tools |
 | Profraw      | GitHub Actions artifacts, per shard | Raw profiles for aggregation  |
 
 Profraw names include the project, GPU family, and shard index.
@@ -182,19 +196,44 @@ Profraw names include the project, GPU family, and shard index.
 `aggregate_coverage` runs only when every test shard passed, since a failed
 shard leaves the report incomplete. It downloads profraw artifacts, reinstalls
 the run's artifacts (LLVM tools must match the compiler that produced the
-profiles), then runs `merge_coverage_report.py`. Two conditions are fatal: no
-profraw files (tests didn't run or the wrong library was loaded) and no
-matching objects (`object_globs` doesn't match the project's install layout).
+profiles), fetches the sources of the project's `build_stage` for the HTML
+report, then runs `merge_coverage_report.py`.
+
+A report that measured nothing fails rather than publishing 0%. These are
+fatal:
+
+- no profraw files (tests didn't run or the wrong library was loaded)
+- no matching objects (`object_globs` doesn't match the install layout)
+- profiles holding no counters (the coverage flags never reached the compiler,
+  or every process died before writing its profile)
+- objects with no coverage mapping (the project's coverage option did not take
+  effect)
+- no instrumented line hit (the tests loaded a different copy of the project)
 
 The `coverage-report-<project>-<family>` artifact:
 
-| File                   | What it is                 |
-| ---------------------- | -------------------------- |
-| `coverage.info`        | lcov report                |
-| `coverage_summary.txt` | per-file table with totals |
+| File                   | What it is                                            |
+| ---------------------- | ----------------------------------------------------- |
+| `coverage.info`        | lcov report, paths relative to rocm-libraries         |
+| `coverage_summary.txt` | per-file table with totals                            |
+| `html/index.html`      | annotated report; skipped if sources can't be fetched |
 
-The job log also prints the table. Uploading the report to Codecov is a
-follow-up.
+The totals are also written to the job's summary page.
+
+#### Codecov
+
+The lcov is uploaded to Codecov with `codecov/codecov-action`, filed under the
+flag `<codecov_flag> - Nightly` (the subproject name, e.g. `hipDNN`). The
+upload needs a `CODECOV_TOKEN` repository secret, passed down with
+`secrets: inherit`, so a cross-repo caller must pass `secrets: inherit` too.
+Without the token the upload is skipped with a notice, and the lcov artifact is
+still published. An upload failure does not fail the job.
+
+The lcov's `SF:` paths are rewritten to be relative to the rocm-libraries
+repository (`--lcov-strip-prefix`), and build-tree generated files are dropped
+(`--ignore-filename-regex '.*/build/.*'`), so Codecov can match them against
+the repository tree. Both assume the rocm-libraries nightly's checkout layout,
+with Codecov's `working-directory` at `rocm-libraries/`.
 
 ## Selecting projects to run
 

@@ -42,6 +42,10 @@ on:
         type: string
         description: "Test type to run against the instrumented build."
         default: "standard"
+      external_repo_config:
+        type: string
+        description: "JSON from detect_external_repo_config.py naming the external checkout to build (e.g. a rocm-libraries commit). The rocm-libraries nightly passes its own, so coverage measures the commit under test; empty builds TheRock's pinned submodules."
+        default: ""
       quartz_tracking_id:
         type: string
         description: "Leave empty. Reserved for release tracking."
@@ -82,6 +86,10 @@ on:
         type: string
         description: "Test type to run against the instrumented build."
         default: "standard"
+      external_repo_config:
+        type: string
+        description: "JSON from detect_external_repo_config.py naming the external checkout to build (e.g. a rocm-libraries commit). The rocm-libraries nightly passes its own, so coverage measures the commit under test; empty builds TheRock's pinned submodules."
+        default: ""
       quartz_tracking_id:
         type: string
         description: "Leave empty. Reserved for release tracking."
@@ -116,6 +124,11 @@ jobs:
       families_matrix_json: ${{ steps.matrix.outputs.families_matrix_json }}
       coverage_cmake_options: ${{ steps.matrix.outputs.coverage_cmake_options }}
       rocm_package_version: ${{ steps.rocm_package_version.outputs.rocm_package_version }}
+      # S3 namespace for the instrumented stack. A caller that builds a regular
+      # stack in the same run (e.g. the rocm-libraries nightly) publishes
+      # artifacts with the same names under github.run_id, so sharing that
+      # namespace would overwrite them.
+      artifact_run_id: ${{ github.run_id }}-coverage
     steps:
       - name: Checking out repository
         id: checkout
@@ -164,6 +177,8 @@ jobs:
       dist_amdgpu_families: ${{ needs.setup_coverage_matrix.outputs.dist_amdgpu_families }}
       rocm_package_version: ${{ needs.setup_coverage_matrix.outputs.rocm_package_version }}
       release_type: ci
+      artifact_run_id: ${{ needs.setup_coverage_matrix.outputs.artifact_run_id }}
+      external_repo_config: ${{ inputs.external_repo_config }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
       # TheRock scripts for the instrumented build; cross-repo callers pass ROCm/TheRock + ref.
       repository: ${{ inputs.repository }}
@@ -200,6 +215,8 @@ jobs:
       extra_cmake_options: ${{ needs.setup_coverage_matrix.outputs.coverage_cmake_options }}
       rocm_package_version: ${{ needs.setup_coverage_matrix.outputs.rocm_package_version }}
       release_type: ci
+      artifact_run_id: ${{ needs.setup_coverage_matrix.outputs.artifact_run_id }}
+      external_repo_config: ${{ inputs.external_repo_config }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
       # TheRock scripts for the instrumented build; cross-repo callers pass ROCm/TheRock + ref.
       repository: ${{ inputs.repository }}
@@ -220,7 +237,7 @@ jobs:
         build_compiler_runtime,
         build_instrumented_math_libs,
       ]
-    # Also guard the empty matrix: fromJSON('') would hard-error.
+    # Also guard an empty or missing matrix: fromJSON('') would hard-error.
     # TODO: failure() is true if any build leg failed, so with several
     # amdgpu_families one family's failed build skips the reports of every
     # family, including those that built. Gate each leg on its own family's
@@ -228,19 +245,25 @@ jobs:
     if: >-
       ${{
         !failure() && !cancelled() &&
+        needs.setup_coverage_matrix.outputs.coverage_matrix != '' &&
         needs.setup_coverage_matrix.outputs.coverage_matrix != '[]'
       }}
     strategy:
       fail-fast: false
       matrix:
-        coverage: ${{ fromJSON(needs.setup_coverage_matrix.outputs.coverage_matrix) }}
+        coverage: ${{ fromJSON(needs.setup_coverage_matrix.outputs.coverage_matrix || '[]') }}
     uses: ./.github/workflows/multi_arch_ci_coverage_report.yml
+    # CODECOV_TOKEN for the Codecov upload.
+    secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
       project_name: ${{ matrix.coverage.project_name }}
       test_component: ${{ matrix.coverage.test_component }}
       object_globs: ${{ matrix.coverage.object_globs }}
       fetch_artifact_args: ${{ matrix.coverage.fetch_artifact_args }}
+      build_stage: ${{ matrix.coverage.build_stage }}
+      codecov_flag: ${{ matrix.coverage.codecov_flag }}
       amdgpu_families: ${{ matrix.coverage.amdgpu_families }}
+      artifact_run_id: ${{ needs.setup_coverage_matrix.outputs.artifact_run_id }}
       test_type: ${{ inputs.test_type || 'standard' }}
       release_type: ci
       # Forwarded to L2's checkouts and the component jobs.
