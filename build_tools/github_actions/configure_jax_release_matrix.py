@@ -88,14 +88,6 @@ JAX_REF_CONFIGS = {
         # JAX dropped Python 3.11 support in 0.11.0.
         "exclude_python_versions": ["3.11"],
     },
-    "jax-v0.12.2-alpha": {
-        "jax_ref": "jax-v0.12.2-alpha",
-        "jax_repository": "ROCm/jax",
-        "gfx_arch": "device-all",
-        "exclude_python_versions": ["3.11"],
-        "wheel_type": "nightly",
-        "publish_release_types": [],
-    },
     # Upstream JAX at its moving tip, built against the ROCm of the same run
     # (tip vs tip), the way PyTorch's "nightly" ref is a row of its release
     # matrix.
@@ -140,12 +132,12 @@ RELEASE_JAX_REFS = {
     platform: [*refs, "jax-main"] for platform, refs in RELEASE_STABLE_JAX_REFS.items()
 }
 
-# CI builds a single JAX ref to keep the CI runner load low; the base
+# CI builds a single, stable JAX ref to keep the CI runner load low; the base
 # CI configuration favors breadth across GPU targets/platforms/frameworks
 # rather than every release version. Additional refs can be opted in as needed.
 CI_JAX_REFS = {
     "linux": [
-        "jax-v0.12.2-alpha",
+        "rocm-jaxlib-v0.12.2",
     ],
 }
 
