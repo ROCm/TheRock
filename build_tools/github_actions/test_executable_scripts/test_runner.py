@@ -137,6 +137,7 @@ GTEST_ONLY_SHARDING_COMPONENTS = {
     "miopen",
     "hipdnn-integration-tests",
     "rocwmma",
+    "rccl",
 }
 
 # Per-component, per-GPU-family ctest exclusions (ctest --exclude-regex patterns).
@@ -692,6 +693,40 @@ def build_ctest_command(
     return cmd
 
 
+def print_host_dispatch_failures(max_logs=10, max_lines=40):
+    """Print the tail of each failing per-binary log from rccl's host dispatcher.
+
+    The host-test dispatcher writes one log per micro binary into a
+    host-test-dispatch.logs directory and prints only headers to the console,
+    so a failing binary is invisible in the CI log unless its log is shown here.
+    """
+    seen = set()
+    failing = []
+    for log_dir in sorted(Path(THEROCK_BIN_DIR).rglob("host-test-dispatch.logs")):
+        if not log_dir.is_dir():
+            continue
+        for log_file in sorted(log_dir.glob("*.log")):
+            try:
+                text = log_file.read_text(errors="replace")
+            except OSError:
+                continue
+            if log_file in seen:
+                continue
+            seen.add(log_file)
+            if "FAILED" in text or "failed" in text or "Failure" in text:
+                failing.append((log_file, text.splitlines()))
+    if not failing:
+        print("# host-test-dispatch: no failing per-binary logs found")
+        return
+    print(f"# host-test-dispatch: {len(failing)} binary log(s) with failures")
+    for log_file, lines in failing[:max_logs]:
+        print(f"# ----- {log_file} (last {max_lines} lines) -----")
+        for line in lines[-max_lines:]:
+            print(line)
+    if len(failing) > max_logs:
+        print(f"# ... {len(failing) - max_logs} more failing log(s) not shown")
+
+
 def main():
     # TEST_TYPE was normalized + validated at module load.
     category = TEST_TYPE
@@ -749,6 +784,8 @@ def main():
     try:
         logging.info(f"++ Exec [{THEROCK_DIR}]$ {shlex.join(cmd)}")
         result = subprocess.run(cmd, cwd=THEROCK_DIR, env=environ_vars, check=False)
+        if result.returncode != 0 and TEST_COMPONENT == "rccl":
+            print_host_dispatch_failures()
         return result.returncode
     except Exception as e:
         print(f"Error running ctest: {e}", file=sys.stderr)
