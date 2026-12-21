@@ -421,11 +421,7 @@ def generate_control_file(pkg_info, deb_dir, config: PackageConfig):
         "source": pkg_name,
         "depends": depends,
         "pkg_name": pkg_name,
-        "arch": (
-            "all"
-            if pkg_info.get("Architecture") == "all"
-            else (_debian_arch(config.arch) if config.arch else _deb_host_arch())
-        ),
+        "arch": _debian_arch(config.arch) if config.arch else _deb_host_arch(),
         "description_short": pkg_info.get("Description_Short"),
         "description_long": pkg_info.get("Description_Long"),
         "homepage": pkg_info.get("Homepage"),
