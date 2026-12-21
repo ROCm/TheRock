@@ -19,12 +19,12 @@ Architecture
 
 2. **Collector side (``test_artifacts.yml``, ``id-token: write`` on CPU runner):**
    - ``pattern`` computes the ``actions/download-artifact`` glob for this
-     ``(artifact_group, amdgpu_family, test_platform)`` invocation.
+     ``(artifact_group, amdgpu_family, test_platform, attempt)`` invocation.
    - ``check-collected`` scans the downloaded artifacts directory for staged
      ``provenance.json`` files and sets ``has_shards=true/false`` so runs with no
      opted-in outputs skip ``boto3`` install and AWS credential setup.
    - ``collect`` validates every staged shard (rejecting symlinks and invalid
-     path segments), binds ``run_id``, ``release_type``, ``artifact_group``,
+     path segments), binds ``run_id``, ``test_run_id``, ``release_type``, ``artifact_group``,
      ``amdgpu_family``, ``test_platform``, and ``attempt`` from trusted workflow
      inputs (confining writes to ``{prefix}/logs/tests/{group}/{family}/{platform}/...``),
      uploads each shard to S3 via ``WorkflowOutputRoot`` + ``StorageBackend``,
@@ -143,14 +143,15 @@ def build_gha_artifact_family_prefix(
     artifact_group: str,
     amdgpu_family: str,
     test_platform: str,
+    attempt: int,
 ) -> str:
-    """Build the run-scoped artifact prefix shared by a test_artifacts.yml matrix family."""
+    """Match only shards produced in this attempt, including on partial reruns."""
     resolved_family = _sanitize_artifact_token(amdgpu_family)
     resolved_group = _sanitize_artifact_token(artifact_group.strip() or amdgpu_family)
     resolved_platform = _sanitize_artifact_token(test_platform.strip().lower())
     return (
         f"{ARTIFACT_NAME_PREFIX}--{resolved_group}--"
-        f"{resolved_family}--{resolved_platform}"
+        f"{resolved_family}--{resolved_platform}--attempt-{attempt}"
     )
 
 
@@ -159,6 +160,7 @@ def build_gha_artifact_name(
     artifact_group: str,
     amdgpu_family: str,
     test_platform: str,
+    attempt: int,
     component: str,
     test_type: str,
     shard_index: int,
@@ -168,6 +170,7 @@ def build_gha_artifact_name(
         artifact_group=artifact_group,
         amdgpu_family=amdgpu_family,
         test_platform=test_platform,
+        attempt=attempt,
     )
     comp = _sanitize_artifact_token(component)
     tier = _sanitize_artifact_token(test_type.strip().lower() or "quick")
@@ -287,6 +290,7 @@ def stage_shard_outputs(
         artifact_group=metadata.artifact_group,
         amdgpu_family=metadata.amdgpu_family,
         test_platform=metadata.test_platform,
+        attempt=metadata.run_attempt,
         component=metadata.component,
         test_type=metadata.test_type,
         shard_index=metadata.shard_index,
@@ -311,15 +315,24 @@ def discover_staged_shard_dirs(artifacts_dir: Path) -> list[Path]:
     Handles both multi-artifact extraction (``<artifacts_dir>/<name>/provenance.json``)
     and lone-artifact flat extraction (``<artifacts_dir>/provenance.json``).
     """
-    if not artifacts_dir.exists() or not artifacts_dir.is_dir():
+    if artifacts_dir.is_symlink():
+        raise ValueError(f"Refusing symlinked artifacts directory: {artifacts_dir}")
+    if not artifacts_dir.is_dir():
         return []
-    _ensure_no_symlinks(artifacts_dir)
 
-    shard_dirs: list[Path] = []
-    for current_root, _, filenames in os.walk(artifacts_dir, followlinks=False):
-        if PROVENANCE_FILENAME in filenames:
-            shard_dirs.append(Path(current_root))
-    return sorted(shard_dirs)
+    # Only the artifact root contains routing metadata. Nested files with the
+    # same name are component data. Validate links per shard before reading.
+    def has_manifest(directory: Path) -> bool:
+        manifest = directory / PROVENANCE_FILENAME
+        return manifest.is_symlink() or manifest.is_file()
+
+    if has_manifest(artifacts_dir):
+        return [artifacts_dir]
+    return sorted(
+        child
+        for child in artifacts_dir.iterdir()
+        if child.is_symlink() or (child.is_dir() and has_manifest(child))
+    )
 
 
 def check_collected_dirs(artifacts_dir: Path) -> int:
@@ -345,6 +358,12 @@ def _reconcile_shard_metadata(
         raise ValueError(
             f"Unsupported provenance schema_version={raw_provenance.get('schema_version')!r}"
         )
+
+    if (
+        raw_provenance.get("test_run_id") != trusted.test_run_id
+        or raw_provenance.get("run_attempt") != trusted.run_attempt
+    ):
+        raise ValueError("Shard belongs to a different test run or attempt")
 
     component = _validate_path_segment(
         "component", str(raw_provenance.get("component", "")).strip()
@@ -398,50 +417,54 @@ def collect_and_upload_test_outputs(
         log(f"[INFO] No staged shards found in {artifacts_dir}. Nothing to upload.")
         return []
 
-    # Ensure nested provenance files inside another shard dir cannot happen.
-    for i, first in enumerate(shard_dirs):
-        for second in shard_dirs[i + 1 :]:
-            if second.is_relative_to(first):
+    # Validate before uploading so that two artifacts claiming the same
+    # destination cannot overwrite each other. Neither claimant is trusted.
+    prepared: dict[
+        tuple[str, str, int], tuple[Path, TestOutputMetadata, int] | None
+    ] = {}
+    invalid = 0
+    for shard_dir in shard_dirs:
+        try:
+            # Reject symlinks (including the manifest itself) before reading it.
+            files = list_test_output_files(shard_dir)
+            prov_path = shard_dir / PROVENANCE_FILENAME
+            raw = json.loads(prov_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError(f"Expected JSON object in {prov_path}")
+            metadata = _reconcile_shard_metadata(raw, trusted)
+            if not files:
+                log(f"[WARN] Shard {shard_dir} has no test output files; skipping.")
+                continue
+
+            key = (metadata.component, metadata.test_type, metadata.shard_index)
+            if key in prepared:
+                if prepared[key] is not None:
+                    invalid += 1
+                prepared[key] = None
                 raise ValueError(
-                    f"Nested {PROVENANCE_FILENAME} detected under shard {first}: {second}"
+                    f"Duplicate staged shard {key!r}; rejecting all copies"
                 )
 
-    seen_keys: set[tuple[str, str, int]] = set()
-    prepared: list[tuple[Path, TestOutputMetadata, list[str]]] = []
-
-    for shard_dir in shard_dirs:
-        prov_path = shard_dir / PROVENANCE_FILENAME
-        raw = json.loads(prov_path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raise ValueError(f"Expected JSON object in {prov_path}")
-
-        metadata = _reconcile_shard_metadata(raw, trusted)
-        shard_key = (metadata.component, metadata.test_type, metadata.shard_index)
-        if shard_key in seen_keys:
-            raise ValueError(
-                f"Duplicate staged shard for component={metadata.component!r}, "
-                f"test_type={metadata.test_type!r}, shard={metadata.shard_index}"
-            )
-        seen_keys.add(shard_key)
-
-        files = list_test_output_files(shard_dir)
-        if not files:
-            log(f"[WARN] Shard {shard_dir} has no test output files; skipping.")
-            continue
-
-        rel_files = [p.relative_to(shard_dir).as_posix() for p in files]
-        # Re-write provenance.json with the trusted workflow routing fields.
-        write_provenance_file(shard_dir, metadata, rel_files)
-        prepared.append((shard_dir, metadata, rel_files))
+            rel_files = [p.relative_to(shard_dir).as_posix() for p in files]
+            write_provenance_file(shard_dir, metadata, rel_files)
+            prepared[key] = (shard_dir, metadata, len(files))
+        except (OSError, ValueError, RecursionError) as exc:
+            invalid += 1
+            log(f"[ERROR] Invalid test output shard {shard_dir.name!r}: {exc!r}")
 
     uploaded: list[UploadedShardResult] = []
-    for shard_dir, metadata, rel_files in prepared:
+    upload_failures = 0
+    for shard in prepared.values():
+        if shard is None:
+            continue
+        shard_dir, metadata, file_count = shard
         dest = output_root.test_outputs_dir(
             artifact_group=metadata.artifact_group,
             amdgpu_family=metadata.amdgpu_family,
             test_platform=metadata.test_platform,
             component=metadata.component,
             test_type=metadata.test_type,
+            test_run_id=metadata.test_run_id,
             attempt=metadata.run_attempt,
             shard=metadata.shard_index,
         )
@@ -451,16 +474,22 @@ def collect_and_upload_test_outputs(
             test_platform=metadata.test_platform,
             component=metadata.component,
             test_type=metadata.test_type,
+            test_run_id=metadata.test_run_id,
             attempt=metadata.run_attempt,
             shard=metadata.shard_index,
         ).https_url
 
         log(
-            f"[INFO] Uploading {len(rel_files)} file(s) (+ {PROVENANCE_FILENAME}) "
+            f"[INFO] Uploading {file_count} file(s) (+ {PROVENANCE_FILENAME}) "
             f"for {metadata.component} shard {metadata.shard_index}/{metadata.total_shards} "
             f"to {dest.s3_uri}"
         )
-        count = backend.upload_directory(shard_dir, dest)
+        try:
+            count = backend.upload_directory(shard_dir, dest)
+        except (OSError, RuntimeError, ValueError) as exc:
+            upload_failures += 1
+            log(f"[ERROR] Upload failed for {shard_dir.name!r}: {exc!r}")
+            continue
         log(f"[INFO] Uploaded {count} file(s) → {index_url}")
         uploaded.append(
             UploadedShardResult(
@@ -468,7 +497,7 @@ def collect_and_upload_test_outputs(
                 test_type=metadata.test_type,
                 shard_index=metadata.shard_index,
                 total_shards=metadata.total_shards,
-                file_count=len(rel_files),
+                file_count=file_count,
                 index_url=index_url,
             )
         )
@@ -488,6 +517,13 @@ def collect_and_upload_test_outputs(
             )
         gha_append_step_summary("\n".join(lines) + "\n")
 
+    # Report failures only after publishing links to all successful siblings.
+    if upload_failures:
+        raise RuntimeError(
+            f"{upload_failures} shard upload(s) failed; {invalid} invalid"
+        )
+    if invalid:
+        raise ValueError(f"Rejected {invalid} invalid test output shard(s)")
     return uploaded
 
 
@@ -543,7 +579,9 @@ def _build_trusted_context_from_args(
         "artifact_group", args.artifact_group.strip() or amdgpu_family
     )
     run_id = _validate_path_segment("run_id", args.run_id.strip())
-    test_run_id = args.test_run_id.strip() or run_id
+    test_run_id = _validate_path_segment(
+        "test_run_id", args.test_run_id.strip() or run_id
+    )
     if args.attempt < 1:
         raise ValueError(f"--attempt must be >= 1, got {args.attempt}")
 
@@ -668,6 +706,11 @@ def build_parser() -> argparse.ArgumentParser:
     pattern_parser.add_argument("--artifact-group", type=str, default="")
     pattern_parser.add_argument("--amdgpu-family", type=str, required=True)
     pattern_parser.add_argument("--test-platform", type=str, required=True)
+    pattern_parser.add_argument(
+        "--attempt",
+        type=int,
+        default=int(os.environ.get("GITHUB_RUN_ATTEMPT", "1") or "1"),
+    )
 
     check_collected_parser = subparsers.add_parser(
         "check-collected",
@@ -746,6 +789,7 @@ def main(argv: list[str] | None = None) -> int:
             artifact_group=args.artifact_group,
             amdgpu_family=args.amdgpu_family,
             test_platform=args.test_platform,
+            attempt=args.attempt,
         )
         pattern = f"{family_prefix}--*"
         gha_set_output({"artifact_pattern": pattern})

@@ -82,7 +82,7 @@ families in parallel, producing identically-named log files (e.g.,
     logs/packaging/wheels/                      (ROCm Python package builds)
         {package}.log                           (one per package, including success)
 
-    logs/tests/{artifact_group}/{amdgpu_family}/{test_platform}/{component}/{test_type}/attempt-{attempt}/shard-{shard}/
+    logs/tests/{artifact_group}/{amdgpu_family}/{test_platform}/{component}/{test_type}/run-{test_run_id}/attempt-{attempt}/shard-{shard}/
         provenance.json                         (run IDs, repository/SHA, and shard metadata)
         <component-written files>               (opt-in structured test outputs, e.g. JSON reports)
 
@@ -118,6 +118,10 @@ families in parallel, producing identically-named log files (e.g.,
         therock-dist-{platform}-{family}-{version}.tar.gz
         therock-dist-{platform}-multiarch-{version}.tar.gz  (KPACK split only)
 ```
+
+The top-level run ID identifies the build. Under `logs/tests/`, `test_run_id`
+identifies the workflow that tested that build. Separate dispatches each start at
+attempt 1. A partial rerun publishes only the shards that ran in that attempt.
 
 Example for a run with compiler-runtime + runtime-tests + math-libs stages:
 
@@ -224,6 +228,7 @@ root.test_outputs_dir(
     test_platform="linux",
     component="hipkernelprovider",
     test_type="standard",
+    test_run_id="67890",
     attempt=1,
     shard=1,
 )
@@ -233,6 +238,7 @@ root.test_outputs_index(
     test_platform="linux",
     component="hipkernelprovider",
     test_type="standard",
+    test_run_id="67890",
     attempt=1,
     shard=1,
 )
