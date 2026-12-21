@@ -62,6 +62,7 @@ HIPCCL_COVERAGE_OFF = "-DHIPCCL_ENABLE_COVERAGE=OFF"
 # so every project here must be built by the math-libs stage.
 COVERAGE_PROJECTS: dict[str, tuple[str, ...]] = {
     "hipDNN": ("lib/libhipdnn_backend.so*",),
+    "rocRAND": ("lib/librocrand.so*",),
 }
 
 
