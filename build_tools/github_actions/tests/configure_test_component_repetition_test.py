@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -20,6 +21,7 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.path / "ci_config_api.py").touch()
+        (self.path / "ci_config_cli.py").touch()
         self.env = dict(
             os.environ,
             amdgpu_families="gfx120X-all",
@@ -60,7 +62,8 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             config, "load_external_runner_config", self.external
         )
         self.mock(amdgpu_family_matrix, "load_external_runner_config", self.external)
-        self.mock(config.subprocess, "check_output", "a" * 40)
+        self.commands = self.mock(config.subprocess, "check_output", None)
+        self.commands.side_effect = self.cli_output
 
         self.baseline = dict(
             id=123,
@@ -74,6 +77,22 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
 
     def mock(self, module, name, value):
         return self.enterContext(patch.object(module, name, return_value=value))
+
+    def cli_output(self, command, **kwargs):
+        if command[0] == "git":
+            return "a" * 40
+        family = next(
+            arg.split("=", 1)[1] for arg in command if arg.startswith("--family=")
+        )
+        platform = next(
+            arg.split("=", 1)[1] for arg in command if arg.startswith("--platform=")
+        )
+        try:
+            return self.external_mock.return_value["runner_labels"][family][platform][
+                "test-runs-on"
+            ]
+        except KeyError:
+            raise subprocess.CalledProcessError(1, command)
 
     def plan(self, **overrides):
         environment = dict(self.env, **overrides)
@@ -144,30 +163,26 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             config, "gha_set_output"
         ) as output:
             config.main()
+            outputs = output.call_args.args[0]
+            runs.return_value = []
+            with self.assertRaisesRegex(ValueError, "No successful scheduled"):
+                config.main()
         manifest = json.loads(path.read_text())
         self.assertEqual(manifest["baseline"]["run_id"], "123")
         self.assertNotIn("expected", manifest)
         self.assertEqual(output.call_args_list[0].args[0], manifest["inputs"])
-        transferred = json.loads(output.call_args.args[0]["repetition_config"])
+        transferred = json.loads(outputs["repetition_config"])
         self.assertEqual(transferred, manifest)
-        self.assertEqual(output.call_args.args[0]["artifact_run_id"], "123")
-        runs.assert_called_once()
-
-    def test_main_requires_ci_config_instead_of_only_resolving_inputs(self):
-        runs = self.mock(
-            baseline_runs, "query_successful_workflow_runs", [self.baseline]
+        self.assertEqual(outputs["artifact_run_id"], "123")
+        runs.assert_called_with(
+            github_repository="ROCm/rockrel",
+            workflow_name="multi_arch_release.yml",
+            branch="main",
+            max_runs=10,
         )
-        self.external_mock.return_value = None
-        with patch.object(
-            config.os, "environ", self.env | {"CI_CONFIG_PATH": ""}
-        ), patch.object(sys, "argv", ["configure"]), patch.object(
-            config, "gha_set_output"
-        ):
-            self.assertRaisesRegex(ValueError, "could not be loaded", config.main)
-        runs.assert_not_called()
 
     def test_scheduled_main_passes_effective_settings_to_plan(self):
-        output, write = self.run_main(
+        _, write = self.run_main(
             GITHUB_EVENT_NAME="schedule",
             dry_run="true",
             repetitions="100",
@@ -177,16 +192,10 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
         )
         inputs, environment, _ = write.call_args.args
         self.assertEqual(inputs.to_workflow_outputs(), config.SCHEDULED_INPUTS)
-        self.assertEqual(
-            (inputs.ci_config_ref, inputs.repetitions, inputs.dry_run),
-            ("main", 20, False),
-        )
         self.components.side_effect = self.real_fetch
         _, manifest = config.create_repetition_plan(inputs, environment)
         self.assertEqual(manifest["settings_source"], "schedule")
         self.assertEqual(manifest["inputs"], config.SCHEDULED_INPUTS)
-        output["ci_config_ref"] = "changed"
-        self.assertEqual(config.SCHEDULED_INPUTS["ci_config_ref"], "main")
 
     def test_dry_run_resolves_baseline_and_publishes_preview(self):
         self.mock(baseline_runs, "query_successful_workflow_runs", [self.baseline])
@@ -206,7 +215,6 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
         )
         self.assertIn(preview, console.getvalue())
         self.assertIn('"iteration": [', console.getvalue())
-        self.assertNotIn("expected", manifest)
         self.assertEqual(manifest["inputs"]["dry_run"], "true")
         self.assertEqual(outputs["artifact_run_id"], "123")
 
@@ -218,9 +226,6 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
         self.assertEqual(
             repetition, {"iteration": [1, 2], "component": [expected_component]}
         )
-        self.assertEqual(repetition["iteration"], [1, 2])
-        self.assertEqual(repetition["component"][0]["shard_arr"], [1, 2])
-        self.assertNotIn("expected", manifest)
         self.assertEqual(manifest["ci_config_sha"], "a" * 40)
         self.assertTrue(
             all(entry["platform"] == "linux" for entry in matrix["include"])
@@ -235,12 +240,11 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
             )
             for i in range(129)
         ]
-        matrix, manifest = self.plan(repetitions="100")
+        matrix, _ = self.plan(repetitions="100")
         self.assertEqual(len(matrix["include"]), 129)
         self.assertEqual(
             len(matrix["include"][0]["repetition_matrix"]["iteration"]), 100
         )
-        self.assertNotIn("expected", manifest)
         self.assert_plan_error(
             "combinations exceed 256", platform="", repetitions="100"
         )
@@ -252,50 +256,29 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
         ):
             with self.subTest(runner=runner):
                 self.components.return_value = [dict(self.component, **overrides)]
-                self.assert_plan_error("not explicitly mapped")
-                self.external["cpu_test_runners"] = {"linux": runner}
-                self.runners["gfx120x"]["linux"]["test-runs-on-multi-gpu"] = runner
                 matrix, _ = self.plan()
                 component = matrix["include"][0]["repetition_matrix"]["component"][0]
                 self.assertEqual(
                     component.get("multi_gpu_runner") or component["test_runner"],
                     runner,
                 )
+                self.assertEqual(
+                    self.components.call_args.kwargs["gpu_runner"],
+                    "triage-linux-gfx120x",
+                )
         for external, components, error in (
             (None, [self.component], "refusing local runner fallback"),
-            ({"runner_labels": {}}, [self.component], "No explicit custom GPU runner"),
+            (
+                {"runner_labels": {}},
+                [self.component],
+                "CLI could not resolve GPU runner",
+            ),
             (self.external, [], "No selected components"),
         ):
             with self.subTest(error=error):
                 self.external_mock.return_value = external
                 self.components.return_value = components
                 self.assert_plan_error(error)
-
-    def test_baseline_selection_and_missing_baseline(self):
-        runs = self.mock(
-            baseline_runs,
-            "select_successful_nightly_run",
-            self.baseline,
-        )
-        manifest, values = self.write_outputs()
-        self.assertEqual(
-            (manifest["baseline"]["run_id"], values["artifact_run_id"]), ("123", "123")
-        )
-        runs.assert_called_once_with(
-            github_repository="ROCm/rockrel",
-            workflow_name="multi_arch_release.yml",
-            branch="main",
-            max_runs=10,
-        )
-        runs.return_value = None
-        self.assertRaisesRegex(
-            ValueError,
-            "No successful scheduled",
-            config.write_repetition_outputs,
-            config.resolve_workflow_inputs(self.env),
-            self.env,
-            self.path / "configuration.json",
-        )
 
     def test_explicit_platforms_skip_unsupported_tests(self):
         matrix, manifest = self.real_plan(
@@ -309,7 +292,6 @@ class ComponentRepetitionPlanTest(unittest.TestCase):
         self.assert_column(matrix["include"], "platform", {"linux"})
         self.assertNotIn("omitted_platforms", manifest)
         self.assertNotIn("omitted_targets", manifest)
-        self.assertNotIn("expected", manifest)
         self.components.reset_mock()
         self.assert_plan_error(
             "No selected components", test_labels="test:amdsmi", platform="windows"

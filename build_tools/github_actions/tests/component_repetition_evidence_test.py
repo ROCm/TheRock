@@ -2,16 +2,18 @@
 # SPDX-License-Identifier: MIT
 
 import json
+from io import BytesIO
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import component_repetition_evidence as evidence
+import component_test_parsing as parsing
 import summarize_test_component_repetition as summary
 
 
@@ -159,6 +161,38 @@ class RepetitionEvidenceTest(unittest.TestCase):
         self.assertEqual(
             (item["observed"], item["failures"], item["passes"]), (1, 1, 1)
         )
+        state = parsing.TestParserState()
+        gtest_results = [
+            result
+            for number, line in enumerate(text.splitlines(), 1)
+            if (result := parsing.parse_gtest_line(line, number, state))
+        ]
+        self.assertEqual(
+            [result["outcome"] for result in gtest_results], ["failed", "passed"]
+        )
+        self.assertIn("Actual: 2", gtest_results[0]["signature"])
+
+        pytest_text = (
+            "test_gpu.py::test_retry FAILED\n"
+            "FAILED test_gpu.py::test_retry - AssertionError: expected 1, got 2\n"
+            "test_gpu.py::test_retry PASSED"
+        )
+        pytest_results = []
+        for number, line in enumerate(pytest_text.splitlines(), 1):
+            if result := parsing.parse_pytest_line(line, number, pytest_results):
+                pytest_results.append(result)
+        self.assertEqual(
+            [result["outcome"] for result in pytest_results], ["failed", "passed"]
+        )
+        self.assertEqual(
+            pytest_results[0]["signature"], "AssertionError: expected 1, got 2"
+        )
+        item = evidence.classify_repetitions(
+            [self.execution(1, pytest_text, "passed")]
+        )[0]
+        self.assertEqual(
+            (item["observed"], item["failures"], item["passes"]), (1, 1, 1)
+        )
 
     def test_ctest_timeout_has_unknown_cause_and_not_a_pass(self):
         text = "Start 1: hip_timeout\n1/2 Test #1: hip_timeout ............. ***Timeout 5.0 sec\n2/2 Test #2: hip_pass ................ Passed 0.1 sec"
@@ -166,6 +200,25 @@ class RepetitionEvidenceTest(unittest.TestCase):
         self.assertEqual(
             [test["outcome"] for test in parsed["tests"]], ["timeout", "passed"]
         )
+        state = parsing.TestParserState()
+        ctest_results = [
+            result
+            for number, line in enumerate(text.splitlines(), 1)
+            if (result := parsing.parse_ctest_line(line, number, state))
+        ]
+        self.assertEqual(ctest_results, parsed["tests"])
+        nested = self.parse(
+            "Start 1: hip_wrapper\n"
+            + self.failed()
+            + "\n1/1 Test #1: hip_wrapper ............. ***Failed 0.1 sec"
+        )
+        self.assertEqual(
+            [result["name"] for result in nested["tests"]],
+            ["gtest:Suite.Test", "ctest:hip_wrapper"],
+        )
+        for result in nested["tests"]:
+            self.assertEqual(result["outcome"], "failed")
+            self.assertIn("Actual: 2", result["signature"])
         items = evidence.classify_repetitions(
             [self.execution(1, text), self.execution(2, text)]
         )
@@ -222,7 +275,9 @@ class RepetitionEvidenceTest(unittest.TestCase):
             "2026-11-26T15:38:38.4851087Z ##[error]Executing the custom container implementation failed. Please contact your self hosted runner administrator.\n"
             "2026-11-26T15:38:41.982Z No space left on device\n"
         )
-        parsed = evidence.parse_test_evidence(evidence.scoped_lines(log, step))
+        parsed = evidence.parse_test_evidence(
+            evidence.scoped_lines(log.splitlines(), step)
+        )
         self.assertEqual(
             [item["kind"] for item in parsed["infrastructure"]], ["container_hook"]
         )
@@ -311,20 +366,36 @@ class RepetitionEvidenceTest(unittest.TestCase):
                 str(manifest),
                 "--run-id",
                 "123",
-                "--logs-dir",
-                str(output),
                 "--output-dir",
                 str(report_output),
             ]
+            # Logs span multiple chunks, with test outcomes at the start.
+            payloads = [
+                (output / f"{iteration}.log").read_bytes()
+                + b"\n"
+                + b"2026-11-26T15:38:40Z cleanup output\n" * 32768
+                for iteration in (1, 2)
+            ]
+            responses = []
+            for payload in payloads:
+                response = BytesIO(payload)
+                response.status = 200
+                response.headers = {"Content-Length": str(len(payload))}
+                response.read = Mock(wraps=response.read)
+                responses.append(response)
             with patch.object(sys, "argv", argv), patch.object(
                 summary, "fetch_attempt_jobs", return_value=jobs
             ), patch.dict(
                 os.environ,
+                GITHUB_TOKEN="test-token",
                 GITHUB_STEP_SUMMARY=str(output / "step.md"),
                 CONFIGURATION_RESULT="success",
-            ), patch(
+            ), patch.object(
+                evidence, "build_opener"
+            ) as opener, patch(
                 "builtins.print"
             ):
+                opener.return_value.open.side_effect = responses
                 self.assertEqual(summary.main(), 0)
             report = json.loads((report_output / "report.json").read_text())
             self.assertEqual(report["schema_version"], 3)
@@ -333,14 +404,34 @@ class RepetitionEvidenceTest(unittest.TestCase):
                 (item["failures"], item["passes"], item["observed"]), (1, 1, 2)
             )
             self.assertEqual(
-                report["triage"][0]["classification"],
+                item["classification"],
                 "Intermittent test outcome / flake candidate",
             )
             self.assertIn(
                 "Intermittent test outcome / flake candidate",
                 (output / "step.md").read_text(),
             )
-            self.assertTrue((report_output / "logs/1.log").exists())
+            table = (output / "step.md").read_text().split("### Error evidence")[0]
+            self.assertIn("| gtest:Suite.Test | 1 | 1 | 2 |", table)
+            # A missing assertion signature must not hide the failing test name.
+            report["triage"][0]["signatures"] = []
+            table = summary.render_report(report).split("### Error evidence")[0]
+            self.assertIn("| gtest:Suite.Test | 1 | 1 | 2 |", table)
+            self.assertEqual(opener.return_value.open.call_count, 2)
+            for call in opener.return_value.open.call_args_list:
+                self.assertFalse(call.args[0].has_header("Range"))
+            for iteration, (payload, response) in enumerate(
+                zip(payloads, responses), 1
+            ):
+                self.assertEqual(
+                    (report_output / f"logs/{iteration}.log").read_bytes(), payload
+                )
+                self.assertGreater(response.read.call_count, 2)
+                for call in response.read.call_args_list:
+                    self.assertEqual(call.args, (evidence.LOG_CHUNK_BYTES,))
+                self.assertFalse(
+                    (report_output / f"logs/{iteration}.log.part").exists()
+                )
 
     def test_timeout_after_successful_test_does_not_become_test_timeout(self):
         report, execution, _ = self.collect_log(

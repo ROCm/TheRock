@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 from amdgpu_family_matrix import (
     get_all_families_for_trigger_types,
@@ -133,6 +134,7 @@ def fetch_repetition_components(
     family: str,
     platform: Platform,
     environment: dict[str, str],
+    gpu_runner: str,
 ) -> list[dict]:
     """Resolve components through the shared test configuration library."""
     from fetch_test_configurations import compute_test_configurations
@@ -150,9 +152,11 @@ def fetch_repetition_components(
         projects_to_test="*",
         skip_stages=environment.get("SKIP_STAGES", "").split(","),
         build_variant=environment.get("BUILD_VARIANT", "release"),
-        test_runs_on=environment.get("TEST_RUNS_ON"),
+        test_runs_on=gpu_runner,
         test_runs_on_cpu=environment.get("TEST_RUNS_ON_CPU"),
-        event_name=environment.get("GITHUB_EVENT_NAME"),
+        # This workflow has no manual runner override. Preserve dedicated
+        # component pools when supplying the CLI's default GPU runner.
+        event_name="workflow_call",
         actor=environment.get("GITHUB_ACTOR"),
     )
     components = list(result["components"])
@@ -161,6 +165,32 @@ def fetch_repetition_components(
     if "test:sanity" in inputs.test_labels and result["sanity_component"]:
         components.insert(0, result["sanity_component"])
     return components
+
+
+def resolve_repetition_gpu_runner(
+    environment: dict[str, str], family_key: str, platform: Platform
+) -> str:
+    """Resolve the default GPU runner through the checked-out CI-config CLI."""
+    config_path = Path(environment["CI_CONFIG_PATH"])
+    cli = config_path / "ci_config_cli.py"
+    if not cli.is_file():
+        raise ValueError("CI_CONFIG_PATH must contain ci_config_cli.py")
+    try:
+        return subprocess.check_output(
+            [
+                sys.executable,
+                str(cli),
+                "gpu-runner",
+                f"--family={family_key}",
+                f"--platform={platform.value}",
+                f"--config-path={config_path}",
+            ],
+            text=True,
+        ).strip()
+    except subprocess.CalledProcessError as error:
+        raise ValueError(
+            f"CI-config CLI could not resolve GPU runner for {family_key}/{platform}"
+        ) from error
 
 
 def resolve_repetition_families(inputs: RepetitionInputs) -> dict:
@@ -187,7 +217,6 @@ def resolve_repetition_families(inputs: RepetitionInputs) -> dict:
 def configure_repetition_target(
     inputs: RepetitionInputs,
     environment: dict[str, str],
-    external: dict,
     family_key: str,
     family_config: dict,
     platform: Platform,
@@ -197,35 +226,16 @@ def configure_repetition_target(
     if not family_info:
         return []
     family = family_info["family"]
+    gpu_runner = resolve_repetition_gpu_runner(environment, family_key, platform)
     components = fetch_repetition_components(
-        inputs=inputs, family=family, platform=platform, environment=environment
+        inputs=inputs,
+        family=family,
+        platform=platform,
+        environment=environment,
+        gpu_runner=gpu_runner,
     )
     if not components:
         return []
-    pools = external.get("runner_labels", {}).get(family_key, {}).get(platform, {})
-    allowed = set()
-    for name, pool in pools.items():
-        if not name.startswith("test-runs-on"):
-            continue
-        if isinstance(pool, str):
-            allowed.add(pool)
-        elif isinstance(pool, list):
-            allowed.update(
-                entry["label"]
-                for entry in pool
-                if entry.get("label") and entry.get("count", entry.get("weight", 1)) > 0
-            )
-    allowed.discard("")
-    if not allowed:
-        if inputs.platforms:
-            reason = (
-                "No explicit custom GPU runner mapping"
-                if family_info.get("fetch-gfx-targets")
-                else "No configured GPU artifact targets"
-            )
-            raise ValueError(f"{reason} for {family}/{platform}")
-        return []
-    cpu_label = external.get("cpu_test_runners", {}).get(platform, "")
     entries = []
     for original in components:
         component = dict(original)
@@ -234,12 +244,6 @@ def configure_repetition_target(
         name = component["job_name"]
         if not name.strip() or not re.fullmatch(r"[^/\r\n]+", name):
             raise ValueError(f"Unsupported component job name: {name}")
-        runner = component.get("multi_gpu_runner") or component.get("test_runner")
-        permitted = {cpu_label} if component.get("linux_cpu_runner") else allowed
-        if not runner or runner not in permitted:
-            raise ValueError(
-                f"{family}/{platform}/{name}: runner {runner!r} is not explicitly mapped in custom CI config"
-            )
         if component.get("test_type") != inputs.test_type.value:
             raise ValueError(
                 f"{family}/{platform}/{name}: effective tier must be {inputs.test_type.value}"
@@ -268,8 +272,7 @@ def create_repetition_plan(
     """Build repetition matrices and run metadata using shared configuration."""
     families = resolve_repetition_families(inputs)
     platforms = list(inputs.platforms or Platform)
-    external = load_external_runner_config()
-    if external is None:
+    if load_external_runner_config() is None:
         raise ValueError(
             "Custom CI config could not be loaded; refusing local runner fallback"
         )
@@ -281,7 +284,7 @@ def create_repetition_plan(
         for key, family_config in families.items():
             entries.extend(
                 configure_repetition_target(
-                    inputs, environment, external, key, family_config, platform
+                    inputs, environment, key, family_config, platform
                 )
             )
             if len(entries) > 256:

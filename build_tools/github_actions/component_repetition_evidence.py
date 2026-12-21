@@ -9,18 +9,31 @@ within one execution, rather than additional independent repetition samples.
 """
 
 from collections import Counter, defaultdict
-from itertools import groupby
+from collections.abc import Iterable, Iterator
+from itertools import chain, groupby
 from operator import itemgetter
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-MAX_LOG_BYTES = 32 * 1024 * 1024
-ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+from component_test_parsing import (
+    ANSI,
+    FAILED_TEST_OUTCOMES,
+    TestParserState,
+    normalize_signature,
+    parse_ctest_line,
+    parse_gtest_line,
+    parse_pytest_line,
+)
+
+LOG_CHUNK_BYTES = 1024 * 1024
+# Bound disk usage while allowing logs larger than the previous memory limit.
+MAX_LOG_BYTES = 256 * 1024 * 1024
 TIMESTAMP = re.compile(r"^\ufeff?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z\s*")
 INFRASTRUCTURE = {
     kind: re.compile(pattern, re.I)
@@ -36,23 +49,8 @@ TIMEOUT = re.compile(
     r"(?:exceeded the maximum execution time|The action .* has timed out|\*\*\*Timeout|TimeoutExpired|no.output.timeout.*(?:exceeded|terminat|kill))",
     re.I,
 )
-ERROR = re.compile(
-    r"(?:\bError\b|\bFAILED\b|AssertionError|Expected:|Actual:|Which is:|Failure|Traceback|Exception)"
-)
-FAILED_TEST_OUTCOMES = {"failed", "timeout"}
 MATCHING_ERRORS = {"missing", "duplicate", "shard_mismatch", "runner_mismatch"}
 INCOMPLETE_OUTCOMES = MATCHING_ERRORS | {"test_not_run", "test_incomplete"}
-
-
-def test_observation(name: str, outcome: str, line: int, signature: str = "") -> dict:
-    return dict(
-        name=name,
-        outcome=outcome,
-        line=line,
-        signature=(
-            normalize_signature(signature) if outcome in FAILED_TEST_OUTCOMES else ""
-        ),
-    )
 
 
 class LogRedirectHandler(HTTPRedirectHandler):
@@ -78,11 +76,24 @@ class LogRedirectHandler(HTTPRedirectHandler):
         return redirected
 
 
-def fetch_job_log(repository: str, job_id: int) -> str:
-    """Download one job's plain-text log without forwarding tokens to storage."""
+def fetch_job_log(
+    repository: str, job_id: int, destination: Path, deadline: float
+) -> None:
+    """Stream the full job log to disk in bounded chunks."""
     endpoint = f"repos/{repository}/actions/jobs/{job_id}/logs"
-    token = os.environ.get("GITHUB_TOKEN")
-    if token:
+    token = (
+        os.environ.get("GITHUB_TOKEN")
+        or subprocess.check_output(
+            ["gh", "auth", "token"], text=True, timeout=30
+        ).strip()
+    )
+    temporary = destination.with_suffix(".log.part")
+    deadline = min(deadline, time.monotonic() + 30)
+
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Job log download timed out")
         request = Request(
             f"https://api.github.com/{endpoint}",
             headers={
@@ -90,50 +101,52 @@ def fetch_job_log(repository: str, job_id: int) -> str:
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )
-        with build_opener(LogRedirectHandler()).open(request, timeout=30) as response:
-            content = response.read(MAX_LOG_BYTES + 1)
-    else:
-        response = subprocess.run(
-            ["gh", "api", "--method", "GET", endpoint],
-            check=True,
-            capture_output=True,
-            timeout=30,
-        )
-        content = response.stdout
-    if len(content) > MAX_LOG_BYTES:
-        raise ValueError("Job log exceeds the 32 MiB analysis limit")
-    return content.decode("utf-8-sig")
+        with build_opener(LogRedirectHandler()).open(
+            request, timeout=remaining
+        ) as response:
+            if response.status != 200:
+                raise ValueError("Expected a complete job log response")
+            expected = int(response.headers.get("Content-Length", "0"))
+            if expected > MAX_LOG_BYTES:
+                raise ValueError("Job log exceeds the 256 MiB storage limit")
+            size = 0
+            with temporary.open("wb") as output:
+                while chunk := response.read(LOG_CHUNK_BYTES):
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Job log download timed out")
+                    size += len(chunk)
+                    if size > MAX_LOG_BYTES:
+                        raise ValueError("Job log exceeds the 256 MiB storage limit")
+                    output.write(chunk)
+            if expected and size != expected:
+                raise ValueError("Incomplete job log download")
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
-def normalize_signature(value: str) -> str:
-    value = ANSI.sub("", value)
-    value = re.sub(r"0x[0-9a-fA-F]+", "<address>", value)
-    value = re.sub(r"\b\d{4}-\d\d-\d\dT[\d:.]+Z\b", "<timestamp>", value)
-    return " ".join(value.split())[:1200]
-
-
-def scoped_lines(log: str, step: dict) -> list[tuple[int, str]]:
+def scoped_lines(log: Iterable[str], step: dict) -> Iterator[tuple[int, str]]:
     """Keep diagnostics within the selected step, excluding setup and cleanup."""
     start, end = step.get("started_at"), step.get("completed_at")
     if not start or not end:
         raise ValueError("Selected step has no complete timestamp interval")
     # Jobs API timestamps have second precision; logs include fractional seconds.
     start, end = start[:19], end[:19]
-    lines = []
-    for number, raw in enumerate(log.splitlines(), 1):
-        raw = ANSI.sub("", raw)
+    for number, raw in enumerate(log, 1):
+        raw = ANSI.sub("", raw.rstrip("\r\n"))
         timestamp = TIMESTAMP.match(raw)
         if timestamp and start <= timestamp[1] <= end:
-            lines.append((number, raw[timestamp.end() :]))
-    return lines
+            yield number, raw[timestamp.end() :]
 
 
-def parse_test_evidence(lines: list[tuple[int, str]]) -> dict:
+def parse_test_evidence(lines: Iterable[tuple[int, str]]) -> dict:
+    """Feed each line to independent framework parsers and diagnostic checks."""
     tests = []
     infrastructure = []
     timeouts = []
-    active = None
-    context = []
+    gtest_state = TestParserState()
+    ctest_state = TestParserState()
+    pytest_tests = []
     for number, raw in lines:
         # CTest verbose output prefixes test-process lines with a numeric ID.
         line = re.sub(r"^\s*\d+:\s*", "", raw).strip()
@@ -144,69 +157,15 @@ def parse_test_evidence(lines: list[tuple[int, str]]) -> dict:
                 )
         if TIMEOUT.search(line):
             timeouts.append(dict(signature=normalize_signature(line), line=number))
-        start = re.match(r"\[\s*RUN\s*\]\s+(.+)$|Start\s+\d+:\s+(.+)$", line)
-        if start:
-            active = "gtest:" + start[1] if start[1] else "ctest:" + start[2]
-            context = []
-            continue
-        finish = re.match(
-            r"\[\s*(OK|FAILED|SKIPPED)\s*\]\s+(.+?)(?:\s+\(\d+\s+ms\))?$", line
-        )
-        if finish and active == "gtest:" + finish[2]:
-            outcome = {"OK": "passed", "FAILED": "failed", "SKIPPED": "skipped"}[
-                finish[1]
-            ]
-            tests.append(test_observation(active, outcome, number, "\n".join(context)))
-            active, context = None, []
-            continue
-        ctest = re.search(
-            r"Test\s+#\d+:\s+(.+?)\s+\.{2,}\s+(Passed|\*\*\*Failed|\*\*\*Timeout|\*\*\*Exception[^\d]*|\*\*\*Not Run)",
-            line,
-        )
-        if ctest:
-            status = ctest[2]
-            outcome = (
-                "passed"
-                if status == "Passed"
-                else (
-                    "timeout"
-                    if "Timeout" in status
-                    else "skipped" if "Not Run" in status else "failed"
-                )
-            )
-            name = "ctest:" + ctest[1]
-            signature = "\n".join(context) if active == name else ""
-            tests.append(test_observation(name, outcome, number, signature))
-            active, context = None, []
-            continue
-        pytest = re.match(
-            r"(\S+::\S+)\s+(PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)(?:\s|$)", line
-        )
-        failed_summary = re.match(r"(FAILED|ERROR)\s+(\S+::\S+)(?:\s+-\s+(.*))?$", line)
-        if pytest:
-            outcome = {
-                "PASSED": "passed",
-                "XPASS": "passed",
-                "FAILED": "failed",
-                "ERROR": "failed",
-            }.get(pytest[2], "skipped")
-            tests.append(test_observation("pytest:" + pytest[1], outcome, number))
-        elif failed_summary:
-            name = "pytest:" + failed_summary[2]
-            signature = normalize_signature(failed_summary[3] or "")
-            for previous in reversed(tests):
-                if (
-                    previous["name"] == name
-                    and previous["outcome"] == "failed"
-                    and not previous["signature"]
-                ):
-                    previous["signature"] = signature
-                    break
-            else:
-                tests.append(test_observation(name, "failed", number, signature))
-        if active and len(context) < 20 and (ERROR.search(line) or context):
-            # Retain assertion values as well as the initiating error line.
-            context.append(line)
+        for parser, state in (
+            (parse_gtest_line, gtest_state),
+            (parse_ctest_line, ctest_state),
+        ):
+            if observation := parser(line, number, state):
+                tests.append(observation)
+        if observation := parse_pytest_line(line, number, pytest_tests):
+            pytest_tests.append(observation)
+            tests.append(observation)
     return dict(tests=tests, infrastructure=infrastructure, timeouts=timeouts)
 
 
@@ -245,26 +204,30 @@ def collect_evidence(
         try:
             if time.monotonic() >= deadline:
                 raise TimeoutError("Log collection exceeded the 15 minute budget")
-            log = (
-                (logs_dir / f"{job['id']}.log").read_text(encoding="utf-8-sig")
-                if logs_dir
-                else fetch_job_log(repository, job["id"])
-            )
-            if len(log.encode("utf-8")) > MAX_LOG_BYTES:
-                raise ValueError("Job log exceeds the 32 MiB analysis limit")
-            (log_output / f"{job['id']}.log").write_text(log, encoding="utf-8")
-            lines = scoped_lines(log, step)
-            if not lines:
-                raise ValueError(
-                    "No timestamped log lines in the selected step interval"
-                )
-            evidence = parse_test_evidence(lines)
+            log_path = log_output / f"{job['id']}.log"
+            if logs_dir:
+                source = logs_dir / f"{job['id']}.log"
+                if source.stat().st_size > MAX_LOG_BYTES:
+                    raise ValueError("Job log exceeds the 256 MiB storage limit")
+                if source.resolve() != log_path.resolve():
+                    shutil.copyfile(source, log_path)
+            else:
+                fetch_job_log(repository, job["id"], log_path, deadline)
+            with log_path.open(encoding="utf-8-sig") as stream:
+                lines = scoped_lines(stream, step)
+                first = next(lines, None)
+                if first is None:
+                    raise ValueError(
+                        "No timestamped log lines in the selected step interval"
+                    )
+                evidence = parse_test_evidence(chain([first], lines))
             if step is not test:
                 evidence["tests"] = []
             evidence.update(
                 status="collected",
                 step=step["name"],
                 log=f"logs/{job['id']}.log",
+                log_selection="full",
             )
             evidence["timeouts"].extend(status_timeout)
             result["evidence"] = evidence

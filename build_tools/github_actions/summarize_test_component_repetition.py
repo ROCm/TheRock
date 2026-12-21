@@ -245,6 +245,7 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
                 "",
                 "Classification uses explicit test outcomes and diagnostics within the Test or failed setup step. "
                 "Missing test names are not passes. Internal retries count within one execution. "
+                "Failed and passed counts can overlap when an internal retry changes the outcome. "
                 "Consistent means every observed repetition has the same observed test failure and error, with at least two executions. "
                 "Infrastructure diagnostics are evidence, not proof of root cause. Pre-test infrastructure counts without diagnostics remain status-based inferences.",
                 "",
@@ -262,8 +263,8 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
         else:
             lines.extend(
                 [
-                    "| Platform / family | Component / shard | Classification | Evidence |",
-                    "|---|---|---|---|",
+                    "| Platform / family | Component / shard | Test / diagnostic | Failed | Passed | Observed repetitions | Classification | Evidence |",
+                    "|---|---|---|---:|---:|---:|---|---|",
                 ]
             )
 
@@ -287,8 +288,13 @@ def render_report(report: dict, *, include_details: bool = True) -> str:
                     for job in evidence["jobs"]
                 }
                 links = job_links(jobs.values())
+                counts = [
+                    cell(item[key]) if item.get(key) is not None else "—"
+                    for key in ("failures", "passes", "observed")
+                ]
                 lines.append(
                     f"| {cell(item['platform'])} / {cell(item['family'])} | {cell(item['component'])} / {item['shard']} | "
+                    f"{cell(item['subject'])} | {' | '.join(counts)} | "
                     f"{cell(classification)} | {links} |"
                 )
             lines.extend(["", "### Error evidence", ""])
