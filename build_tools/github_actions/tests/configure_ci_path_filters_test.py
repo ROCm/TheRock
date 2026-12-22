@@ -367,6 +367,7 @@ class TestGetCIWorkflowFilenames(unittest.TestCase):
             [
                 "multi_arch_ci.yml",
                 "multi_arch_ci_host_asan.yml",
+                "multi_arch_ci_ubsan.yml",
                 "multi_arch_ci_windows_driver.yml",
             ]
         )

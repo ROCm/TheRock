@@ -1058,6 +1058,8 @@ class TestShouldSkipCI(unittest.TestCase):
             # The asan variant label check applies when no opt-in input is set.
             ("asan", "", "", [], True),
             ("asan", "", "", ["ci:asan"], False),
+            ("ubsan", "ci:ubsan", "", [], True),
+            ("ubsan", "ci:ubsan", "", ["ci:ubsan"], False),
             # Opt-out wins over opt-in.
             ("host-asan", "ci:a", "ci:b", ["ci:a", "ci:b"], True),
             ("host-asan", "", "ci:b", ["ci:b", "ci:asan"], True),
@@ -3504,6 +3506,26 @@ class TestExpandBuildConfigs(unittest.TestCase):
         # Windows has no asan variant config at all.
         self.assertIsNone(result.windows)
 
+    def test_ubsan_variants(self):
+        for variant in ("ubsan", "host-ubsan", "ubsan-debug", "host-ubsan-debug"):
+            with self.subTest(variant=variant):
+                result = cm.expand_build_configs(
+                    ci_inputs=self._inputs(build_variant=variant),
+                    git_context=cm.GitContext(),
+                    targets=cm.TargetSelection(
+                        linux_families=["gfx94x"], windows_families=["gfx110x"]
+                    ),
+                    jobs=_jobs(build_pytorch=False),
+                )
+                self.assertIsNone(result.windows)
+                self.assertEqual(
+                    result.linux.build_variant_cmake_preset, f"linux-release-{variant}"
+                )
+                self.assertEqual(
+                    result.linux.artifact_group,
+                    f"multi-arch-{variant.removesuffix('-debug')}",
+                )
+
     @patch("configure_multi_arch_ci.get_latest_python_package_version")
     def test_asan_python_packages_follow_requests_and_pytorch(self, lookup):
         """ASan builds Python packages when requested or when PyTorch needs them.
@@ -4060,8 +4082,12 @@ class TestExpandBuildConfigs(unittest.TestCase):
                 self.assertEqual(entry["test-runs-on"], "linux-regular-runner")
 
     def test_non_asan_variant_ignores_sandbox_runner(self):
-        entry = self._expand_mock_family("tsan", sandbox="linux-sandbox-runner")
-        self.assertEqual(entry["test-runs-on"], "linux-regular-runner")
+        for variant in ("tsan", "ubsan", "host-ubsan"):
+            with self.subTest(variant=variant):
+                entry = self._expand_mock_family(
+                    variant, sandbox="linux-sandbox-runner"
+                )
+                self.assertEqual(entry["test-runs-on"], "linux-regular-runner")
 
     def test_test_rocm_skip_disables_tests(self):
         entry = self._expand_mock_family(
