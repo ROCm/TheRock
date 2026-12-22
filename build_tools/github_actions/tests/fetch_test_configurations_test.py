@@ -739,11 +739,19 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self._inject_job("exc-static", exclude_family={"linux": ["gfx942"]})
         os.environ["AMDGPU_TARGETS"] = "gfx950"
         self.assertIn("exc-static", self._selected_names())
+        self.assertEqual(self._get_test_config()["amdgpu_targets"], "gfx950")
 
     def test_empty_amdgpu_targets_falls_back_to_static_targets(self):
         self._inject_job("exc-blank", exclude_family={"linux": ["gfx942"]})
         os.environ["AMDGPU_TARGETS"] = ""
         self.assertNotIn("exc-blank", self._selected_names())
+        self.assertEqual(self._get_test_config()["amdgpu_targets"], "gfx942")
+
+    def test_empty_amdgpu_targets_emits_empty_when_family_has_no_static_targets(self):
+        os.environ["AMDGPU_FAMILIES"] = "gfx1150"
+        os.environ["AMDGPU_TARGETS"] = ""
+        fetch_test_configurations.run()
+        self.assertEqual(self._get_test_config()["amdgpu_targets"], "")
 
     # setUp's AMDGPU_FAMILIES is gfx94X-dcgpu; CI passes its one target.
     def test_gfx94x_dcgpu_target_matches_exclude(self):
@@ -1055,6 +1063,90 @@ class FetchTestConfigurationsTest(unittest.TestCase):
                 os.environ, PROJECTS_TO_TEST=scope
             ):
                 self.assertEqual(self._selected_names(), expected)
+
+    def test_hipblaslt_solution_indices_is_advisory_nightly_on_cpu_runner(self):
+        os.environ.update(
+            TEST_TYPE="comprehensive",
+            TEST_RUNS_ON="",
+            TEST_RUNS_ON_CPU="linux-cpu-test-runner",
+            AMDGPU_FAMILIES="gfx950-dcgpu",
+            AMDGPU_TARGETS="gfx950",
+        )
+        fetch_test_configurations.run()
+        self.assertEqual(self._get_test_config()["amdgpu_targets"], "gfx950")
+        jobs = [
+            job
+            for job in self._get_components()
+            if job["job_name"] == "hipblaslt-solution-indices"
+        ]
+        self.assertEqual(len(jobs), 1)
+        job = jobs[0]
+        self.assertTrue(job["linux_cpu_runner"])
+        self.assertEqual(job["test_runner"], "linux-cpu-test-runner")
+        self.assertTrue(job["expect_failure"])
+        self.assertEqual(job["shard_arr"], [1, 2, 3, 4])
+
+        os.environ.update(AMDGPU_FAMILIES="gfx94X-dcgpu", AMDGPU_TARGETS="gfx942")
+        self.assertNotIn("hipblaslt-solution-indices", self._selected_names())
+
+    def test_hipblaslt_solution_indices_resolves_blank_amdgpu_targets(self):
+        os.environ.update(
+            TEST_TYPE="comprehensive",
+            TEST_RUNS_ON="",
+            TEST_RUNS_ON_CPU="linux-cpu-test-runner",
+            AMDGPU_TARGETS="",
+        )
+        for families, expected_target, expected_scheduled in (
+            ("gfx950-dcgpu", "gfx950", True),
+            ("gfx94X-dcgpu", "gfx942", False),
+        ):
+            with self.subTest(families=families):
+                os.environ["AMDGPU_FAMILIES"] = families
+                fetch_test_configurations.run()
+                self.assertEqual(
+                    self._get_test_config()["amdgpu_targets"], expected_target
+                )
+                if expected_scheduled:
+                    self.assertIn("hipblaslt-solution-indices", self._selected_names())
+                else:
+                    self.assertNotIn(
+                        "hipblaslt-solution-indices", self._selected_names()
+                    )
+
+    def test_hipblaslt_solution_indices_skips_quick_and_standard(self):
+        # A full sweep is too slow for quick and standard PR tiers.
+        os.environ.update(AMDGPU_FAMILIES="gfx950-dcgpu", AMDGPU_TARGETS="gfx950")
+        for test_type in ("quick", "standard"):
+            with self.subTest(test_type=test_type):
+                os.environ["TEST_TYPE"] = test_type
+                self.assertNotIn("hipblaslt-solution-indices", self._selected_names())
+        for test_type in ("comprehensive", "full"):
+            with self.subTest(test_type=test_type):
+                os.environ["TEST_TYPE"] = test_type
+                self.assertIn("hipblaslt-solution-indices", self._selected_names())
+
+    def test_hipblaslt_solution_indices_requires_both_build_stages(self):
+        os.environ.update(
+            TEST_TYPE="comprehensive",
+            AMDGPU_FAMILIES="gfx950-dcgpu",
+            AMDGPU_TARGETS="gfx950",
+        )
+        self.assertIn("hipblaslt-solution-indices", self._selected_names())
+        for stage in ("emulation", "math-libs"):
+            with self.subTest(stage=stage), patch.dict(os.environ, SKIP_STAGES=stage):
+                self.assertNotIn("hipblaslt-solution-indices", self._selected_names())
+
+    def test_hipblaslt_solution_indices_can_be_selected_in_a_partial_build(self):
+        os.environ.update(
+            TEST_TYPE="comprehensive",
+            AMDGPU_FAMILIES="gfx950-dcgpu",
+            AMDGPU_TARGETS="gfx950",
+            SKIP_STAGES="debug-tools",
+        )
+        with patch.dict(os.environ, PROJECTS_TO_TEST="hipblaslt"):
+            self.assertIn("hipblaslt-solution-indices", self._selected_names())
+        with patch.dict(os.environ, TEST_LABELS='["test:hipblaslt-solution-indices"]'):
+            self.assertEqual(self._selected_names(), {"hipblaslt-solution-indices"})
 
     def test_skip_build_variant_only_drops_listed_variants(self):
         self._inject_job("asan-incompatible", skip_build_variant=["asan"])
@@ -2129,8 +2221,11 @@ class FetchTestConfigurationsTest(unittest.TestCase):
     def test_linux_jobs_are_not_expect_failure(self):
         fetch_test_configurations.run()
         for job in self._get_components():
-            # Advisory by design while the emulator check is new.
-            if job["job_name"] == "hipblaslt-rocjitsu-race":
+            # Advisory by design while the emulator checks are new.
+            if job["job_name"] in (
+                "hipblaslt-rocjitsu-race",
+                "hipblaslt-solution-indices",
+            ):
                 continue
             self.assertFalse(job.get("expect_failure"), job["job_name"])
 

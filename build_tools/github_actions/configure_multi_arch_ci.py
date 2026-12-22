@@ -2125,7 +2125,8 @@ def _should_run_tests_for_family(
 
     # ci:run-all-archs label means build AND test all families
     # TODO(ROCm/rocm-systems#11374): Remove once gfx125x can run in ROCm/TheRock.
-    _RUN_ALL_ARCHS_TEST_EXCLUDE = {"gfx125X-dcgpu", "gfx117X-all"}
+    # gfx1103 is nightly-only; bump PRs carry this label too.
+    _RUN_ALL_ARCHS_TEST_EXCLUDE = {"gfx125X-dcgpu", "gfx117X-all", "gfx1103"}
     if "ci:run-all-archs" in ci_inputs.pr_labels:
         family = platform_info.get("family", "")
         if family in _RUN_ALL_ARCHS_TEST_EXCLUDE:
@@ -2193,19 +2194,22 @@ def _expand_build_config_for_platform(
         build_only_families = []
     if test_only_families is None:
         test_only_families = []
-    # *_test_amdgpu_families narrows which families run tests.
+    # *_test_amdgpu_families narrows which families run tests. Families that a
+    # ci:gfx* or ci:test:gfx* label asked to test (test_only_families) stay in.
     test_families = (
         ci_inputs.linux_test_amdgpu_families
         if platform == "linux"
         else ci_inputs.windows_test_amdgpu_families
     )
     if test_families:
+        # The listed families plus the label-requested ones. This list also
+        # decides which families get a CPU test runner below.
+        test_families = list(dict.fromkeys([*test_families, *test_only_families]))
         # Families a ci:build:gfx* label (without ci:test:gfx*) made build-only.
         label_build_only = [
             f for f in build_only_families if f not in test_only_families
         ]
-        # Test only the listed families, like ci:test:gfx*, unless a label above
-        # made them build-only.
+        # Test them like ci:test:gfx*, unless a label above made them build-only.
         test_only_families = [f for f in test_families if f not in label_build_only]
         # All other families are build-only, even with ci:run-all-archs.
         build_only_families = [f for f in families if f not in test_only_families]

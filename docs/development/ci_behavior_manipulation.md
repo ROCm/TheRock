@@ -144,9 +144,11 @@ TheRock's own workflows set the inputs as follows:
   frameworks, regardless of their enabling labels. Architecture labels select
   the Windows GPU families as usual.
 - [`multi_arch_ci_asan.yml`](../../.github/workflows/multi_arch_ci_asan.yml)
-  passes `pull_request_opt_in_label: "ci:asan"` and an empty opt-out label.
-  Because the opt-in check runs before the `asan` variant check, a pull request
-  with only `ci:host-asan` is skipped by this workflow. Add `ci:asan` to run it.
+  defaults `pull_request_opt_in_label` to `ci:asan` when a caller omits it. An
+  explicit empty value disables the opt-in check, so the workflow runs on every
+  pull request. Because the opt-in check runs before the `asan` variant check, a
+  pull request with only `ci:host-asan` is skipped by a caller that keeps the
+  `ci:asan` default. Add `ci:asan` to run it.
 
 #### Build/Test-specific architecture labels
 

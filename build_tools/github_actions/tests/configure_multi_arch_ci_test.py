@@ -3755,6 +3755,59 @@ class TestExpandBuildConfigs(unittest.TestCase):
                 }
                 self.assertEqual(tests, expected)
 
+    def test_test_amdgpu_families_keeps_label_test_families(self):
+        """Families a ci:gfx*/ci:test:gfx* label asked to test stay tested."""
+        # Expected values are (GPU tests, CPU tests) per family. gfx950 does not
+        # test on presubmit by default, so it only tests when a label asks.
+        for name, build_only, label_test_only, expected in (
+            (
+                "label-requested family is tested next to the listed one",
+                [],
+                ["gfx950"],
+                {"gfx94X-dcgpu": (True, True), "gfx950-dcgpu": (True, True)},
+            ),
+            (
+                "family no label asked for is build-only",
+                [],
+                [],
+                {"gfx94X-dcgpu": (True, True), "gfx950-dcgpu": (False, False)},
+            ),
+            (
+                "ci:build:gfx* keeps GPU tests off for a listed family",
+                ["gfx94x"],
+                [],
+                {"gfx94X-dcgpu": (False, True), "gfx950-dcgpu": (False, False)},
+            ),
+            (
+                "ci:test:gfx* wins over ci:build:gfx*",
+                ["gfx950"],
+                ["gfx950"],
+                {"gfx94X-dcgpu": (True, True), "gfx950-dcgpu": (True, True)},
+            ),
+        ):
+            with self.subTest(name):
+                result = cm.expand_build_configs(
+                    ci_inputs=self._inputs(
+                        event_name="pull_request",
+                        linux_test_amdgpu_families=["gfx94x"],
+                    ),
+                    git_context=cm.GitContext(),
+                    targets=cm.TargetSelection(
+                        linux_families=["gfx94x", "gfx950"],
+                        linux_build_only_families=build_only,
+                        linux_test_only_families=label_test_only,
+                    ),
+                    jobs=_jobs(),
+                )
+                tests = {
+                    f["amdgpu_family"]: (
+                        bool(f["test-runs-on"]),
+                        bool(f["test-runs-on-cpu"]),
+                    )
+                    for f in result.linux.per_family_info
+                }
+                self.assertEqual(tests, expected)
+
     def test_test_only_family_force_enables_tests(self):
         """Family in test_only_families list has tests force-enabled."""
         # gfx950 doesn't normally run tests on presubmit (tests_on_trigger=submodule_bump)
@@ -5294,6 +5347,24 @@ class TestTriggerHelpers(unittest.TestCase):
         )
         self.assertFalse(should_run)
         self.assertIn("gfx117X-all", reason)
+
+    def test_should_run_tests_ci_run_all_archs_excludes_gfx1103(self):
+        """ci:run-all-archs (added to bump PRs) skips tests for nightly-only gfx1103."""
+        ci_inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="main",
+            build_variant="release",
+            pr_labels=["ci:run-all-archs"],
+        )
+        should_run, reason = cm._should_run_tests_for_family(
+            {"tests_on_trigger": ["nightly"], "family": "gfx1103"},
+            ci_inputs,
+            cm.GitContext.empty(),
+        )
+        self.assertFalse(should_run)
+        self.assertIn("gfx1103", reason)
 
     def test_gfx_specific_label_bypasses_run_all_archs_exclusion(self):
         """ci:gfx* labels run tests even for families excluded from ci:run-all-archs.
