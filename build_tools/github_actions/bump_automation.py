@@ -118,7 +118,8 @@ MANUAL_SUBMODULE_CONFIG = {
     "compiler/amd-llvm": {
         "repo": "ROCm/llvm-project",
         "branch": "amd-staging",
-        "labels": COMMON_CI_LABELS,
+        # ci:asan-debug starts multi_arch_ci_asan_debug.yml on the bump PR.
+        "labels": [*COMMON_CI_LABELS, "ci:asan-debug"],
     },
 }
 
