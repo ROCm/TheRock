@@ -709,6 +709,7 @@ if(THEROCK_ENABLE_ROCWMMA)
       "-DROCWMMA_BUILD_BENCHMARK_TESTS=${_rocwmma_enable_benchmarks}"
       -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON # Needed for Ninja build
       -DROCWMMA_USE_SYSTEM_GOOGLETEST=ON # Use therock-googletest
+      -DROCWMMA_OFFLOAD_JOBS=1 # Limit the number of concurrent offload jobs to avoid inflating peak memory.
     CMAKE_INCLUDES
       therock_explicit_finders.cmake
     COMPILER_TOOLCHAIN
