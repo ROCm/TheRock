@@ -90,6 +90,7 @@ TEST_ONLY_TARGET_STAGES: dict[str, str] = {
     "libhipcxx_hiprtc": "math-libs",  # libhipcxx test mode
     "hipdnn_install": "math-libs",  # consumes the hipdnn artifact
     "hipdnn-cudnn-samples": "math-libs",  # consumes the hipdnn artifact
+    "ocltst": "runtime-tests",  # OpenCL runtime test suite
 }
 
 # Exempt from that totality: sanity is gated on no one stage, and the
