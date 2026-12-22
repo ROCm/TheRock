@@ -413,14 +413,6 @@
       "rccl-translate"
     ]
   },
-  "rocm_smi_lib": {
-    "consumers": [
-      "hipblaslt",
-      "hipsparselt",
-      "rccl",
-      "rocblas"
-    ]
-  },
   "rocminfo": {
     "consumers": [
       "hip-clr",
@@ -739,7 +731,6 @@
       "kfdtest",
       "rocdecode",
       "rocjpeg",
-      "rocm_smi_lib",
       "rocprofiler-compute",
       "rocprofiler-sdk",
       "rocprofiler-systems",

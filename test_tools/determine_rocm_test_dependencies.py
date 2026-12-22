@@ -129,7 +129,6 @@ _EXTERNAL_SUBTREE_ALIASES = {
     "projects/hipblaslt/tensilelite": ["tensilelite"],
     "projects/hipother": ["hip-clr"],
     "projects/rocdbgapi": ["amd-dbgapi"],
-    "projects/rocm-smi-lib": ["rocm_smi_lib"],
     "projects/rocprofiler": ["rocprofiler-sdk"],
 }
 

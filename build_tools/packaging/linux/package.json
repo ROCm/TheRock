@@ -1850,15 +1850,6 @@
         "Artifact": "base",
         "Artifact_Subdir": [
           {
-            "Name": "rocm_smi_lib",
-            "Components": [
-              "lib",
-              "run",
-              "dev",
-              "doc"
-            ]
-          },
-          {
             "Name": "rocm-core",
             "Components": [
               "lib",

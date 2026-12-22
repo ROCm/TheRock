@@ -549,7 +549,6 @@ class TestCliInputParsing(_FixtureTestCase):
             "rdc": {"consumers": []},
             "rocjitsu": {"consumers": []},
             "rocm-kpack": {"consumers": []},
-            "rocm_smi_lib": {"consumers": []},
             "rocprofiler-sdk": {"consumers": []},
         }
         root = _make_fixture(graph=graph, policies="")
@@ -562,7 +561,6 @@ class TestCliInputParsing(_FixtureTestCase):
                 "projects/hip": "hip-clr",
                 "projects/hipother": "hip-clr",
                 "projects/rocdbgapi": "amd-dbgapi",
-                "projects/rocm-smi-lib": "rocm_smi_lib",
                 "projects/rocprofiler": "rocprofiler-sdk",
                 "shared/amdgpu-windows-interop": "hip-clr",
                 "shared/kpack": "rocm-kpack",

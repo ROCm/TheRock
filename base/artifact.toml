@@ -3,22 +3,6 @@
 [components.doc."base/half/stage"]
 
 
-# rocm_smi_lib
-[components.lib."base/rocm_smi_lib/stage"]
-optional = "windows"
-[components.run."base/rocm_smi_lib/stage"]
-optional = "windows"
-include = [
-  "bin/**",
-  "libexec/**",
-]
-[components.dbg."base/rocm_smi_lib/stage"]
-optional = "windows"
-[components.dev."base/rocm_smi_lib/stage"]
-optional = "windows"
-[components.doc."base/rocm_smi_lib/stage"]
-optional = "windows"
-
 # rocm-cmake
 [components.dev."base/rocm-cmake/stage"]
 [components.doc."base/rocm-cmake/stage"]
