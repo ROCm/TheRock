@@ -713,7 +713,7 @@ def print_host_dispatch_failures(max_logs=10, max_lines=40):
             if log_file in seen:
                 continue
             seen.add(log_file)
-            if "FAILED" in text or "failed" in text or "Failure" in text:
+            if "[  FAILED  ]" in text or "[  PASSED  ]" not in text:
                 failing.append((log_file, text.splitlines()))
     if not failing:
         print("# host-test-dispatch: no failing per-binary logs found")
