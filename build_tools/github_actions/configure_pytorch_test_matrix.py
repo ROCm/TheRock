@@ -29,12 +29,8 @@ from github_actions.github_actions_api import gha_append_step_summary, gha_set_o
 from configure_pytorch_release_matrix import PYTORCH_TEST_LEVELS
 
 
-# Release builds run the full PyTorch suite on this family and these runners.
-RELEASE_FULL_SUITE_ROW = {
-    "amdgpu_family": "gfx94X-dcgpu",
-    "test_runs_on": "linux-gfx942-1gpu-ccs-csp-ossci-rocm",
-    "test_runs_on_multi_gpu": "linux-gfx942-4gpu-ossci-rocm",
-}
+# Release builds run the full PyTorch suite on this family only.
+RELEASE_FULL_SUITE_FAMILY = "gfx94X-dcgpu"
 
 
 def split_families(value: str) -> list[str]:
@@ -58,9 +54,6 @@ def find_platform_info(*, amdgpu_family: str, platform: str) -> dict:
 def find_test_runs_on(
     *, amdgpu_family: str, platform: str, build_variant: str = ""
 ) -> str:
-    # ASAN wheels are tested only on the ASAN sandbox pools (MI325/MI35x),
-    # never on the production runners. Families without a sandbox runner
-    # resolve to "" and are skipped.
     platform_info = find_platform_info(amdgpu_family=amdgpu_family, platform=platform)
     if "asan" in build_variant:
         return platform_info.get("test-runs-on-sandbox", "")
@@ -72,31 +65,33 @@ def build_full_test_matrix(
 ) -> dict[str, list[dict[str, str]]]:
     """Rows for test_pytorch_wheels_full.yml, one per AMDGPU family.
 
-    Release builds use RELEASE_FULL_SUITE_ROW (production runners). ASAN
-    builds test every family with an ASAN sandbox runner, using the 1-GPU and
+    Runner labels come from the family matrix (therock-ci-config). Release
+    builds test RELEASE_FULL_SUITE_FAMILY on its 1-GPU and 4-GPU runners. ASAN
+    builds test every family with an ASAN sandbox runner, on the 1-GPU and
     multi-GPU (2-GPU) sandbox pools.
     """
-    if "asan" not in build_variant:
-        family = RELEASE_FULL_SUITE_ROW["amdgpu_family"].lower()
-        built = family in (f.lower() for f in amdgpu_families)
-        return {"include": [dict(RELEASE_FULL_SUITE_ROW)] if built else []}
-
+    asan = "asan" in build_variant
+    runs_on_key, multi_gpu_key = (
+        ("test-runs-on-sandbox", "test-runs-on-multi-gpu-sandbox")
+        if asan
+        else ("test-runs-on", "test-runs-on-4gpu")
+    )
     include: list[dict[str, str]] = []
     for amdgpu_family in amdgpu_families:
+        if not asan and amdgpu_family.lower() != RELEASE_FULL_SUITE_FAMILY.lower():
+            continue
         platform_info = find_platform_info(
             amdgpu_family=amdgpu_family, platform=platform
         )
-        test_runs_on = platform_info.get("test-runs-on-sandbox", "")
+        test_runs_on = platform_info.get(runs_on_key, "")
         if not test_runs_on:
-            print(f"Skipping {amdgpu_family} full suite: no ASAN sandbox runner")
+            print(f"Skipping {amdgpu_family} full suite: no {runs_on_key} runner")
             continue
         include.append(
             {
                 "amdgpu_family": amdgpu_family,
                 "test_runs_on": test_runs_on,
-                "test_runs_on_multi_gpu": platform_info.get(
-                    "test-runs-on-multi-gpu-sandbox", ""
-                ),
+                "test_runs_on_multi_gpu": platform_info.get(multi_gpu_key, ""),
             }
         )
     return {"include": include}
@@ -231,8 +226,8 @@ def emit_outputs(
         {
             "enabled": str(bool(matrix["include"])).lower(),
             "matrix": json.dumps(matrix, separators=(",", ":")),
-            "full_enabled": str(bool(full_matrix["include"])).lower(),
-            "full_matrix": json.dumps(full_matrix, separators=(",", ":")),
+            "full_suite_enabled": str(bool(full_matrix["include"])).lower(),
+            "full_suite_matrix": json.dumps(full_matrix, separators=(",", ":")),
         }
     )
 

@@ -167,9 +167,9 @@ class ConfigurePyTorchTestMatrixTest(unittest.TestCase):
         self.assertIn(
             "linux-alpha-asan-sandbox", self.mock_step_summary.call_args.args[0]
         )
-        self.assertEqual(outputs["full_enabled"], "true")
+        self.assertEqual(outputs["full_suite_enabled"], "true")
         self.assertEqual(
-            json.loads(outputs["full_matrix"]),
+            json.loads(outputs["full_suite_matrix"]),
             {
                 "include": [
                     {
@@ -306,7 +306,8 @@ class ConfigurePyTorchTestMatrixTest(unittest.TestCase):
         }
         self.assertEqual(full_runners, runners)
 
-    def test_release_full_suite_keeps_gfx94x_production_runners(self) -> None:
+    def test_release_full_suite_uses_gfx94x_matrix_runners(self) -> None:
+        info = m.find_platform_info(amdgpu_family="gfx94X-dcgpu", platform="linux")
         for families in [["gfx94X-dcgpu", "gfx950-dcgpu"], ["gfx950-dcgpu"]]:
             with self.subTest(families=families):
                 full_matrix = m.build_full_test_matrix(
@@ -316,8 +317,8 @@ class ConfigurePyTorchTestMatrixTest(unittest.TestCase):
                     [
                         {
                             "amdgpu_family": "gfx94X-dcgpu",
-                            "test_runs_on": "linux-gfx942-1gpu-ccs-csp-ossci-rocm",
-                            "test_runs_on_multi_gpu": "linux-gfx942-4gpu-ossci-rocm",
+                            "test_runs_on": info["test-runs-on"],
+                            "test_runs_on_multi_gpu": info["test-runs-on-4gpu"],
                         }
                     ]
                     if "gfx94X-dcgpu" in families
