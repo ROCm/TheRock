@@ -112,6 +112,13 @@ on:
           set it manually.
         type: string
         default: ""
+      gtest_filter:
+        description: >-
+          Optional gtest filter for the component tests (not the sanity check),
+          e.g. "quick_BatchnormInference*". Use it with test_labels to pick the
+          components. Leave empty to run the whole selected tier.
+        type: string
+        default: ""
   workflow_call:
     inputs:
       artifact_group:
@@ -160,6 +167,10 @@ on:
         type: string
         default: "release"
       quartz_tracking_id:
+        type: string
+        default: ""
+      gtest_filter:
+        description: "Optional gtest filter passed to the component tests, not the sanity check. See test_component.yml."
         type: string
         default: ""
   push:
@@ -331,6 +342,8 @@ jobs:
       ref: ${{ inputs.ref }}
       build_variant: ${{ inputs.build_variant }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
+      # `|| ''` keeps the value empty on triggers that have no such input.
+      gtest_filter: ${{ inputs.gtest_filter || '' }}
 
   notify_quartz_completed:
     if: ${{ always() && vars.NOTIFY_QUARTZ_ENABLED == 'true' }}

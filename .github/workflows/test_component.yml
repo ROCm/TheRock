@@ -41,6 +41,15 @@ on:
       quartz_tracking_id:
         type: string
         default: ""
+      gtest_filter:
+        description: >-
+          Optional gtest filter. When set, only the gtest entries of the component
+          run, with this filter (see test_executable_scripts/ctest_gtest_filter.py).
+          Only components whose test script is test_runner.py, or the
+          hipkernelprovider wrapper that runs it, support it; others fail rather
+          than run every test. Empty, the default, changes nothing.
+        type: string
+        default: ""
 
 
 permissions:
@@ -216,6 +225,27 @@ jobs:
             echo "KUBE_CPU_REQUEST not set, thread limits not configured"
           fi
 
+      # gtest_filter is applied by test_runner.py only. Any other test script would
+      # ignore it and run every test, so fail here instead. The hipkernelprovider
+      # wrapper is allowed because it runs test_runner.py as a subprocess with the
+      # environment unchanged. Add another wrapper here only if it does the same.
+      # The patterns are anchored on the "/" before the script name so that
+      # pytest_runner.py, which contains "test_runner.py", is not matched.
+      # This step never runs when gtest_filter is empty.
+      - name: Check gtest_filter support
+        if: ${{ inputs.gtest_filter != '' }}
+        env:
+          TEST_SCRIPT: ${{ fromJSON(inputs.component).test_script }}
+          JOB_NAME: ${{ fromJSON(inputs.component).job_name }}
+        run: |
+          case "${TEST_SCRIPT}" in
+            */test_runner.py | */test_runner.py\ * | */test_hipkernelprovider.py | */test_hipkernelprovider.py\ *) ;;
+            *)
+              echo "::error::gtest_filter is not supported for ${JOB_NAME}: its test script does not run test_runner.py (${TEST_SCRIPT})"
+              exit 1
+              ;;
+          esac
+
       - name: Test
         id: test
         timeout-minutes: ${{ fromJSON(inputs.component).timeout_minutes }}
@@ -223,6 +253,7 @@ jobs:
           SHARD_INDEX: ${{ matrix.shard }}
           TOTAL_SHARDS: ${{ fromJSON(inputs.component).total_shards }}
           TEST_TYPE: ${{ fromJSON(inputs.component).test_type }}
+          TEST_GTEST_FILTER: ${{ inputs.gtest_filter }}
           TEST_COMPONENT: ${{ fromJSON(inputs.component).job_name }}
           # General CI debug mode. runner.debug == '1' when a job is re-run with
           # GitHub's "Enable debug logging" checkbox. Used to force turning debug

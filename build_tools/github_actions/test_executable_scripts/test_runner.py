@@ -59,6 +59,10 @@ if TEST_TYPE not in VALID_TEST_CATEGORIES:
     )
     TEST_TYPE = "quick"
 AMDGPU_FAMILIES = os.getenv("AMDGPU_FAMILIES")
+# Optional gtest filter (e.g. "BatchnormInference_*"). When set, only gtest entries run,
+# with this filter; non-gtest entries are dropped. See ctest_gtest_filter.py.
+# Not named GTEST_FILTER: gtest itself reads that variable.
+TEST_GTEST_FILTER = os.getenv("TEST_GTEST_FILTER", "").strip()
 
 # Map job names to actual test directory names
 # The job names come from TEST_COMPONENT env var (set by GitHub Actions workflow)
@@ -714,6 +718,21 @@ def main():
     print(f"# AMDGPU_FAMILIES: {AMDGPU_FAMILIES} -> GPU Architecture: {gpu_arch}")
     print()
 
+    # Narrow the gtest entries before ctest reads them. Done here, not by the
+    # workflow, because the test directory is only known to this script.
+    if TEST_GTEST_FILTER:
+        # Imported here, from this script's directory, so a run without a filter
+        # never loads the module and behaves exactly as it did before.
+        from ctest_gtest_filter import FilterError, apply_gtest_filter
+
+        try:
+            kept = apply_gtest_filter(Path(TEST_DIR), TEST_GTEST_FILTER)
+        except FilterError as error:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 1
+        print(f"# TEST_GTEST_FILTER: {TEST_GTEST_FILTER} -> {kept} gtest entries kept")
+        print()
+
     # Discover available labels from ctest
     print("# Discovering available test labels...")
     available_gpu_archs, exclude_labels = check_available_labels()
@@ -741,6 +760,11 @@ def main():
         resource_spec_file,
         AMDGPU_FAMILIES,
     )
+
+    if TEST_GTEST_FILTER:
+        # ctest exits 0 when its labels select nothing. With a filter that means the
+        # filter and the tier do not overlap, which must not look like a pass.
+        cmd.append("--no-tests=error")
 
     print(f"# Running: {' '.join(cmd)}")
     print()
