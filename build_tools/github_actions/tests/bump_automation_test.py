@@ -1829,9 +1829,19 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
         release = "release/bkc/therock-10.4-20261215"
         self.git(self.remote, "branch", release, self.develop)
         submodule = "compiler/amd-llvm"
-        for target, source in (
-            ("main", "amd-staging"),
-            (release, "release%2Fbkc%2Ftherock-10.4-20261215"),
+        for target, source, labels in (
+            ("main", "amd-staging", ["ci:run-all-archs", "ci:asan-debug"]),
+            (
+                release,
+                "release%2Fbkc%2Ftherock-10.4-20261215",
+                [
+                    "bump-pr:bkc",
+                    "ci:platform:linux",
+                    "ci:exactly",
+                    "ci:gfx125X",
+                    "ci:skip-jax",
+                ],
+            ),
         ):
             with self.subTest(target=target):
                 api = self.bump(submodule, self.NEW_SHA, target)
@@ -1846,6 +1856,9 @@ class GitlinkBumpIntegrationTest(LocalGitTestCase):
                 expected[submodule] = f"160000 commit {self.NEW_SHA}"
                 parent = self.main if target == "main" else self.develop
                 self.assert_commit(pr["head"], parent, expected)
+                self.assertCountEqual(
+                    api.call_args_list[3].kwargs["data"]["labels"], labels
+                )
 
     @unittest.skipUnless(
         sys.platform.startswith("linux"), "requires raw filename bytes"
