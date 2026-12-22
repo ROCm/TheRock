@@ -137,6 +137,7 @@ TOTAL_SHARDS = os.getenv("TOTAL_SHARDS", 1)
 # ctest entries and gtest splits the cases -- which yields complete, disjoint
 # coverage for any number of (gtest-binary) entries. Single-entry components are
 # unaffected either way, so this is safe to keep narrowly scoped.
+# Temporary CI trigger for comprehensive validation of TheRock#10657.
 GTEST_ONLY_SHARDING_COMPONENTS = {
     "rocfft",
     # rocRoller's Catch2 suite runs in full on each shard alongside the GTest partition.
