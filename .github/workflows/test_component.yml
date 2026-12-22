@@ -253,6 +253,8 @@ jobs:
           # report; runners without Prolense ignore this.
           MONITOR_ALERT_CONDITIONS: |
             /SUMMARY: (AddressSanitizer|ThreadSanitizer): / in stdout:fail_step[message="Sanitizer error detected",exit_code=180]
+          # Seconds between checks; each check logs a few lines in the step log.
+          MONITOR_CHECK_INTERVAL: "60"
         # This input is intentionally a shell program from fetch_test_configurations.py,
         # including command chains and per-command environment assignments. Callers
         # must be trusted to select code, just as they select repository/ref above.
