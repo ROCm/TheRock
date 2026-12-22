@@ -15,15 +15,12 @@ if(THEROCK_ENABLE_RCCL AND _rccl_enabled)
     list(APPEND optional_profiler_deps roctracer rocprofiler-sdk)
   endif()
 
-  # RCCL can optionally use amdsmi/rocm_smi_lib on Linux, but those may not be
-  # enabled/declared depending on feature selection.
+  # RCCL can optionally use amdsmi on Linux, but it may not be enabled/declared
+  # depending on feature selection.
   set(_rccl_optional_runtime_deps)
   if(NOT WIN32)
     if(TARGET amdsmi)
       list(APPEND _rccl_optional_runtime_deps amdsmi)
-    endif()
-    if(TARGET rocm_smi_lib)
-      list(APPEND _rccl_optional_runtime_deps rocm_smi_lib)
     endif()
   endif()
 

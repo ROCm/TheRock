@@ -134,11 +134,6 @@ set(hipBLASLt_runtime_deps)
 if(NOT WIN32)
   # Required on Linux.
   list(APPEND hipBLASLt_runtime_deps amdsmi)
-
-  # rocm_smi_lib remains optional (guarded).
-  if(TARGET rocm_smi_lib)
-    list(APPEND hipBLASLt_runtime_deps rocm_smi_lib)
-  endif()
 endif()
 
 set(hipBLASLt_rocRoller_deps)
@@ -210,12 +205,6 @@ list(APPEND _blas_subproject_names hipBLASLt)
 ##############################################################################
 
 set(rocBLAS_optional_runtime_deps)
-if(NOT WIN32)
-  # rocBLAS is hard-coded to not expect rocm-smi.
-  if(TARGET rocm_smi_lib)
-    list(APPEND rocBLAS_optional_runtime_deps rocm_smi_lib)
-  endif()
-endif()
 if(THEROCK_BUILD_TESTING)
   # Client tests link ILP64 reference BLAS (see cmake/finders/FindBLAS.cmake + BLA_SIZEOF_INTEGER=8).
   list(APPEND rocBLAS_optional_runtime_deps therock-host-blas64)
@@ -361,11 +350,6 @@ if(THEROCK_ENABLE_SPARSE)
 
     # Required on Linux.
     list(APPEND hipSPARSELt_runtime_deps amdsmi)
-
-    # rocm_smi_lib is optional.
-    if(TARGET rocm_smi_lib)
-      list(APPEND hipSPARSELt_runtime_deps rocm_smi_lib)
-    endif()
 
     therock_cmake_subproject_declare(hipSPARSELt
       EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hipsparselt"
