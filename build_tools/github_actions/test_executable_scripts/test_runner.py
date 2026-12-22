@@ -139,6 +139,8 @@ TOTAL_SHARDS = os.getenv("TOTAL_SHARDS", 1)
 # unaffected either way, so this is safe to keep narrowly scoped.
 GTEST_ONLY_SHARDING_COMPONENTS = {
     "rocfft",
+    # rocRoller's Catch2 suite runs in full on each shard alongside the GTest partition.
+    "rocroller",
     "rocsparse",
     "hipsparse",
     "hipsparselt",
