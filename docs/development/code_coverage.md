@@ -109,10 +109,21 @@ in `fetch_test_configurations.py`.
 Start from the Actions tab or `gh` CLI, or let the rocm-libraries nightly
 call it via a cross-repo reusable `uses:` workflow call. There is no cron trigger.
 
-Set `projects_to_test`; other inputs use sensible defaults. Each run tests the
-instrumented stack it builds, so it doesn't depend on any other run. Running
-coverage separately keeps failures off the nightly's status. Automatic nightly
-dispatch is a follow-up.
+Set `projects_to_test`; other inputs use sensible defaults. The alias
+`rocm_libraries_all` selects every project in `COVERAGE_PROJECTS` that is in
+`THEROCK_COVERAGE_ROCM_LIBRARIES_PROJECTS`, so newly onboarded projects are
+picked up without editing callers. An alias only selects report jobs; it does
+not instrument the whole group.
+
+By default a run tests the instrumented stack it builds, so it doesn't depend
+on any other run. Set `baseline_run_id` (with `baseline_repository` and
+`baseline_release_type` when that run is in another repository or channel) to
+take the non-instrumented dependencies from a regular run instead: each test job
+installs the baseline and replaces only the project under test from the
+instrumented stack, keeping instrumented dependencies out of the profiles. The
+rocm-libraries nightly does this, passing its own regular build's run as the
+baseline, `projects_to_test: rocm_libraries_all`, its `external_repo_config` and
+`secrets: inherit`.
 
 To instrument whole groups as well, set `coverage_rocm_libraries_all`,
 `coverage_rocm_systems_all` or `coverage_all`. Each passes the matching option
@@ -157,9 +168,12 @@ pinned submodules.
 
 Per shard, `test_code_coverage_component.yml` does three things:
 
-1. **Install this run's stack.** The report workflow passes its own
-   `<run_id>-coverage` id as both `generic_run_id` and `code_coverage_run_id`, so `install_rocm_code_coverage_build.py` installs the
-   instrumented artifacts as built.
+1. **Install the stack under test.** `install_rocm_code_coverage_build.py`
+   installs `generic_run_id`, then replaces the project's files from
+   `code_coverage_run_id` (this run's `<run_id>-coverage`). With
+   `baseline_run_id` the base install is the baseline run, fetched from
+   `baseline_repository` in `baseline_release_type`'s bucket; without it, both
+   ids are this run's, so the instrumented artifacts are tested as built.
 1. **Set `LLVM_PROFILE_FILE`** to a per-shard path (`%p`/`%m`) so concurrent
    processes don't overwrite each other.
 1. **Run tests and upload profraw** under `always()` — a failing shard still

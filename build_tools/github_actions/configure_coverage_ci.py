@@ -10,7 +10,10 @@ fetch_test_configurations.test_matrix.
 
 Environment variables:
   - PROJECTS_TO_TEST: comma-separated project names, case-insensitive. Empty
-    selects every project in COVERAGE_PROJECTS.
+    selects every project in COVERAGE_PROJECTS. The alias rocm_libraries_all
+    selects the COVERAGE_PROJECTS in THEROCK_COVERAGE_ROCM_LIBRARIES_PROJECTS,
+    so newly onboarded projects join it without edits to callers. An alias
+    selects report jobs only; it does not instrument the whole group.
   - AMDGPU_FAMILIES: comma-separated GPU families to collect coverage on.
   - COVERAGE_ROCM_LIBRARIES_ALL, COVERAGE_ROCM_SYSTEMS_ALL, COVERAGE_ALL: when
     true, add the matching option from GROUP_CMAKE_OPTIONS, and turn hipCCL
@@ -33,6 +36,7 @@ Outputs (written to GITHUB_OUTPUT):
 import argparse
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -43,6 +47,14 @@ import fetch_test_configurations
 from github_actions_api import gha_set_output, str2bool
 
 DEFAULT_AMDGPU_FAMILIES = "gfx94X-dcgpu"
+
+THEROCK_CMAKE_LISTS = Path(__file__).resolve().parents[2] / "CMakeLists.txt"
+
+# Project-selection aliases, keyed by the alias, naming the coverage group list
+# declared in the top-level CMakeLists.txt that each one expands over.
+GROUP_ALIASES = {
+    "rocm_libraries_all": "THEROCK_COVERAGE_ROCM_LIBRARIES_PROJECTS",
+}
 
 # The group options declared in the top-level CMakeLists.txt, keyed by the
 # environment variable that turns each one on.
@@ -68,20 +80,43 @@ COVERAGE_PROJECTS: dict[str, tuple[str, ...]] = {
 }
 
 
+def read_cmake_group(
+    variable: str, cmake_lists: Path = THEROCK_CMAKE_LISTS
+) -> set[str]:
+    """Returns the subproject names a set() in the top-level CMakeLists.txt lists."""
+    match = re.search(rf"set\({variable}\s([^)]*)\)", cmake_lists.read_text())
+    if not match:
+        raise ValueError(f"{variable} is not set in '{cmake_lists}'")
+    return set(match.group(1).split())
+
+
+def expand_alias(alias: str) -> list[str]:
+    """Returns the COVERAGE_PROJECTS keys in the CMake group an alias names."""
+    group = read_cmake_group(GROUP_ALIASES[alias])
+    return [name for name in COVERAGE_PROJECTS if name in group]
+
+
 def parse_projects(projects_to_test: str) -> list[str]:
-    """Returns the selected COVERAGE_PROJECTS keys, in the order given."""
+    """Returns the selected COVERAGE_PROJECTS keys, in the order given.
+
+    An alias from GROUP_ALIASES expands in place to its group's projects.
+    """
     keys = {name.lower(): name for name in COVERAGE_PROJECTS}
     names = [name.strip().lower() for name in projects_to_test.split(",")]
     names = list(dict.fromkeys(name for name in names if name))
     if not names:
         return list(COVERAGE_PROJECTS)
-    unknown = [name for name in names if name not in keys]
+    unknown = [name for name in names if name not in keys and name not in GROUP_ALIASES]
     if unknown:
         raise ValueError(
             f"Unknown coverage project(s): {', '.join(unknown)}. "
-            f"Available: {', '.join(COVERAGE_PROJECTS)}."
+            f"Available: {', '.join(COVERAGE_PROJECTS)}. "
+            f"Aliases: {', '.join(GROUP_ALIASES)}."
         )
-    return [keys[name] for name in names]
+    selected = []
+    for name in names:
+        selected.extend(expand_alias(name) if name in GROUP_ALIASES else [keys[name]])
+    return list(dict.fromkeys(selected))
 
 
 def parse_amdgpu_families(amdgpu_families: str) -> list[str]:

@@ -53,7 +53,7 @@ and upload steps inside a WSL Ubuntu shell. See
 Code coverage has its own entry point, because the projects it measures have to
 be rebuilt with instrumentation before their tests can be run:
 
-- [`.github/workflows/multi_arch_ci_coverage_linux.yml`](/.github/workflows/multi_arch_ci_coverage_linux.yml) - the entry point (`setup_coverage_matrix`, the compiler-runtime and math-libs builds, `coverage_report`, `ci_coverage_summary`). Dispatched by hand, or called from another repository through `workflow_call`. Each run tests the instrumented stack it builds. A future `multi_arch_ci_coverage_windows.yml` will mirror it
+- [`.github/workflows/multi_arch_ci_coverage_linux.yml`](/.github/workflows/multi_arch_ci_coverage_linux.yml) - the entry point (`setup_coverage_matrix`, the compiler-runtime and math-libs builds, `coverage_report`, `ci_coverage_summary`). Dispatched by hand, or called from another repository through `workflow_call`. Each run tests the instrumented stack it builds, or with `baseline_run_id` swaps only the project under test into a regular run's install. A future `multi_arch_ci_coverage_windows.yml` will mirror it
   - [`.github/workflows/multi_arch_ci_coverage_report.yml`](/.github/workflows/multi_arch_ci_coverage_report.yml) - runs one project's tests on one GPU family, then turns the collected profiles into an lcov file, a text summary and a browsable HTML report, and uploads the lcov to Codecov
 
 See [Code Coverage](code_coverage.md) for the CMake options and how to onboard a

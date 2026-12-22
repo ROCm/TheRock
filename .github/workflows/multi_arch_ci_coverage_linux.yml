@@ -20,7 +20,7 @@ on:
     inputs:
       projects_to_test:
         type: string
-        description: "Comma-separated coverage projects (e.g. hipdnn), case-insensitive. Empty = every project in build_tools/github_actions/configure_coverage_ci.py."
+        description: "Comma-separated coverage projects (e.g. hipdnn), case-insensitive. Alias: rocm_libraries_all, every project in build_tools/github_actions/configure_coverage_ci.py that belongs to THEROCK_COVERAGE_ROCM_LIBRARIES_PROJECTS. Empty = every project in configure_coverage_ci.py."
         default: ""
       coverage_rocm_libraries_all:
         type: boolean
@@ -42,6 +42,18 @@ on:
         type: string
         description: "Test type to run against the instrumented build."
         default: "standard"
+      baseline_run_id:
+        type: string
+        description: "Regular run supplying the non-instrumented dependencies: tests install it and swap in only the project under test from this run's instrumented build. Empty tests this run's own instrumented stack end to end."
+        default: ""
+      baseline_repository:
+        type: string
+        description: "Repository owning baseline_run_id (owner/repo). Empty means this repository."
+        default: ""
+      baseline_release_type:
+        type: string
+        description: "Release channel baseline_run_id published to; artifacts are bucketed by channel. Only used with baseline_run_id."
+        default: "nightly"
       external_repo_config:
         type: string
         description: "JSON from detect_external_repo_config.py naming the external checkout to build (e.g. a rocm-libraries commit). The rocm-libraries nightly passes its own, so coverage measures the commit under test; empty builds TheRock's pinned submodules."
@@ -64,7 +76,7 @@ on:
     inputs:
       projects_to_test:
         type: string
-        description: "Comma-separated coverage projects (e.g. hipdnn), case-insensitive. Empty = every project in build_tools/github_actions/configure_coverage_ci.py."
+        description: "Comma-separated coverage projects (e.g. hipdnn), case-insensitive. Alias: rocm_libraries_all, every project in build_tools/github_actions/configure_coverage_ci.py that belongs to THEROCK_COVERAGE_ROCM_LIBRARIES_PROJECTS. Empty = every project in configure_coverage_ci.py."
         default: ""
       coverage_rocm_libraries_all:
         type: boolean
@@ -86,6 +98,18 @@ on:
         type: string
         description: "Test type to run against the instrumented build."
         default: "standard"
+      baseline_run_id:
+        type: string
+        description: "Regular run supplying the non-instrumented dependencies: tests install it and swap in only the project under test from this run's instrumented build. Empty tests this run's own instrumented stack end to end."
+        default: ""
+      baseline_repository:
+        type: string
+        description: "Repository owning baseline_run_id (owner/repo). Empty means this repository."
+        default: ""
+      baseline_release_type:
+        type: string
+        description: "Release channel baseline_run_id published to; artifacts are bucketed by channel. Only used with baseline_run_id."
+        default: "nightly"
       external_repo_config:
         type: string
         description: "JSON from detect_external_repo_config.py naming the external checkout to build (e.g. a rocm-libraries commit). The rocm-libraries nightly passes its own, so coverage measures the commit under test; empty builds TheRock's pinned submodules."
@@ -225,8 +249,9 @@ jobs:
       contents: read
       id-token: write
 
-  # One test + report job per project and GPU family, each testing this run's
-  # instrumented stack.
+  # One test + report job per project and GPU family. With baseline_run_id, each
+  # installs that run and swaps in only its own project from this run's
+  # instrumented stack; without it, it tests the instrumented stack as built.
   coverage_report:
     name: Coverage::${{ matrix.coverage.project_name }} (${{ matrix.coverage.amdgpu_families }})
     # Name compiler-runtime explicitly, not via math-libs: a selection with no
@@ -264,6 +289,9 @@ jobs:
       codecov_flag: ${{ matrix.coverage.codecov_flag }}
       amdgpu_families: ${{ matrix.coverage.amdgpu_families }}
       artifact_run_id: ${{ needs.setup_coverage_matrix.outputs.artifact_run_id }}
+      baseline_run_id: ${{ inputs.baseline_run_id }}
+      baseline_repository: ${{ inputs.baseline_repository }}
+      baseline_release_type: ${{ inputs.baseline_release_type }}
       test_type: ${{ inputs.test_type || 'standard' }}
       release_type: ci
       # Forwarded to L2's checkouts and the component jobs.

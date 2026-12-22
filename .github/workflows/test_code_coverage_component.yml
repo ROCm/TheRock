@@ -9,6 +9,14 @@ on:
       generic_run_id:
         type: string
         default: ""
+      baseline_repository:
+        description: >-
+          Repository owning generic_run_id (owner/repo), passed as
+          --run-github-repo. Empty means the current repository. The
+          instrumented replacement always resolves against this run's own
+          repository.
+        type: string
+        default: ""
       code_coverage_run_id:
         description: >-
           Run id the instrumented stack was pushed under, passed as
@@ -148,12 +156,20 @@ jobs:
         env:
           RELEASE_TYPE: ${{ inputs.release_type }}
           FETCH_ARTIFACT_ARGS: ${{ fromJSON(inputs.component).fetch_artifact_args }}
+          BASELINE_REPOSITORY: ${{ inputs.baseline_repository }}
         run: |
           pip3 install -r requirements-test.txt
+          # Name the base install's repository only when set, so empty means the
+          # current one. A baseline from another repository 404s in S3 otherwise.
+          run_github_repo_arg=()
+          if [[ -n "${BASELINE_REPOSITORY}" ]]; then
+            run_github_repo_arg=(--run-github-repo="${BASELINE_REPOSITORY}")
+          fi
           # FETCH_ARTIFACT_ARGS intentionally splits arguments supplied by fetch_test_configurations.py.
           python3 build_tools/install_rocm_code_coverage_build.py \
             --code-coverage-run-id="${CODE_COVERAGE_RUN_ID}" \
             --run-id="${GENERIC_RUN_ID}" \
+            "${run_github_repo_arg[@]}" \
             --artifact-group="${AMDGPU_FAMILIES}" \
             --amdgpu-targets="${AMDGPU_TARGETS}" \
             --tests \

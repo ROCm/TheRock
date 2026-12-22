@@ -81,6 +81,32 @@ class ParseProjectsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rocprim"):
             configure_coverage_ci.parse_projects("hipdnn,rocprim")
 
+    def test_rocm_libraries_alias_selects_the_group_members(self):
+        self.assertEqual(
+            configure_coverage_ci.parse_projects("rocm_libraries_all"), ["hipDNN"]
+        )
+
+    def test_alias_is_case_insensitive_and_mixes_with_names(self):
+        self.assertEqual(
+            configure_coverage_ci.parse_projects("hipdnn, ROCM_LIBRARIES_ALL"),
+            ["hipDNN"],
+        )
+
+    def test_alias_keeps_only_its_group(self):
+        with mock.patch.dict(
+            COVERAGE_PROJECTS,
+            {"rocBLAS": ("lib/librocblas.so*",), "rccl": ("lib/librccl.so*",)},
+        ):
+            self.assertEqual(
+                configure_coverage_ci.parse_projects("rocm_libraries_all"),
+                ["hipDNN", "rocBLAS"],
+            )
+
+    def test_aliases_name_declared_groups(self):
+        for alias, variable in configure_coverage_ci.GROUP_ALIASES.items():
+            with self.subTest(alias=alias):
+                self.assertTrue(configure_coverage_ci.read_cmake_group(variable))
+
 
 class ParseAmdgpuFamiliesTest(unittest.TestCase):
     def test_empty_uses_default(self):
