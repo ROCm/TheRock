@@ -104,6 +104,10 @@ on:
           - asan-debug
           - host-asan
           - host-asan-debug
+          - ubsan
+          - ubsan-debug
+          - host-ubsan
+          - host-ubsan-debug
         default: release
       quartz_tracking_id:
         description: >-
