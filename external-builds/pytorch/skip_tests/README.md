@@ -33,6 +33,8 @@ The files including the tests to be skipped are:
 
 - `generic.py` is always included to skip tests
 - `pytorch_<version>.py` is only included for the given PyTorch version to skip tests
+- `torchvision_generic.py` skips tests of torchvision's own test suite, which
+  [`../run_torchvision_tests.py`](../run_torchvision_tests.py) runs
 
 Within those files, the following structure is used
 

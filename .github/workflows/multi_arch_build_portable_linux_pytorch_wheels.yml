@@ -649,6 +649,7 @@ jobs:
       rocm_package_index_url: ${{ needs.build_pytorch_wheels.outputs.rocm_package_index_url }}
       python_version: ${{ inputs.python_version }}
       torch_version: ${{ needs.build_pytorch_wheels.outputs.torch_version }}
+      torchvision_version: ${{ needs.build_pytorch_wheels.outputs.torchvision_version }}
       # TODO(#5110): pass manifest_url here and let test_pytorch_wheels.yml use
       # checkout_from_manifest.py --no-hipify --no-submodules so tests use the
       # exact source commit that produced the package under test.
