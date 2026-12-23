@@ -243,11 +243,14 @@ class UbsanPresetTest(unittest.TestCase):
             "linux-release-host-ubsan": ("HOST_UBSAN", None, "Release"),
             "linux-debug-host-ubsan": ("HOST_UBSAN", None, "RelWithDebInfo"),
         }
-        for name, (mode, hip_tests_mode, build_type) in cases.items():
+        for name, (mode, host_only_mode, build_type) in cases.items():
             with self.subTest(preset=name):
                 variables = self.resolve(name)
                 self.assertEqual(variables["THEROCK_SANITIZER"], mode)
-                self.assertEqual(variables.get("hip-tests_SANITIZER"), hip_tests_mode)
+                for project in ("hip-tests", "composable_kernel"):
+                    self.assertEqual(
+                        variables.get(f"{project}_SANITIZER"), host_only_mode
+                    )
                 self.assertEqual(variables["CMAKE_BUILD_TYPE"], build_type)
                 self.assertEqual(
                     variables.get("THEROCK_DEBUG_INFO_FLAGS"),

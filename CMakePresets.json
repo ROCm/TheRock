@@ -120,6 +120,7 @@
         "amd-llvm_GENERATE_DEBUG_INFO": "OFF",
         "amd-comgr_SANITIZER": "OFF",
         "hip-tests_SANITIZER": "HOST_UBSAN",
+        "composable_kernel_SANITIZER": "HOST_UBSAN",
         "hipcc_SANITIZER": "OFF",
         "hipify_SANITIZER": "OFF",
         "aqlprofile_SANITIZER": "OFF",
@@ -127,7 +128,7 @@
         "roctracer_SANITIZER": "OFF",
         "THEROCK_FLAG_STAMP_LIBRARY_GIT_VERSIONS": "ON"
       },
-      "description": "Hidden base for full UBSAN variants. amd-comgr is OFF because it builds with the system toolchain, which TheRock does not instrument. hip-tests is host-only because its standalone device builds do not link the device UBSAN runtime (https://github.com/ROCm/TheRock/issues/10874)."
+      "description": "Hidden base for full UBSAN variants. amd-comgr is OFF because it builds with the system toolchain, which TheRock does not instrument. hip-tests is host-only because its standalone device builds do not link the device UBSAN runtime (https://github.com/ROCm/TheRock/issues/10874). composable_kernel is host-only because some of its files take about an hour or more each to compile with device UBSAN."
     },
     {
       "name": "linux-host-ubsan-base",
