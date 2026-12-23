@@ -232,6 +232,7 @@ The UBSAN presets also change these projects, which TheRock's LLVM does build:
 | ------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `aqlprofile`, `roctracer` | `OFF`        | Not instrumented, as in the ASAN presets.                                                                                                                     |
 | `hip-tests`               | `HOST_UBSAN` | Device code is not instrumented, because its standalone device builds do not link the UBSAN runtime ([#10874](https://github.com/ROCm/TheRock/issues/10874)). |
+| `composable_kernel`       | `HOST_UBSAN` | Device code is not instrumented in the full presets, because some of its files take about an hour or more each to compile that way.                           |
 
 ## Using ASan-Instrumented Libraries
 
