@@ -249,11 +249,11 @@ jobs:
             (shard ${{ matrix.shard }}/${{ fromJSON(inputs.component).total_shards }})
             (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || '' }})
             ${{ fromJSON(inputs.component).expect_failure == true && '(xfail)' || '' }}
-          # host-asan builds only: Prolense runners fail the step with exit
+          # host-asan* and asan-debug builds: Prolense runners fail the step with exit
           # code 180 on a sanitizer report, so telemetry can tell these
           # failures apart. Runners without Prolense ignore this.
           MONITOR_ALERT_CONDITIONS: >-
-            ${{ startsWith(inputs.build_variant, 'host-asan')
+            ${{ (startsWith(inputs.build_variant, 'host-asan') || inputs.build_variant == 'asan-debug')
             && '/SUMMARY: (AddressSanitizer|ThreadSanitizer): / in stdout:fail_step[message="Sanitizer error detected",exit_code=180]'
             || '' }}
           # Seconds between checks; each check logs a few lines in the step log.
