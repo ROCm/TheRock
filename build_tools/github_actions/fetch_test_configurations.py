@@ -581,16 +581,16 @@ test_matrix = {
             "linux": 1,
         },
     },
-    # ocltst (OpenCL suite shipped with core-ocl). Only quick and full are
-    # defined; the other tiers are tracked in
-    # https://github.com/ROCm/TheRock/issues/4192.
+    # ocltst (OpenCL suite shipped with core-ocl). Runs on every tier: the
+    # quick tier trims the long-running cases (QUICK_EXCLUDES in
+    # test_ocltst.py), every other tier runs the whole suite. Further
+    # filtering is tracked in https://github.com/ROCm/TheRock/issues/4192.
     "ocltst": {
         "job_name": "ocltst",
         "fetch_artifact_args": "--ocltst --tests",
         "timeout_minutes": 30,
         "test_script": f"python {_get_script_path('test_ocltst.py')}",
         "platform": ["linux", "windows"],
-        "test_types": ["quick", "full"],
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,

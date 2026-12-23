@@ -640,9 +640,14 @@ def retrieve_artifacts_by_run_id(args):
             argv.append("amd-llvm_dev")
             argv.append("amd-llvm_lib")
         if args.ocltst:
-            # Only a _test artifact is needed; core-ocl's _lib (runtime) and
-            # _sys (etc/OpenCL/vendors) are already in base_artifact_patterns.
+            # core-ocl's _lib (runtime) and _sys (etc/OpenCL/vendors) are
+            # already in base_artifact_patterns; _test carries ocltst itself.
             argv.append("core-ocl_test")
+            # The ICD loader is a separate artifact and is not in the base
+            # patterns. test_ocltst.py pins the vendor with OCL_ICD_FILENAMES,
+            # which only a loader new enough to implement it honours -- so the
+            # run needs this one, not whatever a display driver put in System32.
+            argv.append("core-ocl-icd_lib")
         if args.rocwmma:
             extra_artifacts.append("rocwmma")
             argv.append("rocwmma_dev")

@@ -7,29 +7,35 @@ core-ocl installs ocltst and the exclude lists to bin/, and the test modules
 to bin/ (Windows) or lib/ (Linux).
 
 The suite must load the build's OpenCL runtime, not a driver-installed one.
-On Windows the system ICD loader enumerates the DriverStore and would resolve
-amdocl64.dll to the display driver's copy, so we run from a staging directory
-whose application-local OpenCL.dll is the built amdocl64.dll. On Linux we pin
-the vendor via OCL_ICD_VENDORS / OCL_ICD_FILENAMES. Same approach as
-tests/test_rocm_sanity.py.
+OCL_ICD_FILENAMES pins it on both platforms: the ICD loader reads it in its
+shared loader/icd.c with no platform guard, ahead of the Windows registry and
+/etc/OpenCL/vendors, and appends vendors, so the build's runtime is vendor 0 --
+the platform index ocltst defaults to. A driver's runtime may enumerate behind
+it, at an index the suite never reads.
 
-TEST_TYPE picks the test set. Only "quick" and "full" are defined; the other
-tiers are tracked in https://github.com/ROCm/TheRock/issues/4192.
+The loader must therefore be the one core-ocl-icd builds, which --ocltst
+fetches; the System32 one a display driver installs may predate the override.
+OCL_ICD_ENABLE_TRACE and AMD_LOG_MASK make the run report what it loaded, which
+_check_loaded_libraries() turns into a verdict.
+
+TEST_TYPE picks the test set: "quick" trims the long-running cases to fit that
+tier's budget, every other tier runs the whole suite. Further filtering is
+tracked in https://github.com/ROCm/TheRock/issues/4192.
 """
 
 import logging
 import os
+import re
 import shlex
-import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 logging.basicConfig(level=logging.INFO)
 
 IS_WINDOWS = sys.platform == "win32"
 
+OCLTST = "ocltst.exe" if IS_WINDOWS else "ocltst"
 TEST_MODULE = "oclruntime.dll" if IS_WINDOWS else "liboclruntime.so"
 EXCLUDE_FILE = "oclruntime.exclude"  # skips the perf cases
 THREAD_COUNT = 16
@@ -38,7 +44,16 @@ THREAD_COUNT = 16
 QUICK_EXCLUDES = ("OCLPinnedMemory",)
 
 # Actions passes "" for a blank input, which a getenv() default would not catch.
-TEST_TYPE = (os.getenv("TEST_TYPE") or "full").lower()
+TEST_TYPE = (os.getenv("TEST_TYPE") or "standard").lower()
+
+# LOG_INIT | LOG_COMGR (rocclr/utils/debug.hpp). Masked because the whole info
+# stream over a 16-thread suite would bury the CI log.
+AMD_LOG_LEVEL = os.getenv("AMD_LOG_LEVEL") or "3"  # LOG_INFO
+AMD_LOG_MASK = os.getenv("AMD_LOG_MASK") or "0x100800"
+
+VENDOR_LOADED = re.compile(r"successfully added vendor (.+?) with suffix")
+COMGR_MENTION = re.compile(r"comgr", re.IGNORECASE)
+MAX_COMGR_LINES = 20
 
 
 def _bin_dir() -> Path:
@@ -66,82 +81,128 @@ def _describe(label: str, path: Path) -> None:
     logging.info(f"++   {label:<22} {real}  ({size} bytes)")
 
 
-def _stage_windows(bin_dir: Path, stage: Path) -> Path:
-    """Stages ocltst so it loads the built runtime. Returns the run directory."""
-    vendor = _require(bin_dir / "amdocl64.dll", "OpenCL vendor runtime")
+def _same_file(left: str, right: Path) -> bool:
+    """Path equality that survives case and separator differences on Windows."""
+    try:
+        return Path(left).resolve() == right.resolve()
+    except OSError:
+        return os.path.normcase(os.path.normpath(left)) == os.path.normcase(
+            os.path.normpath(str(right))
+        )
 
-    for name in ("ocltst.exe", TEST_MODULE, EXCLUDE_FILE):
-        shutil.copy2(_require(bin_dir / name, name), stage / name)
 
-    # The exe's own directory precedes System32 in the DLL search order, so this
-    # is the OpenCL.dll that loads and the ICD loader stays out of the process.
-    shutil.copy2(vendor, stage / "OpenCL.dll")
+def _vendor_runtime(bin_dir: Path) -> Path:
+    """The OpenCL runtime this build produced."""
+    if IS_WINDOWS:
+        return _require(bin_dir / "amdocl64.dll", "OpenCL vendor runtime")
+    return _require(
+        bin_dir.parent / "lib" / "opencl" / "libamdocl64.so", "OpenCL vendor runtime"
+    )
 
-    # Keep Comgr beside the vendor so CLR cannot pick up a driver-installed copy.
-    for name in ("amd_comgr.dll", "AMD.ROCM.Comgr.MANIFEST", "rocm_kpack.dll"):
-        source = bin_dir / name
-        if source.is_file():
-            shutil.copy2(source, stage / name)
 
-    logging.info(f"++ Staged ocltst in {stage}")
+def _pin_vendor(bin_dir: Path, env: dict) -> Path:
+    """Points the ICD loader at the built runtime. Returns the vendor library."""
+    vendor = _vendor_runtime(bin_dir)
+
+    if IS_WINDOWS:
+        _require(bin_dir / "OpenCL.dll", "OpenCL ICD loader (core-ocl-icd)")
+
+    env["OCL_ICD_FILENAMES"] = str(vendor)  # Khronos loader, both platforms
+    env["OCL_ICD_VENDORS"] = str(vendor)  # ocl-icd; ignored on Windows
+    env["OCL_ICD_ENABLE_TRACE"] = "1"  # names each vendor it loads
+    env["AMD_LOG_LEVEL"] = AMD_LOG_LEVEL
+    env["AMD_LOG_MASK"] = AMD_LOG_MASK
+
+    if not IS_WINDOWS:
+        # ocltst dlopen()s the test module by bare name; on Windows it is
+        # found in bin/, beside ocltst.exe.
+        lib_dir = bin_dir.parent / "lib"
+        library_dirs = [
+            lib_dir,
+            lib_dir / "opencl",
+            lib_dir / "llvm" / "lib",
+            lib_dir / "rocm_sysdeps" / "lib",
+        ]
+        library_path = [str(path) for path in library_dirs if path.is_dir()]
+        if env.get("LD_LIBRARY_PATH"):
+            library_path.append(env["LD_LIBRARY_PATH"])
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(library_path)
+        logging.info(f"++ LD_LIBRARY_PATH={env['LD_LIBRARY_PATH']}")
+
+    logging.info(f"++ OCL_ICD_FILENAMES={env['OCL_ICD_FILENAMES']}")
+    logging.info(f"++ AMD_LOG_LEVEL={AMD_LOG_LEVEL} AMD_LOG_MASK={AMD_LOG_MASK}")
     logging.info("++ OpenCL runtime under test:")
     _describe("vendor runtime", vendor)
-    _describe("staged as", stage / "OpenCL.dll")
-    if (bin_dir / "amd_comgr.dll").is_file():
-        _describe("code object manager", bin_dir / "amd_comgr.dll")
-    _describe("ocltst driver", bin_dir / "ocltst.exe")
-    _describe("test module", bin_dir / TEST_MODULE)
-    return stage
-
-
-def _env_linux(bin_dir: Path, env: dict) -> Path:
-    """Pins the OpenCL vendor. Returns the run directory."""
-    lib_dir = bin_dir.parent / "lib"
-    vendor = _require(lib_dir / "opencl" / "libamdocl64.so", "OpenCL vendor runtime")
-
-    # Covers both the ocl-icd and Khronos loaders, without a system-wide ICD.
-    env["OCL_ICD_VENDORS"] = str(vendor)
-    env["OCL_ICD_FILENAMES"] = str(vendor)
-
-    # ocltst dlopen()s the test module by bare name.
-    library_dirs = [
-        lib_dir,
-        lib_dir / "opencl",
-        lib_dir / "llvm" / "lib",
-        lib_dir / "rocm_sysdeps" / "lib",
-    ]
-    library_path = [str(path) for path in library_dirs if path.is_dir()]
-    if env.get("LD_LIBRARY_PATH"):
-        library_path.append(env["LD_LIBRARY_PATH"])
-    env["LD_LIBRARY_PATH"] = os.pathsep.join(library_path)
-
-    logging.info(f"++ OCL_ICD_VENDORS={env['OCL_ICD_VENDORS']}")
-    logging.info(f"++ LD_LIBRARY_PATH={env['LD_LIBRARY_PATH']}")
-    logging.info("++ OpenCL runtime under test:")
-    _describe("vendor runtime", vendor)
-    for comgr in sorted(lib_dir.glob("libamd_comgr.so*")):
+    if IS_WINDOWS:
+        _describe("icd loader", bin_dir / "OpenCL.dll")
+        comgr = bin_dir / "amd_comgr.dll"
         if comgr.is_file():
             _describe("code object manager", comgr)
-            break
-    _describe("ocltst driver", bin_dir / "ocltst")
-    _describe("test module", lib_dir / TEST_MODULE)
-
-    return bin_dir  # the exclude list is read relative to the cwd
+    else:
+        for comgr in sorted((bin_dir.parent / "lib").glob("libamd_comgr.so*")):
+            if comgr.is_file():
+                _describe("code object manager", comgr)
+                break
+    _describe("ocltst driver", bin_dir / OCLTST)
+    _describe(
+        "test module",
+        bin_dir / TEST_MODULE if IS_WINDOWS else bin_dir.parent / "lib" / TEST_MODULE,
+    )
+    return vendor
 
 
 def _filter_args() -> list[str]:
-    """Per-tier exclusions. -a adds to the same avoid list as -A, and with no
-    "[first-last]" suffix it skips every subtest."""
+    """Quick-tier exclusions; standard/comprehensive/full run the whole suite.
+    -a adds to the same avoid list as -A, and with no "[first-last]" suffix it
+    skips every subtest."""
     if TEST_TYPE != "quick":
         return []
     return [arg for name in QUICK_EXCLUDES for arg in ("-a", name)]
 
 
-def _run(run_dir: Path, env: dict) -> int:
-    ocltst = run_dir / ("ocltst.exe" if IS_WINDOWS else "ocltst")
+def _check_loaded_libraries(vendor: Path, vendors: list[str], comgr: list[str]) -> bool:
+    """Reports what actually loaded. False if it was not the build under test."""
+    logging.info("++ Libraries loaded at runtime:")
+
+    if not vendors:
+        # ocl-icd honours OCL_ICD_VENDORS but not OCL_ICD_ENABLE_TRACE.
+        if IS_WINDOWS:
+            logging.error(
+                "++   no ICD trace from the loader -- OCL_ICD_ENABLE_TRACE was "
+                "ignored, so the loader in use is not the one core-ocl-icd built"
+            )
+            return False
+        logging.warning(
+            "++   no ICD trace (loader is likely ocl-icd, which does not "
+            "implement it); cannot confirm the vendor from the log"
+        )
+    else:
+        for loaded in vendors:
+            mark = "<= under test" if _same_file(loaded, vendor) else "(also present)"
+            logging.info(f"++   vendor   {loaded}  {mark}")
+        if not any(_same_file(loaded, vendor) for loaded in vendors):
+            logging.error(
+                f"++   the build's runtime never loaded: expected {vendor}, "
+                f"loader reported {vendors}"
+            )
+            return False
+
+    if comgr:
+        for line in comgr:
+            logging.info(f"++   comgr    {line}")
+    else:
+        logging.warning(
+            "++   no Comgr line in the log; raise AMD_LOG_LEVEL/AMD_LOG_MASK "
+            "(LOG_COMGR is 0x100000) if the Comgr path is needed"
+        )
+    return True
+
+
+def _run(run_dir: Path, env: dict) -> tuple[int, list[str], list[str]]:
+    """Runs the suite, streaming output through while scanning it."""
     # ocltst only has short options; see opencl/tests/ocltst/env/ocltst.cpp.
     cmd = [
-        str(ocltst),
+        str(run_dir / OCLTST),
         "-m",
         TEST_MODULE,  # test module
         "-s",
@@ -151,20 +212,45 @@ def _run(run_dir: Path, env: dict) -> int:
     ] + _filter_args()
     logging.info(f"++ ocltst test category TEST_TYPE={TEST_TYPE}")
     logging.info(f"++ Exec [{run_dir}]$ {shlex.join(cmd)}")
-    return subprocess.run(cmd, cwd=run_dir, env=env, check=False).returncode
+
+    vendors: list[str] = []
+    comgr: list[str] = []
+    # Loader traces and CLR logs go to stderr; fold them in to keep CI log order.
+    process = subprocess.Popen(
+        cmd,
+        cwd=run_dir,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        bufsize=1,
+    )
+    assert process.stdout is not None
+    for line in process.stdout:
+        sys.stdout.write(line)
+        match = VENDOR_LOADED.search(line)
+        if match and match.group(1) not in vendors:
+            vendors.append(match.group(1))
+        elif COMGR_MENTION.search(line) and len(comgr) < MAX_COMGR_LINES:
+            comgr.append(line.strip())
+    sys.stdout.flush()
+    return process.wait(), vendors, comgr
 
 
 def main() -> int:
     bin_dir = _bin_dir()
     env = os.environ.copy()
+    vendor = _pin_vendor(bin_dir, env)
 
-    if not IS_WINDOWS:
-        return _run(_env_linux(bin_dir, env), env)
+    # cwd=bin/ resolves the exclude list, and on Windows puts the runtime's
+    # sibling DLLs (Comgr, hsa-runtime64) ahead of System32.
+    returncode, vendors, comgr = _run(bin_dir, env)
 
-    # Lets dynamically loaded sibling DLLs resolve from the real bin/.
-    env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
-    with tempfile.TemporaryDirectory(prefix="therock-ocltst-") as directory:
-        return _run(_stage_windows(bin_dir, Path(directory)), env)
+    if not _check_loaded_libraries(vendor, vendors, comgr):
+        logging.error("++ ocltst did not run against this build; failing the job")
+        return returncode or 1
+    return returncode
 
 
 if __name__ == "__main__":
