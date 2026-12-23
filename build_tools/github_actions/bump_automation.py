@@ -29,7 +29,8 @@ from urllib.parse import quote
 import requests
 
 THEROCK_REPO = "ROCm/TheRock"
-THEROCK_MAIN_BRANCH = "main"
+# TEST ONLY: open bot PRs against the #10899 branch instead of main.
+THEROCK_MAIN_BRANCH = "users/raramakr/llvm-bump-asan-debug"
 
 BOT_NAME = "therockbot"
 BOT_EMAIL = "therockbot@amd.com"
