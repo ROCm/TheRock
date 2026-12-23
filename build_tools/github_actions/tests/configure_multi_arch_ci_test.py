@@ -5337,6 +5337,24 @@ class TestTriggerHelpers(unittest.TestCase):
         self.assertFalse(should_run)
         self.assertIn("gfx117X-all", reason)
 
+    def test_should_run_tests_ci_run_all_archs_excludes_gfx1103(self):
+        """ci:run-all-archs (added to bump PRs) skips tests for nightly-only gfx1103."""
+        ci_inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="main",
+            build_variant="release",
+            pr_labels=["ci:run-all-archs"],
+        )
+        should_run, reason = cm._should_run_tests_for_family(
+            {"tests_on_trigger": ["nightly"], "family": "gfx1103"},
+            ci_inputs,
+            cm.GitContext.empty(),
+        )
+        self.assertFalse(should_run)
+        self.assertIn("gfx1103", reason)
+
     def test_gfx_specific_label_bypasses_run_all_archs_exclusion(self):
         """ci:gfx* labels run tests even for families excluded from ci:run-all-archs.
 

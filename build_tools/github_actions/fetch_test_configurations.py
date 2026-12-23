@@ -82,6 +82,7 @@ TEST_ONLY_TARGET_STAGES: dict[str, str] = {
     "rocgdb-gpu": "debug-tools",  # split job
     "hipthreads_examples": "math-libs",  # ctest target
     "hipblaslt-rocjitsu-race": "math-libs",  # ships inside hipBLASLt
+    "hipblaslt-solution-indices": "math-libs",  # ships inside hipBLASLt
     "miopen-dbsync": "math-libs",  # ctest target
     "tensilelite": "math-libs",  # ships inside hipBLASLt
     "tensilelite-common": "math-libs",  # ships inside hipBLASLt
@@ -539,8 +540,8 @@ test_matrix = {
         "test_script": f"python {_get_script_path('test_hiptests.py')}",
         # "wsl": the Linux build on a WSL-hosted runner (ci:run-wsl).
         "platform": ["linux", "windows", "wsl"],
-        # Advisory on WSL until its results are stable.
-        "expect_failure": {"wsl": ["gfx110X-all"]},
+        # Advisory on WSL until its results are stable, and on gfx125X during MI455 bringup.
+        "expect_failure": {"wsl": ["gfx110X-all"], "linux": ["gfx125X-dcgpu"]},
         "total_shards_dict": {
             "linux": 4,
             "windows": 4,
@@ -799,6 +800,32 @@ test_matrix = {
         },
         "total_shards_dict": {
             "linux": 1,
+        },
+    },
+    # Every solution index of the built hipBLASLt library, one GEMM each, under
+    # the rocjitsu race detector on CPU runners. Comprehensive and full tiers
+    # only: a full sweep is too slow for quick and standard PR tiers. Advisory
+    # while known kernel failures are fixed. The driver ships with hipBLASLt
+    # beside the race check above.
+    "hipblaslt-solution-indices": {
+        "job_name": "hipblaslt-solution-indices",
+        "base_project": "hipblaslt",
+        "skip_stages": ["emulation", "math-libs"],
+        "fetch_artifact_args": "--blas --rocjitsu --tests",
+        "timeout_minutes": 120,
+        "test_script": f"python {_get_script_path('test_hipblaslt_solution_indices.py')}",
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "test_types": ["comprehensive", "full"],
+        "skip_build_variant": ["asan", "host-asan", "asan-debug", "host-asan-debug"],
+        "include_family": {
+            "linux": ["gfx950"],
+        },
+        "expect_failure": {
+            "linux": ["gfx950"],
+        },
+        "total_shards_dict": {
+            "linux": 4,
         },
     },
     # SOLVER tests
@@ -1068,27 +1095,23 @@ test_matrix = {
     },
     # MIOpen dbsync (StaticFDBSync) -- GPU-free under the rocjitsu KMD interposer on a CPU runner.
     # The runner ships in the MIOpen dist (share/miopen/bin/run_dbsync_rocjitsu.py, pulled via
-    # --miopen; defined in rocm-libraries projects/miopen/test/gtest/dbsync/): it resolves arch + CU
-    # list from AMDGPU_FAMILIES, sparse-builds the pinned rocjitsu KMD, and runs StaticFDBSync once
-    # per CU with a CU-corrected config. include_family restricts it to the arches rocjitsu has a
-    # KMD config for: gfx942, whose FAMILY_MAP entry covers both CU variants -- MI300X (304 CU) and
-    # MI300A (228 CU) -- in a single job, gfx950 (MI355X, 256 CU), and gfx90a (MI210, 104 CU).
-    # linux_cpu_runner: no scarce GPU test runner needed; uses the default no_rocm Ubuntu container
-    # (the runner sudo-apt-installs cmake/build-essential/libdrm-dev to build rocjitsu).
+    # --miopen; defined in rocm-libraries projects/miopen/test/gtest/dbsync/): it resolves the
+    # arch + CU list from AMDGPU_FAMILIES and runs StaticFDBSync once per CU under packaged
+    # `mirage --in-process` with a CU-corrected config. include_family restricts it to validated
+    # arches: gfx942 (MI300X 304 CU and MI300A 228 CU), gfx950 (256 CU), gfx90a (104 CU), and
+    # gfx120X-all (gfx1200 32 CU and gfx1201 64 CU).
+    # linux_cpu_runner: no scarce GPU test runner needed; uses the default no_rocm Ubuntu container.
     "miopen-dbsync": {
         "job_name": "miopen-dbsync",
-        # --rocjitsu/--mirage ship the emulator so the runner can use it from the dist instead
-        # of building rocjitsu itself. Until the runner script switches over it still builds its
-        # own copy and ignores these.
+        # --rocjitsu/--mirage supply bin/mirage, lib/librocjitsu.so, and share/rocjitsu/configs.
         "fetch_artifact_args": "--blas --miopen --rand --tests --rocjitsu --mirage",
         # Standard/comprehensive/full only: "test_types" makes the framework skip this
         # job entirely on the `quick` tier -- no job is scheduled, so no artifact fetch
-        # or rocjitsu build is paid for on quick (the runner script also self-skips on
-        # TEST_TYPE=quick as a backstop). Runs serially (MIOPEN_DBSYNC_MAX_THREADS=1)
-        # under rocjitsu; full set (gfx942 304+228, gfx950 256) + artifact fetch + rocjitsu
-        # build measures ~15 min, so 30 gives margin and fails a hung interposer faster. A
-        # gfx120X-all job runs two compute unit configs (gfx1200 and gfx1201).
-        "timeout_minutes": 30,
+        # is paid for on quick (the runner script also self-skips on TEST_TYPE=quick as
+        # a backstop). Runs serially (MIOPEN_DBSYNC_MAX_THREADS=1) under mirage; the
+        # slowest Test step (gfx942 304+228 CU) measures ~2.5 min, so 15 gives margin
+        # for SystemDB growth while failing a hung interposer faster.
+        "timeout_minutes": 15,
         "test_script": "python ./build/share/miopen/bin/run_dbsync_rocjitsu.py",
         "platform": ["linux"],
         "linux_cpu_runner": True,
@@ -1344,6 +1367,7 @@ test_matrix = {
                 "gfx1103",
             ],
         },
+        "container_options": ["--cap-add=SYS_PTRACE"],
     },
     "rocprofiler-systems": {
         "job_name": "rocprofiler-systems",
@@ -1496,8 +1520,8 @@ test_matrix = {
         "timeout_minutes": 15,
         "test_script": f"python {_get_script_path('test_runner.py')}",
         "platform": ["linux", "wsl"],
-        # Advisory on WSL until its results are stable.
-        "expect_failure": {"wsl": ["gfx110X-all"]},
+        # Advisory on WSL until its results are stable, and on gfx125X during MI455 bringup.
+        "expect_failure": {"wsl": ["gfx110X-all"], "linux": ["gfx125X-dcgpu"]},
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,
@@ -1571,9 +1595,10 @@ def compute_test_configurations(
     that pins every GPU job to ``test_runs_on``. Omitting them reads as "not a
     manual dispatch", which is what a caller outside Actions wants.
 
-    Returns a dict with "sanity_component", "components" and "platform".
+    Returns a dict with "sanity_component", "components", "platform", and
+    "amdgpu_targets".
     """
-    amdgpu_targets = amdgpu_targets or []
+    resolved_amdgpu_targets = [t.strip() for t in (amdgpu_targets or []) if t.strip()]
     test_labels = test_labels or []
     skip_stages = skip_stages or []
     # What this run has artifacts for. Empty means nothing was skipped.
@@ -1626,6 +1651,13 @@ def compute_test_configurations(
         if shortened_family in all_families:
             # wsl has no entry of its own here; its runner is TEST_RUNS_ON.
             platform_info = all_families[shortened_family].get(platform, {})
+            # Resolve the individual gfx targets for this family once: caller-
+            # supplied AMDGPU_TARGETS wins over the matrix; blank input uses
+            # the family's default fetch-gfx-targets.
+            if not resolved_amdgpu_targets:
+                resolved_amdgpu_targets = list(
+                    platform_info.get("fetch-gfx-targets", [])
+                )
             # Use policy-gated value from workflow if available, otherwise use static matrix
             if gpu_tests_gated:
                 # GPU tests are gated - don't use runner labels or defaults for GPU
@@ -1743,31 +1775,13 @@ def compute_test_configurations(
             )
             continue
 
-        # Resolve the individual gfx targets for the current family once, so both
-        # include_family and exclude_family can match either the family group
-        # string (e.g. "gfx120X-all") passed via AMDGPU_FAMILIES or the individual
-        # gfx targets within that family (e.g. "gfx1200", "gfx1201"). AMDGPU_TARGETS
-        # (fetch-gfx-targets after the caller's family overrides) wins over the matrix.
-        _family_gfx_targets = amdgpu_targets
-        if (
-            not _family_gfx_targets
-            and amdgpu_families
-            and shortened_family
-            and shortened_family in all_families
-        ):
-            _family_gfx_targets = (
-                all_families[shortened_family]
-                .get(platform, {})
-                .get("fetch-gfx-targets", [])
-            )
-
         # include_family (opt-in) and exclude_family (opt-out) together decide
         # whether a job runs: it runs only when it matches an include (if any are
         # listed for this platform) and matches no exclude. Matching is exact
         # membership.
         _include_list = test_matrix[key].get("include_family", {}).get(platform, [])
         if _include_list and not _family_matches(
-            _include_list, amdgpu_families, _family_gfx_targets
+            _include_list, amdgpu_families, resolved_amdgpu_targets
         ):
             logging.info(
                 f"Excluding job {job_name} for platform {platform} and family "
@@ -1777,7 +1791,7 @@ def compute_test_configurations(
 
         _exclude_list = test_matrix[key].get("exclude_family", {}).get(platform, [])
         if _exclude_list and _family_matches(
-            _exclude_list, amdgpu_families, _family_gfx_targets
+            _exclude_list, amdgpu_families, resolved_amdgpu_targets
         ):
             logging.info(
                 f"Excluding job {job_name} for platform {platform} and family {amdgpu_families}"
@@ -1885,7 +1899,7 @@ def compute_test_configurations(
             _xfail = job_config_data.get("expect_failure")
             if _xfail:
                 job_config_data["expect_failure"] = _family_matches(
-                    _xfail.get(platform, []), amdgpu_families, _family_gfx_targets
+                    _xfail.get(platform, []), amdgpu_families, resolved_amdgpu_targets
                 )
 
             # tensilelite: append the tensilelite/tests C++ gtest suite (run via
@@ -2071,6 +2085,7 @@ def compute_test_configurations(
         "sanity_component": sanity_component,
         "components": output_matrix,
         "platform": platform,
+        "amdgpu_targets": ",".join(resolved_amdgpu_targets),
     }
 
 
@@ -2089,8 +2104,9 @@ def run():
     result = compute_test_configurations(
         platform=args.platform,
         amdgpu_families=os.getenv("AMDGPU_FAMILIES"),
-        # configure_multi_arch_ci.py passes ",".join(fetch-gfx-targets): no spaces to strip.
-        amdgpu_targets=[t for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t],
+        amdgpu_targets=[
+            t.strip() for t in os.getenv("AMDGPU_TARGETS", "").split(",") if t.strip()
+        ],
         test_type=os.getenv("TEST_TYPE", "standard"),
         test_labels=_parse_test_labels(os.getenv("TEST_LABELS") or "[]"),
         projects_to_test=os.getenv("PROJECTS_TO_TEST", "*"),
