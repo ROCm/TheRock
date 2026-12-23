@@ -761,6 +761,9 @@ class MultiArchPackagingTest(TmpDirTestCase):
 # ---------------------------------------------------------------------------
 
 
+IS_WINDOWS = platform.system() == "Windows"
+
+
 class CoreScriptsTest(TmpDirTestCase):
     def _build_core_wheel(self) -> Path:
         """Builds the wheel with an `amdclang++` that prints its arguments."""
@@ -777,8 +780,19 @@ class CoreScriptsTest(TmpDirTestCase):
         core = PopulatedDistPackage(params, logical_name="core")
         compiler = core.platform_dir / "lib" / "llvm" / "bin" / "amdclang++"
         compiler.parent.mkdir(parents=True)
-        compiler.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 3\n')
-        compiler.chmod(0o755)
+        if IS_WINDOWS:
+            # Windows-only build dependency.
+            from distlib.scripts import ScriptMaker
+
+            maker = ScriptMaker(None, compiler.parent)
+            maker.variants = {""}
+            maker.script_template = (
+                "import sys\nprint(*sys.argv[1:], sep='\\n')\nsys.exit(3)\n"
+            )
+            maker.make("amdclang++ = unused:unused")
+        else:
+            compiler.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 3\n')
+            compiler.chmod(0o755)
         build_packages(dest_dir, package_dirs=[core.path])
         return next((dest_dir / "dist").glob("rocm_sdk_core-*.whl"))
 
@@ -788,30 +802,30 @@ class CoreScriptsTest(TmpDirTestCase):
             entry_points = zf.read(path).decode()
         names = re.findall(r"^(\S+) = ", entry_points, re.MULTILINE)
         self.assertIn("amdclang", names)
-        if platform.system() == "Windows":
-            # Known problem: uv >= 0.14 rejects the Windows wheel because of this
-            # name, see https://github.com/ROCm/TheRock/issues/10863.
-            names.remove("amdclang++")
         for name in names:
             with self.subTest(name=name):
                 # The names that PyPI and uv accept.
                 self.assertRegex(name, r"\A[\w.-]+\Z")
 
-    @unittest.skipIf(
-        platform.system() == "Windows", "amdclang++ is a console script on Windows"
-    )
     def test_amdclangpp_script(self):
         wheel_path = self._build_core_wheel()
         venv_dir = self.temp_dir / "my venv"
-        venv.create(venv_dir, symlinks=True)
-        bin_dir = venv_dir / "bin"
-        python = bin_dir / "python"
+        venv.create(venv_dir, symlinks=not IS_WINDOWS)
+        bin_dir = venv_dir / ("Scripts" if IS_WINDOWS else "bin")
+        python = bin_dir / ("python.exe" if IS_WINDOWS else "python")
         pip = [sys.executable, "-m", "pip", f"--python={python}"]
         subprocess.run(
             pip + ["install", "--no-index", "--no-deps", str(wheel_path)], check=True
         )
-        script = bin_dir / "amdclang++"
+        script = bin_dir / ("amdclang++.exe" if IS_WINDOWS else "amdclang++")
         self._check_command([str(script)])
+        if IS_WINDOWS:
+            with zipfile.ZipFile(wheel_path) as zf:
+                self.assertTrue(
+                    any(n.endswith("/distlib-launcher.txt") for n in zf.namelist()),
+                    "The wheel must include the license of the launcher",
+                )
+            return
 
         with self.subTest("symlink to the script"):
             user_link = self.temp_dir / "amdclang++"

@@ -150,6 +150,10 @@ def amdclang_cl():
 
 
 def amdclangpp():
+    # On Windows, amdclang++.exe puts this marker and its own path in front of the
+    # arguments (see BuildScripts in setup.py).
+    if sys.argv[1:2] == ["--from-launcher"]:
+        del sys.argv[1:3]
     _exec("lib/llvm/bin/amdclang++")
 
 
