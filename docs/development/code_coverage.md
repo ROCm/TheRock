@@ -154,9 +154,10 @@ Per shard, `test_code_coverage_component.yml` does three things:
 1. **Run tests and upload profraw** under `always()` — a failing shard still
    exercised code.
 
-Coverage runs use each component's normal `timeout_minutes` from
-`fetch_test_configurations.py`; nothing extends it for instrumented builds.
-Instrumented tests run slower, so a component close to its limit may time out.
+Instrumented tests run slower, so with `BUILD_VARIANT=coverage`
+`fetch_test_configurations.py` scales each component's `timeout_minutes` by 4,
+capped at 180 minutes so the step stays inside the job's 210-minute limit. A
+timeout already above the cap is never shortened.
 
 #### What scopes a report to one project
 
