@@ -711,6 +711,8 @@ amdgpu_family_info_matrix = {
             "build_variants": ["release"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": ["nightly"],
+            # Disable PyTorch tests while gfx1103 GPU hangs are investigated.
+            "disabled_framework_tests": ["pytorch"],
         },
     },
     # Nightly-only family, tests only on nightly
