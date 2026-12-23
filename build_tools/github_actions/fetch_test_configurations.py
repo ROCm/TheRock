@@ -581,7 +581,8 @@ test_matrix = {
             "linux": 1,
         },
     },
-    # ocltst (OpenCL suite shipped with core-ocl). Test filtering is tracked in
+    # ocltst (OpenCL suite shipped with core-ocl). Only quick and full are
+    # defined; the other tiers are tracked in
     # https://github.com/ROCm/TheRock/issues/4192.
     "ocltst": {
         "job_name": "ocltst",
@@ -589,6 +590,7 @@ test_matrix = {
         "timeout_minutes": 30,
         "test_script": f"python {_get_script_path('test_ocltst.py')}",
         "platform": ["linux", "windows"],
+        "test_types": ["quick", "full"],
         "total_shards_dict": {
             "linux": 1,
             "windows": 1,

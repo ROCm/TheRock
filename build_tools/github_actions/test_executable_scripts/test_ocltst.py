@@ -13,7 +13,8 @@ whose application-local OpenCL.dll is the built amdocl64.dll. On Linux we pin
 the vendor via OCL_ICD_VENDORS / OCL_ICD_FILENAMES. Same approach as
 tests/test_rocm_sanity.py.
 
-Test filtering is tracked in https://github.com/ROCm/TheRock/issues/4192.
+TEST_TYPE picks the test set. Only "quick" and "full" are defined; the other
+tiers are tracked in https://github.com/ROCm/TheRock/issues/4192.
 """
 
 import logging
@@ -32,6 +33,12 @@ IS_WINDOWS = sys.platform == "win32"
 TEST_MODULE = "oclruntime.dll" if IS_WINDOWS else "liboclruntime.so"
 EXCLUDE_FILE = "oclruntime.exclude"  # skips the perf cases
 THREAD_COUNT = 16
+
+# 1106s of a 1187s run on gfx94X-dcgpu, overrunning the quick budget alone.
+QUICK_EXCLUDES = ("OCLPinnedMemory",)
+
+# Actions passes "" for a blank input, which a getenv() default would not catch.
+TEST_TYPE = (os.getenv("TEST_TYPE") or "full").lower()
 
 
 def _bin_dir() -> Path:
@@ -122,6 +129,14 @@ def _env_linux(bin_dir: Path, env: dict) -> Path:
     return bin_dir  # the exclude list is read relative to the cwd
 
 
+def _filter_args() -> list[str]:
+    """Per-tier exclusions. -a adds to the same avoid list as -A, and with no
+    "[first-last]" suffix it skips every subtest."""
+    if TEST_TYPE != "quick":
+        return []
+    return [arg for name in QUICK_EXCLUDES for arg in ("-a", name)]
+
+
 def _run(run_dir: Path, env: dict) -> int:
     ocltst = run_dir / ("ocltst.exe" if IS_WINDOWS else "ocltst")
     # ocltst only has short options; see opencl/tests/ocltst/env/ocltst.cpp.
@@ -133,7 +148,8 @@ def _run(run_dir: Path, env: dict) -> int:
         str(THREAD_COUNT),  # worker threads
         "-A",
         EXCLUDE_FILE,  # tests to skip
-    ]
+    ] + _filter_args()
+    logging.info(f"++ ocltst test category TEST_TYPE={TEST_TYPE}")
     logging.info(f"++ Exec [{run_dir}]$ {shlex.join(cmd)}")
     return subprocess.run(cmd, cwd=run_dir, env=env, check=False).returncode
 
