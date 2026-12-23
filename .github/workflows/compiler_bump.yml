@@ -160,6 +160,7 @@ jobs:
       - name: Create and push branch
         id: create-branch
         env:
+          GH_TOKEN: ${{ github.token }}
           LLVM_REF: ${{ inputs.llvm_ref || 'amd-staging' }}
           HIPIFY_REF: ${{ inputs.hipify_ref || 'amd-staging' }}
           SPIRV_REF: ${{ inputs.spirv_ref || 'amd-staging' }}
@@ -167,28 +168,35 @@ jobs:
         run: |
           echo "branch_name=${BRANCH_NAME}" >> "$GITHUB_OUTPUT"
 
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          git checkout -b "${BRANCH_NAME}"
+          BASE_SHA=$(git rev-parse HEAD)
           git add compiler/amd-llvm compiler/hipify compiler/spirv-llvm-translator
 
           if git diff --cached --quiet; then
             echo "No submodule changes detected"
             echo "> **Note:** No submodule changes - already at specified refs" >> "$GITHUB_STEP_SUMMARY"
+            NEW_SHA="${BASE_SHA}"
           else
-            git commit -m "${BRANCH_NAME}
-
-          Compiler submodule bump:
-          - llvm-project: ${LLVM_REF}
-          - HIPIFY: ${HIPIFY_REF}
-          - SPIRV-LLVM-Translator: ${SPIRV_REF}"
+            LLVM_SHA=$(git -C compiler/amd-llvm rev-parse HEAD)
+            HIPIFY_SHA=$(git -C compiler/hipify rev-parse HEAD)
+            SPIRV_SHA=$(git -C compiler/spirv-llvm-translator rev-parse HEAD)
+            BASE_TREE=$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${BASE_SHA}" -q .tree.sha)
+            NEW_TREE=$(jq -n \
+              --arg bt "$BASE_TREE" --arg l "$LLVM_SHA" --arg h "$HIPIFY_SHA" --arg s "$SPIRV_SHA" \
+              '{base_tree:$bt, tree:[
+                 {path:"compiler/amd-llvm",mode:"160000",type:"commit",sha:$l},
+                 {path:"compiler/hipify",mode:"160000",type:"commit",sha:$h},
+                 {path:"compiler/spirv-llvm-translator",mode:"160000",type:"commit",sha:$s}]}' \
+              | gh api -X POST "repos/${GITHUB_REPOSITORY}/git/trees" --input - -q .sha)
+            NEW_SHA=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/commits" \
+              -f message="${BRANCH_NAME} (compiler submodule bump: llvm ${LLVM_REF}, hipify ${HIPIFY_REF}, spirv ${SPIRV_REF})" \
+              -f tree="${NEW_TREE}" -f "parents[]=${BASE_SHA}" -q .sha)
           fi
 
-          git push origin "${BRANCH_NAME}"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Branch pushed: [\`${BRANCH_NAME}\`](https://github.com/${{ github.repository }}/tree/${BRANCH_NAME})" >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/heads/${BRANCH_NAME}" -f sha="${NEW_SHA}"
 
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Branch pushed: [\`${BRANCH_NAME}\`](https://github.com/${GITHUB_REPOSITORY}/tree/${BRANCH_NAME})" >> "$GITHUB_STEP_SUMMARY"
       - name: Get rocm-systems submodule ref
         id: rocm-systems-ref
         run: |
@@ -1133,3 +1141,4 @@ jobs:
           echo "| llvm-project | \`${LLVM_REF}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| HIPIFY | \`${HIPIFY_REF}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| SPIRV-LLVM-Translator | \`${SPIRV_REF}\` |" >> "$GITHUB_STEP_SUMMARY"
+
