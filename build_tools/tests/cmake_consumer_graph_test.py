@@ -161,6 +161,26 @@ therock_cmake_subproject_declare(client
     assert graph["runtime"]["consumers"] == ["client"]
 
 
+def test_test_runtime_deps_are_runtime_edges(tmp_path: Path) -> None:
+    # Unknown keywords would be read as more RUNTIME_DEPS entries.
+    _write(
+        tmp_path / "CMakeLists.txt",
+        """
+therock_cmake_subproject_declare(runtime)
+therock_cmake_subproject_declare(tests)
+therock_cmake_subproject_declare(client
+  RUNTIME_DEPS runtime
+  OFFLOAD_COMPRESS
+  TEST_RUNTIME_DEPS tests)
+""",
+    )
+    result = RepositoryAnalyzer(
+        tmp_path, tracked_cmake_files={Path("CMakeLists.txt")}
+    ).analyze()
+    assert result.subprojects["client"].runtime_deps == {"runtime", "tests"}
+    assert result.dangling_dependencies() == {}
+
+
 def test_graph_comparison_edge_direction() -> None:
     generated = {
         "a": {"consumers": ["b", "c"]},
