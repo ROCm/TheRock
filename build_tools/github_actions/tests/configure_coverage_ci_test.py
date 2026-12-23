@@ -51,6 +51,11 @@ class CoverageProjectsTest(unittest.TestCase):
                 with self.subTest(project=job["project_name"], artifact=artifact):
                     self.assertIn("math-libs", producers.get(artifact, []))
 
+    def test_build_stage_is_a_topology_stage(self):
+        producers = get_topology().get_artifact_to_producer_stages()
+        stages = {stage for names in producers.values() for stage in names}
+        self.assertIn(configure_coverage_ci.COVERAGE_BUILD_STAGE, stages)
+
 
 class GroupCmakeOptionsTest(unittest.TestCase):
     def test_options_are_declared_in_cmake_lists(self):
@@ -75,6 +80,32 @@ class ParseProjectsTest(unittest.TestCase):
     def test_unknown_project_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "rocprim"):
             configure_coverage_ci.parse_projects("hipdnn,rocprim")
+
+    def test_rocm_libraries_alias_selects_the_group_members(self):
+        self.assertEqual(
+            configure_coverage_ci.parse_projects("rocm_libraries_all"), ["hipDNN"]
+        )
+
+    def test_alias_is_case_insensitive_and_mixes_with_names(self):
+        self.assertEqual(
+            configure_coverage_ci.parse_projects("hipdnn, ROCM_LIBRARIES_ALL"),
+            ["hipDNN"],
+        )
+
+    def test_alias_keeps_only_its_group(self):
+        with mock.patch.dict(
+            COVERAGE_PROJECTS,
+            {"rocBLAS": ("lib/librocblas.so*",), "rccl": ("lib/librccl.so*",)},
+        ):
+            self.assertEqual(
+                configure_coverage_ci.parse_projects("rocm_libraries_all"),
+                ["hipDNN", "rocBLAS"],
+            )
+
+    def test_aliases_name_declared_groups(self):
+        for alias, variable in configure_coverage_ci.GROUP_ALIASES.items():
+            with self.subTest(alias=alias):
+                self.assertTrue(configure_coverage_ci.read_cmake_group(variable))
 
 
 class ParseAmdgpuFamiliesTest(unittest.TestCase):
@@ -138,6 +169,8 @@ class BuildOutputsTest(unittest.TestCase):
                     "test_component": "hipdnn",
                     "object_globs": "lib/libhipdnn_backend.so*",
                     "fetch_artifact_args": "--hipdnn",
+                    "build_stage": "math-libs",
+                    "codecov_flag": "hipDNN",
                     "amdgpu_families": family,
                 }
                 for family in ["gfx94X-dcgpu", "gfx950-dcgpu"]
@@ -175,6 +208,8 @@ class BuildOutputsTest(unittest.TestCase):
                 "test_component": "rocsolver",
                 "object_globs": "lib/librocsolver.so*,bin/rocsolver-bench",
                 "fetch_artifact_args": "--solver --blas",
+                "build_stage": "math-libs",
+                "codecov_flag": "rocSOLVER",
                 "amdgpu_families": "gfx94X-dcgpu",
             },
         )
