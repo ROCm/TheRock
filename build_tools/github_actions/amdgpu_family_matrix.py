@@ -431,6 +431,7 @@ amdgpu_family_info_matrix = {
     "gfx1151": {
         "linux": {
             "test-runs-on": "linux-gfx1151-gpu-rocm",
+            "test-runs-on-wsl": "wsl-gfx1151-gpu-rocm",
             "test-runs-on-kernel": {
                 "oem": "linux-strix-halo-gpu-rocm-oem",
             },
@@ -465,6 +466,7 @@ amdgpu_family_info_matrix = {
     "gfx120x": {
         "linux": {
             "test-runs-on": "linux-gfx120X-gpu-rocm",
+            "test-runs-on-wsl": "wsl-gfx120X-gpu-rocm",
             "family": "gfx120X-all",
             "fetch-gfx-targets": ["gfx1200", "gfx1201"],
             "bypass_tests_for_releases": True,
