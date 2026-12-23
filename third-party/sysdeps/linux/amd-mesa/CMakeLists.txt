@@ -61,6 +61,12 @@ endif()
 include("${THEROCK_SOURCE_DIR}/cmake/therock_meson_env.cmake")
 therock_get_meson_compiler_env(_meson_cc _meson_cxx)
 
+# meson and its libva subproject do not see the slim link options.
+set(_slim_ldflags)
+if(THEROCK_SLIM_ARTIFACTS)
+  set(_slim_ldflags " -Wl,--strip-all")
+endif()
+
 set(PATCH_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/../patch_source")
 
 # Meson ignores CMAKE_BUILD_TYPE and would otherwise use Mesa's own default
@@ -104,7 +110,7 @@ add_custom_target(
     # Step 1: Initial meson setup to download libva-2.22.0 subproject
     # This is required before patching because patch_source.sh modifies files in the libva subproject
     "${CMAKE_COMMAND}" -E env
-      "LDFLAGS=-Wl,-rpath='$$ORIGIN'"
+      "LDFLAGS=-Wl,-rpath='$$ORIGIN'${_slim_ldflags}"
       "CC=${_meson_cc}"
       "CXX=${_meson_cxx}"
       --
@@ -153,7 +159,7 @@ add_custom_target(
     # Step 3: Reconfigure meson to build from patched source
     # This ensures the build system uses the modified source files
     "${CMAKE_COMMAND}" -E env
-      "LDFLAGS=-Wl,-rpath='$$ORIGIN'"
+      "LDFLAGS=-Wl,-rpath='$$ORIGIN'${_slim_ldflags}"
       "CC=${_meson_cc}"
       "CXX=${_meson_cxx}"
       --

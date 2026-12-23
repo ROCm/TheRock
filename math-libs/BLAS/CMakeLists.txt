@@ -21,6 +21,12 @@ endif()
 ##############################################################################
 set(_blas_subproject_names)
 
+# therock-host-blas exists only when HOST_BLAS is enabled.
+set(_host_blas_dep)
+if(TARGET therock-host-blas)
+  list(APPEND _host_blas_dep therock-host-blas)
+endif()
+
 therock_cmake_subproject_declare(hipBLAS-common
 EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hipblas-common"
 BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/hipBLAS-common"
@@ -49,6 +55,14 @@ if(WIN32)
   set(_enable_rocRoller "OFF")
 else()
   set(_enable_rocRoller "ON")
+  # rocRoller does not support gfx1150-gfx1153; skip it when every requested target is one of them.
+  if(THEROCK_AMDGPU_TARGETS AND NOT "${THEROCK_AMDGPU_TARGETS}" MATCHES "-NOTFOUND$")
+    set(_rocroller_targets ${THEROCK_AMDGPU_TARGETS})
+    list(FILTER _rocroller_targets EXCLUDE REGEX "^gfx115[0-3]")
+    if(NOT _rocroller_targets)
+      set(_enable_rocRoller "OFF")
+    endif()
+  endif()
 endif()
 
 if(_enable_rocRoller)
@@ -81,7 +95,7 @@ if(_enable_rocRoller)
       therock-yaml-cpp
       # therock-cl11 # will need this dep to enable client
     RUNTIME_DEPS
-      therock-host-blas
+      ${_host_blas_dep}
       hip-clr
       ${optional_profiler_deps}
   )
@@ -145,9 +159,10 @@ if(NOT WIN32)
 endif()
 
 set(hipBLASLt_rocRoller_deps)
+# The hipBLASLt clients need mxDataGenerator whether or not rocRoller is built.
+list(APPEND hipBLASLt_rocRoller_build_deps mxDataGenerator)
 if(_enable_rocRoller)
   list(APPEND hipBLASLt_rocRoller_build_deps
-    mxDataGenerator
     therock-fmt
     therock-yaml-cpp
     therock-spdlog
@@ -183,6 +198,8 @@ therock_cmake_subproject_declare(hipBLASLt
     "-DTENSILELITE_BUILD_TESTING=${_tensilelite_build_testing}"
     "-DTENSILELITE_ENABLE_CLIENT=${_tensilelite_build_testing}"
     -DHIPBLASLT_BUILD_TESTING=${THEROCK_BUILD_TESTING}
+    # The client apps need OpenBLAS (cblas.h) and are not shipped when tests are off.
+    -DHIPBLASLT_ENABLE_CLIENT=${THEROCK_BUILD_TESTING}
     -DHIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS=${THEROCK_BUILD_TESTING}
     -DROCISA_USE_STABLE_ABI=ON
     -DHIPBLASLT_ENABLE_ROCROLLER=${_enable_rocRoller}
@@ -207,7 +224,7 @@ therock_cmake_subproject_declare(hipBLASLt
   RUNTIME_DEPS
     hip-clr
     origami
-    therock-host-blas
+    ${_host_blas_dep}
     ${hipBLASLt_rocRoller_runtime_deps}
     ${hipBLASLt_runtime_deps}
     ${optional_profiler_deps}
@@ -404,6 +421,8 @@ if(THEROCK_ENABLE_SPARSE)
       CMAKE_ARGS
         -DHIP_PLATFORM=amd
         -DHIPSPARSELT_BUILD_TESTING=${THEROCK_BUILD_TESTING}
+        # The clients need OpenBLAS (find_package(cblas)) and are not shipped when tests are off.
+        -DHIPSPARSELT_ENABLE_CLIENT=${THEROCK_BUILD_TESTING}
         -DHIPSPARSELT_ENABLE_BENCHMARKS=${THEROCK_BUILD_TESTING}
         -DHIPSPARSELT_ENABLE_SAMPLES=OFF
         -DHIPSPARSELT_ENABLE_FETCH=OFF
@@ -421,7 +440,7 @@ if(THEROCK_ENABLE_SPARSE)
         hip-clr
         hipBLASLt
         origami
-        therock-host-blas
+        ${_host_blas_dep}
         ${hipSPARSELt_runtime_deps}
         ${optional_profiler_deps}
     )

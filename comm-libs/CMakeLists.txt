@@ -205,8 +205,8 @@ if(THEROCK_ENABLE_ROCSHMEM AND _rocshmem_enabled)
   therock_cmake_subproject_declare(rocshmem
     # rocshmem uses .hip_fatbin/.hip_gpubin_* ELF sections for device code
     # instead of .hipFatBinSegment, making it incompatible with kpack injection.
-    # Build all GPU targets in a single target-neutral artifact as a workaround.
-    USE_TEST_AMDGPU_TARGETS
+    # Build all distributed GPU targets in a single target-neutral artifact as a workaround.
+    USE_DIST_AMDGPU_TARGETS
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocshmem"
     ADDITIONAL_SOURCE_INPUTS
       # Test category helpers (TestCategories.cmake).

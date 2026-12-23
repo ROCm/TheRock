@@ -10,6 +10,7 @@ them once built.
 import os
 from pathlib import Path
 import platform
+from typing import Sequence
 
 from _therock_utils.pattern_match import PatternMatcher, MatchPredicate
 from _therock_utils.artifacts import _identical_entries
@@ -314,8 +315,10 @@ class ComponentContents:
         # pattern matcher.
         self.basedir_contents: dict[str, PatternMatcher] = dict()
 
-    def write_artifact(self, destdir: Path):
+    def write_artifact(self, destdir: Path, excludes: Sequence[str] = ()):
         for basedir_relpath, pm in self.basedir_contents.items():
+            if excludes:
+                pm.predicate = MatchPredicate(excludes=excludes)
             pm.copy_to(
                 destdir=destdir,
                 destprefix=basedir_relpath + "/",

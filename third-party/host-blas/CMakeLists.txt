@@ -85,48 +85,51 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     list(APPEND _host_blas_subproject_names therock-host-blas)
 
-    ##############################################################################
-    # ILP64 OpenBLAS
-    ##############################################################################
-    therock_cmake_subproject_declare(therock-host-blas64
-      USE_DIST_AMDGPU_TARGETS
-      BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/host-blas64"
-      BACKGROUND_BUILD
-      EXCLUDE_FROM_ALL
-      NO_MERGE_COMPILE_COMMANDS
-      OUTPUT_ON_FAILURE
-      EXTERNAL_SOURCE_DIR .
-      INTERFACE_LINK_DIRS "lib/host-math/lib"
-      # RPATH logic needs to know that executables/libs for this project are in
-      # a non-default location.
-      INSTALL_RPATH_EXECUTABLE_DIR "lib/host-math/bin"
-      INSTALL_RPATH_LIBRARY_DIR "lib/host-math/lib"
-      INTERFACE_INSTALL_RPATH_DIRS "lib/host-math/lib"
-      CMAKE_ARGS
-        "-DSOURCE_DIR=${_source_dir}"
-        -DBUILD_SHARED_LIBS=ON
-        -DC_LAPACK=ON
-        # Use OpenBLAS's own suppression of unused/uninitialized C warnings.
-        -DQUIET_MAKE=ON
-        # https://github.com/OpenMathLib/OpenBLAS?tab=readme-ov-file#x86x86-64
-        # Picking HASWELL as a baseline that supports modern AMD and Intel CPUs
-        -DTARGET=HASWELL
-        -DDYNAMIC_ARCH=${_enable_dynamicArch}
-        -DBUILD_TESTING=OFF
-        -DINTERFACE64=1
-      EXTRA_DEPENDS
-        "${_download_stamp}"
-    )
-    therock_cmake_subproject_provide_package(therock-host-blas64 OpenBLAS64 lib/host-math/lib/cmake/OpenBLAS64)
-    therock_cmake_subproject_provide_package(therock-host-blas64 cblas64 lib/host-math/lib/cmake/OpenBLAS64)
-    therock_cmake_subproject_activate(therock-host-blas64)
+    # Only the rocBLAS and hipBLAS client tests link the ILP64 library.
+    if(THEROCK_BUILD_TESTING)
+      ##############################################################################
+      # ILP64 OpenBLAS
+      ##############################################################################
+      therock_cmake_subproject_declare(therock-host-blas64
+        USE_DIST_AMDGPU_TARGETS
+        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/host-blas64"
+        BACKGROUND_BUILD
+        EXCLUDE_FROM_ALL
+        NO_MERGE_COMPILE_COMMANDS
+        OUTPUT_ON_FAILURE
+        EXTERNAL_SOURCE_DIR .
+        INTERFACE_LINK_DIRS "lib/host-math/lib"
+        # RPATH logic needs to know that executables/libs for this project are in
+        # a non-default location.
+        INSTALL_RPATH_EXECUTABLE_DIR "lib/host-math/bin"
+        INSTALL_RPATH_LIBRARY_DIR "lib/host-math/lib"
+        INTERFACE_INSTALL_RPATH_DIRS "lib/host-math/lib"
+        CMAKE_ARGS
+          "-DSOURCE_DIR=${_source_dir}"
+          -DBUILD_SHARED_LIBS=ON
+          -DC_LAPACK=ON
+          # Use OpenBLAS's own suppression of unused/uninitialized C warnings.
+          -DQUIET_MAKE=ON
+          # https://github.com/OpenMathLib/OpenBLAS?tab=readme-ov-file#x86x86-64
+          # Picking HASWELL as a baseline that supports modern AMD and Intel CPUs
+          -DTARGET=HASWELL
+          -DDYNAMIC_ARCH=${_enable_dynamicArch}
+          -DBUILD_TESTING=OFF
+          -DINTERFACE64=1
+        EXTRA_DEPENDS
+          "${_download_stamp}"
+      )
+      therock_cmake_subproject_provide_package(therock-host-blas64 OpenBLAS64 lib/host-math/lib/cmake/OpenBLAS64)
+      therock_cmake_subproject_provide_package(therock-host-blas64 cblas64 lib/host-math/lib/cmake/OpenBLAS64)
+      therock_cmake_subproject_activate(therock-host-blas64)
 
-    therock_test_validate_shared_lib(
-      PATH host-blas64/dist/lib/host-math/lib
-      LIB_NAMES librocm-openblas64.so
-    )
+      therock_test_validate_shared_lib(
+        PATH host-blas64/dist/lib/host-math/lib
+        LIB_NAMES librocm-openblas64.so
+      )
 
-    list(APPEND _host_blas_subproject_names therock-host-blas64)
+      list(APPEND _host_blas_subproject_names therock-host-blas64)
+    endif()
 
     therock_provide_artifact(host-blas
       DESCRIPTOR artifact-host-OpenBLAS.toml

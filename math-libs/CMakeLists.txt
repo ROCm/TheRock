@@ -42,6 +42,7 @@ if(THEROCK_ENABLE_RAND)
       -DROCM_DIR=
       -DBUILD_TEST=${THEROCK_BUILD_TESTING}
       -DBUILD_BENCHMARK=${_primlibs_benchmark_enable}
+    OFFLOAD_COMPRESS
     CMAKE_INCLUDES
       ${_primlibs_benchmark_includes}
     COMPILER_TOOLCHAIN
@@ -655,7 +656,7 @@ if(THEROCK_ENABLE_BLAS)
 endif()
 
 if(THEROCK_ENABLE_ROCWMMA)
-  set(_rocwmma_build_samples ON)
+  set(_rocwmma_build_samples ${THEROCK_BUILD_TESTING})
   set(_rocwmma_build_tests ${THEROCK_BUILD_TESTING})
   set(_rocwmma_enable_benchmarks ${THEROCK_ROCWMMA_ENABLE_BENCHMARKS})
   set(_rocwmma_artifact_components dbg dev lib test)
