@@ -89,6 +89,9 @@ jobs:
       THEROCK_BIN_DIR: "./build/bin"
       AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
       AMDGPU_TARGETS: ${{ inputs.amdgpu_targets }}
+      # A gfx125X-dcgpu runner may need gfx1250 or gfx1250-strict. An empty
+      # fetch target list lets the installer expand the family for downloads.
+      FETCH_AMDGPU_TARGETS: ${{ inputs.amdgpu_families != 'gfx125X-dcgpu' && inputs.amdgpu_targets || '' }}
       ARTIFACT_GROUP: ${{ inputs.artifact_group }}
       BUILD_VARIANT: ${{ inputs.build_variant }}
     steps:
@@ -140,7 +143,7 @@ jobs:
           ARTIFACT_RUN_ID: ${{ env.ARTIFACT_RUN_ID }}
           # TODO(#3381): revert back to `inputs.artifact_group` once issue is resolved
           ARTIFACT_GROUP: ${{ inputs.amdgpu_families }}
-          AMDGPU_TARGETS: ${{ inputs.amdgpu_targets }}
+          AMDGPU_TARGETS: ${{ env.FETCH_AMDGPU_TARGETS }}
           OUTPUT_ARTIFACTS_DIR: ${{ env.OUTPUT_ARTIFACTS_DIR }}
           VENV_DIR: ${{ env.VENV_DIR }}
           FETCH_ARTIFACT_ARGS: ${{ fromJSON(inputs.component).fetch_artifact_args }}
@@ -159,7 +162,10 @@ jobs:
         # TODO(#3755): Clean this up after final sanitizer environment variable flags are determined
         # Must run before sanity check so ASAN_RUNTIME_PATH is available for LD_PRELOAD
       - name: Enable sanitizer-specific test flags
-        if: ${{ contains(inputs.artifact_group, 'asan') }}
+        # Release test runs pass the GPU family as `artifact_group` (for example
+        # `gfx90a`), so the group name alone does not say the build is sanitized.
+        # `build_variant` does.
+        if: ${{ contains(inputs.artifact_group, 'asan') || contains(inputs.build_variant, 'asan') }}
         env:
           # Host-only ASAN variants ("host-asan", "host-asan-debug") do not
           # instrument device code, so they do not need XNACK.
@@ -263,7 +269,7 @@ jobs:
             --run-id "${ARTIFACT_RUN_ID}" \
             --repository "${{ github.repository }}" \
             --amdgpu-family "${AMDGPU_FAMILIES}" \
-            --amdgpu-targets "${AMDGPU_TARGETS}" \
+            --amdgpu-targets "${FETCH_AMDGPU_TARGETS}" \
             --test-script "${COMPONENT_TEST_SCRIPT}" \
             --shard-index "${MATRIX_SHARD}" \
             --total-shards "${COMPONENT_TOTAL_SHARDS}" \

@@ -15,7 +15,7 @@ on:
         default: 'main'
         type: string
       submodule:
-        description: 'Submodule to bump (default: all)'
+        description: 'Submodule to bump (amd-llvm requires explicit selection)'
         required: false
         default: 'all'
         type: choice
@@ -25,6 +25,7 @@ on:
           - rocm-libraries
           - rocgdb
           - mesa-fork
+          - amd-llvm
   schedule:
     - cron: "0 */12 * * *" # Existing cadence: rocgdb and mesa-fork. UTC: 12AM/12PM; Eastern: 8PM/8AM; Pacific: 5PM/5AM.
     - cron: "0 7 * * *" # rocm-systems and rocm-libraries. UTC: 7AM; Eastern: 3AM; Pacific: 12AM.

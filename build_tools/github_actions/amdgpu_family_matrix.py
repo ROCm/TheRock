@@ -515,8 +515,8 @@ amdgpu_family_info_matrix = {
             ],
             # Tests only on nightly due to limited hardware
             "tests_on_trigger": ["nightly"],
-            # Force quick tests for MI455 hardware
-            "test_type_for_family": "quick",
+            # Force standard tests for MI455 hardware
+            "test_type_for_family": "standard",
             # PyTorch tests have known failures on MI455 - skip until resolved
             "disabled_framework_tests": ["pytorch"],
         },
@@ -697,6 +697,18 @@ amdgpu_family_info_matrix = {
             "family": "gfx103X-all",
             "fetch-gfx-targets": [],
             "build_variants": ["release", "windows-driver"],
+            "builds_on_trigger": ["nightly"],
+            "tests_on_trigger": ["nightly"],
+        },
+    },
+    # Nightly-only family, tests only on nightly
+    # Linux only: Windows waits on the GPU hang in TheRock#10822
+    "gfx1103": {
+        "linux": {
+            "test-runs-on": "linux-gfx1103-gpu-rocm",
+            "family": "gfx1103",
+            "fetch-gfx-targets": ["gfx1103"],
+            "build_variants": ["release"],
             "builds_on_trigger": ["nightly"],
             "tests_on_trigger": ["nightly"],
         },

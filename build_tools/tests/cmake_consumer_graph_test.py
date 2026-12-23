@@ -422,9 +422,9 @@ def test_static_graph_superset_of_committed() -> None:
 
 
 def test_subtree_map_on_real_tree() -> None:
-    # Real-tree anchors: fan-out, name skew, and a non-projects/ prefix all resolve;
-    # a variable-sourced (therock_enable_external_source) subtree is skipped. Skips
-    # outside a git checkout.
+    # Real-tree anchors: fan-out, name skew, a non-projects/ prefix, and a
+    # therock_enable_external_source() subtree all resolve. Skips outside a git
+    # checkout.
     repo_root = Path(__file__).resolve().parents[2]
     if not ((repo_root / ".git").exists() and (repo_root / "CMakeLists.txt").exists()):
         pytest.skip("not a TheRock git checkout")
@@ -434,7 +434,10 @@ def test_subtree_map_on_real_tree() -> None:
     assert subtree_map.get("projects/clr") == ["hip-clr", "ocl-clr"]
     assert subtree_map.get("projects/composablekernel") == ["composable_kernel"]
     assert "shared/rocroller" in subtree_map
-    assert "projects/rocdbgapi" not in subtree_map
+    # Reached only through therock_enable_external_source().
+    assert subtree_map.get("projects/rocdbgapi") == ["amd-dbgapi"]
+    # Only monorepo-rooted sources are subtrees; TheRock's own tree is not one.
+    assert not [key for key in subtree_map if key.startswith("debug-tools/")]
 
 
 def test_subtree_map_covers_direct_source_dirs() -> None:
@@ -513,7 +516,15 @@ def test_superrepo_map_on_real_tree() -> None:
     assert superrepo_map.get("miopen") == ["rocm-libraries"]
     assert superrepo_map.get("hip-tests") == ["rocm-systems"]
     assert superrepo_map.get("hip-clr") == ["rocm-systems"]
-    assert "amd-llvm" not in superrepo_map
+    # Separately submoduled, so resolved but owned by no monorepo. Present with
+    # an empty list, not absent: absent would mean "unknown" and keep it in
+    # every bump.
+    assert superrepo_map.get("amd-llvm") == []
+    assert superrepo_map.get("rocgdb") == []
+    # Reached only through therock_enable_external_source(); attributing these
+    # is what keeps a rocm-libraries bump from running the debugger tests.
+    assert superrepo_map.get("amd-dbgapi") == ["rocm-systems"]
+    assert superrepo_map.get("rocr-debug-agent") == ["rocm-systems"]
 
     offenders = [
         f"{producer} -> {consumer}"

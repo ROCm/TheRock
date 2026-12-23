@@ -326,6 +326,9 @@ EXACTLY_LABEL = "ci:exactly"
 # Draft pull requests skip builds and tests by default: a draft is usually not
 # ready for review. This label opts a draft back in to the normal CI behavior.
 RUN_ON_DRAFT_LABEL = "ci:run-on-draft"
+# Experimental (#8651): look up amd-llvm in the static artifact cache index and
+# restore it in compiler-runtime instead of building it.
+ARTIFACT_CACHE_LABEL = "ci:artifact-cache"
 
 # A draft skip fails the summary job (when the pull request would otherwise run
 # CI) so a run that built and tested nothing can never satisfy a required
@@ -1016,9 +1019,12 @@ class BuildConfig:
     skip_stages: list[str] = field(default_factory=list)
     baseline_run_id: str = ""
     baseline_repository: str = ""  # For cross-repo artifact reuse
-    # Granular artifact-level reuse within stages
+    # Granular artifact-level reuse within stages, from baseline_run_id
     rebuild_artifacts: list[str] = field(default_factory=list)
     reusable_artifacts: list[str] = field(default_factory=list)
+    # Fingerprint-based artifact cache (ci:artifact-cache), still in
+    # development: reuses matching artifacts from any run in its index.
+    artifact_cache: bool = False
     # Cross-platform pair, populated identically in linux and windows configs.
     linux_amdgpu_families: str = ""  # Semicolon-separated
     windows_amdgpu_families: str = ""  # Semicolon-separated
@@ -2119,7 +2125,8 @@ def _should_run_tests_for_family(
 
     # ci:run-all-archs label means build AND test all families
     # TODO(ROCm/rocm-systems#11374): Remove once gfx125x can run in ROCm/TheRock.
-    _RUN_ALL_ARCHS_TEST_EXCLUDE = {"gfx125X-dcgpu", "gfx117X-all"}
+    # gfx1103 is nightly-only; bump PRs carry this label too.
+    _RUN_ALL_ARCHS_TEST_EXCLUDE = {"gfx125X-dcgpu", "gfx117X-all", "gfx1103"}
     if "ci:run-all-archs" in ci_inputs.pr_labels:
         family = platform_info.get("family", "")
         if family in _RUN_ALL_ARCHS_TEST_EXCLUDE:
@@ -2187,19 +2194,22 @@ def _expand_build_config_for_platform(
         build_only_families = []
     if test_only_families is None:
         test_only_families = []
-    # *_test_amdgpu_families narrows which families run tests.
+    # *_test_amdgpu_families narrows which families run tests. Families that a
+    # ci:gfx* or ci:test:gfx* label asked to test (test_only_families) stay in.
     test_families = (
         ci_inputs.linux_test_amdgpu_families
         if platform == "linux"
         else ci_inputs.windows_test_amdgpu_families
     )
     if test_families:
+        # The listed families plus the label-requested ones. This list also
+        # decides which families get a CPU test runner below.
+        test_families = list(dict.fromkeys([*test_families, *test_only_families]))
         # Families a ci:build:gfx* label (without ci:test:gfx*) made build-only.
         label_build_only = [
             f for f in build_only_families if f not in test_only_families
         ]
-        # Test only the listed families, like ci:test:gfx*, unless a label above
-        # made them build-only.
+        # Test them like ci:test:gfx*, unless a label above made them build-only.
         test_only_families = [f for f in test_families if f not in label_build_only]
         # All other families are build-only, even with ci:run-all-archs.
         build_only_families = [f for f in families if f not in test_only_families]
@@ -2530,6 +2540,16 @@ def _expand_build_config_for_platform(
             )
         print(f"  {platform} framework ROCm package version: {framework_rocm_version}")
 
+    # The artifact cache restores into the compiler-runtime build, so it needs
+    # that stage to run here. CI runs only: release builds always build.
+    artifact_cache = (
+        ARTIFACT_CACHE_LABEL in ci_inputs.pr_labels
+        and ci_inputs.release_type == "ci"
+        and build_rocm
+        and "compiler-runtime" not in jobs.build_rocm.prebuilt_stages
+        and "compiler-runtime" not in jobs.build_rocm.skipped_stages
+    )
+
     return BuildConfig(
         per_family_info=per_family_info,
         wsl_per_family_info=wsl_per_family_info,
@@ -2561,6 +2581,7 @@ def _expand_build_config_for_platform(
         baseline_repository=jobs.build_rocm.baseline_repository,
         rebuild_artifacts=jobs.build_rocm.rebuild_artifacts,
         reusable_artifacts=jobs.build_rocm.reusable_artifacts,
+        artifact_cache=artifact_cache,
     )
 
 
