@@ -782,7 +782,9 @@ class FetchTestConfigurationsTest(unittest.TestCase):
 
     def test_gfx125x_hipblaslt_and_tensilelite_excluded_for_gfx1250(self):
         os.environ["AMDGPU_FAMILIES"] = "gfx125X-dcgpu"
-        for targets in (None, "gfx1250"):
+        # None falls back to the family's fetch-gfx-targets; the joined list is
+        # what configure_multi_arch_ci.py passes in CI.
+        for targets in (None, "gfx1250", "gfx1250,gfx1250-strict"):
             with self.subTest(targets=targets):
                 if targets is None:
                     os.environ.pop("AMDGPU_TARGETS", None)
