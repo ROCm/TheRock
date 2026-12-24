@@ -1,0 +1,9 @@
+# UndefinedBehaviorSanitizer suppressions for UBSAN-instrumented ROCm test jobs.
+#
+# One entry per line: <check>:<pattern>. The pattern matches the function name,
+# source file name or module name of the reported location, for example
+#   signed-integer-overflow:some_file.cpp
+#
+# Name the specific check, not `undefined`, and put a comment with the issue link
+# above each entry. Entries only work with recoverable checks: a binary built with
+# -fno-sanitize-recover ignores this file.
