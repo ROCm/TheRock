@@ -6,4 +6,5 @@
 #
 # Name the specific check, not `undefined`, and put a comment with the issue link
 # above each entry. Entries only work with recoverable checks: a binary built with
-# -fno-sanitize-recover ignores this file.
+# -fno-sanitize-recover ignores this file. Findings in device (GPU) code are not
+# suppressed either; see docs/development/sanitizers.md.

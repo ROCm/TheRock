@@ -30,6 +30,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:exactly`               | Build and test only the architectures named by the `ci:gfx...` labels, dropping the defaults. See [Running exactly the architectures you label](#running-exactly-the-architectures-you-label).    |
 | `ci:asan`                  | Enable ASAN CI builds and tests. ASAN CI is skipped by default on PRs unless this label is present.                                                                                               |
 | `ci:host-asan`             | Run host-ASAN CI (`multi_arch_ci_host_asan.yml`): build and test gfx90a.                                                                                                                          |
+| `ci:ubsan`                 | Build UBSAN (`multi_arch_ci_ubsan.yml`) for gfx94X, without tests. See [UBSAN CI](#ubsan-ci).                                                                                                     |
 | `ci:windows-driver`        | Enable Windows driver CI, which builds Comgr and the HIP/OpenCL runtimes with the `windows-release-driver` preset. Skipped by default on PRs unless this label is present.                        |
 | `ci:run-multi-gpu`         | Opt-in to running multi-GPU tests.                                                                                                                                                                |
 | `ci:run-wsl`               | Also test the Linux build on the WSL GPU runner (`test-runs-on-wsl`), as non-blocking `Test <family> (WSL)` jobs for WSL-capable components (hip-tests, rocrtst). Adds to native tests.           |
@@ -149,6 +150,9 @@ TheRock's own workflows set the inputs as follows:
   pull request. Because the opt-in check runs before the `asan` variant check, a
   pull request with only `ci:host-asan` is skipped by a caller that keeps the
   `ci:asan` default. Add `ci:asan` to run it.
+- [`multi_arch_ci_ubsan.yml`](../../.github/workflows/multi_arch_ci_ubsan.yml)
+  calls the ASAN workflow with a UBSAN `build_variant` and
+  `pull_request_opt_in_label: "ci:ubsan"`. See [UBSAN CI](#ubsan-ci).
 
 #### Build/Test-specific architecture labels
 
@@ -238,6 +242,34 @@ with:
 > pull requests, including nightly and `workflow_dispatch` runs. With
 > `run_rocm_tests` defaulting to `true`, they now run on the regular runner.
 > Callers that want the old behavior set `run_rocm_tests: false`.
+
+#### UBSAN CI
+
+[`multi_arch_ci_ubsan.yml`](../../.github/workflows/multi_arch_ci_ubsan.yml) runs
+on pull requests with the `ci:ubsan` label and on `workflow_dispatch`. See
+[sanitizers.md](sanitizers.md#undefined-behavior-sanitizer-ubsan) for what the
+modes do and which projects they do not cover.
+
+| Trigger             | Variant                                | GPU families                            | Tests                                   |
+| ------------------- | -------------------------------------- | --------------------------------------- | --------------------------------------- |
+| Pull request        | `ubsan`                                | gfx94X, plus any added by `ci:gfx...`   | Never                                   |
+| `workflow_dispatch` | `build_variant` input, default `ubsan` | `linux_amdgpu_families`, default gfx94X | Yes, unless `run_rocm_tests` is `false` |
+
+A family is only built with the variants it supports:
+
+| Family         | Variants                                                 |
+| -------------- | -------------------------------------------------------- |
+| gfx94X, gfx950 | `ubsan`, `ubsan-debug`, `host-ubsan`, `host-ubsan-debug` |
+| gfx125X        | `host-ubsan`, `host-ubsan-debug`                         |
+| gfx90a         | `ubsan-debug`, `host-ubsan`                              |
+
+- On pull requests, `ci:test:gfx...` does not turn tests on, because the workflow
+  passes `run_rocm_tests: false`.
+- Tests use each family's regular GPU runners, not the ASAN sandbox runners. WSL
+  tests are skipped.
+- Python packages, native packages, PyTorch and JAX are not built.
+- The other dispatch inputs (`pr_labels`, `build_stages`, `changed_projects`,
+  `prebuilt_stages`, `baseline_run_id`, `ref`) work as in the ASAN workflow.
 
 #### Building frameworks with published ROCm
 

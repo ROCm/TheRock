@@ -9,6 +9,8 @@ Sanitizers can be enabled via the `THEROCK_SANITIZER` variable. We will be exten
   - You don't have xnack-capable hardware (gfx942, gfx950)
   - You want faster builds (no xnack+ kernel variants)
   - You only need to catch host-side memory errors
+- `UBSAN` : Enables UndefinedBehaviorSanitizer for host and device code (`-fsanitize=undefined`). It needs no xnack, so it runs on any supported GPU and leaves `GPU_TARGETS` unchanged. See [Undefined Behavior Sanitizer (UBSAN)](#undefined-behavior-sanitizer-ubsan).
+- `HOST_UBSAN` : Enables UBSAN for host code only. Use this when you only need host-side findings, or when a project's device code does not build with `UBSAN`.
 - `OFF` : Explicitly disable sanitizers.
 
 The sanitizer selection can be controlled per project by using a variable of the form `{subproject}_SANITIZER={VALUE}`. This is most commonly used to disable santiziers for specific projects once enabled globally.
@@ -21,6 +23,10 @@ In order to simplify use, the following presets are available for setting up spe
 
 - `--preset linux-release-asan`: Full ASAN build with both host and device instrumentation. Enables ASAN globally and selectively disables it for the compiler and certain system libraries that are not yet ready for generic sanitizer builds. Requires xnack-capable hardware (gfx942, gfx950) at runtime.
 - `--preset linux-release-host-asan`: Host-only ASAN build without device-side instrumentation. Same as above but GPU_TARGETS are not modified to include xnack+ variants. Can run on any GPU hardware.
+- `--preset linux-release-ubsan`: UBSAN build with both host and device instrumentation.
+- `--preset linux-debug-ubsan`: Same as above, with debug info.
+- `--preset linux-release-host-ubsan`: Host-only UBSAN build without device-side instrumentation.
+- `--preset linux-debug-host-ubsan`: Same as above, with debug info.
 - TODO: compiler-asan preset: We will enable a build mode such that the compiler and base libraries can also be instrumented. We will use this for qualifying compiler builds but not generally for *using* the compiler.
 
 ## Sanitizer Aware Project Development
@@ -38,8 +44,8 @@ Some sub-projects have strict gfx target checks that do not allow these extends 
 
 When a project is configured for sanitizers, it will have certain variables injected into it. While it is often possible to not require projects to have any special knowledge of what sanitizer they were compiled for, some do need to know. For these cases, it can be necessary to use these special variables so injected.
 
-- `THEROCK_SANITIZER={ASAN|HOST_ASAN}` : Set if a sanitizer is active for the project and indicates which one. `ASAN` enables both host and device ASAN; `HOST_ASAN` enables host-only ASAN.
-- `THEROCK_SANITIZER_LAUNCHER` : If invoking certain tools at build time that dynamically link to a shared library compiled with a sanitizer, you need to prefix it with this value as `${THEROCK_SANITIZER_LAUNCHER}` (not surrounded in quotes so it can expand to multiple terms). This is most commonly needed for invoking system-python and importing native extensions that were built in the project with ASAN. This is set for both `ASAN` and `HOST_ASAN` modes.
+- `THEROCK_SANITIZER={ASAN|HOST_ASAN|UBSAN|HOST_UBSAN}` : Set if a sanitizer is active for the project and indicates which one. `ASAN` and `UBSAN` instrument both host and device code; the `HOST_` modes instrument only host code.
+- `THEROCK_SANITIZER_LAUNCHER` : If invoking certain tools at build time that dynamically link to a shared library compiled with a sanitizer, you need to prefix it with this value as `${THEROCK_SANITIZER_LAUNCHER}` (not surrounded in quotes so it can expand to multiple terms). This is most commonly needed for invoking system-python and importing native extensions that were built in the project with a sanitizer. This is set for both the full and the `HOST_` modes.
 
 You are recommended to code defensively with patterns like:
 
@@ -102,6 +108,131 @@ Handling sanitizer builds can be very complicated because of the need to fit all
     - `THEROCK_PRIVATE_INSTALL_RPATH_DIRS`
     - `THEROCK_PRIVATE_INSTALL_RPATH_DIRS`
   - Setup `THEROCK_SANITIZER_LAUNCHER`
+
+## Undefined Behavior Sanitizer (UBSAN)
+
+UBSAN reports undefined behavior such as signed integer overflow, misaligned
+access and out-of-range shifts. See the
+[Clang documentation](https://clang.llvm.org/docs/UndefinedBehaviorSanitizer.html)
+for the full list of checks.
+
+### Building with UBSAN
+
+```bash
+cmake -B build -GNinja --preset linux-debug-ubsan -DTHEROCK_AMDGPU_FAMILIES=gfx90a
+ninja -C build
+```
+
+Some projects do not build with full `UBSAN` yet. See
+[#10869](https://github.com/ROCm/TheRock/issues/10869) for the current state. To
+get past one, set `-D<project>_SANITIZER=HOST_UBSAN` for a device-code failure,
+or `OFF` otherwise.
+
+| Preset                     | Instrumented code | Build type       |
+| -------------------------- | ----------------- | ---------------- |
+| `linux-release-ubsan`      | Host and device   | `Release`        |
+| `linux-debug-ubsan`        | Host and device   | `RelWithDebInfo` |
+| `linux-release-host-ubsan` | Host              | `Release`        |
+| `linux-debug-host-ubsan`   | Host              | `RelWithDebInfo` |
+
+Every report names the source line of the finding. The `debug` presets also
+give file and line for the other frames of the stack trace. They stay optimized
+(`-O2 -g1`).
+
+Instrumented projects are compiled with
+`-fsanitize=undefined -fno-omit-frame-pointer -fno-sanitize=vptr`. In
+`HOST_UBSAN` mode each flag is limited to host code with `-Xarch_host`. The
+`vptr` check is off because it needs RTTI, which some projects build without.
+CMake prints the flags for each project at configure time, on a line that starts
+with `Sanitizer UBSAN for <project>`.
+
+### Running with UBSAN
+
+The checks are recoverable: by default an instrumented program prints each
+finding, continues, and exits as it would without UBSAN. **A test therefore
+passes despite findings unless you set `halt_on_error=1`.**
+
+```bash
+ROCM="$PWD/build/dist/rocm"
+CLANG="$ROCM/lib/llvm/bin/clang++"
+export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1:suppressions=$PWD/test_tools/ubsan_suppressions.txt"
+export UBSAN_SYMBOLIZER_PATH="$ROCM/lib/llvm/bin/llvm-symbolizer"
+export LD_LIBRARY_PATH="$ROCM/lib:$ROCM/lib/rocm_sysdeps/lib:$("$CLANG" --print-runtime-dir)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
+- `halt_on_error=1` ends the process with a non-zero exit code at the first
+  finding, in host or device code. Leave it out to list all findings in one run.
+- `print_stacktrace=1` adds a stack trace to each report.
+- `LD_LIBRARY_PATH` lets a program that is not instrumented, such as Python, find
+  the UBSAN runtime (`libclang_rt.ubsan_standalone.so`) when it loads an
+  instrumented library. No `LD_PRELOAD` is needed.
+- Unlike ASAN, UBSAN needs no `HSA_XNACK` and has no leak checker to turn off.
+
+CI test jobs get the same settings from
+[`configure_ubsan_env.py`](../../build_tools/github_actions/configure_ubsan_env.py).
+For the CI workflow, see
+[UBSAN CI](ci_behavior_manipulation.md#ubsan-ci).
+
+### Suppressions
+
+Fix a finding where possible. When a fix has to wait, for example because the
+code is third-party, add an entry to
+[`test_tools/ubsan_suppressions.txt`](../../test_tools/ubsan_suppressions.txt):
+
+```
+# https://github.com/ROCm/TheRock/issues/<number>
+signed-integer-overflow:some_file.cpp
+```
+
+- Put a comment with the issue link above each entry, and remove the entry when
+  the issue is fixed.
+- Name one specific check. `undefined` would hide every kind of finding at that
+  location.
+- Make the pattern as narrow as you can. It matches a function, source file or
+  library name.
+
+> [!IMPORTANT]
+> Suppressions only work for host code. The runtime ignores them for findings in
+> device code. For those, mark the function with
+> `__attribute__((no_sanitize("<check>")))`, or set
+> `-D<project>_SANITIZER=HOST_UBSAN` to leave the project's device code
+> uninstrumented.
+
+Suppressions are also ignored for checks built with `-fno-sanitize-recover`, so
+do not add that flag to a project.
+
+### What is not instrumented
+
+TheRock only instruments projects that it builds with its own LLVM. Projects
+built with the system compiler, usually GCC, are **not instrumented** even when
+`THEROCK_SANITIZER` is set. CMake warns about each one with
+`built with the system toolchain does not support sanitizer`, unless its
+sanitizer is set to `OFF`. A clean UBSAN run says nothing about these projects:
+
+| Group            | Projects                                                                                                                                                       |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Compiler         | `amd-llvm`, `amd-comgr`, `hipcc`, `hipify`                                                                                                                     |
+| Base and runtime | `rocm-core`, `rocm_smi_lib`, `rocprofiler-register`, `rocm-kpack`, `ocl-icd`                                                                                   |
+| Profiler         | `rocprof-trace-decoder`                                                                                                                                        |
+| Emulation        | `rocjitsu`, `rocjitsu-hotswap`, `mirage`                                                                                                                       |
+| Third-party      | Everything under `third-party/`, including the bundled system libraries in `third-party/sysdeps/`, except `therock-grpc`, `therock-spdlog` and `therock-elfio` |
+
+To see whether a project is covered, look for `COMPILER_TOOLCHAIN` in its
+`therock_cmake_subproject_declare()` call. Without it, the project uses the system
+compiler.
+
+`amd-comgr` is the most visible gap, because the HIP runtime loads it into every
+application that compiles code at run time. The ASAN modes instrument it through
+its own `ADDRESS_SANITIZER` option, but it has no UBSAN equivalent. See
+[#10875](https://github.com/ROCm/TheRock/issues/10875).
+
+The UBSAN presets also change these projects, which TheRock's LLVM does build:
+
+| Project                   | Setting      | Effect                                                                                                                                                        |
+| ------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aqlprofile`, `roctracer` | `OFF`        | Not instrumented, as in the ASAN presets.                                                                                                                     |
+| `hip-tests`               | `HOST_UBSAN` | Device code is not instrumented, because its standalone device builds do not link the UBSAN runtime ([#10874](https://github.com/ROCm/TheRock/issues/10874)). |
+| `composable_kernel`       | `HOST_UBSAN` | Device code is not instrumented in the full presets, because some of its files take about an hour or more each to compile that way.                           |
 
 ## Using ASan-Instrumented Libraries
 
