@@ -26,7 +26,7 @@ The full ARN pattern is
 `arn:aws:iam::692859939525:role/therock-{ci,dev,nightly,prerelease}`.
 
 Use the
-[`configure_aws_artifacts_credentials`](/.github/actions/configure_aws_artifacts_credentials/action.yml)
+[`.github/actions/configure_aws_artifacts_credentials/action.yml`](/.github/actions/configure_aws_artifacts_credentials/action.yml)
 composite action to set up credentials. It determines the correct IAM role and
 bucket from the repository, event type, and optional `release_type` input
 by using [`build_tools/_therock_utils/s3_buckets.py`](/build_tools/_therock_utils/s3_buckets.py):
@@ -53,7 +53,7 @@ jobs:
 
 Final publication to the `repo.amd.com` product buckets uses a separate role
 in account `324352301041`. Use
-[`configure_aws_product_publication_credentials`](/.github/actions/configure_aws_product_publication_credentials/action.yml)
+[`.github/actions/configure_aws_product_publication_credentials/action.yml`](/.github/actions/configure_aws_product_publication_credentials/action.yml)
 with the product name. The role and bucket follow these patterns:
 
 ```text

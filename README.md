@@ -2,7 +2,11 @@
 
 [![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit) [![Multi-arch CI](https://github.com/ROCm/TheRock/actions/workflows/multi_arch_ci.yml/badge.svg?branch=main&event=push)](https://github.com/ROCm/TheRock/actions/workflows/multi_arch_ci.yml?query=branch%3Amain) [![Multi-arch CI ASan](https://github.com/ROCm/TheRock/actions/workflows/multi_arch_ci_asan.yml/badge.svg?branch=main)](https://github.com/ROCm/TheRock/actions/workflows/multi_arch_ci_asan.yml?query=branch%3Amain)
 
-TheRock (The HIP Environment and ROCm Kit) is the open source build and release system for HIP and ROCm, and the top-level entry point that integrates ROCm's components into a single buildable, testable, and releasable product. Since ROCm 7.14, ROCm is built and released through TheRock, which replaces the previous monolithic release process with a modular workflow that makes ROCm components easier to build, integrate, and distribute. It is designed for ROCm contributors as well as developers, researchers, and advanced users who need access to the latest ROCm capabilities without the complexity of traditional package-based installations. The project is under active development and welcomes contributors. Come try us out! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for more info and the [FAQ](docs/faq.md) for frequently asked questions.
+TheRock (The HIP Environment and ROCm Kit) is the open source platform for
+building, testing, and releasing HIP and ROCm.
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved,
+or browse the [FAQ](docs/faq.md) for common questions.
 
 For general information about the ROCm software platform, see the [ROCm documentation](https://rocm.docs.amd.com/).
 
@@ -10,7 +14,7 @@ For general information about the ROCm software platform, see the [ROCm document
 
 TheRock includes:
 
-- Nightly releases of ROCm and PyTorch
+- Nightly releases of ROCm, PyTorch, and JAX
 - A CMake super-project for HIP and ROCm source builds
 - Support for building PyTorch and JAX with ROCm from source
 - Operating system support including multiple Linux distributions and native Windows
@@ -20,8 +24,13 @@ TheRock includes:
 ## Installing from releases
 
 > [!IMPORTANT]
-> See the [Releases Page](RELEASES.md) for instructions on how to install prebuilt
-> ROCm, PyTorch, and JAX packages.
+> TheRock produces stable and nightly ROCm releases, with ROCm 7.14 marking the
+> first production release.
+>
+> - See [GitHub releases](https://github.com/ROCm/TheRock/releases) for release
+>   announcements and links to version-specific release notes.
+> - See [RELEASES.md](RELEASES.md) for instructions on installing nightly ROCm,
+>   PyTorch, and JAX packages.
 
 ## Project status
 
