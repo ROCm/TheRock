@@ -212,7 +212,7 @@ jobs:
       id-token: write
 
   ci_asan_summary:
-    name: CI ASAN Summary
+    name: CI ${{ contains(inputs.build_variant, 'ubsan') && 'UBSAN' || 'ASAN' }} Summary
     if: always()
     needs:
       - setup

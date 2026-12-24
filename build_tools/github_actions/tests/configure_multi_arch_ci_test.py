@@ -1058,6 +1058,8 @@ class TestShouldSkipCI(unittest.TestCase):
             # The asan variant label check applies when no opt-in input is set.
             ("asan", "", "", [], True),
             ("asan", "", "", ["ci:asan"], False),
+            ("ubsan", "ci:ubsan", "", ["ci:asan"], True),
+            ("ubsan", "ci:ubsan", "", ["ci:ubsan"], False),
             # Opt-out wins over opt-in.
             ("host-asan", "ci:a", "ci:b", ["ci:a", "ci:b"], True),
             ("host-asan", "", "ci:b", ["ci:b", "ci:asan"], True),
@@ -3537,6 +3539,66 @@ class TestExpandBuildConfigs(unittest.TestCase):
                 build_variant_cmake_preset = result.linux.build_variant_cmake_preset
                 self.assertEqual(build_variant_cmake_preset, expected_variant)
 
+    def test_ubsan_variants_expand_for_every_event(self):
+        """Each UBSAN variant keeps its own preset and is Linux only.
+
+        Unlike asan, ubsan is never remapped to the host-only variant.
+        """
+        cases = [
+            # (variant, preset, artifact_group, families that support it)
+            (
+                "ubsan",
+                "linux-release-ubsan",
+                "multi-arch-ubsan",
+                ["gfx94X-dcgpu", "gfx950-dcgpu"],
+            ),
+            (
+                "ubsan-debug",
+                "linux-debug-ubsan",
+                "multi-arch-ubsan",
+                ["gfx94X-dcgpu", "gfx950-dcgpu", "gfx90a"],
+            ),
+            (
+                "host-ubsan",
+                "linux-release-host-ubsan",
+                "multi-arch-host-ubsan",
+                ["gfx94X-dcgpu", "gfx950-dcgpu", "gfx125X-dcgpu", "gfx90a"],
+            ),
+            (
+                "host-ubsan-debug",
+                "linux-debug-host-ubsan",
+                "multi-arch-host-ubsan",
+                ["gfx94X-dcgpu", "gfx950-dcgpu", "gfx125X-dcgpu"],
+            ),
+        ]
+        for event_name in ("pull_request", "workflow_dispatch"):
+            for variant, preset, artifact_group, families in cases:
+                with self.subTest(event_name=event_name, variant=variant):
+                    result = cm.expand_build_configs(
+                        ci_inputs=self._inputs(
+                            event_name=event_name, build_variant=variant
+                        ),
+                        git_context=cm.GitContext(),
+                        targets=cm.TargetSelection(
+                            linux_families=[
+                                "gfx94x",
+                                "gfx950",
+                                "gfx125x",
+                                "gfx90a",
+                                "gfx110x",
+                            ],
+                            windows_families=["gfx110x"],
+                        ),
+                        jobs=_jobs(build_pytorch=False),
+                    )
+                    self.assertIsNone(result.windows)
+                    self.assertEqual(result.linux.build_variant_cmake_preset, preset)
+                    self.assertEqual(result.linux.artifact_group, artifact_group)
+                    self.assertCountEqual(
+                        [i["amdgpu_family"] for i in result.linux.per_family_info],
+                        families,
+                    )
+
     def test_push_asan_excludes_families_without_host_asan_support(self):
         """Push ASAN: gfx110x only supports release, so it must be excluded.
 
@@ -4004,8 +4066,12 @@ class TestExpandBuildConfigs(unittest.TestCase):
                 self.assertEqual(entry["test-runs-on"], "linux-regular-runner")
 
     def test_non_asan_variant_ignores_sandbox_runner(self):
-        entry = self._expand_mock_family("tsan", sandbox="linux-sandbox-runner")
-        self.assertEqual(entry["test-runs-on"], "linux-regular-runner")
+        for variant in ("tsan", "ubsan", "host-ubsan-debug"):
+            with self.subTest(variant=variant):
+                entry = self._expand_mock_family(
+                    variant, sandbox="linux-sandbox-runner"
+                )
+                self.assertEqual(entry["test-runs-on"], "linux-regular-runner")
 
     def test_test_rocm_skip_disables_tests(self):
         entry = self._expand_mock_family(

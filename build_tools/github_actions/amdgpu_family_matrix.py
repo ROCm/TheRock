@@ -263,6 +263,28 @@ all_build_variants = {
             "build_variant_suffix": "host-asan",
             "build_variant_cmake_preset": "linux-release-host-asan-debug",
         },
+        # UBSAN reports undefined behavior: ubsan in host and GPU code, host-ubsan
+        # in host code only. It needs no xnack.
+        "ubsan": {
+            "build_variant_label": "ubsan",
+            "build_variant_suffix": "ubsan",
+            "build_variant_cmake_preset": "linux-release-ubsan",
+        },
+        "host-ubsan": {
+            "build_variant_label": "host-ubsan",
+            "build_variant_suffix": "host-ubsan",
+            "build_variant_cmake_preset": "linux-release-host-ubsan",
+        },
+        "ubsan-debug": {
+            "build_variant_label": "ubsan-debug",
+            "build_variant_suffix": "ubsan",
+            "build_variant_cmake_preset": "linux-debug-ubsan",
+        },
+        "host-ubsan-debug": {
+            "build_variant_label": "host-ubsan-debug",
+            "build_variant_suffix": "host-ubsan",
+            "build_variant_cmake_preset": "linux-debug-host-ubsan",
+        },
         "tsan": {
             "build_variant_label": "tsan",
             "build_variant_suffix": "tsan",
@@ -372,6 +394,10 @@ amdgpu_family_info_matrix = {
                 "asan-debug",
                 "host-asan",
                 "host-asan-debug",
+                "ubsan",
+                "ubsan-debug",
+                "host-ubsan",
+                "host-ubsan-debug",
                 "tsan",
             ],
             "builds_on_trigger": [
@@ -508,6 +534,8 @@ amdgpu_family_info_matrix = {
                 "release",
                 "host-asan",
                 "host-asan-debug",
+                "host-ubsan",
+                "host-ubsan-debug",
             ],
             "builds_on_trigger": [
                 "presubmit",
@@ -529,7 +557,13 @@ amdgpu_family_info_matrix = {
             "test-runs-on": "linux-gfx90a-1gpu-ossci-rocm",
             "family": "gfx90a",
             "fetch-gfx-targets": ["gfx90a"],
-            "build_variants": ["release", "asan-debug", "host-asan"],
+            "build_variants": [
+                "release",
+                "asan-debug",
+                "host-asan",
+                "ubsan-debug",
+                "host-ubsan",
+            ],
             "builds_on_trigger": [
                 "postsubmit",
                 "submodule_bump",
@@ -568,6 +602,10 @@ amdgpu_family_info_matrix = {
                 "asan-debug",
                 "host-asan",
                 "host-asan-debug",
+                "ubsan",
+                "ubsan-debug",
+                "host-ubsan",
+                "host-ubsan-debug",
                 "tsan",
             ],
             "builds_on_trigger": [
@@ -1088,10 +1126,11 @@ def get_wsl_test_runner(
     WSL reuses the Linux artifacts, so it follows the family's Linux GPU test
     decision (test_runs_on). It is requested by ci:run-wsl, and by nightly releases
     for continuous coverage and dev releases for testing release changes. ASAN
-    builds are not tested on WSL.
+    and UBSAN builds are not tested on WSL.
     """
     requested = WSL_RUN_LABEL in labels or release_type in ("nightly", "dev")
-    if not requested or not test_runs_on or "asan" in build_variant:
+    is_sanitizer = "asan" in build_variant or "ubsan" in build_variant
+    if not requested or not test_runs_on or is_sanitizer:
         return ""
     return platform_info.get("test-runs-on-wsl", "")
 
