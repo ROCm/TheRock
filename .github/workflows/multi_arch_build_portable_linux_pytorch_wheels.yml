@@ -107,7 +107,7 @@ on:
         type: boolean
         default: false
       build_variant:
-        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch, torchaudio, and torchvision."
+        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch, torchaudio, torchvision, and apex."
         type: string
         default: "release"
       quartz_tracking_id:
@@ -219,7 +219,7 @@ on:
         type: boolean
         default: false
       build_variant:
-        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch, torchaudio, and torchvision."
+        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch, torchaudio, torchvision, and apex."
         type: string
         default: "release"
       quartz_tracking_id:
