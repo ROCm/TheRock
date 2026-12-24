@@ -1461,6 +1461,13 @@ def do_build_pytorch_vision(
             }
         )
 
+    sanitizer = setup_pytorch_sanitizer.selected_sanitizer(args)
+    if sanitizer is not None:
+        setup_pytorch_sanitizer.enable_torchvision_asan(pytorch_vision_dir)
+        env["LD_PRELOAD"] = setup_pytorch_sanitizer.sanitizer_runtime_preload(
+            env, sanitizer, "torchvision"
+        )
+
     remove_dir_if_exists(pytorch_vision_dir / "dist")
     if args.clean:
         remove_dir_if_exists(pytorch_vision_dir / "build")
@@ -1471,6 +1478,15 @@ def do_build_pytorch_vision(
     built_wheel = find_built_wheel(pytorch_vision_dir / "dist", "torchvision")
     print(f"Found built wheel: {built_wheel}")
     copy_to_output(args, built_wheel)
+
+    if sanitizer is not None:
+        install_and_check_sanitizer_wheel(
+            sanitizer,
+            env,
+            built_wheel,
+            "torchvision",
+            "import torchvision; print(torchvision.__version__)",
+        )
 
 
 def do_build_apex(args: argparse.Namespace, apex_dir: Path, env: dict[str, str]):
@@ -1635,8 +1651,9 @@ def main(argv: list[str]):
         help="Build variant passed by the release workflow. release is a normal "
         "build. A variant containing asan, such as asan, asan-debug, "
         "host-asan, or host-asan-debug, builds torch with AddressSanitizer. "
-        "Any other name is an error. Triton, torchvision, and apex are not "
-        "built. Torchaudio is built only when --build-pytorch-audio is set.",
+        "Any other name is an error. Triton and apex are not built. "
+        "Torchaudio and torchvision are built only when their --build-* flags "
+        "are set.",
     )
     build_p.add_argument(
         "--pytorch-rocm-arch",
