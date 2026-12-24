@@ -52,6 +52,12 @@ def do_artifact(args):
     descriptor = artifact_builder.ArtifactDescriptor.load_toml_file(
         args.descriptor, artifact_name=args.artifact_name
     )
+    for component_name, _ in args.exclude_in or ():
+        if component_name not in artifact_builder.ComponentDefaults.ALL:
+            known = ", ".join(sorted(artifact_builder.ComponentDefaults.ALL))
+            raise SystemExit(
+                f"--exclude-in: unknown component '{component_name}' (known: {known})"
+            )
     scanner = artifact_builder.ComponentScanner(args.root_dir, descriptor)
     # Disable strict verification temporarily until debug builds are tested/fixed.
     # scanner.verify()
@@ -75,7 +81,11 @@ def do_artifact(args):
             contents = scanner.components[component_name]
         except KeyError:
             return
-        contents.write_artifact(output_dir)
+        component_excludes = list(args.exclude or ())
+        component_excludes += [
+            pattern for comp, pattern in args.exclude_in or () if comp == component_name
+        ]
+        contents.write_artifact(output_dir, excludes=component_excludes)
 
 
 def do_artifact_archive(args):
@@ -223,6 +233,19 @@ def main(cl_args: list[str]):
         type=str,
         required=True,
         help="Name of the artifact (e.g., rccl, blas) for kpack pattern matching",
+    )
+    artifact_p.add_argument(
+        "--exclude",
+        action="append",
+        metavar="PATTERN",
+        help="Recursive glob (relative to each base dir) to leave out of every component; repeatable",
+    )
+    artifact_p.add_argument(
+        "--exclude-in",
+        nargs=2,
+        action="append",
+        metavar=("COMPONENT", "PATTERN"),
+        help="Like --exclude, but only for the named component; repeatable",
     )
     artifact_p.add_argument(
         "component_dirs",

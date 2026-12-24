@@ -342,6 +342,10 @@ therock_add_feature(ROCDDI_RUNTIMES
 
 # Finalize all feature flags.
 therock_finalize_features()
+# OpenBLAS is only used by the BLAS test clients (SuiteSparse still pulls it in for rocSOLVER).
+if(THEROCK_BUILD_TESTING AND THEROCK_ENABLE_BLAS)
+  set(THEROCK_ENABLE_HOST_BLAS ON)
+endif()
 therock_report_features()
 
 # Per-distribution toggles for amd-llvm staging (see clang/cmake/caches/ROCm.cmake).
@@ -447,6 +451,79 @@ set(THEROCK_TEST_AMDGPU_FAMILIES "" CACHE STRING "AMDGPU target families to buil
 set(THEROCK_TEST_AMDGPU_TARGETS "" CACHE STRING "AMDGPU targets to build for TARGET_NEUTRAL test artifacts (default: all available)")
 
 therock_validate_amdgpu_targets()
+
+################################################################################
+# Size reduction options
+# Like THEROCK_BUILD_TESTING, defaults are set here in code and an explicit
+# -D<OPTION>=ON|OFF on the command line wins. Edit the defaults below to change
+# them. All options are OFF for every GPU target, except that these follow
+# THEROCK_SLIM_ARTIFACTS: ICF and THEROCK_MIOPEN_PACK_RELATIVE_RELOCS are ON on
+# Linux, THEROCK_SLIM_RUNTIME_ONLY is ON, and
+# THEROCK_RELEASE_OPT_LEVEL is 2 (empty, i.e. CMake's -O3, otherwise).
+################################################################################
+
+# Link without .symtab (only .dynsym) and leave THEROCK_SLIM_EXCLUDES out of artifacts.
+if(NOT DEFINED THEROCK_SLIM_ARTIFACTS)
+  set(THEROCK_SLIM_ARTIFACTS OFF)
+endif()
+# Enable LLD identical code folding for AMD toolchains.
+if(NOT DEFINED THEROCK_ENABLE_ICF)
+  if(THEROCK_SLIM_ARTIFACTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(THEROCK_ENABLE_ICF ON)
+  else()
+    set(THEROCK_ENABLE_ICF OFF)
+  endif()
+endif()
+# Hide inline symbols in HIP compilation.
+if(NOT DEFINED THEROCK_HIP_HIDE_INLINE_SYMBOLS)
+  set(THEROCK_HIP_HIDE_INLINE_SYMBOLS OFF)
+endif()
+# Pack MIOpen relative relocations; needs glibc 2.36 or newer at runtime.
+if(NOT DEFINED THEROCK_MIOPEN_PACK_RELATIVE_RELOCS)
+  if(THEROCK_SLIM_ARTIFACTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(THEROCK_MIOPEN_PACK_RELATIVE_RELOCS ON)
+  else()
+    set(THEROCK_MIOPEN_PACK_RELATIVE_RELOCS OFF)
+  endif()
+endif()
+# Optimization level of the sub-projects' Release builds; empty keeps CMake's -O3.
+if(NOT DEFINED THEROCK_RELEASE_OPT_LEVEL)
+  if(THEROCK_SLIM_ARTIFACTS AND NOT MSVC)
+    set(THEROCK_RELEASE_OPT_LEVEL 2)
+  else()
+    set(THEROCK_RELEASE_OPT_LEVEL "")
+  endif()
+endif()
+# Leave the development headers out of every dev component except those listed below.
+if(NOT DEFINED THEROCK_SLIM_RUNTIME_ONLY)
+  set(THEROCK_SLIM_RUNTIME_ONLY ${THEROCK_SLIM_ARTIFACTS})
+endif()
+# HIPRTC reads the HIP and OpenCL headers on the target (see build_python_packages.py).
+set(THEROCK_RUNTIME_HEADER_ARTIFACTS core-hip core-ocl)
+# LLVM C++ API headers only; lib/llvm/include/c++ (libc++) is shipped on purpose by artifact-amd-llvm.toml.
+set(THEROCK_SLIM_EXCLUDES "lib/llvm/lib/*.a;lib/libdevice_*_operations.a;lib/librocshmem.a;lib/rdc/grpc/lib/*.a;lib/llvm/include/llvm/**;lib/llvm/include/clang/**;lib/llvm/include/mlir/**;lib/llvm/include/flang/**" CACHE STRING "Patterns relative to each stage dir that THEROCK_SLIM_ARTIFACTS leaves out of artifacts")
+# Fuzzing, profiling, hardening and non-asan sanitizer runtimes; not needed to compile or link normal programs.
+foreach(_rt memprof scudo_standalone fuzzer xray cfi safestack stats dd dyndd ctx_profile
+            tsan msan hwasan nsan dfsan tysan rtsan)
+  list(APPEND THEROCK_SLIM_EXCLUDES "lib/llvm/lib/clang/*/lib/linux/libclang_rt.${_rt}*")
+endforeach()
+# No in-tree consumer of libclang; tblgen only matters with the LLVM headers and static libs left out above.
+list(APPEND THEROCK_SLIM_EXCLUDES "lib/llvm/lib/libclang.so*" "lib/llvm/bin/llvm-tblgen" "lib/llvm/bin/clang-tblgen")
+# roctracer installs its test programs even when THEROCK_BUILD_TESTING is OFF.
+list(APPEND THEROCK_SLIM_EXCLUDES "share/roctracer/test/**")
+# Documentation shipped by the bundled system libraries (hwloc PDF manuals, mpfr and expat docs).
+list(APPEND THEROCK_SLIM_EXCLUDES "lib/rocm_sysdeps/share/doc/**")
+
+if((THEROCK_ENABLE_ICF OR THEROCK_HIP_HIDE_INLINE_SYMBOLS OR THEROCK_MIOPEN_PACK_RELATIVE_RELOCS) AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "THEROCK_ENABLE_ICF, THEROCK_HIP_HIDE_INLINE_SYMBOLS, and THEROCK_MIOPEN_PACK_RELATIVE_RELOCS are supported only on Linux")
+endif()
+if(THEROCK_SLIM_RUNTIME_ONLY AND NOT THEROCK_SLIM_ARTIFACTS)
+  message(FATAL_ERROR "THEROCK_SLIM_RUNTIME_ONLY needs THEROCK_SLIM_ARTIFACTS=ON")
+endif()
+if(THEROCK_SLIM_ARTIFACTS AND THEROCK_SPLIT_DEBUG_INFO)
+  message(FATAL_ERROR "THEROCK_SLIM_ARTIFACTS drops debug info at link time; THEROCK_SPLIT_DEBUG_INFO would produce empty dbg artifacts")
+endif()
+message(STATUS "Size options: ICF=${THEROCK_ENABLE_ICF} SLIM_ARTIFACTS=${THEROCK_SLIM_ARTIFACTS} HIP_HIDE_INLINE_SYMBOLS=${THEROCK_HIP_HIDE_INLINE_SYMBOLS} MIOPEN_PACK_RELATIVE_RELOCS=${THEROCK_MIOPEN_PACK_RELATIVE_RELOCS} RELEASE_OPT_LEVEL=${THEROCK_RELEASE_OPT_LEVEL} SLIM_RUNTIME_ONLY=${THEROCK_SLIM_RUNTIME_ONLY}")
 
 ################################################################################
 # Global setup

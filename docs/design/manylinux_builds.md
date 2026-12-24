@@ -58,6 +58,29 @@ Patches are maintained and applied automatically to meet these requirements on a
 
 By not depending on anything beyond the support libraries (glibc) that are properly versioned in the base manylinux image, the resulting ROCm distribution should work without any further alteration on any glibc-based Linux distribution with at least the built glibc version (currently 2.28). While there can be subtle bugs from time to time, this same scheme is used by large swaths of software and benefits from many parties caring about ensuring the compatibility.
 
+Optional size optimizations are disabled by default, except that
+`THEROCK_ENABLE_ICF` defaults to ON on Linux when `THEROCK_SLIM_ARTIFACTS` is
+ON (set in the top-level `CMakeLists.txt`; an explicit `-D` overrides it).
+`THEROCK_SLIM_ARTIFACTS` is OFF for every GPU target unless set explicitly.
+When it is ON, it also sets
+`THEROCK_RELEASE_OPT_LEVEL` to 2, so the sub-projects' Release builds use `-O2`
+instead of CMake's `-O3`; set it to another level, or to empty to restore `-O3`.
+`THEROCK_ENABLE_ICF` enables
+LLD identical code folding, and `THEROCK_HIP_HIDE_INLINE_SYMBOLS` changes HIP
+inline symbol visibility. `THEROCK_MIOPEN_PACK_RELATIVE_RELOCS` enables packed
+relative relocations for MIOpen. It defaults to ON on Linux when
+`THEROCK_SLIM_ARTIFACTS` is ON, and `libMIOpen` then needs glibc 2.36 or newer
+at runtime; pass `-DTHEROCK_MIOPEN_PACK_RELATIVE_RELOCS=OFF` for builds that must
+run on the glibc 2.28 manylinux baseline. These options are currently
+Linux-only.
+
+`THEROCK_SLIM_RUNTIME_ONLY` defaults to ON when `THEROCK_SLIM_ARTIFACTS` is ON
+(an explicit `-D` overrides it) and leaves the development headers out of the
+`dev` components, except those of `core-hip` and `core-ocl`, which HIPRTC reads
+on the target. Code can then no longer be compiled against the libraries from
+the distribution, and sharded builds whose later stages fetch these artifacts
+break; pass `-DTHEROCK_SLIM_RUNTIME_ONLY=OFF` for those.
+
 Compatibility issues can come from a couple of places:
 
 1. Due to a build or configuration error, ROCm accidentally depends on a system library outside of the compatible set. This can easily be checked by either: a) inspecting each DSO with `ldd` or b) Loading each DSO on a minimal docker image of the distribution-under-test (without any of the used libraries) and verifying that it loads without error.

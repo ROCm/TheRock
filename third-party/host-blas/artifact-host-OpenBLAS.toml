@@ -4,8 +4,12 @@
 [components.dev."third-party/host-blas/host-blas/stage"]
 [components.doc."third-party/host-blas/host-blas/stage"]
 
-# therock-host-blas64
+# therock-host-blas64 (only built with THEROCK_BUILD_TESTING)
 [components.lib."third-party/host-blas/host-blas64/stage"]
+optional = true
 [components.dbg."third-party/host-blas/host-blas64/stage"]
+optional = true
 [components.dev."third-party/host-blas/host-blas64/stage"]
+optional = true
 [components.doc."third-party/host-blas/host-blas64/stage"]
+optional = true

@@ -48,6 +48,14 @@ function(therock_provide_artifact slice_name)
     endif()
   endif()
 
+  # The test component is only produced when tests are being built.
+  if(NOT THEROCK_BUILD_TESTING)
+    list(REMOVE_ITEM ARG_COMPONENTS test)
+    if(NOT ARG_COMPONENTS)
+      return()
+    endif()
+  endif()
+
   # Determine if this artifact should be split into generic + arch-specific components
   set(_should_split FALSE)
   if(THEROCK_FLAG_KPACK_SPLIT_ARTIFACTS)
@@ -151,7 +159,17 @@ function(therock_provide_artifact slice_name)
 
   # Compute fingerprint of dependencies.
   # TODO: Potentially prime content with some environment/machine state.
+  set(_dev_excludes)
+  if(THEROCK_SLIM_RUNTIME_ONLY AND NOT "${slice_name}" IN_LIST THEROCK_RUNTIME_HEADER_ARTIFACTS)
+    set(_dev_excludes "include/**")
+  endif()
   set(_fprint_content "ARTIFACT=${slice_name}" "DESCRIPTOR=${_descriptor_fprint}")
+  if(THEROCK_SLIM_ARTIFACTS)
+    list(APPEND _fprint_content "SLIM_EXCLUDES=${THEROCK_SLIM_EXCLUDES}")
+  endif()
+  if(_dev_excludes)
+    list(APPEND _fprint_content "SLIM_DEV_EXCLUDES=${_dev_excludes}")
+  endif()
   set(_fprint_is_valid TRUE)
   foreach(_subproject_dep ${ARG_SUBPROJECT_DEPS})
     get_target_property(_subproject_fprint "${_subproject_dep}" THEROCK_FPRINT)
@@ -189,6 +207,14 @@ function(therock_provide_artifact slice_name)
           --root-dir "${THEROCK_BINARY_DIR}" --descriptor "${ARG_DESCRIPTOR}"
           --artifact-name "${slice_name}"
   )
+  if(THEROCK_SLIM_ARTIFACTS)
+    foreach(_exclude ${THEROCK_SLIM_EXCLUDES})
+      list(APPEND _artifact_command --exclude "${_exclude}")
+    endforeach()
+    foreach(_exclude ${_dev_excludes})
+      list(APPEND _artifact_command --exclude-in dev "${_exclude}")
+    endforeach()
+  endif()
   set(_flatten_command_list)
   set(_manifest_files)
   set(_component_dirs)

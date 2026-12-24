@@ -38,6 +38,7 @@ set_property(GLOBAL PROPERTY THEROCK_DEFAULT_CMAKE_VARS
 
   # Debug info handling.
   THEROCK_SPLIT_DEBUG_INFO
+  THEROCK_SLIM_ARTIFACTS
 
   # Host compiler and linker hardening.
   THEROCK_HARDENING_POLICY
@@ -250,6 +251,8 @@ endfunction()
 #   compile_commands.json into the overall project. This is useful for
 #   third-party projects that are excluded from all as it eliminates a
 #   dependency that forces them to be downloaded/built.
+# OFFLOAD_COMPRESS: Compress the device code embedded in this project's
+#   libraries (--offload-compress). For HIP projects that do not do so themselves.
 # SOURCE_DIR: Absolute path to the external source directory.
 # DIR_PREFIX: By default, directories named "build", "stage", "stamp" are
 #   created. But if there are multiple sub-projects in a parent dir, then they
@@ -264,6 +267,8 @@ endfunction()
 # RUNTIME_DEPS: Projects which must build prior to this one and whose install
 #   files must be distributed with this project's artifacts in order to
 #   function.
+# TEST_RUNTIME_DEPS: Like RUNTIME_DEPS but only added when THEROCK_BUILD_TESTING
+#   is on, for projects that exist only to serve tests.
 # INTERFACE_INCLUDE_DIRS: Relative paths within the install tree which dependent
 #   sub-projects must have their CPP include path set to include. Use of this
 #   is strongly discouraged (deps should be on proper CMake libraries), but
@@ -387,10 +392,13 @@ endfunction()
 function(therock_cmake_subproject_declare target_name)
   cmake_parse_arguments(
     PARSE_ARGV 1 ARG
-    "ACTIVATE;USE_DIST_AMDGPU_TARGETS;USE_TEST_AMDGPU_TARGETS;DISABLE_AMDGPU_TARGETS;EXCLUDE_FROM_ALL;BACKGROUND_BUILD;NO_MERGE_COMPILE_COMMANDS;OUTPUT_ON_FAILURE;NO_INSTALL_RPATH;FPRINT_SOURCE_HASH"
+    "ACTIVATE;USE_DIST_AMDGPU_TARGETS;USE_TEST_AMDGPU_TARGETS;DISABLE_AMDGPU_TARGETS;EXCLUDE_FROM_ALL;BACKGROUND_BUILD;NO_MERGE_COMPILE_COMMANDS;OFFLOAD_COMPRESS;OUTPUT_ON_FAILURE;NO_INSTALL_RPATH;FPRINT_SOURCE_HASH"
     "EXTERNAL_SOURCE_DIR;BINARY_DIR;DIR_PREFIX;INSTALL_DESTINATION;COMPILER_TOOLCHAIN;EXTERNAL_C_COMPILER;EXTERNAL_CXX_COMPILER;INTERFACE_PROGRAM_DIRS;CMAKE_LISTS_RELPATH;INTERFACE_PKG_CONFIG_DIRS;INSTALL_RPATH_EXECUTABLE_DIR;INSTALL_RPATH_LIBRARY_DIR;LOGICAL_TARGET_NAME;FPRINT_SOURCE_DIR"
-    "BUILD_DEPS;RUNTIME_DEPS;ADDITIONAL_SOURCE_INPUTS;CMAKE_ARGS;CMAKE_INCLUDES;INTERFACE_INCLUDE_DIRS;INTERFACE_LINK_DIRS;IGNORE_PACKAGES;EXTRA_DEPENDS;INSTALL_RPATH_DIRS;INTERFACE_INSTALL_RPATH_DIRS;DEFAULT_GPU_TARGETS;FPRINT_FILE_GLOBS;INSTALL_OPTIONAL_COMPONENTS;INSTALL_DISTRIBUTION;HARDENING_DEFERRED"
+    "BUILD_DEPS;RUNTIME_DEPS;TEST_RUNTIME_DEPS;ADDITIONAL_SOURCE_INPUTS;CMAKE_ARGS;CMAKE_INCLUDES;INTERFACE_INCLUDE_DIRS;INTERFACE_LINK_DIRS;IGNORE_PACKAGES;EXTRA_DEPENDS;INSTALL_RPATH_DIRS;INTERFACE_INSTALL_RPATH_DIRS;DEFAULT_GPU_TARGETS;FPRINT_FILE_GLOBS;INSTALL_OPTIONAL_COMPONENTS;INSTALL_DISTRIBUTION;HARDENING_DEFERRED"
   )
+  if(THEROCK_BUILD_TESTING)
+    list(APPEND ARG_RUNTIME_DEPS ${ARG_TEST_RUNTIME_DEPS})
+  endif()
   if(TARGET "${target_name}")
     message(FATAL_ERROR "Cannot declare subproject '${target_name}': a target with that name already exists")
   endif()
@@ -551,6 +559,7 @@ function(therock_cmake_subproject_declare target_name)
     THEROCK_DISABLE_AMDGPU_TARGETS "${ARG_DISABLE_AMDGPU_TARGETS}"
     THEROCK_EXCLUDE_FROM_ALL "${ARG_EXCLUDE_FROM_ALL}"
     THEROCK_NO_MERGE_COMPILE_COMMANDS "${ARG_NO_MERGE_COMPILE_COMMANDS}"
+    THEROCK_OFFLOAD_COMPRESS "${ARG_OFFLOAD_COMPRESS}"
     THEROCK_EXTERNAL_SOURCE_DIR "${ARG_EXTERNAL_SOURCE_DIR}"
     THEROCK_BINARY_DIR "${_binary_dir}"
     THEROCK_DIST_DIR "${_dist_dir}"
@@ -693,6 +702,7 @@ function(therock_cmake_subproject_activate target_name)
   get_target_property(_ignore_packages "${target_name}" THEROCK_IGNORE_PACKAGES)
   get_target_property(_install_destination "${target_name}" THEROCK_INSTALL_DESTINATION)
   get_target_property(_no_merge_compile_commands "${target_name}" THEROCK_NO_MERGE_COMPILE_COMMANDS)
+  get_target_property(_offload_compress "${target_name}" THEROCK_OFFLOAD_COMPRESS)
   get_target_property(_private_include_dirs "${target_name}" THEROCK_PRIVATE_INCLUDE_DIRS)
   get_target_property(_private_link_dirs "${target_name}" THEROCK_PRIVATE_LINK_DIRS)
   get_target_property(_private_pkg_config_dirs "${target_name}" THEROCK_PRIVATE_PKG_CONFIG_DIRS)
@@ -971,6 +981,15 @@ function(therock_cmake_subproject_activate target_name)
     string(APPEND _init_contents "add_link_options(\"LINKER:/Brepro\")\n")
   endif()
 
+  # Link without .symtab (and debug info), keeping only .dynsym. Host link only:
+  # the GPU code objects inside .hip_fatbin keep their own symbol table.
+  if(THEROCK_SLIM_ARTIFACTS AND NOT WIN32)
+    string(APPEND _init_contents
+      "add_link_options(\"$<$<LINK_LANGUAGE:C,CXX,HIP>:-Wl,--strip-all>\")\n")
+    # Autotools sysdeps pass CMAKE_SHARED_LINKER_FLAGS on as LDFLAGS, which add_link_options does not reach.
+    string(APPEND _init_contents "string(APPEND CMAKE_SHARED_LINKER_FLAGS \" -Wl,--strip-all\")\n")
+  endif()
+
   if(_dep_provider_file)
     string(APPEND _init_contents "include(${_dep_provider_file})\n")
   endif()
@@ -991,6 +1010,10 @@ function(therock_cmake_subproject_activate target_name)
     endif()
     string(APPEND _init_contents "include(\"${_addl_cmake_include}\")\n")
   endforeach()
+  if(_offload_compress)
+    # Not CMAKE_CXX_FLAGS: this runs before it is initialised and would drop the toolchain flags.
+    string(APPEND _init_contents "add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--offload-compress>)\n")
+  endif()
 
   # Flag system: inject flag-controlled variables and defines.
   _therock_get_flag_init_contents(_flag_init_contents "${target_name}")
@@ -1170,6 +1193,12 @@ function(therock_cmake_subproject_activate target_name)
     )
 
     # Configure command.
+    # With tests off, also disable CTest-default tests in projects that have no
+    # THEROCK_BUILD_TESTING switch of their own; nothing is injected when on.
+    set(_build_testing_arg)
+    if(NOT THEROCK_BUILD_TESTING)
+      set(_build_testing_arg "-DBUILD_TESTING=OFF")
+    endif()
     add_custom_command(
       OUTPUT "${_configure_stamp_file}"
       COMMAND
@@ -1184,6 +1213,7 @@ function(therock_cmake_subproject_activate target_name)
         "-DTHEROCK_STAGE_INSTALL_ROOT=${_stage_dir}"
         "-DCMAKE_TOOLCHAIN_FILE=${_cmake_project_toolchain_file}"
         "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=${_cmake_project_init_file}"
+        ${_build_testing_arg}
         ${_cmake_args}
       # CMake doesn't always generate a compile_commands.json so touch one to keep
       # the build graph sane.
@@ -1984,6 +2014,13 @@ function(_therock_cmake_subproject_setup_toolchain
     string(APPEND _toolchain_contents "set(CMAKE_EXE_LINKER_FLAGS_INIT \"@CMAKE_EXE_LINKER_FLAGS@\")\n")
     string(APPEND _toolchain_contents "set(CMAKE_SHARED_LINKER_FLAGS_INIT \"@CMAKE_SHARED_LINKER_FLAGS@\")\n")
 
+    # CMake appends its own "-O3 -DNDEBUG" after CMAKE_<LANG>_FLAGS, so -O2 there loses; set the Release flags instead.
+    if(THEROCK_RELEASE_OPT_LEVEL AND NOT MSVC)
+      foreach(_lang C CXX)
+        string(APPEND _toolchain_contents "set(CMAKE_${_lang}_FLAGS_RELEASE \"-O${THEROCK_RELEASE_OPT_LEVEL} -DNDEBUG\")\n")
+      endforeach()
+    endif()
+
     # THEROCK_DEBUG_INFO_FLAGS carries super-project-wide debug-info flags
     # (e.g. -g1 -gdwarf-4 for the asan-debug/host-asan-debug/tsan presets).
     # It is kept separate from CMAKE_C_FLAGS/CMAKE_CXX_FLAGS above so that a
@@ -2082,6 +2119,10 @@ function(_therock_cmake_subproject_setup_toolchain
     string(APPEND _toolchain_contents "string(APPEND CMAKE_C_FLAGS_INIT \" -resource-dir \${_therock_clang_resource_dir}\")\n")
     string(APPEND _toolchain_contents "string(APPEND CMAKE_CXX_FLAGS_INIT \" -resource-dir \${_therock_clang_resource_dir}\")\n")
     string(APPEND _toolchain_contents "string(APPEND CMAKE_CXX_FLAGS_INIT \" ${_amd_llvm_cxx_flags_spaces}\")\n")
+    if(THEROCK_ENABLE_ICF)
+      string(APPEND _compiler_toolchain_init_contents
+        "add_link_options(\"$<$<LINK_LANGUAGE:C,CXX,HIP>:-fuse-ld=lld>\" \"$<$<LINK_LANGUAGE:C,CXX,HIP>:-Wl,--icf=safe>\")\n")
+    endif()
 
     therock_sanitizer_configure(
       _sanitizer_stanza
@@ -2162,6 +2203,9 @@ function(_therock_cmake_subproject_setup_toolchain
     string(APPEND _toolchain_contents "set(CMAKE_HIP_COMPILER \"@AMD_LLVM_CXX_COMPILER@\")\n")
     if(CMAKE_HIP_COMPILER_LAUNCHER)
       string(APPEND _toolchain_contents "set(CMAKE_HIP_COMPILER_LAUNCHER \"@CMAKE_HIP_COMPILER_LAUNCHER@\")\n")
+    endif()
+    if(THEROCK_HIP_HIDE_INLINE_SYMBOLS)
+      string(APPEND _toolchain_contents "string(APPEND CMAKE_HIP_FLAGS_INIT \" -fvisibility-inlines-hidden\")\n")
     endif()
     if(THEROCK_VERBOSE)
       message(STATUS "HIP_DIR = ${_hip_dist_dir}")

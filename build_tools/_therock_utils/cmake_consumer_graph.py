@@ -19,7 +19,7 @@ reverse-edge ``dependency -> {consumers}`` schema).
   gitlink path, so the file set is stable whether or not submodules are checked
   out) and traverses from the root listfile.
 - Extracts each ``therock_cmake_subproject_declare()``'s name, ``BUILD_DEPS``,
-  ``RUNTIME_DEPS``, and ``COMPILER_TOOLCHAIN``.
+  ``RUNTIME_DEPS`` (and ``TEST_RUNTIME_DEPS``), and ``COMPILER_TOOLCHAIN``.
 - Models the dependency-relevant CMake subset: ``set``/``unset``,
   ``list(APPEND/PREPEND/REMOVE_ITEM)``, ``${var}`` and ``;``-list expansion,
   ``if()`` branch union, ``foreach()`` (incl. ``IN LISTS``/``IN ITEMS``/
@@ -76,6 +76,7 @@ _DECLARATION_FLAGS = {
     "EXCLUDE_FROM_ALL",
     "BACKGROUND_BUILD",
     "NO_MERGE_COMPILE_COMMANDS",
+    "OFFLOAD_COMPRESS",
     "OUTPUT_ON_FAILURE",
     "NO_INSTALL_RPATH",
     "FPRINT_SOURCE_HASH",
@@ -99,6 +100,7 @@ _DECLARATION_ONE_VALUE_ARGS = {
 _DECLARATION_MULTI_VALUE_ARGS = {
     "BUILD_DEPS",
     "RUNTIME_DEPS",
+    "TEST_RUNTIME_DEPS",
     "ADDITIONAL_SOURCE_INPUTS",
     "CMAKE_ARGS",
     "CMAKE_INCLUDES",
@@ -923,8 +925,13 @@ class RepositoryAnalyzer:
         build_deps = self._resolve_dependency_section(
             sections.get("BUILD_DEPS", []), environment, relative_path, node.line
         )
+        # TEST_RUNTIME_DEPS only applies with THEROCK_BUILD_TESTING; the graph is
+        # conservative, so it counts as a runtime dependency.
         runtime_deps = self._resolve_dependency_section(
-            sections.get("RUNTIME_DEPS", []), environment, relative_path, node.line
+            sections.get("RUNTIME_DEPS", []) + sections.get("TEST_RUNTIME_DEPS", []),
+            environment,
+            relative_path,
+            node.line,
         )
         toolchains = self._resolve_dependency_section(
             sections.get("COMPILER_TOOLCHAIN", []),
