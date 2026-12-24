@@ -1,0 +1,341 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Windows counterpart of test_pytorch_wheels_full.yml. It shares the shard
+# matrix, run_pytorch_tests_full.py, skip_tests and the test summarizer; only
+# runner setup (no container, MSVC, ROCm SDK env) is Windows-specific.
+name: Test PyTorch Wheels (Full Suite, Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      amdgpu_family:
+        description: GPU family to test
+        required: true
+        type: string
+        default: "gfx110X-all"
+      test_runs_on:
+        description: Windows runner label. The selected runner should have a GPU supported by amdgpu_family
+        required: true
+        type: string
+        default: "windows-gfx110X-gpu-rocm"
+      package_index_url:
+        description: Python package index URL to test, typically a repo.amd.com aggregate whl-next index
+        required: true
+        type: string
+        default: "https://nightly.repo.amd.com/rocm/whl-next/"
+      rocm_package_index_url:
+        description: >-
+          Optional ROCm package index for use with --extra-index-url, for when
+          the torch wheel pins a ROCm version that package_index_url lacks.
+        type: string
+        default: ""
+      python_version:
+        required: true
+        type: string
+        default: "3.12"
+      torch_version:
+        description: torch package version to install. (e.g. "2.17.0a0+rocm10.3.0a20261203")
+        required: true
+        type: string
+      pytorch_git_ref:
+        description: PyTorch ref the wheel was built from (e.g. "nightly", or "release/2.13"). Logged only; sources are pinned to the wheel's commit.
+        type: string
+        default: "nightly"
+      pytorch_git_repo:
+        description: "PyTorch git repo to checkout test sources from. (Options: rocm/pytorch, pytorch/pytorch)"
+        type: string
+        default: "pytorch/pytorch"
+      test_configs:
+        description: >-
+          Space-separated test configs to run ("default", "inductor").
+          Windows GPU runners are single-GPU, so "distributed" is rejected.
+        type: string
+        default: "default"
+      num_shards:
+        description: Shards per test config. Keep each shard under the runner job limit (about 2h15m).
+        type: string
+        default: "12"
+      tests_to_include:
+        description: Space-separated list of test modules to run (passed as TESTS_TO_INCLUDE to run_test.py). Leave empty to run all tests.
+        type: string
+        default: ""
+      repository:
+        description: "Repository to checkout. Otherwise, defaults to `github.repository`."
+        type: string
+      ref:
+        description: "Branch, tag or SHA to checkout. Defaults to the reference or SHA that triggered the workflow."
+        type: string
+
+  workflow_call:
+    inputs:
+      amdgpu_family:
+        required: true
+        type: string
+      test_runs_on:
+        required: true
+        type: string
+      package_index_url:
+        required: true
+        type: string
+      rocm_package_index_url:
+        type: string
+        default: ""
+      python_version:
+        required: true
+        type: string
+      torch_version:
+        required: true
+        type: string
+      pytorch_git_ref:
+        type: string
+        default: "nightly"
+      pytorch_git_repo:
+        type: string
+        default: "pytorch/pytorch"
+      test_configs:
+        type: string
+        default: "default"
+      num_shards:
+        type: string
+        default: "12"
+      tests_to_include:
+        type: string
+        default: ""
+      repository:
+        description: "Repository to checkout. Otherwise, defaults to `github.repository`."
+        type: string
+      ref:
+        description: "Branch, tag or SHA to checkout. Defaults to the reference or SHA that triggered the workflow."
+        type: string
+
+permissions:
+  contents: read
+
+run-name: Test PyTorch Full Windows (${{ inputs.amdgpu_family }}, ${{ inputs.torch_version }}, ${{ inputs.test_runs_on }})
+
+jobs:
+  prepare_matrix:
+    runs-on: ubuntu-26.04
+    outputs:
+      matrix: ${{ steps.generate.outputs.matrix }}
+    env:
+      INPUT_TEST_CONFIGS: ${{ inputs.test_configs }}
+      TEST_RUNS_ON: ${{ inputs.test_runs_on }}
+      NUM_SHARDS: ${{ inputs.num_shards }}
+    steps:
+      - name: Checkout
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref || '' }}
+
+      - id: generate
+        run: |
+          if [[ " ${INPUT_TEST_CONFIGS} " == *" distributed "* ]]; then
+            echo "::error::Windows GPU runners are single-GPU; the distributed config is not supported."
+            exit 1
+          fi
+          python external-builds/pytorch/generate_test_sharding_matrix.py \
+            --test-configs "${INPUT_TEST_CONFIGS}" \
+            --default-runner "${TEST_RUNS_ON}" \
+            --multi-gpu-runner "${TEST_RUNS_ON}" \
+            --num-shards "${NUM_SHARDS}"
+
+  test_wheels:
+    needs: prepare_matrix
+    name: Test PyTorch Full Windows | ${{ inputs.amdgpu_family }} / ${{ matrix.test_config }} (shard ${{ matrix.shard }}/${{ matrix.num_shards }})
+    runs-on: ${{ matrix.runs_on }}
+    # The Azure Windows GPU runners drop jobs about 135 minutes in, losing
+    # all logs and reports, so time out first and let the reports upload.
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare_matrix.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTORCH_GIT_REPO: ${{ inputs.pytorch_git_repo }}
+      PYTORCH_GIT_REF: ${{ inputs.pytorch_git_ref }}
+      TORCH_VERSION: ${{ inputs.torch_version }}
+      PACKAGE_INDEX_URL: ${{ inputs.package_index_url }}
+      ROCM_PACKAGE_INDEX_URL: ${{ inputs.rocm_package_index_url }}
+      VENV_DIR: ${{ github.workspace }}/.venv
+      AMDGPU_FAMILY: ${{ inputs.amdgpu_family }}
+      SHARD_NUMBER: ${{ matrix.shard }}
+      NUM_TEST_SHARDS: ${{ matrix.num_shards }}
+      CI: "1"
+      PYTORCH_TEST_WITH_ROCM: "1"
+      PYTORCH_TESTING_DEVICE_ONLY_FOR: "cuda"
+      # Pin to 1 for deterministic reductions; the core-count default makes
+      # tests like test_entropy_monte_carlo flaky.
+      OPENBLAS_NUM_THREADS: "1"
+      PYTORCH_NUM_PYTEST_RERUNS: "2"
+      # setuptools refuses to build extensions inside the VC environment that
+      # msvc-dev-cmd activates unless this is set.
+      DISTUTILS_USE_SDK: "1"
+      MATRIX_TEST_CONFIG: ${{ matrix.test_config }}
+      TESTS_TO_INCLUDE: ${{ inputs.tests_to_include }}
+
+    steps:
+      - name: Checkout
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref || '' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+          allow-prereleases: true
+
+      - name: Expand GPU family to device extras
+        id: expand
+        run: |
+          python build_tools/github_actions/expand_amdgpu_families.py \
+            --amdgpu-families "${AMDGPU_FAMILY}" \
+            --output-mode=device-extras
+
+      - name: Adjust git config
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git config fetch.parallel 10
+          git config --global core.longpaths true
+
+      # rocm[devel] provides hipcc and headers for torch.utils.cpp_extension tests.
+      - name: Set up virtual environment
+        timeout-minutes: 15
+        env:
+          DEVICE_EXTRAS: ${{ steps.expand.outputs.device_extras }}
+        run: |
+          python build_tools/setup_venv.py "${VENV_DIR}" \
+            --packages "torch[${DEVICE_EXTRAS}]==${TORCH_VERSION} rocm[devel,${DEVICE_EXTRAS}]" \
+            --index-url="${PACKAGE_INDEX_URL}" \
+            --extra-index-url="${ROCM_PACKAGE_INDEX_URL}" \
+            --activate-in-future-github-actions-steps
+
+      # Pin test sources to the wheel's own commit; PYTORCH_GIT_REF may move.
+      - name: Checkout PyTorch Source
+        timeout-minutes: 30
+        run: |
+          TORCH_SHA=$(python -c "import torch; print(torch.version.git_version)")
+          echo "Pinning pytorch test source to wheel commit: ${TORCH_SHA} (ref: ${PYTORCH_GIT_REF})"
+          python external-builds/pytorch/pytorch_torch_repo.py checkout \
+            --gitrepo-origin https://github.com/"${PYTORCH_GIT_REPO}".git \
+            --repo-hashtag "${TORCH_SHA}" \
+            --no-hipify \
+            --no-submodules
+
+      # Unlike Linux, keep ROCm bin off PATH and leave CC/CXX unset: torch
+      # loads its own ROCm DLLs and cpp_extension needs MSVC, not clang.
+      - name: Initialize ROCm SDK and configure environment
+        run: |
+          rocm-sdk init
+          ROCM_HOME="$(rocm-sdk path --root)"
+          echo "ROCM_HOME=${ROCM_HOME}"
+          echo "ROCM_HOME=${ROCM_HOME}" >> "${GITHUB_ENV}"
+          echo "ROCM_PATH=${ROCM_HOME}" >> "${GITHUB_ENV}"
+          echo "HIP_PATH=${ROCM_HOME}" >> "${GITHUB_ENV}"
+          # hipcc can't locate device libs in the SDK layout without these.
+          echo "HIP_DEVICE_LIB_PATH=${ROCM_HOME}/lib/llvm/amdgcn/bitcode" >> "${GITHUB_ENV}"
+          echo "ROCM_DEVICE_LIB_PATH=${ROCM_HOME}/lib/llvm/amdgcn/bitcode" >> "${GITHUB_ENV}"
+          echo "USE_MSLK=0" >> "${GITHUB_ENV}"
+
+      - name: Set up MSVC for cpp_extension tests
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      # Writes .additional_ci_files/test-times.json so run_test.py balances
+      # shards by duration instead of round robin.
+      - name: Export test times for sharding
+        run: |
+          pushd external-builds/pytorch/pytorch
+          PYTHONPATH=. python tools/stats/export_test_times.py
+          popd
+
+      - name: Install test requirements
+        run: |
+          python -m pip install -r external-builds/pytorch/requirements-test.txt
+          python -m pip install -r external-builds/pytorch/pytorch/.ci/docker/requirements-ci.txt
+          pip freeze
+
+      - name: Driver / GPU sanity check
+        timeout-minutes: 3
+        run: |
+          python ./build_tools/print_driver_gpu_info.py
+
+      - name: Run rocm-sdk sanity tests
+        timeout-minutes: 5
+        run: |
+          rocm-sdk test
+
+      - name: Run PyTorch smoketests
+        timeout-minutes: 10
+        run: |
+          python ./external-builds/pytorch/run_pytorch_smoke_tests.py -- \
+            --log-cli-level=INFO \
+            -v
+
+      # Upstream run_test.py applies its Windows blocklist here, matching
+      # upstream Windows CI coverage.
+      - name: Run PyTorch full test suite
+        timeout-minutes: 100
+        run: |
+          python ./external-builds/pytorch/run_pytorch_tests_full.py \
+            --test-config "${MATRIX_TEST_CONFIG}" \
+            -- \
+            --continue-on-collection-errors
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-${{ matrix.test_config }}-${{ matrix.shard }}-${{ matrix.num_shards }}
+          path: external-builds/pytorch/pytorch/test/test-reports/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Capture job summary
+        if: always()
+        run: python build_tools/github_actions/capture_job_summary.py
+
+  test_summary:
+    if: always()
+    needs: test_wheels
+    name: Test Summary (Windows)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref || '' }}
+          sparse-checkout: |
+            external-builds/pytorch/summarize_test_results.py
+            build_tools/github_actions
+
+      - name: Download all test report artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          pattern: test-reports-*
+
+      - name: Generate combined summary
+        env:
+          AMDGPU_FAMILY: ${{ inputs.amdgpu_family }}
+          TORCH_VERSION: ${{ inputs.torch_version }}
+          PYTHON_VERSION: ${{ inputs.python_version }}
+          PACKAGE_INDEX_URL: ${{ inputs.package_index_url }}
+          PYTORCH_GIT_REF: ${{ inputs.pytorch_git_ref }}
+        run: |
+          python external-builds/pytorch/summarize_test_results.py \
+            --combined-dir artifacts
