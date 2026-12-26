@@ -81,9 +81,11 @@ from _therock_utils.workflow_outputs import WorkflowOutputRoot
 from amdgpu_family_matrix import (
     CI_LABEL_REQUIRED_ARTIFACTS,
     MULTI_GPU_RUNNER_KEYS,
+    ROCJITSU_RUN_LABEL,
     all_build_variants,
     get_all_families_for_trigger_types,
     get_cpu_test_runner,
+    get_rocjitsu_families,
     get_wsl_test_runner,
     select_build_runner,
 )
@@ -467,12 +469,13 @@ class CIInputs:
         # a green run that did no work.
         if self.contains_ci_exactly_label and not any(
             label.lower().startswith(("ci:gfx", "ci:build:gfx"))
-            or label == "ci:run-all-archs"
+            or label in ("ci:run-all-archs", ROCJITSU_RUN_LABEL)
             for label in self.pr_labels
         ):
             raise ValueError(
                 f"{EXACTLY_LABEL} requires at least one arch label "
-                f"(ci:gfx* or ci:build:gfx*), otherwise nothing would build. "
+                f"(ci:gfx*, ci:build:gfx* or {ROCJITSU_RUN_LABEL}), otherwise nothing "
+                f"would build. "
                 f"Add an arch label or remove {EXACTLY_LABEL}."
             )
 
@@ -1331,6 +1334,8 @@ def _apply_arch_labels(
       2. ci:gfx* — adds family to builds AND tests (bypasses trigger gating)
       3. ci:build:gfx* — adds family to builds only
       4. ci:test:gfx* — adds family to tests only (requires build label)
+      5. ci:run-rocjitsu — adds the rocjitsu_default families to the Linux build,
+         for their emulated tests (see get_rocjitsu_families)
 
     Mutates linux_names/windows_names in place and returns the build_only /
     test_only lists.
@@ -1400,6 +1405,18 @@ def _apply_arch_labels(
         linux_test_only.append(target)
         windows_test_only.append(target)
         print(f"  Label '{label}' -> adding test-only target {target}")
+
+    # 5. ci:run-rocjitsu — emulated tests for the families get_rocjitsu_families
+    # picks. Named families are already in the build; add the default ones.
+    emulated = get_rocjitsu_families(ci_inputs.pr_labels, all_families)
+    for target in emulated:
+        if target not in linux_names:
+            linux_names.append(target)
+        print(f"  Label '{ROCJITSU_RUN_LABEL}' -> emulated tests for {target}")
+    if ROCJITSU_RUN_LABEL in ci_inputs.pr_labels:
+        named = {target for _, target in gfx_targets + build_targets + test_targets}
+        for target in sorted(named - set(emulated)):
+            print(f"  Note: {target} isn't emulatable yet (no rocjitsu_enabled)")
 
     return linux_build_only, windows_build_only, linux_test_only, windows_test_only
 
