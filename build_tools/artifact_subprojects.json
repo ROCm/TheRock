@@ -15,7 +15,6 @@
     "rocm-cmake",
     "rocm-core",
     "rocm-half",
-    "rocm_smi_lib",
     "rocprofiler-register",
     "therock-aux-overlay"
   ],

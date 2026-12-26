@@ -76,44 +76,6 @@ therock_cmake_subproject_activate(rocm-core)
 
 
 ################################################################################
-# rocm_smi_lib
-################################################################################
-
-if(NOT WIN32)  # TODO(#36): Enable on Windows and/or make subproject inclusion generally optional
-
-therock_cmake_subproject_declare(rocm_smi_lib
-  EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocm-smi-lib"
-  BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocm_smi_lib"
-  USE_DIST_AMDGPU_TARGETS
-  BACKGROUND_BUILD
-  CMAKE_ARGS
-    # See the post_hook, which needs to advertise install interface directories
-    # in this case.
-    "-DTHEROCK_HAS_BUNDLED_LIBDRM=${THEROCK_BUNDLED_LIBDRM}"
-  INTERFACE_LINK_DIRS
-    "lib"
-  INSTALL_RPATH_DIRS
-    "lib"
-  INTERFACE_INSTALL_RPATH_DIRS
-    "lib"
-  INTERFACE_PROGRAM_DIRS
-    "bin"
-  RUNTIME_DEPS
-    ${THEROCK_BUNDLED_LIBDRM}
-)
-therock_cmake_subproject_glob_c_sources(rocm_smi_lib
-  SUBDIRS
-    include
-    src
-)
-therock_cmake_subproject_provide_package(rocm_smi_lib rocm_smi lib/cmake/rocm_smi)
-therock_cmake_subproject_activate(rocm_smi_lib)
-list(APPEND _optional_artifact_deps rocm_smi_lib)
-
-endif()
-
-
-################################################################################
 # rocprofiler-register
 # This is a stub that helps runtime libraries and profiles rendezvous
 ################################################################################
