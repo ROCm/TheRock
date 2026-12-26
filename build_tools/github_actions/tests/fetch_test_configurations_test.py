@@ -831,6 +831,24 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         self._inject_job("tt-ungated")
         self.assertIn("tt-ungated", self._selected_names())
 
+    def test_miopen_wrapper_runs_single_shard_across_tiers(self):
+        config = fetch_test_configurations.test_matrix["miopen-wrapper"]
+        self.assertEqual(config["platform"], ["linux", "windows"])
+        self.assertEqual(config["total_shards_dict"], {"linux": 1, "windows": 1})
+        self.assertNotIn("test_types", config)
+        for flag in (
+            "--miopen",
+            "--hipdnn",
+            "--miopenprovider",
+            "--hipkernelprovider",
+            "--tests",
+        ):
+            self.assertIn(flag, config["fetch_artifact_args"])
+
+        os.environ["PROJECTS_TO_TEST"] = "miopen-wrapper"
+        os.environ["TEST_TYPE"] = "quick"
+        self.assertIn("miopen-wrapper", self._selected_names())
+
     def test_miopen_dbsync_declares_non_quick_tiers(self):
         # miopen-dbsync is a slow specialist check gated to standard/comprehensive/full.
         config = fetch_test_configurations.test_matrix["miopen-dbsync"]
