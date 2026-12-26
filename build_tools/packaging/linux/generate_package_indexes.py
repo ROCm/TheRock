@@ -177,6 +177,12 @@ def generate_index_from_s3(
                          2 = skip prefix root + immediate children, ...
                          Useful when those upper indexes are managed elsewhere
                          (e.g. via separate --top-prefix invocations).
+
+    Raises:
+        Any error from listing S3 objects, before any index is uploaded.
+        RuntimeError if any index upload fails. The remaining indexes are
+            still uploaded first, and the first upload error is chained as
+            the cause.
     """
     depth_msg = (
         f" (max depth: {max_depth})" if max_depth is not None else " (recursive)"
@@ -187,14 +193,10 @@ def generate_index_from_s3(
     paginator = s3.get_paginator("list_objects_v2")
     all_objects = []
 
-    try:
-        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
-            if "Contents" not in page:
-                continue
-            all_objects.extend(page["Contents"])
-    except Exception as e:
-        print(f"Error listing S3 objects: {e}")
-        return
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+        if "Contents" not in page:
+            continue
+        all_objects.extend(page["Contents"])
 
     if not all_objects:
         print(f"No objects found in s3://{bucket}/{prefix}/")
@@ -235,6 +237,7 @@ def generate_index_from_s3(
     directories.setdefault("", [])
 
     uploaded_indexes = 0
+    failed_uploads: list[tuple[str, Exception]] = []
     for dir_path, files in sorted(
         directories.items(), key=lambda x: (-x[0].count("/") if x[0] else 1, x[0])
     ):
@@ -307,9 +310,17 @@ def generate_index_from_s3(
             uploaded_indexes += 1
         except Exception as e:
             print(f"Error uploading index {index_key}: {e}")
+            failed_uploads.append((index_key, e))
 
     verb = "Would generate" if dry_run else "Generated and uploaded"
     print(f"{verb} {uploaded_indexes} index files from S3 state")
+
+    if failed_uploads:
+        failed_keys = [key for key, _ in failed_uploads]
+        raise RuntimeError(
+            f"Failed to upload {len(failed_uploads)} index file(s) under "
+            f"s3://{bucket}/{prefix}/: {failed_keys}"
+        ) from failed_uploads[0][1]
 
 
 def _parse_args() -> argparse.Namespace:
