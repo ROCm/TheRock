@@ -373,6 +373,34 @@ def query_successful_workflow_runs(
     return workflow_runs[:max_runs]
 
 
+def select_successful_nightly_run(
+    *,
+    github_repository: str = "ROCm/rockrel",
+    workflow_name: str = "multi_arch_release.yml",
+    branch: str = "main",
+    max_runs: int = 10,
+) -> dict | None:
+    """Return the newest successful scheduled run within the queried candidates.
+
+    Return the complete run metadata, or None when no candidate matches.
+    This selects by workflow status and event; it does not validate artifacts.
+    """
+    runs = query_successful_workflow_runs(
+        github_repository=github_repository,
+        workflow_name=workflow_name,
+        branch=branch,
+        max_runs=max_runs,
+    )
+    return next(
+        (
+            run
+            for run in runs
+            if run.get("event") == "schedule" and is_successful_workflow_run(run)
+        ),
+        None,
+    )
+
+
 def query_workflow_run_jobs(
     *,
     github_repository: str = "ROCm/TheRock",
