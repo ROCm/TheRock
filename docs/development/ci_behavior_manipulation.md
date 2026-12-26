@@ -30,6 +30,7 @@ The following labels may be added to a pull request to modify CI behavior:
 | `ci:exactly`               | Build and test only the architectures named by the `ci:gfx...` labels, dropping the defaults. See [Running exactly the architectures you label](#running-exactly-the-architectures-you-label).    |
 | `ci:asan`                  | Enable ASAN CI builds and tests. ASAN CI is skipped by default on PRs unless this label is present.                                                                                               |
 | `ci:host-asan`             | Run host-ASAN CI (`multi_arch_ci_host_asan.yml`): build and test gfx90a.                                                                                                                          |
+| `ci:asan-debug`            | Run ASAN-Debug CI (`multi_arch_ci_asan_debug.yml`): build asan-debug, test gfx94X and gfx950 on ASAN sandbox runners.                                                                             |
 | `ci:windows-driver`        | Enable Windows driver CI, which builds Comgr and the HIP/OpenCL runtimes with the `windows-release-driver` preset. Skipped by default on PRs unless this label is present.                        |
 | `ci:run-multi-gpu`         | Opt-in to running multi-GPU tests.                                                                                                                                                                |
 | `ci:run-wsl`               | Also test the Linux build on the WSL GPU runner (`test-runs-on-wsl`), as non-blocking `Test <family> (WSL)` jobs for WSL-capable components (hip-tests, rocrtst). Adds to native tests.           |
@@ -149,6 +150,12 @@ TheRock's own workflows set the inputs as follows:
   pull request. Because the opt-in check runs before the `asan` variant check, a
   pull request with only `ci:host-asan` is skipped by a caller that keeps the
   `ci:asan` default. Add `ci:asan` to run it.
+- [`multi_arch_ci_asan_debug.yml`](../../.github/workflows/multi_arch_ci_asan_debug.yml)
+  runs `asan-debug` on pull requests that have the `ci:asan-debug` label, which
+  the bump automation adds to the `compiler/amd-llvm` bump pull requests it
+  opens. It passes `pull_request_opt_in_label: "ci:asan-debug"`, builds every
+  family that supports `asan-debug`, and tests gfx94X and gfx950 on their ASAN
+  sandbox runners.
 
 #### Build/Test-specific architecture labels
 
