@@ -1,0 +1,9 @@
+#!/bin/sh
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Starts the `amdclangpp` console script in the same directory. If this file was
+# started through a symlink, look in the directory that the link points to.
+here=$(dirname -- "$0")
+[ -x "$here/amdclangpp" ] || here=$(dirname -- "$(readlink -f -- "$0")")
+exec "$here/amdclangpp" "$@"
