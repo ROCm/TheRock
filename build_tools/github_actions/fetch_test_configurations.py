@@ -359,6 +359,22 @@ def _family_matches(
     )
 
 
+def _job_test_type(
+    config: dict, requested_test_type: str, test_type_for_family: str | None
+) -> str:
+    """The test tier one job runs at.
+
+    test_type_for_family caps the tier on families with few GPU runners, so it
+    applies to GPU-runner jobs only. A linux_cpu_runner job takes no GPU runner
+    and keeps the requested TEST_TYPE. A "multi_gpu" job takes a multi-GPU runner
+    (runner selection checks it first), so the cap applies to it.
+    """
+    uses_gpu_runner = "multi_gpu" in config or not config.get("linux_cpu_runner")
+    if test_type_for_family and uses_gpu_runner:
+        return test_type_for_family
+    return requested_test_type
+
+
 def _manual_test_runs_on(
     *,
     event_name: str | None,
@@ -494,6 +510,11 @@ _rocgdb_common = {
 # not in the list; omit the field to run on every tier (the default). For example, a
 # component whose suite is too slow for the quick sanity tier opts out of it with:
 #   "test_types": ["standard", "comprehensive", "full"]
+#
+# A family's "test_type_for_family" (amdgpu_family_matrix.py) caps the tier of its
+# GPU-runner jobs, e.g. to "quick" on families with few GPU runners. Components with
+# "linux_cpu_runner" use no GPU runner and keep the requested TEST_TYPE. The cap is
+# applied only here: the workflows pass the requested tier as TEST_TYPE.
 #
 # A component may mark itself advisory (non-blocking) on specific GPU families via
 # "expect_failure", a map keyed by platform whose value is a list of family entries,
@@ -1101,8 +1122,9 @@ test_matrix = {
     # --miopen; defined in rocm-libraries projects/miopen/test/gtest/dbsync/): it resolves the
     # arch + CU list from AMDGPU_FAMILIES and runs StaticFDBSync once per CU under packaged
     # `mirage --in-process` with a CU-corrected config. include_family restricts it to validated
-    # arches: gfx942 (MI300X 304 CU and MI300A 228 CU), gfx950 (256 CU), gfx90a (104 CU), and
-    # gfx120X-all (gfx1200 32 CU and gfx1201 64 CU).
+    # arches: gfx942 (MI300X 304 CU and MI300A 228 CU), gfx950 (256 CU), gfx90a (MI210, 104 CU),
+    # gfx120X-all (gfx1200 32 CU and gfx1201 64 CU), and gfx1250 (256 CU, family gfx125X-dcgpu;
+    # advisory while it is qualified).
     # linux_cpu_runner: no scarce GPU test runner needed; uses the default no_rocm Ubuntu container.
     "miopen-dbsync": {
         "job_name": "miopen-dbsync",
@@ -1127,7 +1149,15 @@ test_matrix = {
                 "gfx950",
                 "gfx90a",
                 "gfx120X-all",
+                "gfx125X-dcgpu",
             ],
+        },
+        # gfx125X-dcgpu's test_type_for_family caps GPU-runner jobs only, so this job keeps
+        # the requested tier on gfx125X whether its GPU tests run or are gated. It is
+        # skipped only when quick is requested. gfx125X is advisory while dbsync under
+        # rocjitsu's gfx1250 emulation is qualified.
+        "expect_failure": {
+            "linux": ["gfx125X-dcgpu"],
         },
         "total_shards_dict": {
             "linux": 1,
@@ -1607,6 +1637,8 @@ def compute_test_configurations(
     resolved_amdgpu_targets = [t.strip() for t in (amdgpu_targets or []) if t.strip()]
     test_labels = test_labels or []
     skip_stages = skip_stages or []
+    requested_test_type = test_type
+    test_type_for_family = None
     # What this run has artifacts for. Empty means nothing was skipped.
     available = testable_components(skip_stages)
 
@@ -1716,16 +1748,14 @@ def compute_test_configurations(
                 }
             test_runs_on_sandbox = platform_info.get("test-runs-on-sandbox", "")
 
-            # Enforce test_type_for_family if set in the family matrix.
-            # This is a strict override - families with limited hardware (e.g., MI455)
-            # pin their own tier regardless of what's passed in TEST_TYPE.
+            # Families with few GPU runners cap the tier of their GPU-runner jobs.
+            # _job_test_type applies it per job below.
             test_type_for_family = platform_info.get("test_type_for_family")
-            if test_type_for_family and test_type_for_family != test_type:
+            if test_type_for_family:
                 logging.info(
-                    f"Overriding test_type from '{test_type}' to '{test_type_for_family}' "
-                    f"(test_type_for_family for {amdgpu_families})"
+                    f"test_type_for_family for {amdgpu_families}: GPU-runner jobs run "
+                    f"'{test_type_for_family}' (requested '{requested_test_type}')"
                 )
-                test_type = test_type_for_family
 
     logging.info(f"Selecting projects: {projects_to_test}")
 
@@ -1824,6 +1854,12 @@ def compute_test_configurations(
         if key != "sanity" and available and selection_key not in available:
             logging.info(f"Excluding job {job_name}: not built by this run's stages")
             continue
+
+        # This job's tier: TEST_TYPE, capped by test_type_for_family on GPU-runner
+        # jobs.
+        test_type = _job_test_type(
+            test_matrix[key], requested_test_type, test_type_for_family
+        )
 
         # Tier gate: a component may declare which test tiers it runs on via
         # "test_types". Skip it entirely (schedule no job) for any TEST_TYPE not in
