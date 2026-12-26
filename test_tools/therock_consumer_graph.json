@@ -582,7 +582,8 @@
       "rocprofiler-systems",
       "rocr-debug-agent",
       "rocr-runtime",
-      "rocrtst"
+      "rocrtst",
+      "therock-amd-mesa"
     ]
   },
   "therock-expat": {
