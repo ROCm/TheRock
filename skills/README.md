@@ -40,6 +40,21 @@ The label list itself stays in TheRock's
 [`ci_behavior_manipulation.md`](../docs/development/ci_behavior_manipulation.md); the skill reads it
 rather than keeping a copy.
 
+## CI failure analysis skills
+
+| Skill                                                    | Use it when                                                                                                                                                                                                                                          |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`therock-bump-pr-analysis/`](therock-bump-pr-analysis/) | Investigating failed CI on a TheRock submodule bump PR. Identifies tested revisions, maps failure signatures to upstream commits, checks history and issue coverage, and saves a linked report. See [`SKILL.md`](therock-bump-pr-analysis/SKILL.md). |
+
+This skill stands alone. Its [report template](therock-bump-pr-analysis/references/report-table.md)
+uses **Failed job | What failed | Tracking**. Its
+[issue-draft guide](therock-bump-pr-analysis/references/issue-draft.md) applies when filing details
+are requested.
+
+For example: "Use `skills/therock-bump-pr-analysis/SKILL.md` to analyze the failures on TheRock
+bump PR #12345" (replace the example number with the actual PR). You can also supply a workflow
+run or job URL. The skill discovers the remaining context and saves the report locally.
+
 ## Related automated check
 
 [`therock_pr_bot/`](therock_pr_bot/) is the **enforcement** counterpart to the advisory skills: an
