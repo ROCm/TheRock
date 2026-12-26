@@ -41,6 +41,12 @@ on:
         description: torch package version to install. (e.g. "2.7.1+rocm7.10.0a20251120")
         required: true
         type: string
+      torchvision_version:
+        description: >-
+          torchvision package version to install and test (e.g.
+          "0.22.1+rocm7.10.0a20251120"). Leave empty to skip the torchvision tests.
+        type: string
+        default: ""
       pytorch_git_ref:
         description: PyTorch ref to checkout test sources from. (e.g. "nightly", or "release/2.13")
         type: string
@@ -104,6 +110,9 @@ on:
       torch_version:
         required: true
         type: string
+      torchvision_version:
+        type: string
+        default: ""
       pytorch_git_ref:
         type: string
         default: "release/2.13"
@@ -164,6 +173,7 @@ jobs:
       DEVICE_QUERY: ${{ inputs.device_query }}
       GPU_POLICY: ${{ inputs.gpu_policy }}
       TORCH_VERSION: ${{ inputs.torch_version }}
+      TORCHVISION_VERSION: ${{ inputs.torchvision_version }}
       PYTORCH_GIT_REF: ${{ inputs.pytorch_git_ref }}
       PACKAGE_INDEX_URL: ${{ inputs.package_index_url }}
       PACKAGE_FIND_LINKS_URL: ${{ inputs.package_find_links_url }}
@@ -356,6 +366,34 @@ jobs:
             --include inductor/test_torchinductor \
             -- \
             --continue-on-collection-errors
+
+      # Installed after the PyTorch suites so that they run without torchvision,
+      # as before. Test sources are pinned to the wheel commit, like PyTorch's.
+      - name: Set up torchvision tests
+        id: setup_torchvision
+        if: ${{ !cancelled() && inputs.torchvision_version != '' }}
+        timeout-minutes: 15
+        env:
+          DEVICE_EXTRAS: ${{ steps.expand.outputs.device_extras }}
+        run: |
+          python build_tools/setup_venv.py ${VENV_DIR} \
+            --packages "torchvision[${DEVICE_EXTRAS}]==${TORCHVISION_VERSION}" \
+            --index-url="${PACKAGE_INDEX_URL}" \
+            --extra-index-url="${ROCM_PACKAGE_INDEX_URL}" \
+            --find-links="${PACKAGE_FIND_LINKS_URL}"
+          TORCHVISION_SHA=$(python -c "import torchvision; print(torchvision.version.git_version)")
+          echo "Pinning torchvision test source to wheel commit: ${TORCHVISION_SHA}"
+          python external-builds/pytorch/pytorch_vision_repo.py checkout \
+            --repo-hashtag "${TORCHVISION_SHA}" \
+            --depth 1 \
+            --no-hipify \
+            --no-submodules
+
+      - name: Run torchvision tests
+        if: ${{ !cancelled() && steps.setup_torchvision.outcome == 'success' }}
+        timeout-minutes: 30
+        run: |
+          python ./external-builds/pytorch/run_torchvision_tests.py
 
       - name: Upload test reports
         if: always()
