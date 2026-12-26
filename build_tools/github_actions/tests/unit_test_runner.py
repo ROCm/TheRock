@@ -134,6 +134,21 @@ class BuildCtestCommandTest(unittest.TestCase):
             cmd = self._build("comprehensive", "", set())
         self.assertNotIn("--tests-information", cmd)
 
+    def test_hipblaslt_shards_by_gtest_case_only(self):
+        env = {
+            "THEROCK_BIN_DIR": _tmpdir,
+            "TEST_COMPONENT": "hipblaslt",
+            "SHARD_INDEX": "2",
+            "TOTAL_SHARDS": "6",
+        }
+        self.addCleanup(importlib.reload, test_runner)
+        with patch.dict(os.environ, env, clear=True):
+            importlib.reload(test_runner)
+            cmd = self._build("standard", "", set())
+            self.assertNotIn("--tests-information", cmd)
+            self.assertEqual(test_runner.environ_vars["GTEST_SHARD_INDEX"], "1")
+            self.assertEqual(test_runner.environ_vars["GTEST_TOTAL_SHARDS"], "6")
+
     def test_category_exclude_label_applied(self):
         exclude_labels = {"quick_exclude", "standard_exclude"}
         cmd = self._build("quick", "", set(), exclude_labels)

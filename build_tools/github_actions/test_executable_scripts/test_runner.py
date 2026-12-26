@@ -144,6 +144,7 @@ GTEST_ONLY_SHARDING_COMPONENTS = {
     "rocsparse",
     "hipsparse",
     "hipsparselt",
+    "hipblaslt",
     "hipkernelprovider",
     "miopenprovider",
     "miopen",
