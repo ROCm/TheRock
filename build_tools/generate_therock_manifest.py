@@ -166,11 +166,9 @@ def submodule_pin(repo_dir: Path, commit: str, sub_path: str):
 
 
 def patches_for_submodule_by_name(repo_dir: Path, sub_name: str):
-    """
-    Return repo-relative patch file paths under:
-      patches/amd-mainline/<sub_name>/*.patch
-    """
-    base = repo_dir / "patches" / "amd-mainline" / sub_name
+    """Return repo-relative patch paths for the selected patch tag."""
+    patch_tag = os.environ.get("THEROCK_PATCH_TAG", "amd-mainline")
+    base = repo_dir / "patches" / patch_tag / sub_name
     if not base.exists():
         return []
     return [str(p.relative_to(repo_dir)) for p in sorted(base.glob("*.patch"))]

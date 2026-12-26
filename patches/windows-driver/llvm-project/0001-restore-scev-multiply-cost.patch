@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob Lambert <jacob.lambert@amd.com>
+Date: Fri, 18 Dec 2026 16:07:04 -0800
+Subject: [PATCH 1/3] Restore the earlier SCEV multiply cost for Windows
+ drivers
+
+The Windows driver configuration validated for 10.3 uses the multiply cost for scMulExpr, including when one operand is -1 or a power of two. Keep that decision for loop unrolling in this configuration while the newer upstream model is evaluated on driver workloads.
+
+Upstream change: https://github.com/llvm/llvm-project/commit/dd4360d29230d23188ddf581e4897705b2c4f771
+
+diff --git a/llvm/lib/Transforms/Utils/ScalarEvolutionExpander.cpp b/llvm/lib/Transforms/Utils/ScalarEvolutionExpander.cpp
+index 86fc304fe3ca..152b40c701bf 100644
+--- a/llvm/lib/Transforms/Utils/ScalarEvolutionExpander.cpp
++++ b/llvm/lib/Transforms/Utils/ScalarEvolutionExpander.cpp
+@@ -2054,26 +2054,12 @@ template<typename T> static InstructionCost costAndCollectOperands(
+   case scAddExpr:
+     Cost = ArithCost(Instruction::Add, S->getNumOperands() - 1);
+     break;
+-  case scMulExpr: {
+-    // Match the actual expansion in visitMulExpr: multiply by -1 is
+-    // expanded as a negate (sub 0, x), and multiply by a power of 2 is
+-    // expanded as a shift.  Only handle the common two-operand case with a
+-    // constant LHS; for everything else fall back to the pessimistic
+-    // all-multiplies estimate.
+-    // TODO: this is still pessimistic for the general case because of the
+-    // Bin Pow algorithm actually used by the expander, see
+-    // SCEVExpander::visitMulExpr(), ExpandOpBinPowN().
+-    unsigned OpCode = Instruction::Mul;
+-    if (S->getNumOperands() == 2)
+-      if (auto *SC = dyn_cast<SCEVConstant>(S->getOperand(0))) {
+-        if (SC->getAPInt().isAllOnes()) // -1
+-          OpCode = Instruction::Sub;
+-        else if (SC->getAPInt().isPowerOf2())
+-          OpCode = Instruction::Shl;
+-      }
+-    Cost = ArithCost(OpCode, S->getNumOperands() - 1);
++  case scMulExpr:
++    // TODO: this is a very pessimistic cost modelling for Mul,
++    // because of Bin Pow algorithm actually used by the expander,
++    // see SCEVExpander::visitMulExpr(), ExpandOpBinPowN().
++    Cost = ArithCost(Instruction::Mul, S->getNumOperands() - 1);
+     break;
+-  }
+   case scSMaxExpr:
+   case scUMaxExpr:
+   case scSMinExpr:
+diff --git a/llvm/test/Transforms/IndVarSimplify/X86/loop-invariant-conditions.ll b/llvm/test/Transforms/IndVarSimplify/X86/loop-invariant-conditions.ll
+index 8b50cdab0007..577c82d9ca31 100644
+--- a/llvm/test/Transforms/IndVarSimplify/X86/loop-invariant-conditions.ll
++++ b/llvm/test/Transforms/IndVarSimplify/X86/loop-invariant-conditions.ll
+@@ -521,13 +521,11 @@ for.end:                                          ; preds = %if.end, %entry
+ define void @test3_neg(i64 %start) {
+ ; CHECK-LABEL: @test3_neg(
+ ; CHECK-NEXT:  entry:
+-; CHECK-NEXT:    [[SMAX:%.*]] = call i64 @llvm.smax.i64(i64 [[START:%.*]], i64 -1)
+-; CHECK-NEXT:    [[TMP0:%.*]] = add i64 [[SMAX]], 1
+ ; CHECK-NEXT:    br label [[LOOP:%.*]]
+ ; CHECK:       loop:
+-; CHECK-NEXT:    [[INDVARS_IV:%.*]] = phi i64 [ [[START]], [[ENTRY:%.*]] ], [ [[INDVARS_IV_NEXT:%.*]], [[LOOP]] ]
+-; CHECK-NEXT:    [[INDVARS_IV_NEXT]] = add i64 [[INDVARS_IV]], 1
+-; CHECK-NEXT:    [[CMP1:%.*]] = icmp ne i64 [[INDVARS_IV_NEXT]], [[TMP0]]
++; CHECK-NEXT:    [[INDVARS_IV:%.*]] = phi i64 [ [[START:%.*]], [[ENTRY:%.*]] ], [ [[INDVARS_IV_NEXT:%.*]], [[LOOP]] ]
++; CHECK-NEXT:    [[INDVARS_IV_NEXT]] = add nsw i64 [[INDVARS_IV]], 1
++; CHECK-NEXT:    [[CMP1:%.*]] = icmp slt i64 [[INDVARS_IV]], -1
+ ; CHECK-NEXT:    br i1 [[CMP1]], label [[LOOP]], label [[FOR_END:%.*]]
+ ; CHECK:       for.end:
+ ; CHECK-NEXT:    ret void
+diff --git a/llvm/test/Transforms/LoopUnroll/AMDGPU/scev-mul-expansion-cost.ll b/llvm/test/Transforms/LoopUnroll/AMDGPU/scev-mul-expansion-cost.ll
+deleted file mode 100644
+index 6abd5d37b1bf..000000000000
+--- a/llvm/test/Transforms/LoopUnroll/AMDGPU/scev-mul-expansion-cost.ll
++++ /dev/null
+@@ -1,39 +0,0 @@
+-; RUN: opt -S -passes=loop-unroll -unroll-runtime < %s | FileCheck %s
+-
+-; The trip count SCEV for "for (i = start; i < end; i++)" is
+-; (-1 * start) + end.  The SCEV expansion cost model should recognize that
+-; (-1 * X) is expanded as a negate (sub 0, X), not a real multiply.  On
+-; targets where i32 mul is expensive (e.g. AMDGPU quarter-rate), the old
+-; cost model would over-count this as a mul (cost 4) exceeding the default
+-; budget of 4, and reject runtime unrolling.  With the fix, it's costed as
+-; a sub (cost 1), well within budget.
+-
+-; AMDGPU is used because its i32 mul has a cost of 4,
+-; making the over-counting observable against the default budget of 4.
+-target triple = "amdgpu7.00-amd-amdhsa"
+-
+-; CHECK-LABEL: @offset_start_loop
+-; The loop should be runtime-unrolled 8x (prologue + main unrolled body).
+-; CHECK: %xtraiter = and i32 %{{.*}}, 7
+-; CHECK: loop.prol:
+-; CHECK: loop:
+-; CHECK: %iv.next.7 = add nsw i32 %iv, 8
+-define void @offset_start_loop(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %start, i32 %end) {
+-entry:
+-  %cmp = icmp slt i32 %start, %end
+-  br i1 %cmp, label %loop, label %exit
+-
+-loop:
+-  %iv = phi i32 [ %start, %entry ], [ %iv.next, %loop ]
+-  %idx = sext i32 %iv to i64
+-  %gep.in = getelementptr inbounds float, ptr addrspace(1) %in, i64 %idx
+-  %val = load float, ptr addrspace(1) %gep.in, align 4
+-  %gep.out = getelementptr inbounds float, ptr addrspace(1) %out, i64 %idx
+-  store float %val, ptr addrspace(1) %gep.out, align 4
+-  %iv.next = add nsw i32 %iv, 1
+-  %cond = icmp slt i32 %iv.next, %end
+-  br i1 %cond, label %loop, label %exit
+-
+-exit:
+-  ret void
+-}
