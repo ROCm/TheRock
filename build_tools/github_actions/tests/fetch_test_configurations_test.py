@@ -226,7 +226,8 @@ class FetchTestConfigurationsTest(unittest.TestCase):
         fetch_test_configurations.run()
         unlabelled = {c["job_name"] for c in self._get_components()}
 
-        self.assertEqual(jobs, unlabelled | {"rccl"})
+        # rccl-host has base_project "rccl", so the label selects it too.
+        self.assertEqual(jobs, unlabelled | {"rccl", "rccl-host"})
 
     def test_label_inside_the_scope_does_not_shrink_it(self):
         # test:rocblas on a rocblas change says nothing the diff did not already
@@ -1118,6 +1119,75 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             self.assertIn("hipblaslt-solution-indices", self._selected_names())
         with patch.dict(os.environ, TEST_LABELS='["test:hipblaslt-solution-indices"]'):
             self.assertEqual(self._selected_names(), {"hipblaslt-solution-indices"})
+
+    # -----------------------
+    # rccl-host: RCCL's CPU-only host unit tests
+    # -----------------------
+
+    def _rccl_jobs(self, **env):
+        """Select for an RCCL change with env applied; return the rccl* jobs by name."""
+        os.environ.update(
+            PROJECTS_TO_TEST="rccl", TEST_RUNS_ON_CPU="linux-cpu-test-runner", **env
+        )
+        fetch_test_configurations.run()
+        return {
+            job["job_name"]: job
+            for job in self._get_components()
+            if job["job_name"].startswith("rccl")
+        }
+
+    def test_rccl_host_runs_with_rccl_on_the_cpu_runner(self):
+        job = self._rccl_jobs()["rccl-host"]
+        self.assertTrue(job["linux_cpu_runner"])
+        self.assertEqual(job["test_runner"], "linux-cpu-test-runner")
+        self.assertNotIn("/dev/kfd", job["container_options"])
+        self.assertFalse(job.get("expect_failure"))
+        self.assertEqual(job["shard_arr"], [1])
+
+    def test_rccl_host_runs_at_every_tier(self):
+        for test_type in ("quick", "standard", "comprehensive", "full"):
+            with self.subTest(test_type=test_type):
+                self.assertIn("rccl-host", self._rccl_jobs(TEST_TYPE=test_type))
+
+    def test_rccl_host_runs_when_gpu_tests_are_gated(self):
+        jobs = self._rccl_jobs(TEST_RUNS_ON="")
+        self.assertIn("rccl-host", jobs)
+        self.assertNotIn("rccl", jobs)
+
+    def test_rccl_host_runs_only_on_gfx94x(self):
+        # The binaries are the same for every family, so one family runs them.
+        for families, target in (
+            ("gfx950-dcgpu", "gfx950"),
+            ("gfx110X-all", "gfx1100"),
+            ("gfx125X-dcgpu", "gfx1250"),
+        ):
+            with self.subTest(families=families):
+                jobs = self._rccl_jobs(AMDGPU_FAMILIES=families, AMDGPU_TARGETS=target)
+                self.assertNotIn("rccl-host", jobs)
+
+    def test_rccl_host_not_scheduled_on_sanitizer_builds(self):
+        for build_variant in (
+            "asan",
+            "host-asan",
+            "asan-debug",
+            "host-asan-debug",
+            "tsan",
+        ):
+            with self.subTest(build_variant=build_variant):
+                jobs = self._rccl_jobs(BUILD_VARIANT=build_variant)
+                self.assertNotIn("rccl-host", jobs)
+        self.assertIn("rccl-host", self._rccl_jobs(BUILD_VARIANT="release"))
+
+    def test_rccl_host_selected_by_its_label_and_by_the_rccl_label(self):
+        for label in ("test:rccl-host", "test:rccl"):
+            with self.subTest(label=label):
+                os.environ.update(PROJECTS_TO_TEST="*", TEST_LABELS=json.dumps([label]))
+                self.assertIn("rccl-host", self._selected_names())
+
+    def test_rccl_host_not_selected_on_windows(self):
+        sys.argv = ["fetch_test_configurations.py", "--platform=windows"]
+        os.environ["PROJECTS_TO_TEST"] = "rccl"
+        self.assertNotIn("rccl-host", self._selected_names())
 
     def test_skip_build_variant_only_drops_listed_variants(self):
         self._inject_job("asan-incompatible", skip_build_variant=["asan"])

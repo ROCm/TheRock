@@ -3,6 +3,10 @@
 include = [
   "share/rccl/**",
 ]
+exclude = [
+  # Fake providers the host unit tests load; they belong to 'test'.
+  "lib/rccl/test/**",
+]
 [components.run."comm-libs/rccl/stage"]
 include = [
   "bin/rcclras",
@@ -13,6 +17,11 @@ include = [
 [components.test."comm-libs/rccl/stage"]
 include = [
   "bin/rccl-UnitTests",
+  # CPU-only host unit tests: rccl-UnitTestsHostAll runs the binaries that
+  # bin/micro/host_test_binaries.txt lists. Run by the rccl-host test job.
+  "bin/rccl-UnitTestsHostAll",
+  "bin/micro/**",
+  "lib/rccl/test/**",
 ]
 
 # rccl-tests
