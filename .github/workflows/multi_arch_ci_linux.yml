@@ -463,6 +463,12 @@ jobs:
       build_runs_on: ${{ fromJSON(inputs.build_config).build_runs_on_large }}
       repository: ${{ inputs.repository }}
       ref: ${{ inputs.ref }}
+      # Automatic for PyTorch changes, opt-in via ci:test-pytorch otherwise.
+      # configure_pytorch_release_matrix.py owns the coverage policy and
+      # resolves it per row against that row's built families; forward it
+      # verbatim. Rows stay at test_level 'none' when the tests do not run.
+      test_level: ${{ matrix.test_level }}
+      test_amdgpu_families: ${{ matrix.test_amdgpu_families }}
     permissions:
       contents: read
       id-token: write

@@ -101,7 +101,11 @@ from configure_ci_path_filters import (
     load_skip_ci_patterns_for_external_repo,
 )
 from configure_jax_release_matrix import generate_jax_matrix_for_release_type
-from configure_pytorch_release_matrix import generate_pytorch_matrix_for_release_type
+from configure_pytorch_release_matrix import (
+    generate_pytorch_matrix_for_release_type,
+    TEST_PYTORCH_ALL_LABEL,
+    TEST_PYTORCH_STANDARD_LABEL,
+)
 from configure_rocm_python_test_matrix import build_rocm_python_test_matrix
 from github_actions_api import (
     GitHubAPIError,
@@ -343,6 +347,14 @@ DRAFT_SKIP_SUMMARY_FAILURE = (
     "Re-run failed jobs does not, because it keeps the setup result that skipped."
 )
 
+# Testing PyTorch wheels costs a GPU runner on top of the build, so it stays
+# opt-in for changes that do not touch external-builds/pytorch. Use it when a
+# change is expected to reach PyTorch, so breakage surfaces here instead of in
+# a later bump PR. Implies ci:build-pytorch. The labels that widen an opt-in
+# (TEST_PYTORCH_ALL_LABEL, TEST_PYTORCH_STANDARD_LABEL) belong to the matrix
+# policy and live in configure_pytorch_release_matrix.py.
+TEST_PYTORCH_LABEL = "ci:test-pytorch"
+
 
 def _expand_test_label(label: str) -> list[str]:
     """Expand a test label into the matrix jobs it selects, as the matrix does.
@@ -487,6 +499,17 @@ class CIInputs:
             skip_label = f"ci:skip-{job}"
             if build_label in self.pr_labels and skip_label in self.pr_labels:
                 raise ValueError(f"{build_label} conflicts with {skip_label}")
+
+        # ci:test-pytorch implies the build, so it conflicts with the skip.
+        if TEST_PYTORCH_LABEL in self.pr_labels and "ci:skip-pytorch" in self.pr_labels:
+            raise ValueError(f"{TEST_PYTORCH_LABEL} conflicts with ci:skip-pytorch")
+
+        # These only widen an existing opt-in; alone they would silently do nothing.
+        for widening_label in (TEST_PYTORCH_ALL_LABEL, TEST_PYTORCH_STANDARD_LABEL):
+            if widening_label in self.pr_labels and (
+                TEST_PYTORCH_LABEL not in self.pr_labels
+            ):
+                raise ValueError(f"{widening_label} requires {TEST_PYTORCH_LABEL}")
 
         if "ci:skip-rocm" in self.pr_labels:
             conflicts = {
@@ -1851,7 +1874,8 @@ def decide_jobs(
             build_jax_action = JobAction.SKIP
 
     # Explicit labels override the inputs and implicit path selection.
-    if "ci:build-pytorch" in pr_labels:
+    # ci:test-pytorch implies the build: the tests install this run's wheels.
+    if "ci:build-pytorch" in pr_labels or TEST_PYTORCH_LABEL in pr_labels:
         build_pytorch_action = JobAction.RUN
     elif "ci:skip-pytorch" in pr_labels:
         build_pytorch_action = JobAction.SKIP
@@ -1859,6 +1883,16 @@ def decide_jobs(
         build_jax_action = JobAction.RUN
     elif "ci:skip-jax" in pr_labels:
         build_jax_action = JobAction.SKIP
+
+    # Changes to external-builds/pytorch test themselves. For everything else
+    # the tests are opt-in, since they cost a GPU runner on top of the build.
+    # Either way there must be wheels to test, so ci:skip-pytorch still wins.
+    test_pytorch_action = (
+        JobAction.RUN
+        if build_pytorch_action == JobAction.RUN
+        and (TEST_PYTORCH_LABEL in pr_labels or "pytorch" in affected_jobs)
+        else JobAction.SKIP
+    )
 
     if use_published_rocm_for_changes or "ci:skip-rocm" in pr_labels:
         if ci_inputs.build_variant != "release":
@@ -1873,7 +1907,7 @@ def decide_jobs(
             test_rocm=TestRocmDecision(action=JobAction.SKIP),
             build_rocm_python=JobGroupDecision(action=JobAction.PREBUILT),
             build_pytorch=JobGroupDecision(action=build_pytorch_action),
-            test_pytorch=JobGroupDecision(action=build_pytorch_action),
+            test_pytorch=JobGroupDecision(action=test_pytorch_action),
             build_jax=JobGroupDecision(action=build_jax_action),
         )
 
@@ -2057,7 +2091,7 @@ def decide_jobs(
         test_rocm=test_rocm,
         build_rocm_python=JobGroupDecision(action=JobAction.RUN),
         build_pytorch=JobGroupDecision(action=build_pytorch_action),
-        test_pytorch=JobGroupDecision(action=build_pytorch_action),
+        test_pytorch=JobGroupDecision(action=test_pytorch_action),
         build_jax=JobGroupDecision(action=build_jax_action),
         auto_stage_reuse=auto_stage_reuse,
     )
@@ -2413,11 +2447,16 @@ def _expand_build_config_for_platform(
     pytorch_build_matrix: list[dict[str, str]] = []
     build_pytorch = jobs.build_pytorch.action == JobAction.RUN
     if build_pytorch:
+        # The test policy rides on the build matrix rows that schedule the
+        # builds it tests, so every path that empties the matrix also drops
+        # the tests.
         pytorch_build_matrix = generate_pytorch_matrix_for_release_type(
             release_type=ci_inputs.release_type,
             amdgpu_families=dist_amdgpu_families,
             platform=platform,
             python_versions=ci_inputs.python_versions or None,
+            test_pytorch=jobs.test_pytorch.action == JobAction.RUN,
+            pr_labels=ci_inputs.pr_labels,
         )
         # Flip back to False if the generated matrix is empty.
         build_pytorch = bool(pytorch_build_matrix)
