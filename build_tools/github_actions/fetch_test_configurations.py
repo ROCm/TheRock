@@ -276,6 +276,7 @@ _POOL_EXCLUDED_LABELS = {
     "hip-tests": _CRUSOE_LABELS,
     "libhipcxx_amdclang": _CRUSOE_LABELS,
     "rocprofiler-systems": _CRUSOE_LABELS,
+    "kfdtest": _CRUSOE_LABELS,
     # GetGpuCpuLinks* cannot read other GPUs' KFD topology under the per-GPU
     # device cgroup. TODO(ROCm/rocm-systems#16410): remove once amdsmi is fixed.
     "amdsmi": _CRUSOE_LABELS,
@@ -1532,6 +1533,19 @@ test_matrix = {
             "linux": 1,
             "windows": 1,
             "wsl": 1,
+        },
+    },
+    # kfdtest tests
+    "kfdtest": {
+        "job_name": "kfdtest",
+        "fetch_artifact_args": "--kfdtest --tests",
+        "timeout_minutes": 60,
+        "test_script": f"python {_get_script_path('test_kfdtest.py')}",
+        "platform": ["linux"],
+        # Kept off gfx125X while that family is in bring-up.
+        "exclude_family": {"linux": ["gfx125X-dcgpu"]},
+        "total_shards_dict": {
+            "linux": 1,
         },
     },
     # hipTensor tests

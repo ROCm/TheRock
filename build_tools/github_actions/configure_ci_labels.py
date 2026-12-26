@@ -152,6 +152,7 @@ CI_LABELS: list[Label] = [
     Label("test:libhipcxx_hiprtc", COLOR_TEST, "Run full tests for libhipcxx_hiprtc"),
     Label("test:hip-tests", COLOR_TEST, "Run hip-tests"),
     Label("test:rocrtst", COLOR_TEST, "Run rocrtst tests"),
+    Label("test:kfdtest", COLOR_TEST, "Run kfdtest tests"),
     Label("test:origami", COLOR_TEST, "Run origami tests"),
     Label("test:rocdecode", COLOR_TEST, "Run rocdecode tests"),
     Label("test:rocjpeg", COLOR_TEST, "Run rocjpeg tests"),
