@@ -280,6 +280,7 @@ class TestCIInputs(unittest.TestCase):
                 "amdsmi",
                 "aqlprofile",
                 "hip-tests",
+                "ocltst",
                 "profiler-hub",
                 "rocprofiler-sdk",
                 "rocrtst",

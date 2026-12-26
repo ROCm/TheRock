@@ -90,6 +90,7 @@ TEST_ONLY_TARGET_STAGES: dict[str, str] = {
     "libhipcxx_hiprtc": "math-libs",  # libhipcxx test mode
     "hipdnn_install": "math-libs",  # consumes the hipdnn artifact
     "hipdnn-cudnn-samples": "math-libs",  # consumes the hipdnn artifact
+    "ocltst": "runtime-tests",  # OpenCL runtime test suite
 }
 
 # Exempt from that totality: sanity is gated on no one stage, and the
@@ -579,6 +580,25 @@ test_matrix = {
         "total_shards_dict": {
             "linux": 1,
         },
+    },
+    # ocltst (OpenCL suite shipped with core-ocl). Runs on every tier: the
+    # quick tier trims the long-running cases (QUICK_EXCLUDES in
+    # test_ocltst.py), every other tier runs the whole suite. Further
+    # filtering is tracked in https://github.com/ROCm/TheRock/issues/4192.
+    "ocltst": {
+        "job_name": "ocltst",
+        "fetch_artifact_args": "--ocltst --tests",
+        "timeout_minutes": 30,
+        "test_script": f"python {_get_script_path('test_ocltst.py')}",
+        "platform": ["linux", "windows"],
+        "total_shards_dict": {
+            "linux": 1,
+            "windows": 1,
+        },
+        # System OpenCL ICD loader (Linux only). Keep the digest in sync with
+        # the "sanity" entry above, which uses the same image.
+        "container_image": "ghcr.io/rocm/no_rocm_image_ubuntu24_04_ocl_rt@sha256:f7f293a91b8bcf68d7a4afa715578eb252e0455e56e2df3dfab6921bcc5dbd80",
+        "container_options": ["--cap-add=SYS_PTRACE", "--cap-add=SYS_NICE"],
     },
     # BLAS tests
     "rocblas": {
