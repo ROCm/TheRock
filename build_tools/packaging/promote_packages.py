@@ -89,6 +89,8 @@ import argparse
 import datetime
 import fileinput
 import functools
+import hashlib
+import json
 import importlib.util
 import pathlib
 import re
@@ -117,6 +119,9 @@ change_wheel_version = importlib.util.module_from_spec(spec)
 if spec.loader is None:
     raise AssertionError("No loader for change_wheel_version")
 spec.loader.exec_module(change_wheel_version)
+
+sys.path.insert(0, str(build_tools_dir))
+from _therock_utils.python_bindings import binding_import_package
 
 if not hasattr(change_wheel_version, "change_wheel_version"):
     raise ImportError(
@@ -167,6 +172,11 @@ Wheels version is determined by python library to interact with the wheel.
 For tar.gz., the version is extract from <.tar.gz>/PKG-INFO file.
 """,
         usage="python ./build_tools/packaging/promote_packages.py --input-dir=./release_candidates/rc1/ --delete-old-on-success",
+    )
+    parser.add_argument(
+        "--binding-validation-dir",
+        type=pathlib.Path,
+        help="CPU and post-publication GPU reports required for stable binding promotion",
     )
     parser.add_argument(
         "--input-dir",
@@ -942,6 +952,7 @@ def _apply_keep_list_to_dist_info_py(path: pathlib.Path, keep_archs: list[str]) 
 # whose Provides-Extra/Requires-Dist or AVAILABLE_TARGET_FAMILIES entries we
 # may need to trim.
 GFX_AWARE_WHEEL_PREFIXES = (
+    "rocm_origami-",
     "rocm-",  # tar.gz sdist
     "rocm_sdk_",  # core, libraries, devel
     "rocm_profiler-",
@@ -1047,8 +1058,9 @@ def wheel_change_extra_files(
         if "rocm" not in str(new_version)
         else str(new_version).split("rocm")[-1]
     )
-    float_rocm_dependency_patch = dest_version == "release" and is_torch_package_name(
-        package_name_no_version
+    binding_package = binding_import_package(package_name_no_version)
+    float_rocm_dependency_patch = dest_version == "release" and (
+        is_torch_package_name(package_name_no_version) or binding_package is not None
     )
 
     print("    Changing ROCm-specific files that contain the version")
@@ -1078,7 +1090,10 @@ def wheel_change_extra_files(
     files_to_float: list[pathlib.Path] = []
 
     # rocm packages needing extra handling
-    if new_dir_path.name.startswith("rocm"):
+    if binding_package:
+        files_to_change = []
+        files_to_float = [new_dir_path / binding_package / "_rocm_init.py"]
+    elif new_dir_path.name.startswith("rocm"):
         files_to_change = [
             new_dir_path / package_name_no_version / "_dist_info.py",
         ]
@@ -1156,6 +1171,7 @@ def promote_wheel(
     dest_version: str = "release",
     multi_arch_targets: list[str] | None = None,
     skip_version_promotion: bool = False,
+    binding_validation_dir: pathlib.Path | None = None,
 ) -> bool:
     print(f"Promoting whl from rc to final: {filename}")
 
@@ -1219,6 +1235,12 @@ def promote_wheel(
     print(f"  New local version: {new_local_version}")
 
     print("  Starting to execute version change")
+    validation_reports = None
+    original_digest = hashlib.sha256(filename.read_bytes()).hexdigest()
+    if binding_import_package(original_wheel.name) and dest_version == "release":
+        from github_actions.origami_release import verify_release_receipts
+
+        validation_reports = verify_release_receipts(filename, binding_validation_dir)
     new_wheel_path = change_wheel_version.change_wheel_version(
         filename,
         new_base_version,
@@ -1229,6 +1251,21 @@ def promote_wheel(
 
     new_wheel = Wheel(new_wheel_path)
     new_version = Version(new_wheel.version)
+    if validation_reports is not None:
+        pathlib.Path(new_wheel_path).with_suffix(".promotion.json").write_text(
+            json.dumps(
+                {
+                    "validated_filename": filename.name,
+                    "validated_sha256": original_digest,
+                    "promoted_sha256": hashlib.sha256(
+                        pathlib.Path(new_wheel_path).read_bytes()
+                    ).hexdigest(),
+                    "validation_reports": validation_reports,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
     print(f"New wheel has {new_version} and path is {new_wheel_path}")
     return True
 
@@ -1416,6 +1453,7 @@ def main(
                     dest_version=dest_version,
                     multi_arch_targets=multi_arch_targets,
                     skip_version_promotion=skip_version_promotion,
+                    binding_validation_dir=args.binding_validation_dir,
                 )
                 and delete
             ):
