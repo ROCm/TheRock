@@ -82,6 +82,10 @@ families in parallel, producing identically-named log files (e.g.,
     logs/packaging/wheels/                      (ROCm Python package builds)
         {package}.log                           (one per package, including success)
 
+    logs/tests/{artifact_group}/{amdgpu_family}/{test_platform}/{component}/{test_type}/run-{test_run_id}/attempt-{attempt}/shard-{shard}/
+        provenance.json                         (run IDs, repository/SHA, and shard metadata)
+        <component-written files>               (opt-in structured test outputs, e.g. JSON reports)
+
     packages/deb/                               (APT repository)
         pool/main/
             *.deb
@@ -114,6 +118,10 @@ families in parallel, producing identically-named log files (e.g.,
         therock-dist-{platform}-{family}-{version}.tar.gz
         therock-dist-{platform}-multiarch-{version}.tar.gz  (KPACK split only)
 ```
+
+The top-level run ID identifies the build. Under `logs/tests/`, `test_run_id`
+identifies the workflow that tested that build. Separate dispatches each start at
+attempt 1. A partial rerun publishes only the shards that ran in that attempt.
 
 Example for a run with compiler-runtime + runtime-tests + math-libs stages:
 
@@ -213,6 +221,27 @@ root.log_stage_dir(stage_name="compiler-runtime")  # generic stage, no family
 root.log_file(artifact_group="gfx94X-dcgpu", filename="build.log")
 root.log_index(artifact_group="gfx94X-dcgpu")
 root.build_observability(artifact_group="gfx94X-dcgpu")
+root.test_outputs_root()
+root.test_outputs_dir(
+    artifact_group="multi-arch-release",
+    amdgpu_family="gfx94X-dcgpu",
+    test_platform="linux",
+    component="hipkernelprovider",
+    test_type="standard",
+    test_run_id="67890",
+    attempt=1,
+    shard=1,
+)
+root.test_outputs_index(
+    artifact_group="multi-arch-release",
+    amdgpu_family="gfx94X-dcgpu",
+    test_platform="linux",
+    component="hipkernelprovider",
+    test_type="standard",
+    test_run_id="67890",
+    attempt=1,
+    shard=1,
+)
 root.manifest_dir(artifact_group="gfx94X-dcgpu")
 root.manifest(artifact_group="gfx94X-dcgpu")
 root.native_linux_packages(
@@ -270,17 +299,18 @@ To add a new output type:
 
 ### Upload scripts
 
-| File                                                                                        | Uses                                                                          |
-| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| [`post_build_upload.py`](/build_tools/github_actions/post_build_upload.py)                  | `WorkflowOutputRoot` + `StorageBackend` for artifacts, logs, manifests        |
-| [`upload_package_repo.py`](/build_tools/packaging/linux/upload_package_repo.py)             | `WorkflowOutputRoot.native_linux_packages()` for deb/rpm package repositories |
-| [`upload_repo_setup_package.py`](/build_tools/packaging/linux/upload_repo_setup_package.py) | `WorkflowOutputRoot.repo_setup_package()` for the amd-repo-setup package      |
-| [`upload_package_repo.py`](/build_tools/packaging/windows/upload_package_repo.py)           | `WorkflowOutputRoot.native_windows_packages()` for msi installers             |
-| [`post_stage_upload.py`](/build_tools/github_actions/post_stage_upload.py)                  | `WorkflowOutputRoot` + `StorageBackend` for multi-arch stage logs             |
-| [`upload_tarballs.py`](/build_tools/github_actions/upload_tarballs.py)                      | `WorkflowOutputRoot` + `StorageBackend` for tarballs                          |
-| [`upload_python_packages.py`](/build_tools/github_actions/upload_python_packages.py)        | `WorkflowOutputRoot` + `StorageBackend` for Python wheels and sdists          |
-| [`upload_pytorch_manifest.py`](/build_tools/github_actions/upload_pytorch_manifest.py)      | `WorkflowOutputRoot` + `StorageBackend` for PyTorch manifests                 |
-| [`upload_test_report_script.py`](/build_tools/github_actions/upload_test_report_script.py)  | `WorkflowOutputRoot` for S3 base URI (upload not yet migrated to backend)     |
+| File                                                                                        | Uses                                                                                                     |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| [`post_build_upload.py`](/build_tools/github_actions/post_build_upload.py)                  | `WorkflowOutputRoot` + `StorageBackend` for artifacts, logs, manifests                                   |
+| [`upload_package_repo.py`](/build_tools/packaging/linux/upload_package_repo.py)             | `WorkflowOutputRoot.native_linux_packages()` for deb/rpm package repositories                            |
+| [`upload_repo_setup_package.py`](/build_tools/packaging/linux/upload_repo_setup_package.py) | `WorkflowOutputRoot.repo_setup_package()` for the amd-repo-setup package                                 |
+| [`upload_package_repo.py`](/build_tools/packaging/windows/upload_package_repo.py)           | `WorkflowOutputRoot.native_windows_packages()` for msi installers                                        |
+| [`post_stage_upload.py`](/build_tools/github_actions/post_stage_upload.py)                  | `WorkflowOutputRoot` + `StorageBackend` for multi-arch stage logs                                        |
+| [`upload_tarballs.py`](/build_tools/github_actions/upload_tarballs.py)                      | `WorkflowOutputRoot` + `StorageBackend` for tarballs                                                     |
+| [`upload_python_packages.py`](/build_tools/github_actions/upload_python_packages.py)        | `WorkflowOutputRoot` + `StorageBackend` for Python wheels and sdists                                     |
+| [`upload_pytorch_manifest.py`](/build_tools/github_actions/upload_pytorch_manifest.py)      | `WorkflowOutputRoot` + `StorageBackend` for PyTorch manifests                                            |
+| [`upload_test_report_script.py`](/build_tools/github_actions/upload_test_report_script.py)  | `WorkflowOutputRoot` for S3 base URI (upload not yet migrated to backend)                                |
+| [`upload_test_outputs.py`](/build_tools/github_actions/upload_test_outputs.py)              | `WorkflowOutputRoot` + `StorageBackend` for two-hop staging and S3 collection of structured test outputs |
 
 ### Download scripts
 
