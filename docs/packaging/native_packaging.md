@@ -63,12 +63,27 @@ By default, the packaging build/staging directory and the artifacts
 directory are removed after packaging completes. To keep both around, e.g.
 to debug a failed packaging run, use the `--no-clean-build` option.
 
+## Package architecture
+
+By default the architecture of each produced package is derived from the
+machine running the packaging build:
+
+- DEB: the Debian architecture reported by `dpkg --print-architecture`
+  (for example `amd64`, `ppc64el`, `arm64`).
+- RPM: the machine architecture reported by `platform.machine()`
+  (for example `x86_64`, `ppc64le`, `aarch64`).
+
+Pass `--arch <uname -m value>` to `build_package.py` to override this and
+stamp a specific target architecture instead (for example `--arch x86_64`).
+The value uses `uname -m` spelling; for DEB it is mapped to the corresponding
+Debian name. This is intended for future cross-compilation flows, where the
+build-host architecture differs from the target.
+
 ## Fields in package.json
 
 Mandatory fields for a package entry in package.json.
 
 - Package: The name of the package to be created.
-- Architecture: The architecture of the package.
 - Maintainer: The maintainer of the package.
 - Description_Short: A short summary of the package.
 - Description_Long: A detailed description of the package.
