@@ -46,6 +46,19 @@ skip_tests = {
             "test_custom_mempool_free_exception_propagates_from_empty_cache",
         ],
     },
+    "linux": {
+        "cuda": [
+            # test_gds_async_stream_ordered (pytorch main / 2.16 and later only)
+            # hangs test_cuda until the 120-minute step timeout after the
+            # earlier async GDS tests run, because hipFile's async path for
+            # unregistered streams deadlocks since ROCm/rocm-systems#13367.
+            # The fix is ROCm/rocm-systems#17864. Remove this skip once that
+            # fix is in the ROCm nightly used by these tests, and test_cuda
+            # completes with it enabled. See #10367 and #10773. Torch does not
+            # build GDS on Windows.
+            "test_gds_async_stream_ordered",
+        ],
+    },
     "windows": {
         "autograd": [
             # JIT compilation without MSVC installed then device mismatch:
