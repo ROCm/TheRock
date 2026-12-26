@@ -228,15 +228,15 @@ option(THEROCK_COVERAGE_ALL
   "Enable coverage instrumentation for all coverage-enabled projects" OFF)
 
 # Each listed subproject must implement <PROJECT>_ENABLE_COVERAGE with LLVM
-# source-based coverage. hipBLASLt and hipTensor are left out until their
-# instrumented builds link. Test subprojects built from a library's source read
+# source-based coverage. hipTensor is left out until its instrumented build
+# links. Test subprojects built from a library's source read
 # the library's option, so they are not listed either. See
 # docs/development/code_coverage.md.
 set(THEROCK_COVERAGE_ROCM_LIBRARIES_PROJECTS
   rocRAND hipRAND
   hipCCL rocPRIM hipCUB rocThrust
   rocFFT hipFFT
-  rocBLAS hipBLAS
+  rocBLAS hipBLAS hipBLASLt
   rocSPARSE hipSPARSELt
   rocSOLVER hipSOLVER
   rocWMMA
