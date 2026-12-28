@@ -264,6 +264,20 @@ jobs:
         run: | # zizmor: ignore[template-injection]
           ${{ fromJSON(inputs.component).test_script }}
 
+      - name: Upload hipBLASLt solution-index reports
+        if: >-
+          ${{ !cancelled() &&
+              fromJSON(inputs.component).job_name == 'hipblaslt-solution-indices' &&
+              (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hipblaslt-solution-indices-${{ inputs.amdgpu_families }}-${{ inputs.build_variant }}-shard${{ matrix.shard }}-attempt${{ github.run_attempt }}
+          path: |
+            ${{ env.OUTPUT_ARTIFACTS_DIR }}/solution-index-results/**/results.json
+            ${{ env.OUTPUT_ARTIFACTS_DIR }}/solution-index-results/**/stdout.log
+            ${{ env.OUTPUT_ARTIFACTS_DIR }}/solution-index-results/**/discovery.log
+
       - name: Print test reproduction command
         if: ${{ failure() && steps.test.outcome == 'failure' }}
         env:
