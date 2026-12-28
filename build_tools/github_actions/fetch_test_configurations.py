@@ -1106,6 +1106,9 @@ test_matrix = {
     # linux_cpu_runner: no scarce GPU test runner needed; uses the default no_rocm Ubuntu container.
     "miopen-dbsync": {
         "job_name": "miopen-dbsync",
+        # gfx1201 StaticFDBSync rejects an invalid performance configuration.
+        # Tracking in ROCm/TheRock#10967
+        "expect_failure": {"linux": ["gfx120X-all"]},
         # --rocjitsu/--mirage supply bin/mirage, lib/librocjitsu.so, and share/rocjitsu/configs.
         "fetch_artifact_args": "--blas --miopen --rand --tests --rocjitsu --mirage",
         # Standard/comprehensive/full only: "test_types" makes the framework skip this
