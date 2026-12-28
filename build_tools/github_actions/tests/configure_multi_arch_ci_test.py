@@ -1853,7 +1853,12 @@ class TestDecideJobs(unittest.TestCase):
     def test_debug_tools_stage_allows_all_debugger_tests(self):
         self.assertEqual(
             cm._get_allowed_test_labels_for_stages(["debug-tools"]),
-            ["rocgdb-cpu", "rocgdb-gpu", "rocr-debug-agent"],
+            [
+                "rocgdb-cpu",
+                "rocgdb-gpu",
+                "rocr-debug-agent-cpu",
+                "rocr-debug-agent-gpu",
+            ],
         )
 
     def test_math_libs_stage_allows_hipblaslt_rocjitsu_race_label(self):
