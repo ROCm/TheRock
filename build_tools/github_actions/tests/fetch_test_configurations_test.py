@@ -870,9 +870,10 @@ class FetchTestConfigurationsTest(unittest.TestCase):
             {"gfx942", "gfx950", "gfx90a"}, set(config["include_family"]["linux"])
         )
 
-    def test_miopen_dbsync_declares_no_advisory_families(self):
-        config = fetch_test_configurations.test_matrix["miopen-dbsync"]
-        self.assertNotIn("expect_failure", config)
+    def test_miopen_dbsync_gfx120x_is_advisory(self):
+        job = self._dbsync_job("gfx120X-all", False, ["gfx1200", "gfx1201"])
+        self.assertIsNotNone(job)
+        self.assertIs(job["expect_failure"], True)
 
     def test_miopen_dbsync_gfx90a_scheduled_on_cpu_runner_when_gpu_gated(self):
         job = self._dbsync_job("gfx90a", True, "gfx90a")
