@@ -114,3 +114,10 @@ configure_file(
 )
 
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libcap-config.cmake" DESTINATION lib/cmake/Libcap)
+
+# License texts, shipped with the libraries (the lib component).
+install(
+  FILES
+    "${SOURCE_DIR}/License"
+  DESTINATION share/doc/libcap
+)

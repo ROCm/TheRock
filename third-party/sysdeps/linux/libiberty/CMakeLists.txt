@@ -119,3 +119,10 @@ configure_file(
   @ONLY
 )
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libiberty-config.cmake" DESTINATION lib/cmake/libiberty)
+
+# License texts, shipped with the libraries (the lib component).
+install(
+  FILES
+    "${SOURCE_DIR}/libiberty/COPYING.LIB"
+  DESTINATION share/doc/libiberty
+)

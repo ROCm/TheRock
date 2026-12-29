@@ -139,3 +139,12 @@ configure_file(
   @ONLY
 )
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libdw-config.cmake" DESTINATION lib/cmake/libdw)
+
+# License texts, shipped with the libraries (the lib component).
+install(
+  FILES
+    "${SOURCE_DIR}/COPYING"
+    "${SOURCE_DIR}/COPYING-GPLV2"
+    "${SOURCE_DIR}/COPYING-LGPLV3"
+  DESTINATION share/doc/elfutils
+)

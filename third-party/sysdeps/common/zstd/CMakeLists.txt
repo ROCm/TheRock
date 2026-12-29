@@ -152,3 +152,13 @@ add_custom_target(
     "${CMAKE_COMMAND}" --install "${CMAKE_CURRENT_BINARY_DIR}/b"
   ${POST_INSTALL_COMMANDS}
 )
+
+# License texts, shipped with the libraries (the lib component).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  install(
+    FILES
+      "${SOURCE_DIR}/LICENSE"
+      "${SOURCE_DIR}/COPYING"
+    DESTINATION share/doc/zstd
+  )
+endif()

@@ -105,3 +105,11 @@ configure_file(
 )
 
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/numa-config.cmake" DESTINATION lib/cmake/NUMA)
+
+# License texts, shipped with the libraries (the lib component).
+install(
+  FILES
+    "${SOURCE_DIR}/LICENSE.LGPL2.1"
+    "${SOURCE_DIR}/LICENSE.GPL2"
+  DESTINATION share/doc/numactl
+)

@@ -111,3 +111,10 @@ configure_file(
 
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libbacktrace-config.cmake" DESTINATION lib/cmake/libbacktrace)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libbacktrace.pc" DESTINATION lib/pkgconfig)
+
+# License texts, shipped with the libraries (the lib component).
+install(
+  FILES
+    "${SOURCE_DIR}/LICENSE"
+  DESTINATION share/doc/libbacktrace
+)

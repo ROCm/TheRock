@@ -12,18 +12,30 @@ include = [
   "**/bin/*"
 ]
 [components.lib."third-party/sysdeps/linux/bzip2/build/stage"]
+include = [
+  "**/share/doc/bzip2/*",
+]
 
 # elfutils
 [components.lib."third-party/sysdeps/linux/elfutils/build/stage"]
+include = [
+  "**/share/doc/elfutils/*",
+]
 [components.dev."third-party/sysdeps/linux/elfutils/build/stage"]
 
 # libbacktrace
 # Required by amd-dbgapi library.
 [components.lib."third-party/sysdeps/linux/libbacktrace/build/stage"]
+include = [
+  "**/share/doc/libbacktrace/*",
+]
 [components.dev."third-party/sysdeps/linux/libbacktrace/build/stage"]
 
 # libcap
 [components.lib."third-party/sysdeps/linux/libcap/build/stage"]
+include = [
+  "**/share/doc/libcap/*",
+]
 [components.dev."third-party/sysdeps/linux/libcap/build/stage"]
 
 # libdrm
@@ -35,22 +47,37 @@ include = [
 
 # libiberty
 [components.lib."third-party/sysdeps/linux/libiberty/build/stage"]
+include = [
+  "**/share/doc/libiberty/*",
+]
 [components.dev."third-party/sysdeps/linux/libiberty/build/stage"]
 
 # liblzma
 [components.lib."third-party/sysdeps/linux/liblzma/build/stage"]
+include = [
+  "**/share/doc/liblzma/*",
+]
 [components.dev."third-party/sysdeps/linux/liblzma/build/stage"]
 
 # libmnl
 [components.lib."third-party/sysdeps/linux/libmnl/build/stage"]
+include = [
+  "**/share/doc/libmnl/*",
+]
 [components.dev."third-party/sysdeps/linux/libmnl/build/stage"]
 
 # libnl
 [components.lib."third-party/sysdeps/linux/libnl/build/stage"]
+include = [
+  "**/share/doc/libnl/*",
+]
 [components.dev."third-party/sysdeps/linux/libnl/build/stage"]
 
 # numactl
 [components.lib."third-party/sysdeps/linux/numactl/build/stage"]
+include = [
+  "**/share/doc/numactl/*",
+]
 [components.dev."third-party/sysdeps/linux/numactl/build/stage"]
 
 # sqlite3
@@ -59,8 +86,14 @@ include = [
 
 # zlib
 [components.lib."third-party/sysdeps/linux/zlib/build/stage"]
+include = [
+  "**/share/doc/zlib/*",
+]
 [components.dev."third-party/sysdeps/linux/zlib/build/stage"]
 
 # zstd
 [components.lib."third-party/sysdeps/linux/zstd/build/stage"]
+include = [
+  "**/share/doc/zstd/*",
+]
 [components.dev."third-party/sysdeps/linux/zstd/build/stage"]

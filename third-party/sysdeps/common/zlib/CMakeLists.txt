@@ -191,3 +191,12 @@ install(
   DESTINATION lib/cmake/ZLIB
 )
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/zlib.pc" DESTINATION lib/pkgconfig)
+
+# License texts, shipped with the libraries (the lib component).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  install(
+    FILES
+      "${SOURCE_DIR}/LICENSE"
+    DESTINATION share/doc/zlib
+  )
+endif()
