@@ -23,7 +23,7 @@ that subproject's configure.
 Most rocm-libraries projects still use an older option name, such as
 `BUILD_CODE_COVERAGE`, and build uninstrumented until their CMake moves to
 `<PROJECT>_ENABLE_COVERAGE`. Of the projects in the group lists below, only
-hipDNN and hipCCL read the new name so far.
+rocRAND, hipRAND, hipCCL and hipDNN read the new name so far.
 
 ### Enabling a whole group
 
@@ -142,6 +142,12 @@ described in
 [Enabling coverage for a local build](#enabling-coverage-for-a-local-build).
 Everything else builds normally. Artifacts publish under `release_type: ci`.
 
+The workflow also passes `-DTHEROCK_FLAG_KPACK_SPLIT_ARTIFACTS=OFF`, so the
+math-libs libraries keep their GPU code instead of being split by kpack. kpack
+moves the program header table of each library it splits, and LLVM's profile
+runtime reads that table at exit, so a split instrumented library crashes there
+or reads the wrong bytes. Builds outside coverage CI still split.
+
 ### Test execution
 
 Per shard, `test_code_coverage_component.yml` does three things:
@@ -199,8 +205,8 @@ follow-up.
 ## Selecting projects to run
 
 `projects_to_test` takes comma-separated names from `COVERAGE_PROJECTS`,
-case-insensitive. Empty selects all of them. Only `hipDNN` is listed so far;
-see [Adding a project](#adding-a-project).
+case-insensitive. Empty selects all of them. Only `hipDNN` and `rocRAND` are
+listed so far; see [Adding a project](#adding-a-project).
 
 ## Adding a project
 
