@@ -707,6 +707,10 @@ jobs:
             hardcoded_test_runs_on: linux-gfx950-1gpu-ccs-ossci-rocm
           - amdgpu_family: gfx1151
             hardcoded_test_runs_on: ""
+          - amdgpu_family: gfx110X-all
+            hardcoded_test_runs_on: linux-gfx110X-gpu-rocm
+          - amdgpu_family: gfx120X-all
+            hardcoded_test_runs_on: linux-gfx120X-gpu-rocm
     steps:
       - name: Check if family is requested
         id: check
