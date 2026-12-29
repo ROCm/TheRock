@@ -121,6 +121,34 @@ class CommandConstructionTest(TempDirTestBase):
         self.assertIn("-object", command)
         self.assertEqual(command[-2:], [f"-instr-profile={profdata}", "--format=lcov"])
 
+    def test_export_passes_ignore_filename_regex_when_given(self):
+        objects = [self.touch("lib/a.so")]
+        output = self.root / "out" / "coverage.info"
+        llvm_cov = Path("/llvm/llvm-cov")
+        profdata = Path("/tmp/coverage.profdata")
+
+        with mock.patch("subprocess.run") as run:
+            merge_coverage_report.export_lcov(
+                llvm_cov, profdata, objects, output, ".*/test/.*"
+            )
+
+        command = run.call_args.args[0]
+        self.assertIn("-ignore-filename-regex=.*/test/.*", command)
+
+    def test_export_omits_ignore_filename_regex_when_not_given(self):
+        objects = [self.touch("lib/a.so")]
+        output = self.root / "out" / "coverage.info"
+
+        with mock.patch("subprocess.run") as run:
+            merge_coverage_report.export_lcov(
+                Path("/llvm/llvm-cov"), Path("/tmp/coverage.profdata"), objects, output
+            )
+
+        command = run.call_args.args[0]
+        self.assertFalse(
+            any(arg.startswith("-ignore-filename-regex=") for arg in command)
+        )
+
     def test_summary_reports_and_captures_the_table(self):
         objects = [self.touch("lib/a.so")]
         output = self.root / "out" / "coverage_summary.txt"

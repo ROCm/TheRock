@@ -25,6 +25,7 @@ Typical usage:
         --profraw-dir coverage-report/profraw \\
         --rocm-dir build \\
         --object-globs "lib/libhiprand.so*" \\
+        --ignore-filename-regex ".*/(test|third_party)/.*" \\
         --summary-output coverage-report/coverage_summary.txt
 
 Outputs, for the command above:
@@ -98,6 +99,7 @@ def build_cov_command(
     subcommand: str,
     profdata: Path,
     objects: list[Path],
+    ignore_filename_regex: str | None = None,
 ) -> list[str]:
     """Assembles the part of an llvm-cov command line both outputs share."""
     # llvm-cov takes the first object positionally and the rest via -object.
@@ -105,6 +107,8 @@ def build_cov_command(
     for obj in objects[1:]:
         command.extend(["-object", str(obj)])
     command.append(f"-instr-profile={profdata}")
+    if ignore_filename_regex:
+        command.append(f"-ignore-filename-regex={ignore_filename_regex}")
     return command
 
 
@@ -113,8 +117,11 @@ def export_lcov(
     profdata: Path,
     objects: list[Path],
     output: Path,
+    ignore_filename_regex: str | None = None,
 ) -> None:
-    command = build_cov_command(llvm_cov, "export", profdata, objects)
+    command = build_cov_command(
+        llvm_cov, "export", profdata, objects, ignore_filename_regex
+    )
     command.append("--format=lcov")
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -128,9 +135,12 @@ def write_summary(
     profdata: Path,
     objects: list[Path],
     output: Path,
+    ignore_filename_regex: str | None = None,
 ) -> None:
     """Writes the per-file coverage table, and echoes the totals to the log."""
-    command = build_cov_command(llvm_cov, "report", profdata, objects)
+    command = build_cov_command(
+        llvm_cov, "report", profdata, objects, ignore_filename_regex
+    )
 
     output.parent.mkdir(parents=True, exist_ok=True)
     logging.info(f"Writing coverage summary to '{output}'")
@@ -195,6 +205,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit successfully when no profraw files were collected",
     )
+    parser.add_argument(
+        "--ignore-filename-regex",
+        type=str,
+        default=None,
+        help="Regex of source file paths to exclude from the report, passed "
+        "through to llvm-cov's -ignore-filename-regex (e.g. to drop "
+        "third-party or test-only sources)",
+    )
     args = parser.parse_args(argv)
 
     profraw_files = find_profraw_files(args.profraw_dir)
@@ -228,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         args.profdata_output,
         objects,
         args.lcov_output,
+        args.ignore_filename_regex,
     )
     logging.info(f"Wrote coverage report to '{args.lcov_output}'")
 
@@ -237,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
             args.profdata_output,
             objects,
             args.summary_output,
+            args.ignore_filename_regex,
         )
 
     return 0

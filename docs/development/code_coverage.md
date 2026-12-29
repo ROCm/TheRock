@@ -88,6 +88,10 @@ work from coverage mappings alone. `llvm-profdata` and `llvm-cov` must match the
 compiler that built the objects; the script uses the copies under
 `<rocm-dir>/lib/llvm/bin`, or under `--llvm-bin-dir` if given.
 
+`--ignore-filename-regex` drops matching source files from both the lcov report
+and the table, for example `".*/(tests?|khronos)/.*"` to leave CLR's tests and
+vendored Khronos sources out of its numbers.
+
 ## Coverage CI
 
 ```mermaid
