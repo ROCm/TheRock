@@ -249,6 +249,15 @@ jobs:
             (shard ${{ matrix.shard }}/${{ fromJSON(inputs.component).total_shards }})
             (${{ inputs.amdgpu_families }}${{ inputs.platform == 'wsl' && ', WSL' || '' }})
             ${{ fromJSON(inputs.component).expect_failure == true && '(xfail)' || '' }}
+          # host-asan* and asan-debug builds: Prolense runners fail the step with exit
+          # code 180 on a sanitizer report, so telemetry can tell these
+          # failures apart. Runners without Prolense ignore this.
+          MONITOR_ALERT_CONDITIONS: >-
+            ${{ (startsWith(inputs.build_variant, 'host-asan') || inputs.build_variant == 'asan-debug')
+            && '/SUMMARY: (AddressSanitizer|ThreadSanitizer): / in stdout:fail_step[message="Sanitizer error detected",exit_code=180]'
+            || '' }}
+          # Seconds between checks; each check logs a few lines in the step log.
+          MONITOR_CHECK_INTERVAL: "30"
         # This input is intentionally a shell program from fetch_test_configurations.py,
         # including command chains and per-command environment assignments. Callers
         # must be trusted to select code, just as they select repository/ref above.
