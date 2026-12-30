@@ -16,9 +16,11 @@ cmake -B build -GNinja . \
 TheRock passes `-D<PROJECT>_ENABLE_COVERAGE` to the matching subproject
 unchanged. `<PROJECT>` is the subproject name in upper case: `hipDNN` reads
 `HIPDNN_ENABLE_COVERAGE`. The subproject implements the option itself; TheRock
-adds no compiler or linker flags. A subproject that doesn't read the option
-builds uninstrumented, and CMake reports the variable as unused at the end of
-that subproject's configure.
+adds no compiler flags, and its only linker flags are the profile runtime's
+libraries (see
+[What a project's coverage option must do](#what-a-projects-coverage-option-must-do)).
+A subproject that doesn't read the option builds uninstrumented, and CMake
+reports the variable as unused at the end of that subproject's configure.
 
 Most rocm-libraries projects still use an older option name, such as
 `BUILD_CODE_COVERAGE`, and build uninstrumented until their CMake moves to
@@ -57,8 +59,10 @@ the project itself:
   included, which breaks CI artifact upload).
 - **The profile runtime's link dependencies.** `libclang_rt.profile_rocm.a`
   needs libdl and libpthread, which the compiler driver doesn't link. On the
-  manylinux_2_28 build image (glibc 2.28) they are separate from libc, so link
-  `${CMAKE_DL_LIBS}` and `Threads::Threads` when coverage is on.
+  manylinux_2_28 build image (glibc 2.28) they are separate from libc.
+  TheRock appends `-ldl -lpthread` to the executable and shared library link
+  flags of a subproject whose option is on, on Linux, so the project doesn't
+  need to. A project that replaces those link flags itself must keep them.
 
 ## Producing a report locally
 
