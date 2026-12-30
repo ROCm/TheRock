@@ -6,12 +6,12 @@
 # It replaces the Jenkins pipeline that:
 # 1. Creates a branch `amd-compiler-YYYY-MM-DD[-suffix]` in TheRock
 # 2. Updates compiler submodules (amd-llvm, spirv-llvm-translator) to amd-staging HEAD
-# 3. Builds for ALL architectures and tests on gfx90a, gfx94x, gfx950, gfx1151 (Linux) and gfx110x (Windows)
+# 3. Builds for ALL architectures and tests on gfx90a, gfx94x, gfx950, gfx1151, gfx120x (Linux) and gfx110x (Windows)
 # 4. Publishes artifacts to release buckets for downstream teams
 #
 # Key difference from multi_arch_release.yml:
 # - Builds ALL architectures (release + ASAN)
-# - Tests gfx90a, gfx94x, gfx950, gfx1151 (Linux) and gfx110x (Windows) with quick/standard test type
+# - Tests gfx90a, gfx94x, gfx950, gfx1151, gfx120x (Linux) and gfx110x (Windows) with quick/standard test type
 # - No ASAN tests (build only for downstream consumption)
 # - Builds Windows driver Comgr and runtime artifacts from the bump branch
 
@@ -707,6 +707,10 @@ jobs:
             hardcoded_test_runs_on: linux-gfx950-1gpu-ccs-ossci-rocm
           - amdgpu_family: gfx1151
             hardcoded_test_runs_on: ""
+          - amdgpu_family: gfx120X-all
+            # Hard-code: gfx120X's tests_on_trigger is "nightly" only, so the
+            # setup config clears test_runs_on. Compiler bump always tests it.
+            hardcoded_test_runs_on: linux-gfx120X-gpu-rocm
     steps:
       - name: Check if family is requested
         id: check
@@ -992,13 +996,13 @@ jobs:
             echo "- :x: Test trigger failed (gfx94X-dcgpu)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-          # Linux tests (gfx90a, gfx950-dcgpu, gfx1151 - matrix job)
+          # Linux tests (gfx90a, gfx950-dcgpu, gfx1151, gfx120X-all - matrix job)
           if [ "${{ needs.trigger-linux-tests-extra.result }}" == "success" ]; then
-            echo "- :white_check_mark: Tests triggered (gfx90a, gfx950-dcgpu, gfx1151)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- :white_check_mark: Tests triggered (gfx90a, gfx950-dcgpu, gfx1151, gfx120X-all)" >> "$GITHUB_STEP_SUMMARY"
           elif [ "${{ needs.trigger-linux-tests-extra.result }}" == "failure" ]; then
-            echo "- :x: Test trigger failed (gfx90a, gfx950-dcgpu, gfx1151)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- :x: Test trigger failed (gfx90a, gfx950-dcgpu, gfx1151, gfx120X-all)" >> "$GITHUB_STEP_SUMMARY"
           elif [ "${{ needs.trigger-linux-tests-extra.result }}" == "skipped" ]; then
-            echo "- :fast_forward: Tests skipped (gfx90a, gfx950-dcgpu, gfx1151)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- :fast_forward: Tests skipped (gfx90a, gfx950-dcgpu, gfx1151, gfx120X-all)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
           echo "" >> "$GITHUB_STEP_SUMMARY"
