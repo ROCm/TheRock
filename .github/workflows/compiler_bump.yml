@@ -708,9 +708,7 @@ jobs:
           - amdgpu_family: gfx1151
             hardcoded_test_runs_on: ""
           - amdgpu_family: gfx120X-all
-            # Hard-code: gfx120X's tests_on_trigger is "nightly" only, so the
-            # setup config clears test_runs_on. Compiler bump always tests it.
-            hardcoded_test_runs_on: linux-gfx120X-gpu-rocm
+            hardcoded_test_runs_on: ""
     steps:
       - name: Check if family is requested
         id: check
