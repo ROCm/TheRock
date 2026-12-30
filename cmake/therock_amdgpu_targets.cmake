@@ -265,6 +265,11 @@ therock_add_amdgpu_target(gfx1201 "AMD RX 9070 / XT" FAMILY dgpu-all gfx120X-all
 # gfx125X family
 therock_add_amdgpu_target(gfx1250-strict "AMD Instinct gfx1250 strict" FAMILY dcgpu-all gfx125X-all gfx125X-dcgpu)
 therock_add_amdgpu_target(gfx1250 "AMD Instinct MI450/MI450X/MI455X CDNA" FAMILY dcgpu-all gfx125X-all gfx125X-dcgpu)
+therock_add_amdgpu_target(gfx1251 "AMD Instinct MI430 CDNA" FAMILY dcgpu-all
+  EXCLUDE_TARGET_PROJECTS
+    rccl # https://github.com/ROCm/rocm-systems/pull/18036 not yet merged
+    rccl-tests
+)
 
 # amdgcnspirv architecture-independent portable SPIR-V target
 # Note: some projects with GPU-specific components do not yet support SPIR-V so they are disabled here.

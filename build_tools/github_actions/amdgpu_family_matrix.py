@@ -523,6 +523,17 @@ amdgpu_family_info_matrix = {
             "disabled_framework_tests": ["pytorch"],
         },
     },
+    # Nightly and submodule_bump builds only, no tests (no hardware available yet)
+    "gfx1251": {
+        "linux": {
+            "test-runs-on": "",
+            "family": "gfx1251",
+            "fetch-gfx-targets": ["gfx1251"],
+            "build_variants": ["release"],
+            "builds_on_trigger": ["nightly", "submodule_bump"],
+            "tests_on_trigger": [],
+        },
+    },
     # Postsubmit family - builds on postsubmit, tests only on nightly
     "gfx90a": {
         "linux": {
