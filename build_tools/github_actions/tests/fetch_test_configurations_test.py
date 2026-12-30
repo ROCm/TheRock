@@ -2813,15 +2813,8 @@ reason = "no gfx11 content"
             manifest_path = Path(f.name)
         self.addCleanup(manifest_path.unlink, missing_ok=True)
 
-        manifest_spec = {
-            "submodule": "rocm-libraries",
-            "path": "dnn-providers/hip-kernel-provider/ci_jobs.toml",
-        }
         override = component_test_jobs.override_env_var("hipkernelprovider")
-        with patch.dict(
-            fetch_test_configurations.test_matrix["hipkernelprovider"],
-            {"jobs_manifest": manifest_spec},
-        ), patch.dict(os.environ, {override: str(manifest_path)}):
+        with patch.dict(os.environ, {override: str(manifest_path)}):
             linux_std = fetch_test_configurations.compute_test_configurations(
                 platform="linux",
                 amdgpu_families="gfx94X-dcgpu",
@@ -2861,15 +2854,8 @@ reason = "no gfx11 content"
                 self.assertEqual(comp["total_shards"], 1)
 
     def test_without_artifact_run_id_keeps_single_unsplit_job(self):
-        manifest_spec = {
-            "submodule": "rocm-libraries",
-            "path": "dnn-providers/hip-kernel-provider/ci_jobs.toml",
-        }
         override = component_test_jobs.override_env_var("hipkernelprovider")
-        with patch.dict(
-            fetch_test_configurations.test_matrix["hipkernelprovider"],
-            {"jobs_manifest": manifest_spec},
-        ), patch.dict(os.environ, {}, clear=False):
+        with patch.dict(os.environ, {}, clear=False):
             os.environ.pop(override, None)
             cfg = fetch_test_configurations.compute_test_configurations(
                 platform="linux",

@@ -1320,6 +1320,10 @@ test_matrix = {
             "linux": 4,
             "windows": 4,
         },
+        "jobs_manifest": {
+            "submodule": "rocm-libraries",
+            "path": "dnn-providers/hip-kernel-provider/ci_jobs.toml",
+        },
     },
     # rocWMMA tests
     "rocwmma": {
