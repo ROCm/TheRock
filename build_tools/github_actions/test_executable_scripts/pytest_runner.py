@@ -60,6 +60,14 @@ THEROCK_BIN_DIR: Path to the installed bin/ directory; its parent is the ROCm
     install prefix used to locate share/, lib/ and llvm tooling.
 JUNIT_XML_DIR: Optional. When set, pytest writes a JUnit XML report to
     {JUNIT_XML_DIR}/{TEST_COMPONENT}.xml.
+PYTEST_GROUP_INCLUDE_MARKERS: Optional comma-separated pytest marker names
+    selecting a component-manifest group (ANDed with the category markers).
+PYTEST_GROUP_EXCLUDE_MARKERS: Optional comma-separated pytest marker names
+    excluded from the selection (used by a component-manifest remainder job).
+PYTEST_GROUP_DISJOINT_MARKERS: Optional comma-separated pytest marker names
+    verified to have zero overlap with the selected tests before running.
+PYTEST_ALLOW_EMPTY: Set to 1/true/yes to treat pytest exit code 5 (no tests
+    collected) as success.
 """
 
 import logging
@@ -222,10 +230,39 @@ def resolve_skip_arch(gpu_arch: str | None, amdgpu_targets: str | None) -> str |
     return targets[0] if len(targets) == 1 else gpu_arch
 
 
-def build_marker_expression(category_config, gpu_arch, amdgpu_target=""):
+_PYTEST_MARKER_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def parse_marker_list(raw: str | None, env_name: str) -> list[str]:
+    """Parse a comma-separated list of pytest marker identifiers."""
+    if not raw or not raw.strip():
+        return []
+    markers = [m.strip() for m in raw.split(",")]
+    for marker in markers:
+        if not marker or not _PYTEST_MARKER_RE.match(marker):
+            raise ValueError(
+                f"{env_name} contains invalid pytest marker {marker!r}; "
+                "markers must match ^[A-Za-z0-9_-]+$"
+            )
+    return list(dict.fromkeys(markers))
+
+
+def parse_bool_env(raw: str | None) -> bool:
+    return (raw or "").strip().lower() in {"1", "true", "yes"}
+
+
+def build_marker_expression(
+    category_config,
+    gpu_arch,
+    amdgpu_target="",
+    *,
+    group_include_markers: list[str] | None = None,
+    group_exclude_markers: list[str] | None = None,
+):
     """
     Build a pytest -m expression from a category's marker config plus the
-    GPU-arch skip markers registered in pytest.ini (skip-gfxXXXX).
+    GPU-arch skip markers registered in pytest.ini (skip-gfxXXXX) and any
+    optional component-manifest group filters.
 
     ``{AMDGPU_TARGETS}`` tokens in marker strings are substituted with the
     *amdgpu_target* value (a concrete gfx target like ``gfx1250``) so
@@ -259,9 +296,52 @@ def build_marker_expression(category_config, gpu_arch, amdgpu_target=""):
     if gpu_arch:
         terms.append(f"not skip-{gpu_arch}")
 
+    if group_include_markers:
+        terms.append("(" + " or ".join(group_include_markers) + ")")
+    if group_exclude_markers:
+        terms.append("not (" + " or ".join(group_exclude_markers) + ")")
+
     marker_expr = " and ".join(terms)
     logging.info(f"Marker expression: {marker_expr or '(none)'}")
     return marker_expr
+
+
+def check_disjoint_markers(
+    test_paths, marker_expr, disjoint_markers, extra_args, cwd, env
+):
+    """Verify no selected pytest test also carries a marker in disjoint_markers.
+
+    Uses `pytest --collect-only -q` on the intersection expression: pytest exit
+    code 5 means zero tests collected (disjoint); exit code 0 means at least
+    one overlapping test exists.
+    """
+    existing = [p for p in test_paths if (cwd / p).exists()]
+    if not existing or not disjoint_markers:
+        return
+    disjoint_term = "(" + " or ".join(disjoint_markers) + ")"
+    overlap_expr = (
+        f"({marker_expr}) and {disjoint_term}" if marker_expr else disjoint_term
+    )
+    cmd = ["pytest", *existing, "--collect-only", "-q", "-m", overlap_expr]
+    if extra_args:
+        cmd.extend(extra_args)
+    result = subprocess.run(
+        cmd, cwd=str(cwd), env=env, capture_output=True, text=True, check=False
+    )
+    if result.returncode == 5:
+        return
+    if result.returncode == 0:
+        message = (
+            f"Disjoint group violation: selected tests also match "
+            f"PYTEST_GROUP_DISJOINT_MARKERS={','.join(disjoint_markers)!r}:\n"
+            f"{result.stdout.strip()}"
+        )
+        print(f"::error::{message}", file=sys.stderr)
+        sys.exit(2)
+    _fail(
+        f"pytest disjointness check failed (exit {result.returncode}): "
+        f"{(result.stderr or result.stdout).strip()}"
+    )
 
 
 def run_pytest(
@@ -523,8 +603,27 @@ if __name__ == "__main__":
     amdgpu_target = (
         AMDGPU_TARGETS.split(",")[0].strip() if AMDGPU_TARGETS else ""
     ) or (gpu_arch or "")
+    try:
+        group_include_markers = parse_marker_list(
+            os.getenv("PYTEST_GROUP_INCLUDE_MARKERS"), "PYTEST_GROUP_INCLUDE_MARKERS"
+        )
+        group_exclude_markers = parse_marker_list(
+            os.getenv("PYTEST_GROUP_EXCLUDE_MARKERS"), "PYTEST_GROUP_EXCLUDE_MARKERS"
+        )
+        group_disjoint_markers = parse_marker_list(
+            os.getenv("PYTEST_GROUP_DISJOINT_MARKERS"), "PYTEST_GROUP_DISJOINT_MARKERS"
+        )
+    except ValueError as e:
+        logging.error(str(e))
+        sys.exit(2)
+    allow_empty = parse_bool_env(os.getenv("PYTEST_ALLOW_EMPTY"))
+
     marker_expr = build_marker_expression(
-        category_config, resolve_skip_arch(gpu_arch, AMDGPU_TARGETS), amdgpu_target
+        category_config,
+        resolve_skip_arch(gpu_arch, AMDGPU_TARGETS),
+        amdgpu_target,
+        group_include_markers=group_include_markers,
+        group_exclude_markers=group_exclude_markers,
     )
 
     # Extra pytest CLI options for this category.  {ROCM_PATH} and
@@ -574,6 +673,16 @@ if __name__ == "__main__":
         env[key] = value
         logging.info(f"Set environment variable: {key}={value}")
 
+    if group_disjoint_markers:
+        check_disjoint_markers(
+            test_paths,
+            marker_expr,
+            group_disjoint_markers,
+            pytest_args,
+            component_path,
+            env,
+        )
+
     returncode = run_pytest(
         test_paths,
         marker_expr,
@@ -584,6 +693,11 @@ if __name__ == "__main__":
         component_path,
         env,
     )
+    if returncode == 5 and allow_empty:
+        logging.info(
+            "No pytest tests matched selection; exiting 0 because PYTEST_ALLOW_EMPTY is set."
+        )
+        sys.exit(0)
     # A failed run already fails the job; the floor only matters when pytest exits 0.
     if returncode == 0 and min_executed_tests is not None:
         check_min_executed_tests(

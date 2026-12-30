@@ -17,10 +17,12 @@ sys.path.insert(0, os.fspath(Path(__file__).parent.parent.parent))
 # determine_rocm_test_dependencies.py lives in test_tools/.
 sys.path.insert(0, os.fspath(Path(__file__).parents[3] / "test_tools"))
 
+import component_test_jobs
 import configure_multi_arch_ci
 import determine_rocm_test_dependencies
 import fetch_test_configurations
 import install_rocm_from_artifacts
+import reproduce_test_failure
 
 
 def _monorepo_projects_to_test(*superrepos):
@@ -2764,6 +2766,144 @@ class SelectMultiGpuRunnerTest(unittest.TestCase):
                 with self.assertRaises(ValueError) as ctx:
                     self._select(bad, {"test-runs-on-2gpu-labels": [{"label": "l"}]})
                 self.assertIn("unknown multi_gpu_pool", str(ctx.exception))
+
+
+class JobsManifestIntegrationTest(unittest.TestCase):
+    def test_hipkernelprovider_expands_from_manifest_and_strips_internal_key(self):
+        import tempfile
+
+        manifest_text = """
+schema = 1
+
+[defaults]
+shards = 1
+shard_mode = "gtest"
+timeout_minutes = { quick = 5, standard = 30, comprehensive = 60, full = 90 }
+
+[remainder]
+name = "unit"
+shards = 1
+shard_mode = "auto"
+timeout_minutes = { quick = 5, standard = 45 }
+
+[[group]]
+name = "hip-mlops"
+labels = ["^hipkernel_Batchnorm"]
+shards = { standard = 2 }
+
+[[group]]
+name = "flydsl"
+labels = ["^hipkernel_flydsl_"]
+test_types = ["standard", "comprehensive", "full"]
+
+[[group]]
+name = "rocke"
+labels = ["^hipkernel_Gfx"]
+allow_empty = true
+
+[[group.exclude_family]]
+platform = "windows"
+families = ["gfx110X-all"]
+reason = "no gfx11 content"
+"""
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".toml", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(manifest_text)
+            manifest_path = Path(f.name)
+        self.addCleanup(manifest_path.unlink, missing_ok=True)
+
+        manifest_spec = {
+            "submodule": "rocm-libraries",
+            "path": "dnn-providers/hip-kernel-provider/ci_jobs.toml",
+        }
+        override = component_test_jobs.override_env_var("hipkernelprovider")
+        with patch.dict(
+            fetch_test_configurations.test_matrix["hipkernelprovider"],
+            {"jobs_manifest": manifest_spec},
+        ), patch.dict(os.environ, {override: str(manifest_path)}):
+            linux_std = fetch_test_configurations.compute_test_configurations(
+                platform="linux",
+                amdgpu_families="gfx94X-dcgpu",
+                test_type="standard",
+                projects_to_test="hipkernelprovider",
+                test_runs_on="linux-gfx942-1gpu",
+            )
+            names = [c["job_name"] for c in linux_std["components"]]
+            self.assertEqual(
+                names,
+                [
+                    "hipkernelprovider-unit",
+                    "hipkernelprovider-hip-mlops",
+                    "hipkernelprovider-flydsl",
+                    "hipkernelprovider-rocke",
+                ],
+            )
+            for comp in linux_std["components"]:
+                self.assertNotIn("jobs_manifest", comp)
+                self.assertEqual(comp["test_runner"], "linux-gfx942-1gpu")
+                self.assertEqual(comp["base_project"], "hipkernelprovider")
+
+            win_quick = fetch_test_configurations.compute_test_configurations(
+                platform="windows",
+                amdgpu_families="gfx110X-all",
+                test_type="quick",
+                projects_to_test="hipkernelprovider",
+                test_runs_on="windows-gfx110x",
+            )
+            # flydsl omitted by test_types; rocke excluded on windows gfx110X-all.
+            self.assertEqual(
+                [c["job_name"] for c in win_quick["components"]],
+                ["hipkernelprovider-unit", "hipkernelprovider-hip-mlops"],
+            )
+            for comp in win_quick["components"]:
+                self.assertEqual(comp["timeout_minutes"], 5)
+                self.assertEqual(comp["total_shards"], 1)
+
+    def test_without_artifact_run_id_keeps_single_unsplit_job(self):
+        manifest_spec = {
+            "submodule": "rocm-libraries",
+            "path": "dnn-providers/hip-kernel-provider/ci_jobs.toml",
+        }
+        override = component_test_jobs.override_env_var("hipkernelprovider")
+        with patch.dict(
+            fetch_test_configurations.test_matrix["hipkernelprovider"],
+            {"jobs_manifest": manifest_spec},
+        ), patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(override, None)
+            cfg = fetch_test_configurations.compute_test_configurations(
+                platform="linux",
+                amdgpu_families="gfx94X-dcgpu",
+                test_type="standard",
+                projects_to_test="hipkernelprovider",
+                test_runs_on="linux-gfx942-1gpu",
+                artifact_run_id=None,
+            )
+        self.assertEqual(
+            [c["job_name"] for c in cfg["components"]], ["hipkernelprovider"]
+        )
+        self.assertNotIn("jobs_manifest", cfg["components"][0])
+
+
+class ReproduceWindowsCommandFormatTest(unittest.TestCase):
+    def test_plain_command_unchanged(self):
+        cmd = (
+            "python ./build_tools/github_actions/test_executable_scripts/test_runner.py"
+        )
+        self.assertEqual(reproduce_test_failure.format_windows_test_command(cmd), cmd)
+
+    def test_leading_posix_env_vars_converted_to_powershell(self):
+        cmd = (
+            "TEST_COMPONENT=hipkernelprovider "
+            "CTEST_LABEL_INCLUDE_REGEX='^hipkernel_Batchnorm|^hipkernel_Layernorm' "
+            "python ./build_tools/github_actions/test_executable_scripts/test_hipkernelprovider.py"
+        )
+        self.assertEqual(
+            reproduce_test_failure.format_windows_test_command(cmd),
+            "$env:TEST_COMPONENT='hipkernelprovider'; "
+            "$env:CTEST_LABEL_INCLUDE_REGEX='^hipkernel_Batchnorm|^hipkernel_Layernorm'; "
+            "python ./build_tools/github_actions/test_executable_scripts/test_hipkernelprovider.py",
+        )
 
 
 if __name__ == "__main__":

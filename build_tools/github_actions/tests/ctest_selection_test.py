@@ -403,6 +403,89 @@ class CtestSelectionTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(set(self.read_records()), QUICK_ENTRIES)
 
+    def test_label_include_and_exclude_regex_partition(self) -> None:
+        # Remainder excludes api + numerics; group includes api only.
+        group_result = self.run_runner(
+            CTEST_LABEL_INCLUDE_REGEX="^api$",
+            CTEST_LABEL_DISJOINT_REGEX="^numerics$",
+            TEST_SHARD_MODE="ctest",
+        )
+        self.assertEqual(
+            group_result.returncode, 0, group_result.stdout + group_result.stderr
+        )
+        self.assertEqual(set(self.read_records()), {"basic", "edges"})
+
+        self.clear_records()
+        rem_result = self.run_runner(
+            CTEST_LABEL_EXCLUDE_REGEX="^api$|^numerics$",
+            TEST_SHARD_MODE="ctest",
+        )
+        self.assertEqual(
+            rem_result.returncode, 0, rem_result.stdout + rem_result.stderr
+        )
+        self.assertEqual(set(self.read_records()), {"literal"})
+
+    def test_label_disjoint_violation_fails_before_running(self) -> None:
+        self.add_entry("overlap", "quick;api;numerics")
+        result = self.run_runner(
+            CTEST_LABEL_INCLUDE_REGEX="^api$",
+            CTEST_LABEL_DISJOINT_REGEX="^numerics$",
+            TEST_SHARD_MODE="ctest",
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("Disjoint group violation", result.stderr)
+        self.assertEqual(self.read_records(), {})
+
+    def test_allow_empty_exits_zero_when_nothing_matches(self) -> None:
+        result = self.run_runner(
+            CTEST_LABEL_INCLUDE_REGEX="^does_not_exist$",
+            CTEST_ALLOW_EMPTY="1",
+            TEST_SHARD_MODE="ctest",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("CTEST_ALLOW_EMPTY", result.stdout)
+        self.assertEqual(self.read_records(), {})
+
+    def test_combining_ctest_labels_and_include_regex_fails(self) -> None:
+        result = self.run_runner(
+            CTEST_LABELS="api",
+            CTEST_LABEL_INCLUDE_REGEX="^api$",
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("Cannot combine", result.stderr)
+        self.assertEqual(self.read_records(), {})
+
+    def test_gtest_sharded_manifest_job_rejects_non_gtest_entry(self) -> None:
+        result = self.run_runner(
+            CTEST_LABEL_INCLUDE_REGEX="^api$",
+            TEST_SHARD_MODE="gtest",
+            SHARD_INDEX="1",
+            TOTAL_SHARDS="2",
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("non-gtest", result.stderr)
+        self.assertEqual(self.read_records(), {})
+
+    def test_gtest_sharded_manifest_job_allows_gtest_entries(self) -> None:
+        with (self.test_dir / "CTestTestfile.cmake").open("a", encoding="utf-8") as f:
+            f.write(
+                f'add_test(gtest_ok "{Path(sys.executable).as_posix()}" '
+                f'"{self.child.as_posix()}" "{(self.records / "gtest_ok").as_posix()}" '
+                f"0 --gtest_filter=*)\n"
+                f'set_tests_properties(gtest_ok PROPERTIES LABELS "quick;gtest_group")\n'
+            )
+        result = self.run_runner(
+            CTEST_LABEL_INCLUDE_REGEX="^gtest_group$",
+            TEST_SHARD_MODE="gtest",
+            SHARD_INDEX="2",
+            TOTAL_SHARDS="2",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            self.read_records(),
+            {"gtest_ok": {"GTEST_SHARD_INDEX": "1", "GTEST_TOTAL_SHARDS": "2"}},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

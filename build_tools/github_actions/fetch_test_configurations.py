@@ -32,6 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _therock_utils.build_topology import get_topology
 
+import component_test_jobs
 from github_actions_api import *
 from amdgpu_family_matrix import (
     APPTAINER_POOL_KEYS,
@@ -153,6 +154,7 @@ _INTERNAL_ONLY_KEYS = frozenset(
     {
         "exclude_family",
         "include_family",
+        "jobs_manifest",
         "multi_gpu",
         "skip_build_variant",
         "skip_stages",
@@ -337,7 +339,10 @@ def _build_container_options(
             opt for opt in options_parts if opt not in _APPTAINER_UNSUPPORTED_OPTIONS
         ]
     if runner in apptainer_labels:
-        options_parts.extend(_APPTAINER_JOB_OPTIONS.get(job_config.get("job_name"), []))
+        job_opts = _APPTAINER_JOB_OPTIONS.get(job_config.get("job_name"))
+        if job_opts is None and job_config.get("base_project"):
+            job_opts = _APPTAINER_JOB_OPTIONS.get(job_config["base_project"])
+        options_parts.extend(job_opts or [])
 
     # Concatenate all parts with a space separator
     job_config["container_options"] = " ".join(options_parts)
@@ -1584,6 +1589,11 @@ def compute_test_configurations(
     test_runs_on_cpu: str | None = None,
     event_name: str | None = None,
     actor: str | None = None,
+    artifact_run_id: str | None = None,
+    artifact_group: str | None = None,
+    github_repository: str | None = None,
+    github_sha: str | None = None,
+    current_run_id: str | None = None,
 ) -> dict:
     """Compute the test configurations for one GPU family on one platform.
 
@@ -1974,7 +1984,34 @@ def compute_test_configurations(
                     )
                     continue
 
-            all_components.append(job_config_data)
+            manifest_spec = test_matrix[key].get("jobs_manifest")
+            manifest = (
+                component_test_jobs.load_manifest(
+                    job_name,
+                    manifest_spec,
+                    platform=platform,
+                    artifact_run_id=artifact_run_id,
+                    artifact_group=artifact_group,
+                    github_repository=github_repository,
+                    github_sha=github_sha,
+                    current_run_id=current_run_id,
+                )
+                if manifest_spec
+                else None
+            )
+            if manifest is not None:
+                expanded = component_test_jobs.expand_jobs(
+                    job_config_data,
+                    manifest,
+                    platform=platform,
+                    test_type=test_type,
+                    is_excluded=lambda families: _family_matches(
+                        list(families), amdgpu_families, resolved_amdgpu_targets
+                    ),
+                )
+                all_components.extend(expanded)
+            else:
+                all_components.append(job_config_data)
 
     # Per-component runner selection for better load distribution
     # Each component gets its own independent random draw based on configured weights
@@ -2028,7 +2065,10 @@ def compute_test_configurations(
                     f"  {job_name}: using ASAN sandbox runner: {test_runs_on_sandbox}"
                 )
             elif test_runs_on_labels:
-                excluded = _POOL_EXCLUDED_LABELS.get(job_name, [])
+                excluded = _POOL_EXCLUDED_LABELS.get(job_name)
+                if excluded is None and component.get("base_project"):
+                    excluded = _POOL_EXCLUDED_LABELS.get(component["base_project"])
+                excluded = excluded or []
                 pool = [e for e in test_runs_on_labels if e["label"] not in excluded]
                 component["test_runner"] = (
                     select_weighted_label(pool, job_name)
@@ -2122,6 +2162,11 @@ def run():
         test_runs_on_cpu=os.getenv("TEST_RUNS_ON_CPU"),
         event_name=os.getenv("GITHUB_EVENT_NAME"),
         actor=os.getenv("GITHUB_ACTOR"),
+        artifact_run_id=os.getenv("ARTIFACT_RUN_ID"),
+        artifact_group=os.getenv("ARTIFACT_GROUP"),
+        github_repository=os.getenv("GITHUB_REPOSITORY"),
+        github_sha=os.getenv("GITHUB_SHA"),
+        current_run_id=os.getenv("GITHUB_RUN_ID"),
     )
     gha_set_output({"test_config": json.dumps(result)})
 
