@@ -1,16 +1,18 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-from pathlib import Path
+import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
 from configure_ci_path_filters import (
+    _get_pr_files_via_api,
     determine_changed_projects,
     find_matched_subtrees,
     get_ci_workflow_filenames,
@@ -295,6 +297,82 @@ class TestGetGitModifiedPaths(unittest.TestCase):
 
         with self.assertRaises(subprocess.CalledProcessError):
             get_git_modified_paths(base_sha)
+
+
+@patch("time.sleep")
+@patch("configure_ci_path_filters.subprocess.run")
+class TestPrFilePagination(unittest.TestCase):
+    @staticmethod
+    def page(start, count):
+        files = [{"filename": f"file-{i}"} for i in range(start, start + count)]
+        return subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(files))
+
+    @staticmethod
+    def diff_timeout():
+        return subprocess.CalledProcessError(
+            1,
+            ["gh"],
+            stderr="gh: Sorry, this diff is taking too long to generate. (HTTP 422)",
+        )
+
+    def test_success_keeps_maximum_page_size(self, run, sleep):
+        run.side_effect = [self.page(0, 100), self.page(100, 1)]
+        paths = _get_pr_files_via_api("org/repo", 7)
+        self.assertEqual(paths, [f"file-{i}" for i in range(101)])
+        self.assertEqual(
+            run.call_args.args[0][-1],
+            "repos/org/repo/pulls/7/files?per_page=100&page=2",
+        )
+        sleep.assert_not_called()
+
+    def test_diff_timeout_restarts_with_smaller_pages(self, run, sleep):
+        run.side_effect = [
+            self.page(0, 100),
+            self.diff_timeout(),
+            self.diff_timeout(),
+            *(self.page(i, 25) for i in range(0, 100, 25)),
+            self.page(100, 1),
+        ]
+        paths = _get_pr_files_via_api("org/repo", 7)
+        self.assertEqual(paths, [f"file-{i}" for i in range(101)])
+        url = "repos/org/repo/pulls/7/files"
+        self.assertEqual(
+            [request.args[0][-1] for request in run.call_args_list],
+            [
+                f"{url}?per_page=100&page=1",
+                f"{url}?per_page=100&page=2",
+                f"{url}?per_page=50&page=1",
+                *(f"{url}?per_page=25&page={page}" for page in range(1, 6)),
+            ],
+        )
+        self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+
+    def test_unrelated_422_keeps_page_size(self, run, sleep):
+        run.side_effect = [
+            subprocess.CalledProcessError(
+                1, ["gh"], stderr="Validation Failed (HTTP 422)"
+            ),
+            self.page(0, 1),
+        ]
+        self.assertEqual(_get_pr_files_via_api("org/repo", 7), ["file-0"])
+        self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+
+    def test_exhausted_retries_stop_at_25_files(self, run, sleep):
+        run.side_effect = self.diff_timeout()
+        self.assertIsNone(_get_pr_files_via_api("org/repo", 7, max_retries=4))
+        self.assertEqual(run.call_count, 4)
+        self.assertEqual(
+            run.call_args.args[0][-1], "repos/org/repo/pulls/7/files?per_page=25&page=1"
+        )
+
+    def test_smaller_pages_preserve_truncation_guard(self, run, sleep):
+        run.side_effect = [
+            self.diff_timeout(),
+            self.diff_timeout(),
+            *(self.page(i, 25) for i in range(0, 3000, 25)),
+        ]
+        self.assertIsNone(_get_pr_files_via_api("org/repo", 7))
+        self.assertEqual(run.call_count, 122)
 
 
 class TestGetGitCommitHash(unittest.TestCase):

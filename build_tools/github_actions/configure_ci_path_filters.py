@@ -574,6 +574,7 @@ def _get_pr_files_via_api(
     all_files: list[str] = []
     page = 1
     per_page = 100  # Maximum allowed by GitHub API
+    min_per_page = 25
 
     for attempt in range(max_retries):
         try:
@@ -622,6 +623,17 @@ def _get_pr_files_via_api(
                 f"  GitHub API request failed (attempt {attempt + 1}/{max_retries}): "
                 f"{e.stderr or e}"
             )
+            # A page of large diffs can exceed GitHub's generation timeout.
+            # Retry from page one at a smaller size only for this specific 422.
+            stderr = e.stderr or ""
+            if (
+                attempt + 1 < max_retries
+                and per_page > min_per_page
+                and "HTTP 422" in stderr
+                and "diff is taking too long" in stderr
+            ):
+                per_page = max(min_per_page, per_page // 2)
+                print(f"  Reducing PR file page size to {per_page}")
         except json.JSONDecodeError as e:
             print(f"  Failed to parse GitHub API response: {e}")
             return None
