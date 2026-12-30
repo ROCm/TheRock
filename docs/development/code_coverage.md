@@ -23,7 +23,7 @@ that subproject's configure.
 Most rocm-libraries projects still use an older option name, such as
 `BUILD_CODE_COVERAGE`, and build uninstrumented until their CMake moves to
 `<PROJECT>_ENABLE_COVERAGE`. Of the projects in the group lists below, only
-hipDNN and hipCCL read the new name so far.
+hipDNN, rocRAND, hipRAND, hipTensor and hipCCL read the new name so far.
 
 ### Enabling a whole group
 
@@ -252,8 +252,8 @@ with Codecov's `working-directory` at `rocm-libraries/`.
 ## Selecting projects to run
 
 `projects_to_test` takes comma-separated names from `COVERAGE_PROJECTS`,
-case-insensitive. Empty selects all of them. Only `hipDNN` is listed so far;
-see [Adding a project](#adding-a-project).
+case-insensitive. Empty selects all of them. `hipDNN`, `rocRAND`, `hipRAND`
+and `hipTensor` are listed so far; see [Adding a project](#adding-a-project).
 
 ## Adding a project
 

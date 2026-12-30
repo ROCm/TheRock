@@ -83,23 +83,25 @@ class ParseProjectsTest(unittest.TestCase):
 
     def test_rocm_libraries_alias_selects_the_group_members(self):
         self.assertEqual(
-            configure_coverage_ci.parse_projects("rocm_libraries_all"), ["hipDNN"]
+            configure_coverage_ci.parse_projects("rocm_libraries_all"),
+            ["hipDNN", "rocRAND", "hipRAND", "hipTensor"],
         )
 
     def test_alias_is_case_insensitive_and_mixes_with_names(self):
         self.assertEqual(
-            configure_coverage_ci.parse_projects("hipdnn, ROCM_LIBRARIES_ALL"),
-            ["hipDNN"],
+            configure_coverage_ci.parse_projects("hiprand, ROCM_LIBRARIES_ALL"),
+            ["hipRAND", "hipDNN", "rocRAND", "hipTensor"],
         )
 
     def test_alias_keeps_only_its_group(self):
+        onboarded = list(COVERAGE_PROJECTS)
         with mock.patch.dict(
             COVERAGE_PROJECTS,
             {"rocBLAS": ("lib/librocblas.so*",), "rccl": ("lib/librccl.so*",)},
         ):
             self.assertEqual(
                 configure_coverage_ci.parse_projects("rocm_libraries_all"),
-                ["hipDNN", "rocBLAS"],
+                [*onboarded, "rocBLAS"],
             )
 
     def test_aliases_name_declared_groups(self):
