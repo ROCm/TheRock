@@ -484,6 +484,11 @@ TEST_DIR, ctest_parallel_count = apply_component_overrides(
     ctest_parallel_count,
 )
 
+# Python must load the ASan runtime before any ASan-built library.
+asan_runtime = environ_vars.get("ASAN_RUNTIME_PATH")
+if test_component_job_name == "rocprofiler-compute" and asan_runtime:
+    environ_vars["LD_PRELOAD"] = asan_runtime
+
 logging.basicConfig(level=logging.INFO)
 ##############################################
 
