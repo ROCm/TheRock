@@ -1,4 +1,4 @@
-From 84d6a969b47d9f49b664fbede52b0d18bb943352 Mon Sep 17 00:00:00 2001
+From 1b3871e48a036183cafe5b08bb0984beb098a598 Mon Sep 17 00:00:00 2001
 From: benrichard-amd <ben.richard@amd.com>
 Date: Tue, 29 Dec 2026 19:38:19 +0000
 Subject: [PATCH] rocwmma: skip FP16 LdsRFRoundtrip typed-test on ppc64le
@@ -11,14 +11,14 @@ typeid(T).name(), so including float16_t (= _Float16) in the LdsRFRoundtrip
 Types<> list leaves an undefined 'typeinfo for _Float16' that --gc-sections
 cannot drop from the TOC on ppc64le. Gate FP16 out of the list on ppc64le.
 ---
- projects/rocwmma/test/regression/ldsrf_roundtrip.cpp | 8 ++++++++
- 1 file changed, 8 insertions(+)
+ projects/rocwmma/test/regression/ldsrf_roundtrip.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
 
 diff --git a/projects/rocwmma/test/regression/ldsrf_roundtrip.cpp b/projects/rocwmma/test/regression/ldsrf_roundtrip.cpp
-index 0f3eae4877f..416b4c735cf 100644
+index 0f3eae4877f..1f215289fca 100644
 --- a/projects/rocwmma/test/regression/ldsrf_roundtrip.cpp
 +++ b/projects/rocwmma/test/regression/ldsrf_roundtrip.cpp
-@@ -292,7 +292,15 @@ namespace
+@@ -292,7 +292,18 @@ namespace
          }
      };
  
@@ -27,6 +27,9 @@ index 0f3eae4877f..416b4c735cf 100644
 +    // support for the type, but GCC has not, so the GCC-built libstdc++ runtime
 +    // provides no RTTI (typeinfo) for _Float16. gtest names typed suites via
 +    // typeid(T).name(), so including it here fails to link. Drop FP16 on ppc64le.
++    // Tracked by ROCm/TheRock#11015: re-enable once the ABI is finalized
++    // and libstdc++ ships the typeinfo. amd-clang has provisional support
++    // (ROCm/llvm-project#3810).
 +    using InputTypes = ::testing::Types<float32_t, bfloat16_t, int8_t>;
 +#else
      using InputTypes = ::testing::Types<float32_t, float16_t, bfloat16_t, int8_t>;
