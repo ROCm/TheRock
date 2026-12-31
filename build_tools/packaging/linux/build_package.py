@@ -552,6 +552,7 @@ def create_package_config(args: argparse.Namespace) -> PackageConfig:
         version_suffix=args.version_suffix,
         install_prefix=prefix,
         gfx_arch=default_gfx_arch,
+        arch=args.arch or "",
         gfxarch_list=tuple(gfxarch_list),
         build_variant=args.build_variant,
         deb_compression_args=deb_compression_args,
@@ -692,6 +693,16 @@ def main(argv: list[str]):
         "Multiple targets can be specified space-separated, comma-separated, or semicolon-separated "
         "(e.g., 'gfx1100 gfx1101', 'gfx1100,gfx1101', or 'gfx1100;gfx1101'). "
         "If not provided, will auto-detect from artifact directory.",
+    )
+
+    p.add_argument(
+        "--arch",
+        type=str,
+        default=None,
+        help="Target CPU architecture for the produced packages, in `uname -m` form "
+        "(e.g. x86_64, ppc64le, aarch64). Overrides the auto-detected build-host "
+        "architecture -- intended for cross-compilation. For DEB it is mapped to the "
+        "Debian name (amd64, ppc64el, arm64). Omit to use the build host's arch.",
     )
 
     p.add_argument(
