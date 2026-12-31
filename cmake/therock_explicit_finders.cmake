@@ -24,6 +24,7 @@ set(THEROCK_SUPER_PROJECT_FIND_LIBRARY_NAMES
   hsa-amd-aqlprofile64
   hsa-amd-aqlprofile
   roctx64
+  rocprofiler-sdk-roctx
 )
 
 set(THEROCK_SUPER_PROJECT_FIND_PATHS
