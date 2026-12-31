@@ -375,13 +375,27 @@ class TestPushFailureExitCode(ArtifactManagerTestBase):
         (host_dir / "artifact_manifest.txt").write_text("lib\n")
         (host_dir / "lib").mkdir()
         (host_dir / "dummy.txt").rename(host_dir / "lib" / "dummy.txt")
-        self._create_fake_precompressed_artifact("test-artifact", "test", "generic")
+        (host_dir / "lib" / "dummy.so").symlink_to("dummy.txt")
+        # Files outside the manifest prefixes are not archived or listed.
+        (host_dir / "stray.txt").write_text("")
+        # A precompressed host archive is listed by its members.
+        test_archive = self._create_fake_precompressed_artifact(
+            "test-artifact", "test", "generic"
+        )
+        member = Path(self.temp_dir) / "run_tests.py"
+        member.write_text("print('ok')\n")
+        test_archive.unlink()
+        with open_archive_for_write(test_archive, "zstd") as archive:
+            archive.add(member, arcname="bin/run_tests.py")
+        Path(f"{test_archive}.sha256sum").write_text(
+            hashlib.sha256(test_archive.read_bytes()).hexdigest()
+        )
         self._create_fake_precompressed_artifact("second-artifact", "dev", "generic")
         self._create_fake_precompressed_artifact("test-artifact", "lib", "gfx1250")
         self._create_fake_precompressed_artifact(
             "test-artifact", "lib", "gfx1250-strict"
         )
-        inventory = self.build_dir / "inventory"
+        inventory = self.build_dir / "logs" / "inventory.txt"
         for publish in (False, True):
             run_id = "publisher" if publish else "device"
             argv = [
@@ -406,13 +420,25 @@ class TestPushFailureExitCode(ArtifactManagerTestBase):
             artifact_manager.main(argv)
             self.assertEqual(
                 inventory.read_text().splitlines(),
-                ["test-artifact_lib_generic", "test-artifact_test_generic"],
+                [
+                    "test-artifact_lib_generic\tartifact_manifest.txt",
+                    "test-artifact_lib_generic\tlib/dummy.so",
+                    "test-artifact_lib_generic\tlib/dummy.txt",
+                    "test-artifact_test_generic\tbin/run_tests.py",
+                ],
             )
             inventory.unlink()
             backend = LocalDirectoryBackend(
                 staging_dir=self.staging_dir,
                 output_root=WorkflowOutputRoot.for_local(run_id, TEST_PLATFORM),
             )
+            if publish:
+                uploaded = backend.base_path / "test-artifact_lib_generic.tar.zst"
+                with artifact_manager.open_archive_for_read(uploaded) as archive:
+                    self.assertEqual(
+                        sorted(m.name for m in archive.getmembers() if not m.isdir()),
+                        ["artifact_manifest.txt", "lib/dummy.so", "lib/dummy.txt"],
+                    )
             self.assertTrue(
                 backend.artifact_exists("test-artifact_lib_gfx1250.tar.zst")
             )

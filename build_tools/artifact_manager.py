@@ -74,6 +74,7 @@ from _therock_utils.artifacts import (
     prebuilt_marker_relpath,
 )
 from _therock_utils.hash_util import calculate_hash
+from _therock_utils.pattern_match import PatternMatcher
 from _therock_utils.workflow_outputs import WorkflowOutputRoot
 
 # Component types that artifacts are split into
@@ -688,6 +689,34 @@ def _hash_file_path(archive_path: Path) -> Path:
     return Path(f"{archive_path}.sha256sum")
 
 
+def _artifact_file_paths(item: Path) -> list[str]:
+    """Lists the files and symlinks of an artifact directory or archive.
+
+    Each line is "<artifact>\\t<path inside the archive>". For a directory,
+    the paths are those `fileset_tool.py artifact-archive` would store: the
+    manifest and everything under the prefixes it lists.
+    """
+    if item.is_dir():
+        stem = item.name
+        manifest = item / "artifact_manifest.txt"
+        paths = [manifest.name]
+        for relpath in manifest.read_text().splitlines():
+            if not relpath or not (item / relpath).exists():
+                continue
+            pm = PatternMatcher()
+            pm.add_basedir(item / relpath)
+            paths.extend(
+                f"{relpath}/{subpath}"
+                for subpath, entry in pm.all.items()
+                if not entry.is_dir(follow_symlinks=False)
+            )
+    else:
+        stem = item.name.removesuffix(".tar.zst").removesuffix(".tar.xz")
+        with open_archive_for_read(item) as archive:
+            paths = [m.name for m in archive.getmembers() if not m.isdir()]
+    return [f"{stem}\t{p}" for p in paths]
+
+
 def _read_sha256sum_value(hash_path: Path) -> str:
     """Read the digest from a hash sidecar.
 
@@ -905,14 +934,15 @@ def do_push(args: argparse.Namespace):
 
     compress_requests = []
     direct_upload_requests = []
-    generic_archives = set()
+    generic_files = []
 
     for item in artifacts_dir.iterdir():
         an = ArtifactName.from_path(item)
         if not an or an.name not in produced:
             continue
         if an.target_family == "generic":
-            generic_archives.add(f"{an.name}_{an.component}_generic")
+            if args.generic_inventory:
+                generic_files.extend(_artifact_file_paths(item))
             if args.skip_generic:
                 continue
         if item.is_dir():
@@ -938,11 +968,14 @@ def do_push(args: argparse.Namespace):
             )
 
     if args.generic_inventory:
-        if not generic_archives:
+        if not generic_files:
             raise ValueError(f"Expected shared host artifacts for {args.stage}")
+        lines = sorted(set(generic_files))
+        args.generic_inventory.parent.mkdir(parents=True, exist_ok=True)
         args.generic_inventory.write_text(
-            "".join(f"{name}\n" for name in sorted(generic_archives)), encoding="utf-8"
+            "".join(f"{line}\n" for line in lines), encoding="utf-8"
         )
+        log(f"Wrote {len(lines)} host file paths to {args.generic_inventory}")
 
     total_artifacts = len(compress_requests) + len(direct_upload_requests)
     if total_artifacts == 0:
@@ -1464,7 +1497,10 @@ def main(argv: Optional[List[str]] = None):
     push_parser.add_argument(
         "--generic-inventory",
         type=Path,
-        help="Write the sorted host archive stems produced, including skipped archives",
+        help=(
+            "Write a sorted '<artifact>\\t<path>' line for every file in the host "
+            "artifacts produced, including skipped ones"
+        ),
     )
     push_parser.set_defaults(func=do_push)
 

@@ -41,7 +41,7 @@ on:
   workflow_call:
     inputs:
       generic_inventory_mismatch:
-        description: "Fail validation if the families produced different sets of host archives"
+        description: "Fail validation because the families produced different host files"
         type: boolean
         default: false
       artifact_run_id:
@@ -92,7 +92,7 @@ jobs:
       - name: Check shared host archive coverage
         if: ${{ inputs.generic_inventory_mismatch }}
         run: |
-          echo "::error::Math builds disagree on the host archives. Compare their Push stage artifacts logs."
+          echo "::error::Math builds produced different host files. Compare logs/math-libs/<family>/generic-inventory.txt between families."
           exit 1
 
       - name: Checkout repository

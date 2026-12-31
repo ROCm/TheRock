@@ -56,9 +56,10 @@ permissions:
 jobs:
   copy_prebuilt_stages:
     name: Copy Prebuilt Stages
-    # A job can depend on a whole matrix or a named job. The trial gives
-    # each family a job and lets gfx950 publish the shared math host files.
-    # Match the ordered list because the one-entry matrices below index it.
+    # Opt-in trial (ci:early-family-tests): each family's math-libs build is a
+    # separate job, so its tests do not wait for slower families. Only the
+    # gfx950 job uploads the shared host artifacts. The one-entry matrices
+    # below index per_family_info, so the family order must match exactly.
     outputs:
       split_math: >-
         ${{
@@ -312,9 +313,10 @@ jobs:
       ref: ${{ inputs.ref }}
       build_variant: ${{ fromJSON(inputs.build_config).build_variant_label }}
 
-  # Each installer needs shared stages, the gfx950 host archives and its
-  # own device archives. Structure validation also checks the two inventories
-  # for families whose tests are disabled.
+  # A family's tests install the shared stages, the gfx950 host artifacts and
+  # that family's device artifacts. They start once the family's host files
+  # match gfx950's. Structure validation compares every family, including
+  # families with tests disabled.
   test_math_gfx942:
     needs: [build_multi_arch_stages, build_math_gfx950, build_math_gfx942]
     name: Test ${{ matrix.family_info.amdgpu_family }}

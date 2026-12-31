@@ -20,13 +20,13 @@ on:
   workflow_call:
     outputs:
       generic_inventory:
-        description: "Digest of the host archive names produced by this family"
+        description: "Digest of the host artifact file paths produced by this job"
         value: ${{ jobs.build_stage.outputs.generic_inventory }}
     inputs:
       generic_publisher:
         type: string
         default: ""
-        description: "When set, only this family uploads shared host artifacts"
+        description: "When set, only this family uploads the shared host artifacts"
       stage_name:
         type: string
         required: true
@@ -312,8 +312,11 @@ jobs:
           GENERIC_PUBLISHER: ${{ inputs.generic_publisher }}
         run: |
           push_args=()
+          # The stage log upload below publishes this file for comparison
+          # between families.
+          inventory="${BUILD_DIR}/logs/generic-inventory.txt"
           if [[ -n "${GENERIC_PUBLISHER}" ]]; then
-            push_args+=(--generic-inventory="${RUNNER_TEMP}/generic-inventory")
+            push_args+=(--generic-inventory="${inventory}")
             if [[ "${AMDGPU_FAMILIES}" != "${GENERIC_PUBLISHER}" ]]; then
               push_args+=(--skip-generic)
             fi
@@ -324,8 +327,8 @@ jobs:
             --build-dir="${BUILD_DIR}" \
             "${push_args[@]}"
           if [[ -n "${GENERIC_PUBLISHER}" ]]; then
-            cat "${RUNNER_TEMP}/generic-inventory"
-            digest=$(sha256sum "${RUNNER_TEMP}/generic-inventory")
+            digest=$(sha256sum "${inventory}")
+            echo "Host inventory digest: ${digest%% *}"
             echo "generic_inventory=${digest%% *}" >> "${GITHUB_OUTPUT}"
           fi
 
