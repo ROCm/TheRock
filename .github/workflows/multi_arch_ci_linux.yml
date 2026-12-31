@@ -60,12 +60,14 @@ jobs:
     # separate job, so its tests do not wait for slower families. Only the
     # gfx950 job uploads the shared host artifacts. The one-entry matrices
     # below index per_family_info, so the family order must match exactly.
+    # Setup accepts labels separated by ", ", so the label check does too.
     outputs:
       split_math: >-
         ${{
           github.repository == 'ROCm/rocm-libraries' &&
           github.event_name == 'workflow_dispatch' &&
-          contains(format(',{0},', github.event.inputs.pr_labels), ',ci:early-family-tests,') &&
+          (contains(format(',{0},', github.event.inputs.pr_labels), ',ci:early-family-tests,') ||
+           contains(format(',{0},', github.event.inputs.pr_labels), ', ci:early-family-tests,')) &&
           inputs.release_type == 'ci' &&
           fromJSON(inputs.build_config).build_variant_label == 'release' &&
           !fromJSON(inputs.build_config).artifact_cache &&
