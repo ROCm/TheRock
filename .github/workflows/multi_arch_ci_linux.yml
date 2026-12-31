@@ -56,6 +56,27 @@ permissions:
 jobs:
   copy_prebuilt_stages:
     name: Copy Prebuilt Stages
+    # A job can depend on a whole matrix or a named job. The trial gives
+    # each family a job and lets gfx950 publish the shared math host files.
+    # Match the ordered list because the one-entry matrices below index it.
+    outputs:
+      split_math: >-
+        ${{
+          github.repository == 'ROCm/rocm-libraries' &&
+          github.event_name == 'workflow_dispatch' &&
+          contains(format(',{0},', github.event.inputs.pr_labels), ',ci:early-family-tests,') &&
+          inputs.release_type == 'ci' &&
+          fromJSON(inputs.build_config).build_variant_label == 'release' &&
+          !fromJSON(inputs.build_config).artifact_cache &&
+          !fromJSON(inputs.build_config).build_native_linux &&
+          !fromJSON(inputs.build_config).build_python_packages &&
+          fromJSON(inputs.build_config).rebuild_artifacts == '' &&
+          contains(fromJSON(inputs.build_config).prebuilt_stages, 'compiler-runtime') &&
+          !contains(fromJSON(inputs.build_config).prebuilt_stages, 'math-libs') &&
+          !contains(fromJSON(inputs.build_config).skip_stages, 'math-libs') &&
+          join(fromJSON(inputs.build_config).per_family_info.*.amdgpu_family, ';') ==
+            'gfx94X-dcgpu;gfx950-dcgpu;gfx125X-dcgpu;gfx90a'
+        }}
     if: >-
       ${{
         fromJSON(inputs.build_config).build_rocm == true &&
@@ -145,7 +166,13 @@ jobs:
       rebuild_artifacts: ${{ fromJSON(inputs.build_config).rebuild_artifacts }}
       reused_artifacts: ${{ needs.artifact_cache.outputs.reused_artifacts }}
       reused_fingerprints: ${{ needs.artifact_cache.outputs.reused_fingerprints }}
-      skip_stages: ${{ fromJSON(inputs.build_config).skip_stages }}
+      # Only the staged build skips math here. Tests use the original selection.
+      skip_stages: >-
+        ${{
+          needs.copy_prebuilt_stages.outputs.split_math == 'true' &&
+          format('math-libs,{0}', fromJSON(inputs.build_config).skip_stages) ||
+          fromJSON(inputs.build_config).skip_stages
+        }}
       build_runs_on_large: ${{ fromJSON(inputs.build_config).build_runs_on_large }}
       build_runs_on_small: ${{ fromJSON(inputs.build_config).build_runs_on_small }}
       build_runs_on_medium: ${{ fromJSON(inputs.build_config).build_runs_on_medium }}
@@ -158,8 +185,72 @@ jobs:
       contents: read
       id-token: write
 
+  build_math_gfx942:
+    name: Build Multi-Arch Stages / math-libs (${{ matrix.family_info.amdgpu_family }})
+    needs: copy_prebuilt_stages
+    if: ${{ needs.copy_prebuilt_stages.outputs.split_math == 'true' }}
+    strategy: &family_gfx942
+      matrix:
+        include:
+          - family_info: ${{ fromJSON(inputs.build_config).per_family_info[0] }}
+    uses: ./.github/workflows/multi_arch_build_portable_linux_artifacts.yml
+    with: &math_inputs
+      stage_name: math-libs
+      generic_publisher: gfx950-dcgpu
+      stage_display_name: "Stage - Math Libs (${{ matrix.family_info.amdgpu_family }})"
+      timeout_minutes: 480
+      amdgpu_family: ${{ matrix.family_info.amdgpu_family }}
+      dist_amdgpu_families: ${{ fromJSON(inputs.build_config).dist_amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_package_version }}
+      build_variant_cmake_preset: ${{ fromJSON(inputs.build_config).build_variant_cmake_preset }}
+      build_runs_on: ${{ fromJSON(inputs.build_config).build_runs_on_large }}
+      release_type: ${{ inputs.release_type }}
+      repository: ${{ inputs.repository }}
+      ref: ${{ inputs.ref }}
+      external_repo_config: ${{ inputs.external_repo_config }}
+      rebuild_artifacts: ${{ fromJSON(inputs.build_config).rebuild_artifacts }}
+    permissions: &math_permissions
+      contents: read
+      id-token: write
+
+  build_math_gfx950:
+    name: Build Multi-Arch Stages / math-libs (${{ matrix.family_info.amdgpu_family }})
+    needs: copy_prebuilt_stages
+    if: ${{ needs.copy_prebuilt_stages.outputs.split_math == 'true' }}
+    strategy: &family_gfx950
+      matrix:
+        include:
+          - family_info: ${{ fromJSON(inputs.build_config).per_family_info[1] }}
+    uses: ./.github/workflows/multi_arch_build_portable_linux_artifacts.yml
+    with: *math_inputs
+    permissions: *math_permissions
+
+  build_math_gfx1250:
+    name: Build Multi-Arch Stages / math-libs (${{ matrix.family_info.amdgpu_family }})
+    needs: copy_prebuilt_stages
+    if: ${{ needs.copy_prebuilt_stages.outputs.split_math == 'true' }}
+    strategy: &family_gfx1250
+      matrix:
+        include:
+          - family_info: ${{ fromJSON(inputs.build_config).per_family_info[2] }}
+    uses: ./.github/workflows/multi_arch_build_portable_linux_artifacts.yml
+    with: *math_inputs
+    permissions: *math_permissions
+
+  build_math_gfx90a:
+    name: Build Multi-Arch Stages / math-libs (${{ matrix.family_info.amdgpu_family }})
+    needs: copy_prebuilt_stages
+    if: ${{ needs.copy_prebuilt_stages.outputs.split_math == 'true' }}
+    strategy: &family_gfx90a
+      matrix:
+        include:
+          - family_info: ${{ fromJSON(inputs.build_config).per_family_info[3] }}
+    uses: ./.github/workflows/multi_arch_build_portable_linux_artifacts.yml
+    with: *math_inputs
+    permissions: *math_permissions
+
   validate_artifact_structure:
-    needs: [build_multi_arch_stages]
+    needs: &all_builds [copy_prebuilt_stages, build_multi_arch_stages, build_math_gfx942, build_math_gfx950, build_math_gfx1250, build_math_gfx90a]
     name: Validate Artifact Structure
     if: >-
       ${{
@@ -170,6 +261,15 @@ jobs:
       }}
     uses: ./.github/workflows/test_artifacts_structure.yml
     with:
+      generic_inventory_mismatch: >-
+        ${{
+          needs.copy_prebuilt_stages.outputs.split_math == 'true' && (
+            needs.build_math_gfx950.outputs.generic_inventory == '' ||
+            needs.build_math_gfx950.outputs.generic_inventory != needs.build_math_gfx942.outputs.generic_inventory ||
+            needs.build_math_gfx950.outputs.generic_inventory != needs.build_math_gfx1250.outputs.generic_inventory ||
+            needs.build_math_gfx950.outputs.generic_inventory != needs.build_math_gfx90a.outputs.generic_inventory
+          )
+        }}
       amdgpu_families: ${{ fromJSON(inputs.build_config).dist_amdgpu_families }}
       platform: linux
       release_type: ${{ inputs.release_type }}
@@ -185,6 +285,7 @@ jobs:
         !failure() &&
         !cancelled() &&
         !contains(needs.*.result, 'cancelled') &&
+        needs.copy_prebuilt_stages.outputs.split_math != 'true' &&
         fromJSON(inputs.build_config).build_rocm == true
       }}
     strategy:
@@ -192,7 +293,7 @@ jobs:
       matrix:
         family_info: ${{ fromJSON(inputs.build_config).per_family_info }}
     uses: ./.github/workflows/test_artifacts.yml
-    with:
+    with: &test_inputs
       artifact_group: ${{ fromJSON(inputs.build_config).artifact_group }}
       amdgpu_families: ${{ matrix.family_info.amdgpu_family }}
       amdgpu_targets: ${{ matrix.family_info.amdgpu_targets }}
@@ -211,10 +312,67 @@ jobs:
       ref: ${{ inputs.ref }}
       build_variant: ${{ fromJSON(inputs.build_config).build_variant_label }}
 
+  # Each installer needs shared stages, the gfx950 host archives and its
+  # own device archives. Structure validation also checks the two inventories
+  # for families whose tests are disabled.
+  test_math_gfx942:
+    needs: [build_multi_arch_stages, build_math_gfx950, build_math_gfx942]
+    name: Test ${{ matrix.family_info.amdgpu_family }}
+    if: >-
+      ${{
+        !failure() && !cancelled() && !contains(needs.*.result, 'cancelled') &&
+        needs.build_math_gfx950.result == 'success' && needs.build_math_gfx942.result == 'success' &&
+        needs.build_math_gfx950.outputs.generic_inventory != '' &&
+        needs.build_math_gfx950.outputs.generic_inventory == needs.build_math_gfx942.outputs.generic_inventory
+      }}
+    strategy: *family_gfx942
+    uses: ./.github/workflows/test_artifacts.yml
+    with: *test_inputs
+
+  test_math_gfx950:
+    needs: [build_multi_arch_stages, build_math_gfx950]
+    name: Test ${{ matrix.family_info.amdgpu_family }}
+    if: >-
+      ${{
+        !failure() && !cancelled() && !contains(needs.*.result, 'cancelled') &&
+        needs.build_math_gfx950.result == 'success' && needs.build_math_gfx950.outputs.generic_inventory != ''
+      }}
+    strategy: *family_gfx950
+    uses: ./.github/workflows/test_artifacts.yml
+    with: *test_inputs
+
+  test_math_gfx1250:
+    needs: [build_multi_arch_stages, build_math_gfx950, build_math_gfx1250]
+    name: Test ${{ matrix.family_info.amdgpu_family }}
+    if: >-
+      ${{
+        !failure() && !cancelled() && !contains(needs.*.result, 'cancelled') &&
+        needs.build_math_gfx950.result == 'success' && needs.build_math_gfx1250.result == 'success' &&
+        needs.build_math_gfx950.outputs.generic_inventory != '' &&
+        needs.build_math_gfx950.outputs.generic_inventory == needs.build_math_gfx1250.outputs.generic_inventory
+      }}
+    strategy: *family_gfx1250
+    uses: ./.github/workflows/test_artifacts.yml
+    with: *test_inputs
+
+  test_math_gfx90a:
+    needs: [build_multi_arch_stages, build_math_gfx950, build_math_gfx90a]
+    name: Test ${{ matrix.family_info.amdgpu_family }}
+    if: >-
+      ${{
+        !failure() && !cancelled() && !contains(needs.*.result, 'cancelled') &&
+        needs.build_math_gfx950.result == 'success' && needs.build_math_gfx90a.result == 'success' &&
+        needs.build_math_gfx950.outputs.generic_inventory != '' &&
+        needs.build_math_gfx950.outputs.generic_inventory == needs.build_math_gfx90a.outputs.generic_inventory
+      }}
+    strategy: *family_gfx90a
+    uses: ./.github/workflows/test_artifacts.yml
+    with: *test_inputs
+
   # The same Linux build tested on WSL-hosted runners, for the families that
   # configure_multi_arch_ci.py gave a WSL runner (ci:run-wsl).
   test_artifacts_wsl_per_family:
-    needs: [copy_prebuilt_stages, build_multi_arch_stages]
+    needs: *all_builds
     name: Test ${{ matrix.family_info.amdgpu_family }} (WSL)
     if: >-
       ${{

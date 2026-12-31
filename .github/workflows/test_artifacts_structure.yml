@@ -40,6 +40,10 @@ on:
         type: string
   workflow_call:
     inputs:
+      generic_inventory_mismatch:
+        description: "Fail validation if the families produced different sets of host archives"
+        type: boolean
+        default: false
       artifact_run_id:
         type: string
         default: ""
@@ -85,6 +89,12 @@ jobs:
       OUTPUT_ROOT: "${{ github.workspace }}"
       THEROCK_ARTIFACTS_DIR: ${{ github.workspace }}/.download_cache
     steps:
+      - name: Check shared host archive coverage
+        if: ${{ inputs.generic_inventory_mismatch }}
+        run: |
+          echo "::error::Math builds disagree on the host archives. Compare their Push stage artifacts logs."
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5

@@ -369,6 +369,63 @@ class TestPushFailureExitCode(ArtifactManagerTestBase):
             backend.artifact_exists("test-artifact_lib_generic.tar.zst.sha256sum")
         )
 
+    def test_single_generic_publisher(self):
+        """Each family reports its host files. Only the publisher uploads them."""
+        host_dir = self._create_fake_artifact_dir("test-artifact", "lib", "generic")
+        (host_dir / "artifact_manifest.txt").write_text("lib\n")
+        (host_dir / "lib").mkdir()
+        (host_dir / "dummy.txt").rename(host_dir / "lib" / "dummy.txt")
+        self._create_fake_precompressed_artifact("test-artifact", "test", "generic")
+        self._create_fake_precompressed_artifact("second-artifact", "dev", "generic")
+        self._create_fake_precompressed_artifact("test-artifact", "lib", "gfx1250")
+        self._create_fake_precompressed_artifact(
+            "test-artifact", "lib", "gfx1250-strict"
+        )
+        inventory = self.build_dir / "inventory"
+        for publish in (False, True):
+            run_id = "publisher" if publish else "device"
+            argv = [
+                "push",
+                "--stage",
+                "upstream-stage",
+                "--build-dir",
+                str(self.build_dir),
+                "--topology",
+                str(self.topology_path),
+                "--local-staging-dir",
+                str(self.staging_dir),
+                "--platform",
+                TEST_PLATFORM,
+                "--run-id",
+                run_id,
+                "--generic-inventory",
+                str(inventory),
+            ]
+            if not publish:
+                argv.append("--skip-generic")
+            artifact_manager.main(argv)
+            self.assertEqual(
+                inventory.read_text().splitlines(),
+                ["test-artifact_lib_generic", "test-artifact_test_generic"],
+            )
+            inventory.unlink()
+            backend = LocalDirectoryBackend(
+                staging_dir=self.staging_dir,
+                output_root=WorkflowOutputRoot.for_local(run_id, TEST_PLATFORM),
+            )
+            self.assertTrue(
+                backend.artifact_exists("test-artifact_lib_gfx1250.tar.zst")
+            )
+            self.assertTrue(
+                backend.artifact_exists("test-artifact_lib_gfx1250-strict.tar.zst")
+            )
+            for component in ("test", "lib"):
+                archive = f"test-artifact_{component}_generic.tar.zst"
+                self.assertEqual(backend.artifact_exists(archive), publish)
+                self.assertEqual(
+                    backend.artifact_exists(f"{archive}.sha256sum"), publish
+                )
+
     def test_push_succeeds_when_precompressed_artifact_is_missing_sha256sum(self):
         """Test that pre-compressed artifacts do not require a sha256sum sidecar."""
         archive_path = self._create_fake_precompressed_artifact(

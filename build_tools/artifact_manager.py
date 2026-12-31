@@ -898,24 +898,25 @@ def do_push(args: argparse.Namespace):
 
     # Find artifact directories to compress and upload
     # Check for both pre-compressed archives and exploded directories
-    # Note: We push all artifacts produced by this stage regardless of target family.
-    # The build system already determined what to build; filtering here is redundant
-    # and breaks with kpack splitting (which produces individual arch artifacts).
+    # Kpack splits a family into individual targets. Keep every device target,
+    # even when a different job is responsible for the shared host archives.
     upload_dir = build_dir / ".upload_cache"
     upload_dir.mkdir(parents=True, exist_ok=True)
 
     compress_requests = []
     direct_upload_requests = []
+    generic_archives = set()
 
     for item in artifacts_dir.iterdir():
+        an = ArtifactName.from_path(item)
+        if not an or an.name not in produced:
+            continue
+        if an.target_family == "generic":
+            generic_archives.add(f"{an.name}_{an.component}_generic")
+            if args.skip_generic:
+                continue
         if item.is_dir():
             # Exploded artifact directory - needs compression
-            an = ArtifactName.from_path(item)
-            if not an:
-                continue
-            if an.name not in produced:
-                continue
-
             ext = ".tar.zst" if args.compression_type == "zstd" else ".tar.xz"
             archive_name = f"{item.name}{ext}"
             compress_requests.append(
@@ -926,16 +927,8 @@ def do_push(args: argparse.Namespace):
                     compression_level=args.compression_level,
                 )
             )
-        elif (item.suffix == ".xz" and item.name.endswith(".tar.xz")) or (
-            item.suffix == ".zst" and item.name.endswith(".tar.zst")
-        ):
+        else:
             # Pre-compressed archive - direct upload
-            an = ArtifactName.from_path(item)
-            if not an:
-                continue
-            if an.name not in produced:
-                continue
-
             direct_upload_requests.append(
                 UploadRequest(
                     source_path=item,
@@ -943,6 +936,13 @@ def do_push(args: argparse.Namespace):
                     backend=backend,
                 )
             )
+
+    if args.generic_inventory:
+        if not generic_archives:
+            raise ValueError(f"Expected shared host artifacts for {args.stage}")
+        args.generic_inventory.write_text(
+            "".join(f"{name}\n" for name in sorted(generic_archives)), encoding="utf-8"
+        )
 
     total_artifacts = len(compress_requests) + len(direct_upload_requests)
     if total_artifacts == 0:
@@ -1455,6 +1455,16 @@ def main(argv: Optional[List[str]] = None):
         type=int,
         default=10,
         help="Number of concurrent uploads (default: 10)",
+    )
+    push_parser.add_argument(
+        "--skip-generic",
+        action="store_true",
+        help="Upload only device archives when another family publishes the host files",
+    )
+    push_parser.add_argument(
+        "--generic-inventory",
+        type=Path,
+        help="Write the sorted host archive stems produced, including skipped archives",
     )
     push_parser.set_defaults(func=do_push)
 
