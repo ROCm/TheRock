@@ -264,6 +264,13 @@ PackageEntry(
     template_directory="rocm-profiler",
     required=False,
 )
+PackageEntry(
+    "mlir_python",
+    "rocm-mlir-python",
+    pure_py_package_name="rocm_mlir_python",
+    template_directory="rocm-mlir-python",
+    required=False,
+)
 
 # TODO(#703,#1057): Use patterns for version suffixes and platform differences too?
 

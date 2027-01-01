@@ -354,7 +354,11 @@ class PopulatedDistPackage:
         return package_dest_dir
 
     def populate_runtime_files(
-        self, artifacts: ArtifactCatalog
+        self,
+        artifacts: ArtifactCatalog,
+        *,
+        source_prefix: Path | None = None,
+        destination_relpath: Path | None = None,
     ) -> "PopulatedDistPackage":
         """Populates runtime files in an artifact catalog to the platform directory.
 
@@ -364,7 +368,17 @@ class PopulatedDistPackage:
         In this context, "runtime" means that we are only populating a subset of files
         needed by runtime packages. Specifically, this impacts shared library symlinks,
         which only populate the soname variant in the link farm.
+
+        Pass source_prefix and destination_relpath together to relocate an artifact
+        subtree into a different package directory.
         """
+        if (source_prefix is None) != (destination_relpath is None):
+            raise ValueError(
+                "source_prefix and destination_relpath must be supplied together"
+            )
+        if destination_relpath is not None:
+            self._platform_dir = self.path / destination_relpath
+
         log(
             f"::: Populating runtime files {self.logical_name}[{self.target_family}]: "
             f"{self.path}"
@@ -379,7 +393,12 @@ class PopulatedDistPackage:
         for relpath, dir_entry in artifacts.pm.matches():
             if self.files.has(relpath):
                 continue
-            dest_path = package_dest_dir / relpath
+            dest_relpath = (
+                Path(relpath).relative_to(source_prefix)
+                if source_prefix is not None
+                else Path(relpath)
+            )
+            dest_path = package_dest_dir / dest_relpath
             if dir_entry.is_symlink():
                 # Chase the symlink.
                 self._populate_runtime_symlink(relpath, dest_path, dir_entry)
@@ -598,6 +617,7 @@ class PopulatedDistPackage:
         *,
         addl_artifact_names: Sequence[str] = (),
         exclude_components: Sequence[str] = (),
+        exclude_paths: Sequence[str] = (),
     ) -> None:
         """Populates non-link devel files and records the remaining links."""
         package_path = self.platform_dir
@@ -641,7 +661,9 @@ class PopulatedDistPackage:
                 return False
             return True
 
-        artifacts = self.params.filter_artifacts(_devel_artifact_filter)
+        artifacts = self.params.filter_artifacts(
+            _devel_artifact_filter, excludes=exclude_paths
+        )
         log(f"::: Populating devel package {package_path}")
         for an, an_path in artifacts.artifact_basedirs:
             log(f"  + {an}: {an_path}")

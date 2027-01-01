@@ -1,9 +1,5 @@
 [options]
 unmatched_exclude = [
-  # The LLVM install also emits per config CMake objects directories. These
-  # are ok to ignore.
-  "lib/llvm/lib/objects-*/**",
-
   # Various docs or utilities we don't care about.
   "lib/llvm/share/clang-doc/**",
   "lib/llvm/share/clang/**",
@@ -40,6 +36,10 @@ exclude = [
 [components.dev."compiler/amd-llvm/stage"]
 include = [
   "lib/llvm/share/libc++/**",
+  # MLIR's exported aggregate and Python targets refer to these SDK files.
+  "lib/llvm/lib/objects-*/**",
+  "lib/llvm/python_packages/**",
+  "lib/llvm/src/python/**",
 ]
 exclude = [
   "lib/llvm/lib/clang/**",

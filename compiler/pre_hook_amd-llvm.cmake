@@ -21,6 +21,33 @@
 set(BUILD_SHARED_LIBS OFF)
 
 if(NOT WIN32)
+  # The compiler cache disables these objects because stock artifacts omit them.
+  # FlyDSL needs them, and artifact-amd-llvm.toml includes them in this SDK.
+  set(MLIR_INSTALL_AGGREGATE_OBJECTS ON CACHE BOOL "Install MLIR aggregate object libraries for FlyDSL" FORCE)
+
+  # Dev exports reference MLIR, and Flang links libMLIR. The compiler
+  # distribution loads before dev and is staged without dev.
+  get_property(_mlir_fortran_components CACHE LLVM_fortran_DISTRIBUTION_COMPONENTS PROPERTY VALUE)
+  list(REMOVE_ITEM _mlir_fortran_components MLIR)
+  set_property(CACHE LLVM_fortran_DISTRIBUTION_COMPONENTS PROPERTY VALUE "${_mlir_fortran_components}")
+  unset(_mlir_fortran_components)
+
+  get_property(_mlir_compiler_components CACHE LLVM_compiler_DISTRIBUTION_COMPONENTS PROPERTY VALUE)
+  list(APPEND _mlir_compiler_components MLIR mlir-compiler-cmake-exports)
+  list(REMOVE_DUPLICATES _mlir_compiler_components)
+  set_property(CACHE LLVM_compiler_DISTRIBUTION_COMPONENTS PROPERTY VALUE "${_mlir_compiler_components}")
+  unset(_mlir_compiler_components)
+
+  # The compiler cache initializes these lists before the hook. Avoid
+  # duplicating components when CMake reconfigures the same build tree.
+  get_property(_mlir_dev_components CACHE LLVM_dev_DISTRIBUTION_COMPONENTS PROPERTY VALUE)
+  if(MLIR_ENABLE_BINDINGS_PYTHON)
+    list(APPEND _mlir_dev_components MLIRPythonModules mlir-python-sources)
+  endif()
+  list(REMOVE_DUPLICATES _mlir_dev_components)
+  set_property(CACHE LLVM_dev_DISTRIBUTION_COMPONENTS PROPERTY VALUE "${_mlir_dev_components}")
+  unset(_mlir_dev_components)
+
   # Hosts whose C long double is already IEEE-754 binary128 (ppc64le,
   # riscv64, aarch64) do not need libquadmath: flang-rt folds the F128 entry points
   # into libflang_rt.runtime instead of building libflang_rt.quadmath.

@@ -240,6 +240,9 @@ python_indexes:
       rocm-bootstrap:
         owner_path: third-party/whl-next
         stream_group: all
+      rocm-mlir-python:
+        owner_path: core/whl-next
+        stream_group: all
       rocm-profiler:
         owner_path: core/whl-next
         stream_group: all

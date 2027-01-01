@@ -25,6 +25,8 @@ python_indexes:
     packages:
       rocm:
         owner_path: core/whl-next-asan
+      rocm-mlir-python:
+        owner_path: core/whl-next-asan
       rocm-profiler:
         owner_path: core/whl-next-asan
       rocm-sdk-core:
