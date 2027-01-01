@@ -342,6 +342,27 @@ Invoke-Msys2 "pacman --noconfirm --needed -Syuu"
 Write-Host "Installing packages"
 Invoke-Msys2 "pacman --noconfirm --needed -S $($Packages -join ' ')"
 
+# pacman replaces a program or DLL that is in use, such as msys-2.0.dll or
+# pacman.exe during its own upgrade, through Cygwin's rename-and-delete-later.
+# Where that fails, as on some CI runners, pacman only warns "cannot remove
+# ... (Permission denied)" and exits 0, leaving the old file in place while
+# its database lists the new version.  So compare the installed executables
+# and DLLs with the database.  Other mismatches are expected: post-install
+# hooks regenerate the CA bundles, and Windows permissions do not map onto
+# the packages' modes exactly.
+Write-Host "Checking that all programs and DLLs were replaced"
+try {
+    Invoke-Msys2 ("! pacman -Qkk 2>&1 | " +
+        "grep -E '\.(exe|dll) \((Size|SHA256 checksum) mismatch\)'")
+} catch {
+    throw ("pacman could not replace the files listed above, probably " +
+        "because something held them open during the update, such as an " +
+        "MSYS2 program or antivirus software.  The installation in " +
+        "$InstallDir mixes old and new versions, and running -Install again " +
+        "will not fix it, as pacman's database already lists the new ones.  " +
+        "Delete $InstallDir and start over, with nothing else using it.")
+}
+
 # The downloaded package files are not needed once installed, and would only
 # make the installation bigger to copy.
 Invoke-Msys2 "pacman --noconfirm -Scc"
