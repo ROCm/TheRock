@@ -104,7 +104,9 @@ jobs:
       coco_ref: ${{ inputs.coco_ref }}
       rocm_version: ${{ inputs.rocm_version }}
       rocm_system_ref: ${{ inputs.rocm_system_ref }}
-      timeout_minutes: ${{ inputs.timeout_minutes }}
+      # workflow_dispatch hands a number input over as a string; the harness
+      # input is typed number, so convert it (a no-op on a workflow_call).
+      timeout_minutes: ${{ fromJSON(inputs.timeout_minutes) }}
 
   rccl-coco-oci:
     name: RCCL coco (oci-rccl-compiler-bump)
@@ -124,7 +126,9 @@ jobs:
       coco_ref: ${{ inputs.coco_ref }}
       rocm_version: ${{ inputs.rocm_version }}
       rocm_system_ref: ${{ inputs.rocm_system_ref }}
-      timeout_minutes: ${{ inputs.timeout_minutes }}
+      # workflow_dispatch hands a number input over as a string; the harness
+      # input is typed number, so convert it (a no-op on a workflow_call).
+      timeout_minutes: ${{ fromJSON(inputs.timeout_minutes) }}
 
   # The single check to require: Ruby must pass, OCI is reported only. It runs
   # unless the run was cancelled, so a Ruby leg that was skipped, timed out or
@@ -150,7 +154,7 @@ jobs:
             success)
               ;;
             failure)
-              echo "::error::Ruby RCCL coco leg failed: a smoke-test failure, a build failure, or a confirmed perf regression. See the Ruby job's summary."
+              echo "::error::Ruby RCCL coco leg failed: a smoke-test failure, a build failure, a confirmed perf regression, or the leg failed to start (see the run summary's annotations). See the Ruby job's summary."
               exit 1
               ;;
             skipped)
