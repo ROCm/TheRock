@@ -68,6 +68,7 @@ def _get_artifact_path(artifact_path: str) -> str:
 # related jobs without relying on name-prefix inference.
 TEST_LABEL_GROUPS: dict[str, list[str]] = {
     "rocgdb": ["rocgdb-cpu", "rocgdb-gpu"],
+    "rocr-debug-agent": ["rocr-debug-agent-cpu", "rocr-debug-agent-gpu"],
     "tensilelite": ["tensilelite", "tensilelite-common"],
 }
 
@@ -80,6 +81,8 @@ TEST_LABEL_GROUPS: dict[str, list[str]] = {
 TEST_ONLY_TARGET_STAGES: dict[str, str] = {
     "rocgdb-cpu": "debug-tools",  # split job
     "rocgdb-gpu": "debug-tools",  # split job
+    "rocr-debug-agent-cpu": "debug-tools",  # split job
+    "rocr-debug-agent-gpu": "debug-tools",  # split job
     "hipthreads_examples": "math-libs",  # ctest target
     "hipblaslt-rocjitsu-race": "math-libs",  # ships inside hipBLASLt
     "hipblaslt-solution-indices": "math-libs",  # ships inside hipBLASLt
@@ -437,6 +440,16 @@ _rocgdb_common = {
     "total_shards": 1,
     "container_image": "ghcr.io/rocm/no_rocm_image_ubuntu24_04_rocgdb@sha256:e89ba4458be7add8ee1f8e398da9f3fd8816a0ad56d521054543916d4133184a",
     "container_options": ["--cap-add=SYS_PTRACE"],
+}
+
+# Common settings for rocr-debug-agent jobs
+_rocr_debug_agent_common = {
+    "fetch_artifact_args": "--debug-tools --tests",
+    "timeout_minutes": 10,
+    "platform": ["linux"],
+    "total_shards_dict": {
+        "linux": 1,
+    },
 }
 
 
@@ -893,16 +906,16 @@ test_matrix = {
         "job_name": "rocgdb-gpu",
         "test_script": "python ./build/tests/rocgdb/test_rocgdb.py --parallel -f 0.25 --toolchain llvm --tests gdb.rocm",
     },
-    "rocr-debug-agent": {
-        "job_name": "rocr-debug-agent",
-        "fetch_artifact_args": "--debug-tools --tests",
-        "timeout_minutes": 10,
-        "test_script": "python ./build/tests/rocm-debug-agent/test_rocr-debug-agent.py",
-        "platform": ["linux"],
-        "total_shards_dict": {
-            "linux": 1,
-            "windows": 1,
-        },
+    "rocr-debug-agent-cpu": {
+        **_rocr_debug_agent_common,
+        "job_name": "rocr-debug-agent-cpu",
+        "test_script": "python ./build/tests/rocm-debug-agent/test_rocr-debug-agent.py --cpu-tests",
+        "linux_cpu_runner": True,
+    },
+    "rocr-debug-agent-gpu": {
+        **_rocr_debug_agent_common,
+        "job_name": "rocr-debug-agent-gpu",
+        "test_script": "python ./build/tests/rocm-debug-agent/test_rocr-debug-agent.py --gpu-tests",
     },
     "rocthrust": {
         "job_name": "rocthrust",
