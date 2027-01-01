@@ -33,21 +33,25 @@ function(therock_sanitizer_configure
     return()
   endif()
 
-  # Our own toolchains get ASAN enabled consistently.
+  # Our own toolchains get sanitizers enabled consistently.
   # ASAN: Full host+device address sanitizer (xnack+ GPU targets for gfx942, gfx950)
   # HOST_ASAN: Host-only address sanitizer (no device-side instrumentation)
   # TSAN: Thread sanitizer.
   set(_stanza)
-  if(_sanitizer STREQUAL "ASAN" OR _sanitizer STREQUAL "HOST_ASAN" OR _sanitizer STREQUAL "TSAN")
+  if(_sanitizer STREQUAL "ASAN" OR _sanitizer STREQUAL "HOST_ASAN" OR
+     _sanitizer STREQUAL "UBSAN" OR _sanitizer STREQUAL "HOST_UBSAN" OR
+     _sanitizer STREQUAL "TSAN")
     string(APPEND _stanza "set(THEROCK_SANITIZER \"${_sanitizer}\")\n")
 
     # Set the compiler sanitizer string for the command line.
     set(_sanitizer_string "address")
-    if(_sanitizer STREQUAL "TSAN")
+    if(_sanitizer STREQUAL "UBSAN" OR _sanitizer STREQUAL "HOST_UBSAN")
+      set(_sanitizer_string "undefined")
+    elseif(_sanitizer STREQUAL "TSAN")
       set(_sanitizer_string "thread")
     endif()
 
-    if(_sanitizer STREQUAL "HOST_ASAN")
+    if(_sanitizer STREQUAL "HOST_ASAN" OR _sanitizer STREQUAL "HOST_UBSAN")
       # Scope to host arch only so HIP device -cc1 never sees -fsanitize=*.
       # Avoids: (1) -Woption-ignored on gfx942 without :xnack+ (MIOpen failure due to -Werror)
       #         (2) handleSanitizeOption dropping all device -I/-D with -fno-gpu-sanitize (Bug in Driver)
@@ -57,9 +61,9 @@ function(therock_sanitizer_configure
       # via CMake's native HIP language support, which reads CMAKE_HIP_FLAGS
       # (seeded from CMAKE_HIP_FLAGS_INIT), not CMAKE_CXX_FLAGS. Without this,
       # such .hip sources silently get zero sanitizer instrumentation.
-      string(APPEND _stanza "string(APPEND CMAKE_CXX_FLAGS_INIT \" -Xarch_host -fsanitize=address -Xarch_host -fno-omit-frame-pointer\")\n")
-      string(APPEND _stanza "string(APPEND CMAKE_C_FLAGS_INIT \" -Xarch_host -fsanitize=address -Xarch_host -fno-omit-frame-pointer\")\n")
-      string(APPEND _stanza "string(APPEND CMAKE_HIP_FLAGS_INIT \" -Xarch_host -fsanitize=address -Xarch_host -fno-omit-frame-pointer\")\n")
+      string(APPEND _stanza "string(APPEND CMAKE_CXX_FLAGS_INIT \" -Xarch_host -fsanitize=${_sanitizer_string} -Xarch_host -fno-omit-frame-pointer\")\n")
+      string(APPEND _stanza "string(APPEND CMAKE_C_FLAGS_INIT \" -Xarch_host -fsanitize=${_sanitizer_string} -Xarch_host -fno-omit-frame-pointer\")\n")
+      string(APPEND _stanza "string(APPEND CMAKE_HIP_FLAGS_INIT \" -Xarch_host -fsanitize=${_sanitizer_string} -Xarch_host -fno-omit-frame-pointer\")\n")
     else()
       # TODO: Support ASAN_STATIC/TSAN_STATIC to use static sanitizer linkage. Shared is almost always the right thing,
       # so make the sanitizer imply shared linkage.
@@ -111,8 +115,7 @@ function(therock_sanitizer_configure
       string(APPEND _stanza "set(CMAKE_HIP_ARCHITECTURES \"\${GPU_TARGETS}\")\n")
       string(APPEND _stanza "message(STATUS \"Override ${_sanitizer} GPU_TARGETS = \${GPU_TARGETS}\")\n")
     else()
-      # HOST_ASAN.
-      string(APPEND _stanza "message(STATUS \"HOST_ASAN enabled - GPU_TARGETS unchanged\")\n")
+      string(APPEND _stanza "message(STATUS \"${_sanitizer} enabled - GPU_TARGETS unchanged\")\n")
     endif()
 
     # Action at a distance: Signal that the sub-project should extend its build and install
