@@ -262,6 +262,20 @@ def upload_python_files(
                     sys.exit(1)
                 upload_bucket = repo_product_bucket(repo_stream, product)
                 s3_key = structured_key(product, python_index, file_path.name)
+                if repo_stream == "stable-staging":
+                    from _therock_utils.python_bindings import binding_import_package
+                    from _therock_utils.python_package_paths import (
+                        package_name_from_filename,
+                    )
+
+                    if binding_import_package(
+                        package_name_from_filename(file_path.name)
+                    ):
+                        from github_actions.origami_release import (
+                            verify_promoted_binding,
+                        )
+
+                        verify_promoted_binding(file_path)
             elif multi_arch:
                 upload_bucket = bucket_name
                 s3_key = f"{bucket_prefix}{file_path.name}"

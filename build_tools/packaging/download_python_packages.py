@@ -195,6 +195,7 @@ JAX_ROCM_PACKAGE_PATTERN = re.compile(r"^jax_rocm\d+_(plugin|pjrt)$")
 # Package categories
 # Note: replace - in package names with _ to match the filename patterns in S3
 PACKAGES_TO_PROMOTE = {
+    "rocm_origami",
     "apex",
     "jaxlib",
     "rocm",
@@ -209,6 +210,7 @@ PACKAGES_TO_PROMOTE = {
 }
 
 PACKAGES_TO_PROMOTE_MULTI_ARCH = {
+    "rocm_origami",
     "amd_torch_device",
     "amd_torchvision_device",
     "apex",

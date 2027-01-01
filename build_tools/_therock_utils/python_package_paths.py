@@ -27,6 +27,7 @@ from pathlib import Path
 from re import fullmatch, sub
 
 from _therock_utils.storage_location import StorageLocation
+from _therock_utils.python_bindings import binding_import_package
 from packaging.utils import (
     InvalidSdistFilename,
     InvalidWheelFilename,
@@ -277,6 +278,10 @@ def infer_structured_product(filename: str) -> str:
             package name doesn't match any known core/pytorch/jax package.
     """
     package_name = package_name_from_filename(filename)
+    if binding_import_package(package_name):
+        # Bindings share the SDK's public index and existing core bucket, but
+        # promotion treats them as SDK consumers, not native SDK packages.
+        return "core"
     if package_name in PYTORCH_PACKAGE_NAMES or package_name.startswith(
         PYTORCH_PACKAGE_PREFIXES
     ):

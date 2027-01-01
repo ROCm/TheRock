@@ -15,6 +15,14 @@ include(therock_flag_utils)
 # Flag declarations
 ###############################################################################
 
+therock_declare_flag(
+  NAME ORIGAMI_PYTHON_BINDINGS
+  TYPE BOOL
+  DEFAULT_VALUE OFF
+  DESCRIPTION "Build and validate standalone Origami SDK wheels after SDK packaging"
+  ISSUE "https://github.com/ROCm/TheRock/pull/6050"
+)
+
 # Build flag infrastructure conformance canaries. These are consumed by the
 # unconditional aux-overlay compile check. They deliberately exercise both
 # BOOL values and INTEGER serialization. Do not remove or repurpose them.

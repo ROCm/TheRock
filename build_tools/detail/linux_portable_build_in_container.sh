@@ -8,7 +8,7 @@ set -e
 set -o pipefail
 trap 'kill -TERM 0' INT
 
-OUTPUT_DIR="/therock/output"
+OUTPUT_DIR="${THEROCK_OUTPUT_DIR:-/therock/output}"
 mkdir -p "$OUTPUT_DIR/caches"
 
 # Set build profiling log directory to match the actual build output location
@@ -17,8 +17,10 @@ export THEROCK_BUILD_PROF_LOG_DIR="$OUTPUT_DIR/build/logs/therock-build-prof"
 
 export CCACHE_DIR="$OUTPUT_DIR/caches/container/ccache"
 export PIP_CACHE_DIR="$OUTPUT_DIR/caches/container/pip"
+export TENSILE_HELPER_CACHE_DIR="${TENSILE_HELPER_CACHE_DIR:-$OUTPUT_DIR/caches/container/tensile-helper}"
 mkdir -p "$CCACHE_DIR"
 mkdir -p "$PIP_CACHE_DIR"
+mkdir -p "$TENSILE_HELPER_CACHE_DIR"
 
 pip install -r /therock/src/requirements.txt
 

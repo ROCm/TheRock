@@ -4750,6 +4750,7 @@ class TestBuildConfigWorkflowContract(unittest.TestCase):
         unused_fields = {
             "build_native_linux",
             "build_jax",
+            "build_origami",  # Origami wheels currently claim Linux support.
             "jax_build_matrix",
             "wsl_per_family_info",
             "build_runs_on_tarballs",

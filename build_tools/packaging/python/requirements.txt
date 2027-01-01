@@ -1,0 +1,2 @@
+# Dependencies for Python package builders and their lifecycle tests.
+build>=1.2.2

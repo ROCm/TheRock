@@ -107,9 +107,8 @@ therock_cmake_subproject_declare(origami
     -DHIP_PLATFORM=amd
     -DORIGAMI_BUILD_SHARED_LIBS=ON
     -DORIGAMI_BUILD_TESTING=${THEROCK_BUILD_TESTING}
-    # Python bindings (and their nanobind/tsl-robin-map deps) are built out of
-    # TheRock; land the C++ library only. Re-enable alongside a nanobind
-    # provider once bindings have a home (mirrors the hipDNN direction, #6425).
+    # Older Libraries pins expose this option. Keep their bindings out of
+    # the native SDK build; standalone binding jobs consume the installed SDK.
     -DORIGAMI_ENABLE_PYTHON=OFF
     -DORIGAMI_ENABLE_FETCH=OFF
   COMPILER_TOOLCHAIN
