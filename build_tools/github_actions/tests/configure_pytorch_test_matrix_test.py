@@ -23,6 +23,8 @@ FAKE_FAMILY_MATRIX: FamilyMatrix = {
         "linux": {
             "family": "gfxalpha-all",
             "test-runs-on": "linux-alpha",
+            "test-runs-on-sandbox": "linux-alpha-asan-sandbox",
+            "test-runs-on-multi-gpu-sandbox": "linux-alpha-2gpu-asan-sandbox",
         },
         "windows": {
             "family": "gfxalpha-all",
@@ -98,6 +100,30 @@ class ConfigurePyTorchTestMatrixTest(unittest.TestCase):
             },
         )
 
+    def test_asan_variant_uses_sandbox_runner(self) -> None:
+        with mock.patch.object(
+            m, "get_all_families_for_trigger_types", side_effect=_fake_family_matrix
+        ):
+            matrix = m.build_test_matrix(
+                amdgpu_families=["gfxalpha-all", "gfxnorunner"],
+                platform="linux",
+                test_level="standard",
+                build_variant="asan-debug",
+            )
+        # ASAN never falls back to the production runner: gfxnorunner has no
+        # sandbox runner, so it is skipped.
+        self.assertEqual(
+            matrix,
+            {
+                "include": [
+                    {
+                        "amdgpu_family": "gfxalpha-all",
+                        "test_runs_on": "linux-alpha-asan-sandbox",
+                    }
+                ]
+            },
+        )
+
     def test_unknown_family_errors(self) -> None:
         with mock.patch.object(
             m, "get_all_families_for_trigger_types", side_effect=_fake_family_matrix
@@ -126,6 +152,8 @@ class ConfigurePyTorchTestMatrixTest(unittest.TestCase):
                     "gfxalpha-all",
                     "--test-amdgpu-families",
                     "gfxalpha-all",
+                    "--build-variant",
+                    "asan-debug",
                     "--platform",
                     "linux",
                 ]
@@ -136,7 +164,22 @@ class ConfigurePyTorchTestMatrixTest(unittest.TestCase):
         matrix = json.loads(outputs["matrix"])
         self.assertEqual(matrix["include"][0]["amdgpu_family"], "gfxalpha-all")
         self.mock_step_summary.assert_called_once()
-        self.assertIn("linux-alpha", self.mock_step_summary.call_args.args[0])
+        self.assertIn(
+            "linux-alpha-asan-sandbox", self.mock_step_summary.call_args.args[0]
+        )
+        self.assertEqual(outputs["full_suite_enabled"], "true")
+        self.assertEqual(
+            json.loads(outputs["full_suite_matrix"]),
+            {
+                "include": [
+                    {
+                        "amdgpu_family": "gfxalpha-all",
+                        "test_runs_on": "linux-alpha-asan-sandbox",
+                        "test_runs_on_multi_gpu": "linux-alpha-2gpu-asan-sandbox",
+                    }
+                ]
+            },
+        )
 
     def test_main_auto_uses_built_families(self) -> None:
         with mock.patch.object(
@@ -237,6 +280,51 @@ class ConfigurePyTorchTestMatrixTest(unittest.TestCase):
         self.assertEqual(len(include), 1)
         self.assertEqual(include[0]["amdgpu_family"], "gfx950-dcgpu")
         self.assertTrue(include[0]["test_runs_on"])
+
+    def test_real_family_matrix_asan_uses_sandbox_runners(self) -> None:
+        matrix = m.build_test_matrix(
+            amdgpu_families=["gfx94X-dcgpu", "gfx950-dcgpu", "gfx90a"],
+            platform="linux",
+            test_level="standard",
+            build_variant="asan-debug",
+        )
+        runners = {
+            row["amdgpu_family"]: row["test_runs_on"] for row in matrix["include"]
+        }
+        # gfx90a has no sandbox runner, so it is not tested on production.
+        self.assertEqual(set(runners), {"gfx94X-dcgpu", "gfx950-dcgpu"})
+        for runner in runners.values():
+            self.assertIn("asan-sandbox", runner)
+
+        full_matrix = m.build_full_test_matrix(
+            amdgpu_families=["gfx94X-dcgpu", "gfx950-dcgpu", "gfx90a"],
+            platform="linux",
+            build_variant="asan-debug",
+        )
+        full_runners = {
+            row["amdgpu_family"]: row["test_runs_on"] for row in full_matrix["include"]
+        }
+        self.assertEqual(full_runners, runners)
+
+    def test_release_full_suite_uses_gfx94x_matrix_runners(self) -> None:
+        info = m.find_platform_info(amdgpu_family="gfx94X-dcgpu", platform="linux")
+        for families in [["gfx94X-dcgpu", "gfx950-dcgpu"], ["gfx950-dcgpu"]]:
+            with self.subTest(families=families):
+                full_matrix = m.build_full_test_matrix(
+                    amdgpu_families=families, platform="linux"
+                )
+                expected = (
+                    [
+                        {
+                            "amdgpu_family": "gfx94X-dcgpu",
+                            "test_runs_on": info["test-runs-on"],
+                            "test_runs_on_multi_gpu": info["test-runs-on-4gpu"],
+                        }
+                    ]
+                    if "gfx94X-dcgpu" in families
+                    else []
+                )
+                self.assertEqual(full_matrix, {"include": expected})
 
     def test_family_with_disabled_pytorch_is_skipped(self) -> None:
         """Families with pytorch in disabled_framework_tests are skipped."""

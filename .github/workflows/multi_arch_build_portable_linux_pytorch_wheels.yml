@@ -590,11 +590,14 @@ jobs:
     outputs:
       enabled: ${{ steps.configure.outputs.enabled }}
       matrix: ${{ steps.configure.outputs.matrix }}
+      full_suite_enabled: ${{ steps.configure.outputs.full_suite_enabled }}
+      full_suite_matrix: ${{ steps.configure.outputs.full_suite_matrix }}
       summary: ${{ steps.summary.outputs.summary }}
     env:
       AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
       TEST_AMDGPU_FAMILIES: ${{ inputs.test_amdgpu_families }}
       TEST_LEVEL: ${{ inputs.test_level }}
+      BUILD_VARIANT: ${{ inputs.build_variant }}
 
     steps:
       - name: Checkout
@@ -622,6 +625,7 @@ jobs:
             --build-amdgpu-families "${AMDGPU_FAMILIES}" \
             --test-amdgpu-families "${TEST_AMDGPU_FAMILIES}" \
             --test-level "${TEST_LEVEL}" \
+            --build-variant "${BUILD_VARIANT}" \
             --platform linux
 
       - name: Capture job summary
@@ -661,7 +665,9 @@ jobs:
   # workflow builds a single (python_version, pytorch_git_ref), the build job's
   # torch_version output is unambiguous and only this build's success gates the
   # dispatch -- a failure for one ref no longer skips testing the others (#5777).
-  # Scoped to gfx94X-dcgpu Python 3.12 builds; opt in via run_full_pytorch_tests.
+  # Scoped to Python 3.12 builds; opt in via run_full_pytorch_tests. Families
+  # and runners come from configure_pytorch_test_matrix.py: gfx94X-dcgpu for
+  # release builds, the ASAN sandbox families for asan builds.
   dispatch_pytorch_wheels_full_test:
     # Keep this name static so it remains readable when the job is skipped.
     name: Dispatch PyTorch Full Tests
@@ -669,22 +675,25 @@ jobs:
       ${{
         inputs.run_full_pytorch_tests &&
         inputs.python_version == '3.12' &&
-        contains(inputs.amdgpu_families, 'gfx94X-dcgpu')
+        needs.configure_pytorch_tests.outputs.full_suite_enabled == 'true'
       }}
-    needs: [build_pytorch_wheels]
+    needs: [build_pytorch_wheels, configure_pytorch_tests]
     runs-on: ubuntu-26.04
     permissions:
       actions: write
       contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.configure_pytorch_tests.outputs.full_suite_matrix) }}
     steps:
       - name: Dispatch full PyTorch test workflow
         uses: benc-uk/workflow-dispatch@d004979be141727c7a17c28f603e2facc40d0855 # v1.3.3
         with:
           workflow: test_pytorch_wheels_full.yml
           inputs: |
-            { "amdgpu_family": "gfx94X-dcgpu",
-              "test_runs_on": "linux-gfx942-1gpu-ccs-csp-ossci-rocm",
-              "test_runs_on_multi_gpu": "linux-gfx942-4gpu-ossci-rocm",
+            { "amdgpu_family": "${{ matrix.amdgpu_family }}",
+              "test_runs_on": "${{ matrix.test_runs_on }}",
+              "test_runs_on_multi_gpu": "${{ matrix.test_runs_on_multi_gpu }}",
               "package_index_url": "${{ needs.build_pytorch_wheels.outputs.package_index_url }}",
               "rocm_package_index_url": "${{ needs.build_pytorch_wheels.outputs.rocm_package_index_url }}",
               "python_version": "${{ inputs.python_version }}",

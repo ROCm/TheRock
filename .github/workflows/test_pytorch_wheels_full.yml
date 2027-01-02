@@ -299,12 +299,26 @@ jobs:
             --extra-index-url="${ROCM_PACKAGE_INDEX_URL}" \
             --activate-in-future-github-actions-steps
 
+      # ASAN builds (torch_version "...asandebug") link -shared-libasan (#8674);
+      # CPython is not instrumented, so steps that import torch preload
+      # ASAN_RUNTIME_PATH (#6331). Needs the venv's amdclang++ on PATH.
+      - name: Enable sanitizer-specific test flags
+        if: ${{ contains(inputs.torch_version, 'asan') }}
+        env:
+          # Host-only ASAN does not instrument device code, so no XNACK.
+          HSA_XNACK: ${{ contains(inputs.torch_version, 'hostasan') && '0' || '1' }}
+        run: |
+          python ./build_tools/github_actions/configure_asan_env.py \
+            --hsa-xnack "${HSA_XNACK}"
+
       # Check out the exact PyTorch commit the installed wheel was built from so
       # the test sources match it. PYTORCH_GIT_REF is a moving branch (e.g.
       # "nightly"), so pin to the wheel's torch.version.git_version instead.
       # HIPIFY, patches and submodules are skipped to save time.
       - name: Checkout PyTorch Source
         timeout-minutes: 30
+        env:
+          LD_PRELOAD: ${{ env.ASAN_RUNTIME_PATH }}
         run: |
           TORCH_SHA=$(python -c "import torch; print(torch.version.git_version)")
           echo "Pinning pytorch test source to wheel commit: ${TORCH_SHA} (ref: ${PYTORCH_GIT_REF})"
@@ -381,11 +395,15 @@ jobs:
 
       - name: Run rocm-sdk sanity tests
         timeout-minutes: 5
+        env:
+          LD_PRELOAD: ${{ env.ASAN_RUNTIME_PATH }}
         run: |
           rocm-sdk test
 
       - name: Run PyTorch smoketests
         timeout-minutes: 10
+        env:
+          LD_PRELOAD: ${{ env.ASAN_RUNTIME_PATH }}
         run: |
           python ./external-builds/pytorch/run_pytorch_smoke_tests.py -- \
             --log-cli-level=INFO \
@@ -393,6 +411,8 @@ jobs:
 
       - name: (Linux) Run PyTorch full test suite
         if: ${{ runner.os == 'Linux' }}
+        env:
+          LD_PRELOAD: ${{ env.ASAN_RUNTIME_PATH }}
         run: |
           python ./external-builds/pytorch/run_pytorch_tests_full.py \
             --test-config "${MATRIX_TEST_CONFIG}" \

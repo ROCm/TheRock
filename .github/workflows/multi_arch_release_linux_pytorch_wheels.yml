@@ -231,7 +231,7 @@ jobs:
       amdgpu_families: ${{ matrix.amdgpu_families }}
       exclude_implicit_targets: ${{ matrix.exclude_implicit_targets }}
       test_amdgpu_families: ${{ matrix.test_amdgpu_families }}
-      test_level: ${{ contains(inputs.build_variant, 'asan') && 'none' || matrix.test_level }}
+      test_level: ${{ matrix.test_level }}
       build_variant: ${{ inputs.build_variant }}
       python_version: ${{ matrix.python_version }}
       pytorch_git_ref: ${{ matrix.pytorch_git_ref }}
@@ -244,9 +244,9 @@ jobs:
       cache_type: ${{ inputs.cache_type }}
       build_runs_on: ${{ inputs.build_runs_on }}
       # The reusable build workflow dispatches the full PyTorch test suite for
-      # each successfully built (nightly, gfx94X-dcgpu, py3.12) ref using that
+      # each successfully built (nightly, py3.12) ref using that
       # build's own torch_version output (#5777).
-      run_full_pytorch_tests: ${{ !contains(inputs.build_variant, 'asan') && inputs.run_full_pytorch_tests }}
+      run_full_pytorch_tests: ${{ inputs.run_full_pytorch_tests }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
 
   notify_quartz_completed:
