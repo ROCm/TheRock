@@ -91,6 +91,7 @@ CI_LABELS: list[Label] = [
     Label("ci:gfx120X-all", COLOR_CI_GFX, "Opt-in to gfx120X-all builds/tests"),
     Label("ci:gfx125x", COLOR_CI_GFX, "Opt-in to gfx125x builds/tests"),
     Label("ci:gfx125X-dcgpu", COLOR_CI_GFX, "Opt-in to gfx125X-dcgpu builds/tests"),
+    Label("ci:gfx1251", COLOR_CI_GFX, "Opt-in to gfx1251 builds/tests"),
     Label("ci:gfx900", COLOR_CI_GFX, "Opt-in to gfx900 builds/tests"),
     Label("ci:gfx906", COLOR_CI_GFX, "Opt-in to gfx906 builds/tests"),
     Label("ci:gfx908", COLOR_CI_GFX, "Opt-in to gfx908 builds/tests"),

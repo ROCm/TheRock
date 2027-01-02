@@ -44,6 +44,7 @@ See also the [ROCm Device Support Wishlist GitHub Discussion](https://github.com
 
 | Architecture | LLVM target | Build Passing | Sanity Tested | Release Ready |
 | ------------ | ----------- | ------------- | ------------- | ------------- |
+| **CDNA5**    | **gfx1251** |               |               |               |
 | **CDNA5**    | **gfx1250** | ✅            | ✅            |               |
 | **CDNA4**    | **gfx950**  | ✅            | ✅            | ✅            |
 | **CDNA3**    | **gfx942**  | ✅            | ✅            | ✅            |
