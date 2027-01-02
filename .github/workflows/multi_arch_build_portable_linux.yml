@@ -46,6 +46,10 @@ on:
         type: string
         default: ""
         description: "Comma-separated build stages to skip (artifacts already copied by the orchestrator)"
+      shard_gfx1250:
+        description: "Distribute hipBLASLt gfx1250 assembly across CPU runners"
+        type: boolean
+        default: false
       rebuild_artifacts:
         type: string
         default: ""
@@ -273,6 +277,7 @@ jobs:
       ref: ${{ inputs.ref }}
       external_repo_config: ${{ inputs.external_repo_config }}
       rebuild_artifacts: ${{ inputs.rebuild_artifacts }}
+      shard_gfx1250: ${{ inputs.shard_gfx1250 }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}
     permissions:
       contents: read
