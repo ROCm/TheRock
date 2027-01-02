@@ -67,9 +67,11 @@ def test_duplicate_flattened_payloads(tmp_path, kind, payload, mode, link, accep
         second_link=link,
     )
     if accepted:
-        prefixes, paths = structure.list_archive_files(archive)
-        assert prefixes == ["a/stage", "b/stage"]
-        assert paths == ["include/header.h", "include/header.h"]
+        entries = structure.list_archive_files(archive)
+        assert entries == [
+            ("a/stage", "include/header.h"),
+            ("b/stage", "include/header.h"),
+        ]
     else:
         with pytest.raises(ValueError, match="conflicting flattened path") as error:
             structure.list_archive_files(archive)
@@ -86,7 +88,7 @@ def test_duplicate_symlink_targets(tmp_path, target):
         second_link=target,
     )
     if target == "other.h":
-        assert len(structure.list_archive_files(archive)[1]) == 2
+        assert len(structure.list_archive_files(archive)) == 2
     else:
         with pytest.raises(ValueError, match="conflicting flattened path"):
             structure.list_archive_files(archive)
