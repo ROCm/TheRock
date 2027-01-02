@@ -1,6 +1,7 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
+import argparse
 import logging
 import os
 import shlex
@@ -21,9 +22,13 @@ SHARD_INDEX = int(os.getenv("SHARD_INDEX", 1)) - 1
 TOTAL_SHARDS = int(os.getenv("TOTAL_SHARDS", 1))
 AMDGPU_FAMILIES = os.getenv("AMDGPU_FAMILIES")
 TEST_TYPE = os.getenv("TEST_TYPE", "standard")
+# Catch2 tag for tests needing >1 GPU, exposed as a CTest label by
+# ADD_TAGS_AS_LABELS in catch/cmake/hip-tests.cmake.
+MULTI_GPU_LABEL = "multigpu"
 os_type = platform.system().lower()
 # WSL (kernel release "...-microsoft-standard-WSL2", also seen in containers)
-# runs the Linux build and has its own TEST_TO_IGNORE entries.
+# runs the Linux build and has its own exclusions (WSL_TEST_TO_IGNORE, plus any
+# per-family "wsl" entries in TEST_TO_IGNORE).
 if os_type == "linux" and "microsoft" in platform.release().lower():
     os_type = "wsl"
 CATCH_TESTS_PATH = str(Path(THEROCK_BIN_DIR).parent / "share" / "hip" / "catch_tests")
@@ -91,15 +96,6 @@ TEST_TO_IGNORE = {
             "Unit_hipStreamValue_Wait_Blocking - uint64_t",
             "Unit_hipStreamValue_Wait_Blocking - uint32_t",
         ],
-        # WSL (GPU paravirtualization). The first three each wedge their shard:
-        # after the deliberate kernel fault or the blocking stream wait, the GPU
-        # queue never recovers and every later test in the shard times out.
-        "wsl": [
-            "Unit_hipGetLastError_KernelFailure_ValidAndInvalidOperations",
-            "Unit_hipGetLastError_KernelFailure_TwoStreams",
-            "Unit_hipStreamWaitValue_Default",
-            "Contract_MemBatchDiscard_HipMemPrefetchBatchAsync_PrefetchBatch_IsAcceptedOrUnsupported",
-        ],
     },
     "gfx125X-dcgpu": {
         "linux": [
@@ -117,6 +113,17 @@ GENERIC_TEST_TO_IGNORE = [
     # TODO(#7139): Compiler ww28 SMP 2.5 (TheRock#7052) — re-enable after fix.
     "Unit_hip_linker_spirv_input",
     "Unit_hipExtModuleLaunchKernel_CheckCodeObjAttr",
+]
+
+# Tests excluded on WSL for every family. These come from GPU paravirtualization
+# (/dev/dxg), not the architecture. The first three each wedge their shard: after
+# the deliberate kernel fault or the blocking stream wait, the GPU queue never
+# recovers and every later test in the shard times out.
+WSL_TEST_TO_IGNORE = [
+    "Unit_hipGetLastError_KernelFailure_ValidAndInvalidOperations",
+    "Unit_hipGetLastError_KernelFailure_TwoStreams",
+    "Unit_hipStreamWaitValue_Default",
+    "Contract_MemBatchDiscard_HipMemPrefetchBatchAsync_PrefetchBatch_IsAcceptedOrUnsupported",
 ]
 
 
@@ -181,7 +188,7 @@ def setup_env(env):
         env["HSA_ENABLE_SDMA"] = "1"
 
 
-def execute_tests(env):
+def execute_tests(env, multi_gpu=False):
     # Allow for more time in ASAN mode to run the tests.
     timeout = 1500 if is_asan() else 600
     cmd = [
@@ -195,11 +202,16 @@ def execute_tests(env):
         f"{timeout}",
     ]
 
-    # If quick tests are enabled, run only the smoke test subset
-    if TEST_TYPE == "quick":
+    # --multi-gpu runs only the multi-GPU tests; otherwise quick runs only the
+    # smoke test subset.
+    if multi_gpu:
+        cmd.extend(["-L", MULTI_GPU_LABEL])
+    elif TEST_TYPE == "quick":
         cmd.extend(["-L", "smoke"])
 
     ignored_tests = list(GENERIC_TEST_TO_IGNORE)
+    if os_type == "wsl":
+        ignored_tests += WSL_TEST_TO_IGNORE
     if AMDGPU_FAMILIES in TEST_TO_IGNORE and os_type in TEST_TO_IGNORE[AMDGPU_FAMILIES]:
         ignored_tests += TEST_TO_IGNORE[AMDGPU_FAMILIES][os_type]
     if ignored_tests:
@@ -210,5 +222,13 @@ def execute_tests(env):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Run the hip-tests catch suite.")
+    parser.add_argument(
+        "--multi-gpu",
+        action="store_true",
+        help=f"Run only the [{MULTI_GPU_LABEL}] tagged tests, which require >1 GPU.",
+    )
+    args = parser.parse_args()
+
     setup_env(env)
-    execute_tests(env)
+    execute_tests(env, multi_gpu=args.multi_gpu)

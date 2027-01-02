@@ -11,8 +11,7 @@
   "amd-dbgapi": {
     "consumers": [
       "rocgdb",
-      "rocr-debug-agent",
-      "rocr-debug-agent-tests"
+      "rocr-debug-agent"
     ]
   },
   "amd-llvm": {
@@ -35,7 +34,6 @@
       "rdc",
       "rocgdb",
       "rocminfo",
-      "rocr-debug-agent",
       "rocr-runtime",
       "rocrtst",
       "therock-elfio",
@@ -50,6 +48,7 @@
       "hipblaslt",
       "hipccl_tests",
       "hipsparselt",
+      "hiptensor",
       "libhipcxx",
       "libhipcxx_tests",
       "rccl",
@@ -115,7 +114,7 @@
       "rocprofiler-sdk",
       "rocprofiler-systems",
       "rocprofiler-systems-examples",
-      "rocr-debug-agent-tests",
+      "rocr-debug-agent",
       "rocrand",
       "rocroller",
       "rocshmem",
@@ -261,7 +260,9 @@
     ]
   },
   "mirage": {
-    "consumers": []
+    "consumers": [
+      "miopen"
+    ]
   },
   "mxdatagenerator": {
     "consumers": [
@@ -337,6 +338,7 @@
   },
   "rocjitsu": {
     "consumers": [
+      "miopen",
       "rccl-translate",
       "rocjitsu-hotswap"
     ]
@@ -473,11 +475,6 @@
     "consumers": []
   },
   "rocr-debug-agent": {
-    "consumers": [
-      "rocr-debug-agent-tests"
-    ]
-  },
-  "rocr-debug-agent-tests": {
     "consumers": []
   },
   "rocr-runtime": {
@@ -489,7 +486,6 @@
       "rdc",
       "rocminfo",
       "rocr-debug-agent",
-      "rocr-debug-agent-tests",
       "rocrtst",
       "roctracer"
     ]
@@ -587,7 +583,6 @@
       "rocprofiler-sdk",
       "rocprofiler-systems",
       "rocr-debug-agent",
-      "rocr-debug-agent-tests",
       "rocr-runtime",
       "rocrtst"
     ]
@@ -680,7 +675,7 @@
       "rocblas",
       "rocfft",
       "rocprofiler-systems",
-      "rocr-debug-agent-tests",
+      "rocr-debug-agent",
       "rocrand",
       "rocroller",
       "rocshmem",
@@ -869,6 +864,7 @@
     "consumers": [
       "amd-llvm",
       "kfdtest",
+      "profiler-hub",
       "rdc",
       "rocgdb",
       "rocprofiler-compute",

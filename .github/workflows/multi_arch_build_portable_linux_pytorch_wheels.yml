@@ -399,7 +399,7 @@ jobs:
 
       - name: Configure AWS Credentials for sccache
         if: ${{ inputs.cache_type == 'sccache' && github.repository_owner == 'ROCm' }}
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           aws-region: us-east-1
           role-to-assume: >-
@@ -686,6 +686,7 @@ jobs:
               "test_runs_on": "linux-gfx942-1gpu-ccs-csp-ossci-rocm",
               "test_runs_on_multi_gpu": "linux-gfx942-4gpu-ossci-rocm",
               "package_index_url": "${{ needs.build_pytorch_wheels.outputs.package_index_url }}",
+              "rocm_package_index_url": "${{ needs.build_pytorch_wheels.outputs.rocm_package_index_url }}",
               "python_version": "${{ inputs.python_version }}",
               "torch_version": "${{ needs.build_pytorch_wheels.outputs.torch_version }}",
               "pytorch_git_ref": "${{ inputs.pytorch_git_ref }}",

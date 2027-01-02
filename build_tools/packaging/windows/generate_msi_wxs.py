@@ -15,10 +15,10 @@ Generate from CI artifacts (recommended):
     python generate_msi_wxs.py --package runtime --run-id <run-id>
 
 Generate from a local build:
-    python generate_msi_wxs.py --package runtime --build build/
+    python generate_msi_wxs.py --package runtime --build-root build/
 
 The generated .wxs is compiled into an MSI by running:
-    wix build <name>.wxs -o <name>.msi
+    wix build <name>.wxs -arch x64 -o <name>.msi
 
 The resulting MSI requires no user interaction (no UI sequences are defined),
 making it suitable for scripted or enterprise deployments:
@@ -27,7 +27,7 @@ making it suitable for scripted or enterprise deployments:
 Installation location
 ---------------------
 The default install path is:
-    C:\\Program Files\\AMD\\ROCm\\{package-subdir}-{version}\\
+    C:\\Program Files\\AMD\\ROCm\\core-{major}.{minor}\\
 
 Override at build time via --install-root, --product-dir, --version-dir.
 """
@@ -100,9 +100,10 @@ class PackageDef:
     # collected without restriction.
     per_artifact_includes: dict[str, list[str]] = None
 
-    # DLL filenames to install into the Windows System32 directory as a
-    # default-enabled "legacy install" feature (for applications that load
-    # ROCm DLLs from System32 rather than PATH). Current runtime DLLs are
+    # DLL filenames to install into the Windows System32 directory as an
+    # opt-in (LEGACY_SYSTEM32_INSTALL=1) "legacy install" feature (for
+    # applications that load ROCm DLLs from System32 rather than PATH). Current
+    # runtime DLLs are
     # resolved from the extracted artifacts; the legacy driver-supplied DLLs
     # (amdhip64_6.dll, amd_comgr_2.dll) come from the rocm-systems source
     # checkout (see resolve_legacy_dlls). This script does not fetch any of
@@ -254,8 +255,8 @@ def collect_files_from_catalog(
     """Return a sorted, deduplicated list of (install_rel, source) pairs.
 
     Reads artifact_manifest.txt files from extracted artifact subdirectories
-    in artifact_dir, filters to the package's artifact names and runtime
-    components (run, lib), and enumerates files directly.
+    in artifact_dir, filters to the package's artifact names and the packaged
+    components (PACKAGE_COMPONENTS), and enumerates files directly.
 
     install_rel: flat path relative to the install root (e.g. bin/amdhip64.dll)
     source:      absolute path to the file on disk (for WiX Source=)
@@ -644,8 +645,9 @@ def discovery_registry_key(major: str, minor: str) -> str:
 
     The single source of truth for the per-version, package-agnostic key
     ``Software\\AMD\\ROCm\\{major}.{minor}`` written by add_discovery_registry
-    (RFC0014). Consumers that need to locate ROCm (e.g. the install test) import
-    this so the written and read key cannot drift apart.
+    (Windows packaging RFC, #3973). Consumers that need to locate ROCm (e.g.
+    the install test) import this so the written and read key cannot drift
+    apart.
     """
     return f"Software\\AMD\\ROCm\\{major}.{minor}"
 
@@ -1122,8 +1124,8 @@ def add_discovery_registry(
 
     Writes ``InstallDir`` and ``Version`` under a per-version, package-agnostic
     key so tools and build systems can locate ROCm without knowing which MSI
-    packages are installed. This follows RFC0014 (Windows Packaging
-    Requirements), which specifies a shared per-version discovery key.
+    packages are installed. This follows the Windows packaging requirements
+    RFC (#3973), which specifies a shared per-version discovery key.
 
     ROCm ships multiple MSI packages (runtime, core, ...) that coexist under one
     ``{major}.{minor}`` install directory, so every package writes this same key

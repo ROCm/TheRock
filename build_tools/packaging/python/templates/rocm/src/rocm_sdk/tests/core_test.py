@@ -7,11 +7,14 @@ import importlib
 import locale
 from pathlib import Path
 import platform
+import shlex
+import signal
 import subprocess
 import sys
 import unittest
 
 from .. import _dist_info as di
+from . import media_init
 from . import utils
 
 import rocm_sdk
@@ -192,3 +195,54 @@ class ROCmCoreTest(unittest.TestCase):
                     shortname=lib_entry.shortname,
                 ):
                     rocm_sdk.preload_libraries(lib_entry.shortname)
+
+    def testRocJpegInit(self):
+        """rocJPEG must create a hardware decoder with the bundled VA-API stack."""
+        self._checkMediaInit("rocjpeg")
+
+    def testRocDecodeInit(self):
+        """rocDecode must create a decoder with the bundled VA-API stack."""
+        self._checkMediaInit("rocdecode")
+
+    def _checkMediaInit(self, library: str) -> None:
+        # Loading the library doesn't load the libva and VA driver bundled with
+        # it; creating a decoder does. media_init says when the check skips.
+        reason = media_init.environment_skip_reason()
+        if reason:
+            self.skipTest(reason)
+        # faulthandler prints the Python stack if a library call crashes.
+        command = [
+            sys.executable,
+            "-X",
+            "faulthandler",
+            "-m",
+            "rocm_sdk.tests.media_init",
+            library,
+        ]
+        timeout_seconds = 60
+        try:
+            child = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=timeout_seconds,
+            )
+            exit_code, output = child.returncode, child.stdout
+        except subprocess.TimeoutExpired as e:
+            exit_code, output = None, e.output
+        output = (output or b"").decode(errors="replace")
+        message = media_init.result_message(output, exit_code, library)
+        if exit_code == media_init.EXIT_PASS and message is not None:
+            print(f"{library}: {message}")
+            return
+        if exit_code == media_init.EXIT_SKIP and message is not None:
+            self.skipTest(message)
+        if exit_code is None:
+            outcome = f"timed out after {timeout_seconds} s"
+        elif exit_code < 0:
+            signum = -exit_code
+            outcome = f"was killed by signal {signum} ({signal.strsignal(signum)})"
+        else:
+            outcome = f"exited with code {exit_code}"
+        self.fail(f"`{shlex.join(command)}` {outcome}:\n{output}")

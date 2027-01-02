@@ -52,7 +52,7 @@ cmake --build /therock/output/build -t rocgdb amd-dbgapi rocr-debug-agent
 ```
 
 **Note:** `-DTHEROCK_TEST_AMDGPU_FAMILIES` can optionally be supplied to restrict
-the number of targets for which rocr-debug-agent-tests is built, as these tests
+the number of targets for which the rocr-debug-agent tests are built, as these tests
 are device-specific. If not specified, tests will be built for all available gfx
 targets.
 
@@ -69,11 +69,11 @@ The debug-tools components have dependencies on other ROCm components and system
 libraries. The handling of system library dependencies is controlled by the
 `THEROCK_BUNDLE_SYSDEPS` CMake option.
 
-| Component        | ROCm Dependencies        | Bundled System Dependencies (THEROCK_BUNDLE_SYSDEPS=ON) | System Dependencies (THEROCK_BUNDLE_SYSDEPS=OFF) |
-| ---------------- | ------------------------ | ------------------------------------------------------- | ------------------------------------------------ |
-| amd-dbgapi       | amd-comgr                | libbacktrace                                            | System libbacktrace                              |
-| rocr-debug-agent | amd-dbgapi, ROCR-Runtime | elfutils                                                | System elfutils                                  |
-| rocgdb           | amd-dbgapi               | bzip2, gmp, mpfr, expat, ncurses, liblzma, zlib, zstd   | System versions of these libraries               |
+| Component        | ROCm Dependencies        | Bundled System Dependencies (THEROCK_BUNDLE_SYSDEPS=ON)                        | System Dependencies (THEROCK_BUNDLE_SYSDEPS=OFF) |
+| ---------------- | ------------------------ | ------------------------------------------------------------------------------ | ------------------------------------------------ |
+| amd-dbgapi       | amd-comgr                | libbacktrace                                                                   | System libbacktrace                              |
+| rocr-debug-agent | amd-dbgapi, ROCR-Runtime | elfutils                                                                       | System elfutils                                  |
+| rocgdb           | amd-dbgapi               | bzip2, gmp, mpfr, expat, ncurses, liblzma, zlib, zstd, libiconv (Windows only) | System versions of these libraries (Linux only)  |
 
 **THEROCK_BUNDLE_SYSDEPS behavior:**
 
@@ -85,7 +85,9 @@ libraries. The handling of system library dependencies is controlled by the
   build system.
 
 **Note:** When `THEROCK_BUNDLE_SYSDEPS=OFF`, ensure the required development
-libraries listed in the table above are installed on your system.
+libraries listed in the table above are installed on your system. On Windows,
+rocgdb does not support `THEROCK_BUNDLE_SYSDEPS=OFF`, and configure stops with
+an error, since there are no system copies of these libraries for it to use.
 
 ### Configuration Variables
 
@@ -429,7 +431,10 @@ upstream repositories and installed into the ROCm tree as part of the build:
   [ROCm/ROCgdb `.github/scripts/test_rocgdb.py`](https://github.com/ROCm/ROCgdb/blob/amd-staging/.github/scripts/test_rocgdb.py),
   installed to `tests/rocgdb/test_rocgdb.py`. Its emulation support module
   [`rocjitsu_emulator.py`](https://github.com/ROCm/ROCgdb/blob/amd-staging/.github/scripts/rocjitsu_emulator.py)
-  is installed next to it as `tests/rocgdb/rocjitsu_emulator.py`.
+  is installed next to it as `tests/rocgdb/rocjitsu_emulator.py`. The sanitizer
+  suppression files it uses (`.github/scripts/sanitizers/*.supp`) are installed
+  to `tests/rocgdb/sanitizers/`, and the testsuite's own
+  `gdb/tsan-suppressions.txt` to `tests/rocgdb/gdb/`.
 - ROCr Debug Agent: source of truth is
   [ROCm/rocm-systems `projects/rocr-debug-agent/.github/scripts/test_rocr-debug-agent.py`](https://github.com/ROCm/rocm-systems/blob/develop/projects/rocr-debug-agent/.github/scripts/test_rocr-debug-agent.py),
   installed to `tests/rocm-debug-agent/test_rocr-debug-agent.py`
@@ -562,7 +567,7 @@ Usage: `-DTHEROCK_ROCGDB_UPSTREAM_BUILD=ON`
 ### THEROCK_ROCGDB_DOWNLOAD_CI_SCRIPT
 
 - **Default**: `OFF` - Require `.github/scripts/test_rocgdb.py`, `.github/scripts/rocjitsu_emulator.py` and `.github/scripts/rocgdb_emulate.py` to exist in the rocgdb source tree; configure fails if any is missing.
-- **Non-default**: `ON` - If any of them is missing from the source tree, download all three from `ROCm/ROCgdb` `amd-staging` at configure time (with retries) and install them.
+- **Non-default**: `ON` - If any of them is missing from the source tree, download all three, together with the sanitizer suppression files (`.github/scripts/sanitizers/*.supp`) that `test_rocgdb.py` uses, from `ROCm/ROCgdb` `amd-staging` at configure time (with retries) and install them. Configure fails if any of the downloads fails. A source tree that has the scripts but not the suppression files installs without them.
 
 Use this when building a rocgdb source tree (e.g. upstream master) that is not part of the branches exercised by TheRock CI.
 

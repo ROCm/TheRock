@@ -91,6 +91,12 @@ def run_command(args: List[str | Path], cwd: Optional[Path] = None) -> None:
             stdin=subprocess.DEVNULL,
         )
         log(proc.stdout.rstrip())
+    except subprocess.CalledProcessError as e:
+        # Log the output of the failing command before re-raising, so the job
+        # log shows why it failed and not only the exit status.
+        if e.stdout:
+            log(e.stdout.rstrip())
+        raise
     except FileNotFoundError:
         log(f"{args[0]}: command not found")
 

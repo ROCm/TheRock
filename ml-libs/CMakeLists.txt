@@ -108,6 +108,16 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
     list(APPEND optional_miopen_build_deps hipDNN)
   endif()
 
+  # The packaged miopen-dbsync test uses these tools at test runtime.
+  # See test_tools/test_policies.toml for emulator-only test selection.
+  set(optional_miopen_runtime_deps)
+  if(THEROCK_ENABLE_ROCJITSU)
+    list(APPEND optional_miopen_runtime_deps rocjitsu)
+  endif()
+  if(THEROCK_ENABLE_MIRAGE)
+    list(APPEND optional_miopen_runtime_deps mirage)
+  endif()
+
   # Translate the generic <comp_name>_SANITIZER preset convention (e.g.
   # amd-llvm_SANITIZER) into hipconv's own HIPCONV_DISABLE_ASAN option (see
   # projects/miopen/src/hipconv/CMakeLists.txt): hipconv is a subdirectory of
@@ -148,6 +158,7 @@ if(THEROCK_ENABLE_MIOPEN AND _miopen_enabled)
       therock-FunctionalPlus
       ${optional_miopen_build_deps}
     RUNTIME_DEPS
+      ${optional_miopen_runtime_deps}
       hipBLAS-common
       hip-clr
       hipBLAS
@@ -342,11 +353,14 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER)
 endif()
 
 if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
-  # jitkc compiles kernels through the LLVM C API, at build time (AOT kernels) and
-  # at run time (jitkc-worker).
-  set(_hipkernelprovider_jitkc_deps)
+  # jitkc compiles kernels through the LLVM C API and links code objects through
+  # amd-comgr, at build time (AOT kernels) and at run time (jitkc-worker).
+  # amd-comgr also stays in BUILD_DEPS for rocKE AOT, which needs it with jitkc
+  # off. Listing it in RUNTIME_DEPS too is intentional: only RUNTIME_DEPS add
+  # RPATHs, and jitkc-worker loads amd-comgr at run time.
+  set(_hipkernelprovider_jitkc_runtime_deps)
   if(THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC)
-    set(_hipkernelprovider_jitkc_deps amd-llvm)
+    set(_hipkernelprovider_jitkc_runtime_deps amd-llvm amd-comgr)
   endif()
 
   ##############################################################################
@@ -378,12 +392,11 @@ if(THEROCK_ENABLE_HIPKERNELPROVIDER AND _hipkernelprovider_enabled)
       therock-flatbuffers
       therock-nlohmann-json
       amd-comgr
-      ${_hipkernelprovider_jitkc_deps}
     RUNTIME_DEPS
       hip-clr
       hipdnn_integration_tests
       rocm-kpack
-      ${_hipkernelprovider_jitkc_deps}
+      ${_hipkernelprovider_jitkc_runtime_deps}
   )
   therock_cmake_subproject_glob_c_sources(hipkernelprovider
   SUBDIRS

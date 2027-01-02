@@ -447,7 +447,26 @@ def do_fetch(args: argparse.Namespace):
     topology = get_topology(args.topology)
 
     # Determine which artifacts to fetch
-    if args.stage == "all":
+    if args.artifacts_file is not None:
+        # Named artifacts, e.g. a stage's own artifacts restored from the
+        # artifact cache, instead of a stage's inbound artifacts. They come
+        # from a file because a long list may not fit on a command line.
+        if args.stage != "all":
+            raise ValueError(
+                f"--artifacts-file and --stage {args.stage} both choose which "
+                "artifacts to fetch; pass only one of them"
+            )
+        # One name per line; validated like --exclude-artifacts.
+        names = args.artifacts_file.read_text(encoding="utf-8").splitlines()
+        inbound = parse_excluded_artifacts(
+            ",".join(names), set(topology.artifacts.keys())
+        )
+        if not inbound:
+            # An empty file is a caller mistake; say so instead of failing
+            # later with "No matching artifacts found".
+            raise ValueError(f"No artifact names in {args.artifacts_file}")
+        log(f"Fetching {len(inbound)} named artifacts: {', '.join(sorted(inbound))}")
+    elif args.stage == "all":
         # Fetch all artifacts in the topology
         inbound = set(topology.artifacts.keys())
         log(f"Fetching all {len(inbound)} artifacts")
@@ -1382,6 +1401,13 @@ def main(argv: Optional[List[str]] = None):
         default="",
         help="Comma- or semicolon-separated artifact components to exclude "
         f"when fetching. Valid components: {', '.join(ARTIFACT_COMPONENTS)}",
+    )
+    fetch_parser.add_argument(
+        "--artifacts-file",
+        type=Path,
+        default=None,
+        help="File with the artifact names to fetch, one per line. Fetches "
+        "exactly these instead of the artifacts chosen by --stage",
     )
     fetch_parser.add_argument(
         "--exclude-artifacts",

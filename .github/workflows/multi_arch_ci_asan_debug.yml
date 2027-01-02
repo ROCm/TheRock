@@ -1,0 +1,82 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Per-variant ASAN-Debug workflow: manual dispatch, plus pull requests labeled
+# ci:asan-debug (the bump automation adds it to the compiler/amd-llvm bump PRs
+# it opens).
+#
+# This is a thin entry point: it forwards to multi_arch_ci_asan.yml with
+# `build_variant: asan-debug`, like multi_arch_ci_host_asan.yml does for
+# host-ASAN. All this file owns is the ASAN-Debug policy (variant, GPU
+# families, tests always on) and the dispatch and pull request surface. See
+# the sanitizer enablement plan in https://github.com/ROCm/TheRock/issues/9366.
+#
+# Pull requests run only with the ci:asan-debug label. They build every family
+# that supports asan-debug and test gfx94X (MI325) and gfx950 (MI35x), which
+# the asan-family variants route to the ASAN sandbox runners.
+#
+# Notes on security:
+#   * Runs from the higher-trust `workflow_dispatch` event and from lower
+#     trust `pull_request` events, so no secrets are forwarded to child
+#     workflows.
+
+name: Multi-Arch CI ASAN-Debug
+
+on:
+  workflow_dispatch:
+    inputs:
+      linux_amdgpu_families:
+        type: string
+        description: "Insert comma-separated list of Linux GPU families to build and test. ex: gfx94X, gfx950"
+        default: ""
+      pr_labels:
+        type: string
+        description: "Comma-separated PR labels (e.g. ci:skip-pytorch,test:rocprim,test_filter:quick)."
+        default: ""
+      prebuilt_stages:
+        type: string
+        default: ""
+        description: "Comma-separated build stages to skip (or 'all' for all stages); artifacts are copied from baseline_run_id instead"
+      baseline_run_id:
+        type: string
+        default: ""
+        description: "Workflow run ID to copy prebuilt stage artifacts from; required when prebuilt_stages is set"
+  pull_request:
+    types:
+      - labeled
+      - opened
+      - synchronize
+      - ready_for_review
+      - converted_to_draft
+
+permissions:
+  contents: read
+  actions: read # Required for stage reuse feature to query workflow runs
+
+concurrency:
+  # One ASAN-Debug run at a time per ref; a newer run supersedes an in-flight
+  # one so a manual dispatch is not queued behind an earlier run.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  asan_debug:
+    uses: ./.github/workflows/multi_arch_ci_asan.yml
+    with:
+      build_variant: "asan-debug"
+      # Full build: every family with asan-debug in its `build_variants`.
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'all' }}
+      # Pull requests test only the families with ASAN sandbox runners; the
+      # other families are build-only.
+      linux_test_amdgpu_families: ${{ github.event_name == 'pull_request' && 'gfx94x,gfx950' || '' }}
+      pr_labels: ${{ inputs.pr_labels || '' }}
+      prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
+      baseline_run_id: ${{ inputs.baseline_run_id || '' }}
+      pull_request_opt_in_label: "ci:asan-debug"
+      # Tests always run, including on pull requests (the called workflow
+      # defaults to build-only on pull requests).
+      run_rocm_tests: ${{ 'true' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write

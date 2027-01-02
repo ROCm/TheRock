@@ -123,6 +123,62 @@ if(THEROCK_ENABLE_CORE_AMDSMI)
 endif(THEROCK_ENABLE_CORE_AMDSMI)
 
 
+if(THEROCK_ENABLE_ROCDDI_RUNTIMES)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "rocm-systems/runtimes requires Linux")
+  endif()
+
+  set(_runtimes_source_dir "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/runtimes")
+  set(_runtimes_rocr_headers "${THEROCK_ROCM_SYSTEMS_SOURCE_DIR}/projects/rocr-runtime/runtime/hsa-runtime/inc")
+  therock_cmake_subproject_dist_dir(_runtimes_toolchain_dir "${_system_toolchain}")
+
+  # Search the source directories without entering top-level build or Cargo output trees.
+  set(_runtimes_source_globs)
+  foreach(_subdir api-headers cmake ddi image loader src)
+    foreach(_pattern CMakeLists.txt *.cmake *.in *.toml *.py
+        *.rs *.c *.cc *.cpp *.cxx *.h *.hh *.hpp *.hxx *.inc *.S *.s *.map *.bin *.hsaco)
+      list(APPEND _runtimes_source_globs "${_runtimes_source_dir}/${_subdir}/${_pattern}")
+    endforeach()
+  endforeach()
+  file(GLOB_RECURSE _runtimes_sources LIST_DIRECTORIES FALSE CONFIGURE_DEPENDS
+    ${_runtimes_source_globs}
+    "${_runtimes_rocr_headers}/*.h"
+  )
+  file(GLOB _runtimes_root_sources LIST_DIRECTORIES FALSE CONFIGURE_DEPENDS
+    "${_runtimes_source_dir}/CMakeLists.txt"
+    "${_runtimes_source_dir}/Cargo.lock"
+    "${_runtimes_source_dir}/*.toml"
+    "${_runtimes_source_dir}/*.rs"
+    "${_runtimes_source_dir}/.cargo/config"
+    "${_runtimes_source_dir}/.cargo/config.toml"
+  )
+  list(APPEND _runtimes_sources ${_runtimes_root_sources})
+
+  # A removed source no longer has a timestamp to invalidate the build stamp.
+  set(_runtimes_source_list "${CMAKE_CURRENT_BINARY_DIR}/rocm-runtimes/sources.txt")
+  file(CONFIGURE OUTPUT "${_runtimes_source_list}" CONTENT "${_runtimes_sources}\n" @ONLY)
+
+  therock_cmake_subproject_declare(rocm-runtimes
+    DISABLE_AMDGPU_TARGETS
+    EXCLUDE_FROM_ALL
+    NO_MERGE_COMPILE_COMMANDS
+    HARDENING_DEFERRED "runtime Cargo build (including native AddrLib)"
+    EXTERNAL_SOURCE_DIR "${_runtimes_source_dir}"
+    BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocm-runtimes"
+    ADDITIONAL_SOURCE_INPUTS
+      # libhsa's build script compares these originals with the runtime mirrors.
+      "${_runtimes_rocr_headers}"
+    EXTRA_DEPENDS "${_runtimes_source_list}"
+    COMPILER_TOOLCHAIN "${_system_toolchain}"
+    CMAKE_ARGS
+      "-DBUILD_TESTING=${THEROCK_BUILD_TESTING}"
+      "-DROCM_RUNTIMES_LLD:FILEPATH=${_runtimes_toolchain_dir}/lib/llvm/bin/ld.lld"
+  )
+  target_sources(rocm-runtimes PRIVATE ${_runtimes_sources})
+  therock_cmake_subproject_activate(rocm-runtimes)
+endif()
+
+
 set(_therock_enable_hsa_runtime "${THEROCK_ENABLE_CORE_RUNTIME}")
 if(WIN32)
   set(_therock_enable_hsa_runtime OFF)

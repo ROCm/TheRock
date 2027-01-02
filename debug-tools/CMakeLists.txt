@@ -64,11 +64,10 @@ if(THEROCK_ENABLE_AMD_DBGAPI)
     message(WARNING "Configuring amd-dbgapi with modified source directory: ${THEROCK_AMD_DBGAPI_SOURCE_DIR}")
   endif()
 
-  # Build a static library on Windows until there is ABI stability.
-  set(EXTRA_DEBUG_TOOLS_CMAKE_ARGS)
-  if(WIN32)
-    set(EXTRA_DEBUG_TOOLS_CMAKE_ARGS "-DBUILD_SHARED_LIBS=OFF")
-  endif()
+  # amd-dbgapi is a shared library on Windows too: rocgdb is built by the
+  # ucrt64 gcc, which cannot link an MSVC-built static amd-dbgapi, whose C++
+  # pulls in the MSVC C++ runtime.  The DLL's name carries its version
+  # (rocm-dbgapi-0-84.dll and so on), so a mismatched rocgdb fails to start.
 
   # Only build and link against GoogleTest when tests are requested, so
   # the dependency isn't pulled in for non-testing configurations.
@@ -86,7 +85,6 @@ if(THEROCK_ENABLE_AMD_DBGAPI)
     CMAKE_ARGS
       -DTHE_ROCK_BUILD=ON
       "-DENABLE_TESTS=${THEROCK_BUILD_TESTING}"
-      ${EXTRA_DEBUG_TOOLS_CMAKE_ARGS}
     BUILD_DEPS
       ${THEROCK_BUNDLED_LIBBACKTRACE}
       ${EXTRA_AMD_DBGAPI_BUILD_DEPS}
@@ -147,21 +145,42 @@ if(THEROCK_ENABLE_ROCR_DEBUG_AGENT)
     message(WARNING "Configuring rocr-debug-agent with modified source directory: ${THEROCK_ROCR_DEBUG_AGENT_SOURCE_DIR}")
   endif()
 
-  # Make sure to pass -DENABLE_TESTS=OFF so we don't build
-  # rocr-debug-agent-tests alongside the library. The tests need to be built
-  # for each gfx level that is requested by the build.
+  # The tests are built in the same subproject as the library. The
+  # integration tests are HIP and are built as fat binaries for every test GPU
+  # target, so with testing enabled the subproject uses the HIP toolchain and
+  # the test GPU targets. The library itself has no device code. The unit
+  # tests need GoogleTest. Both tiers install under tests/, which only goes to
+  # the test component of the artifact.
+  if(THEROCK_BUILD_TESTING)
+    set(_rocr_debug_agent_gpu_targets USE_TEST_AMDGPU_TARGETS)
+    set(_rocr_debug_agent_toolchain amd-hip)
+    set(_rocr_debug_agent_test_build_deps therock-googletest)
+    set(_rocr_debug_agent_test_runtime_deps hip-clr)
+  else()
+    set(_rocr_debug_agent_gpu_targets USE_DIST_AMDGPU_TARGETS)
+    set(_rocr_debug_agent_toolchain amd-llvm)
+    set(_rocr_debug_agent_test_build_deps)
+    set(_rocr_debug_agent_test_runtime_deps)
+  endif()
+
   therock_cmake_subproject_declare(rocr-debug-agent
-    USE_DIST_AMDGPU_TARGETS
+    ${_rocr_debug_agent_gpu_targets}
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCR_DEBUG_AGENT_SOURCE_DIR}"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocr-debug-agent"
+    INSTALL_RPATH_EXECUTABLE_DIR
+      "tests/rocm-debug-agent"
     CMAKE_ARGS
-      "-DENABLE_TESTS=OFF"
+      "-DENABLE_TESTS=${THEROCK_BUILD_TESTING}"
+      "-DHIP_PLATFORM=amd"
     COMPILER_TOOLCHAIN
-      amd-llvm
+      ${_rocr_debug_agent_toolchain}
+    BUILD_DEPS
+      ${_rocr_debug_agent_test_build_deps}
     RUNTIME_DEPS
       amd-dbgapi
       ROCR-Runtime
       ${THEROCK_BUNDLED_ELFUTILS}
+      ${_rocr_debug_agent_test_runtime_deps}
     INTERFACE_LINK_DIRS
       "lib"
     INTERFACE_INSTALL_RPATH_DIRS
@@ -170,6 +189,7 @@ if(THEROCK_ENABLE_ROCR_DEBUG_AGENT)
 
   therock_cmake_subproject_glob_c_sources(rocr-debug-agent SUBDIRS
     src
+    test
   )
 
   therock_cmake_subproject_provide_package(rocr-debug-agent rocr-debug-agent
@@ -191,89 +211,78 @@ if(THEROCK_ENABLE_ROCR_DEBUG_AGENT)
       dev
       doc
       lib
+      test
     SUBPROJECT_DEPS
       ${THEROCK_BUNDLED_ELFUTILS}
+      ${_rocr_debug_agent_test_runtime_deps}
       amd-dbgapi
       rocr-debug-agent
       ROCR-Runtime
   )
 endif()
 
-if(THEROCK_ENABLE_ROCR_DEBUG_AGENT_TESTS)
-  ##############################################################################
-  # rocr-debug-agent-tests
-  #
-  # Validation tests for the rocr-debug-agent component. This is only built
-  # whenever -DTHEROCK_BUILD_TESTING=ON. If multiple GPU targets are specified,
-  # fat binaries are built containing support for all of those GPU targets.
-  ##############################################################################
-
-  if(THEROCK_USE_EXTERNAL_ROCR_DEBUG_AGENT AND THEROCK_ROCR_DEBUG_AGENT_SOURCE_DIR)
-    message(WARNING "Configuring rocr-debug-agent-tests with modified source directory: ${THEROCK_ROCR_DEBUG_AGENT_SOURCE_DIR}/test")
-  endif()
-
-  if(THEROCK_BUILD_TESTING)
-    therock_cmake_subproject_declare(rocr-debug-agent-tests
-      USE_TEST_AMDGPU_TARGETS
-      EXTERNAL_SOURCE_DIR "${THEROCK_ROCR_DEBUG_AGENT_SOURCE_DIR}/test"
-      BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocr-debug-agent-tests"
-      INSTALL_RPATH_EXECUTABLE_DIR
-        "tests/rocm-debug-agent"
-      CMAKE_ARGS
-        "-DHIP_PLATFORM=amd"
-      COMPILER_TOOLCHAIN
-        amd-hip
-      BUILD_DEPS
-        therock-googletest
-      RUNTIME_DEPS
-        amd-dbgapi
-        hip-clr
-        rocr-debug-agent
-        ROCR-Runtime
-        ${THEROCK_BUNDLED_ELFUTILS}
-    )
-
-    therock_cmake_subproject_glob_c_sources(rocr-debug-agent-tests SUBDIRS
-      .
-    )
-
-    therock_cmake_subproject_provide_package(rocr-debug-agent-tests rocr-debug-agent-tests
-      lib/cmake/rocr-debug-agent-tests)
-    therock_cmake_subproject_activate(rocr-debug-agent-tests)
-
-    # The artifacts provided by rocr-debug-agent-tests.
-    therock_provide_artifact(rocr-debug-agent-tests
-      TARGET_NEUTRAL
-      DESCRIPTOR artifact-rocr-debug-agent-tests.toml
-      COMPONENTS
-        doc
-        test
-      SUBPROJECT_DEPS
-        ${THEROCK_BUNDLED_ELFUTILS}
-        amd-dbgapi
-        hip-clr
-        rocr-debug-agent
-        rocr-debug-agent-tests
-        ROCR-Runtime
-    )
-  endif()
-endif()
-
 if(THEROCK_ENABLE_ROCGDB)
   ##############################################################################
   # rocgdb
   #
-  # The AMD source-level debugger for Linux, based on the GNU Debugger (GDB).
+  # The AMD source-level debugger, based on the GNU Debugger (GDB).
   ##############################################################################
-  therock_detect_shared_python_executables(_rocgdb_python_executables)
-  if(_rocgdb_python_executables)
-    message(STATUS "Building rocgdb against the following libpython versions: ${_rocgdb_python_executables}")
-    # Escape semicolons so the list survives a call to
-    # therock_cmake_subproject_declare and also add_custom_command
-    # expansion in CMAKE_ARGS.
-    string(REPLACE ";" "\\\$<SEMICOLON>" _rocgdb_python_executables_escaped "${_rocgdb_python_executables}")
+  if(WIN32)
+    # rocgdb links the bundled sysdeps, and Windows has no system ones to fall
+    # back on.  Checked here, when the super-project configures, instead of in
+    # rocgdb's own configure, which runs only once the build reaches rocgdb.
+    if(NOT THEROCK_BUNDLE_SYSDEPS)
+      message(FATAL_ERROR
+        "rocgdb on Windows requires THEROCK_BUNDLE_SYSDEPS=ON: it links the "
+        "bundled sysdeps, and there are no system ones to fall back on.")
+    endif()
+
+    # rocgdb's build needs its sources with the LF line endings they are stored
+    # with.  Git for Windows defaults to core.autocrlf=true, which checks text
+    # files out with CRLF, and the build then fails late, deep inside rocgdb's
+    # make: makeinfo, for one, reads an "@" at the end of a line of the manual
+    # as a line continuation, and rejects "@\r" with "unexpected @".  The rest of
+    # TheRock builds from such a checkout, so only rocgdb's is checked.  Any file
+    # stored with LF shows how the checkout was made, and the manual's main file
+    # is one rocgdb always has.
+    set(_rocgdb_probe "${THEROCK_ROCGDB_SOURCE_DIR}/gdb/doc/gdb.texinfo")
+    if(EXISTS "${_rocgdb_probe}")
+      # As hex, because file(READ) on Windows turns CRLF into LF.  The match is
+      # anchored to whole bytes, as "0d0a" could otherwise straddle two of them.
+      file(READ "${_rocgdb_probe}" _rocgdb_probe_head LIMIT 4096 HEX)
+      if(_rocgdb_probe_head MATCHES "^(..)*0d0a")
+        message(FATAL_ERROR
+          "rocgdb's source checkout, ${THEROCK_ROCGDB_SOURCE_DIR}, has CRLF "
+          "line endings, as ${_rocgdb_probe} shows, and rocgdb does not build "
+          "from such a checkout.  Check it out again with LF line endings, "
+          "which discards any local changes in it:\n"
+          "  git -C \"${THEROCK_ROCGDB_SOURCE_DIR}\" config core.autocrlf false\n"
+          "  git -C \"${THEROCK_ROCGDB_SOURCE_DIR}\" rm --cached -r -q .\n"
+          "  git -C \"${THEROCK_ROCGDB_SOURCE_DIR}\" reset --hard")
+      endif()
+    endif()
+
+    # Windows builds the no-python variant only, for now.  Every variant
+    # installs as bin/rocgdb.exe there, with no chooser script to pick between
+    # them, so a python variant would overwrite it.  Do not look for python at
+    # all, instead of depending on whether the host's python reports a shared
+    # libpython.
+    if(THEROCK_SHARED_PYTHON_EXECUTABLES)
+      message(STATUS "rocgdb is built without Python on Windows, ignoring "
+        "THEROCK_SHARED_PYTHON_EXECUTABLES")
+    endif()
+    message(STATUS "Building rocgdb without Python support")
   else()
-    message(WARNING "No Python with shared libpython found. rocgdb will be built without Python support.")
+    therock_detect_shared_python_executables(_rocgdb_python_executables)
+    if(_rocgdb_python_executables)
+      message(STATUS "Building rocgdb against the following libpython versions: ${_rocgdb_python_executables}")
+      # Escape semicolons so the list survives a call to
+      # therock_cmake_subproject_declare and also add_custom_command
+      # expansion in CMAKE_ARGS.
+      string(REPLACE ";" "\\\$<SEMICOLON>" _rocgdb_python_executables_escaped "${_rocgdb_python_executables}")
+    else()
+      message(WARNING "No Python with shared libpython found. rocgdb will be built without Python support.")
+    endif()
   endif()
 
   if(THEROCK_USE_EXTERNAL_ROCGDB AND THEROCK_ROCGDB_SOURCE_DIR)
@@ -293,18 +302,39 @@ if(THEROCK_ENABLE_ROCGDB)
 
   # When ON, download the test_rocgdb.py CI wrapper script, its
   # rocjitsu_emulator.py module and rocgdb_emulate.py from ROCm/ROCgdb
-  # amd-staging if any is missing from the rocgdb source tree, and install
-  # them. Required by TheRock CI when building a rocgdb source tree that is
+  # amd-staging if any is missing from the rocgdb source tree, together with
+  # the sanitizer suppression files test_rocgdb.py uses, and install them.
+  # Required by TheRock CI when building a rocgdb source tree that is
   # not part of the branches exercised by CI.
   # Off by default to avoid a network fetch at configure time.
   option(THEROCK_ROCGDB_DOWNLOAD_CI_SCRIPT
-    "Download test_rocgdb.py, rocjitsu_emulator.py and rocgdb_emulate.py from ROCm/ROCgdb amd-staging if missing in rocgdb source tree"
+    "Download test_rocgdb.py, rocjitsu_emulator.py, rocgdb_emulate.py and the sanitizer suppression files from ROCm/ROCgdb amd-staging if the scripts are missing in rocgdb source tree"
     OFF)
+
+  # Which compiler builds rocgdb differs by host.  On Linux it is the
+  # TheRock-built amd-llvm.  On Windows gdb has never been ported to the
+  # windows-msvc target, so it needs a compiler targeting mingw, and TheRock's
+  # amd-llvm targets the MSVC ABI.  host-gnu names the MSYS2 ucrt64 gcc instead.
+  # Declaring it also gets the gcc-form -L for the bundled sysdeps, and leaves
+  # the compile flags to the recipe.
+  #
+  # Naming amd-llvm on Windows would declare that its clang compiles rocgdb,
+  # which it does not.  That choice does not change what gets built first:
+  # amd-comgr below is part of amd-llvm, so it is built ahead of rocgdb either
+  # way -- as an artifact rocgdb links against, not as the compiler that builds
+  # it.
+  set(_rocgdb_toolchain amd-llvm)
+  if(WIN32)
+    set(_rocgdb_toolchain host-gnu)
+  endif()
+  therock_autotools_subproject_args(rocgdb _autotools_args)
 
   therock_cmake_subproject_declare(rocgdb
     USE_DIST_AMDGPU_TARGETS
     EXTERNAL_SOURCE_DIR "rocgdb"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/rocgdb"
+    ${_autotools_args}
+    COMPILER_TOOLCHAIN ${_rocgdb_toolchain}
     CMAKE_ARGS
       "-DPATCHELF=${PATCHELF}"
       "-DBUILD_TESTING=${THEROCK_BUILD_TESTING}"
@@ -314,8 +344,6 @@ if(THEROCK_ENABLE_ROCGDB)
       "-DROCGDB_SOURCE_DIR=${THEROCK_ROCGDB_SOURCE_DIR}"
       "-DROCGDB_UPSTREAM_BUILD=${THEROCK_ROCGDB_UPSTREAM_BUILD}"
       "-DROCGDB_DOWNLOAD_CI_SCRIPT=${THEROCK_ROCGDB_DOWNLOAD_CI_SCRIPT}"
-    COMPILER_TOOLCHAIN
-      amd-llvm
     RUNTIME_DEPS
       amd-comgr
       amd-dbgapi
@@ -325,6 +353,7 @@ if(THEROCK_ENABLE_ROCGDB)
       ${THEROCK_BUNDLED_EXPAT}
       ${THEROCK_BUNDLED_NCURSES}
       ${THEROCK_BUNDLED_LIBLZMA}
+      ${THEROCK_BUNDLED_LIBICONV}
       ${THEROCK_BUNDLED_ZLIB}
       ${THEROCK_BUNDLED_ZSTD}
     INTERFACE_PROGRAM_DIRS
@@ -364,6 +393,7 @@ if(THEROCK_ENABLE_ROCGDB)
       ${THEROCK_BUNDLED_MPFR}
       ${THEROCK_BUNDLED_NCURSES}
       ${THEROCK_BUNDLED_LIBLZMA}
+      ${THEROCK_BUNDLED_LIBICONV}
       ${THEROCK_BUNDLED_ZLIB}
       ${THEROCK_BUNDLED_ZSTD}
       rocgdb

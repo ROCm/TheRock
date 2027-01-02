@@ -8,13 +8,21 @@ TEST_COMPONENT: Job name of the component to test (e.g., "miopen", "rocrand", "h
     This is automatically set by the GitHub Actions workflow from the job_name field.
     The script maps these job names to actual test directory names (e.g., "miopen" -> "MIOpen")
     Defaults to "miopen" if not set.
-TEST_TYPE: Test category to run - one of "quick", "standard", "comprehensive", or "full".
-    Defaults to "quick". Invalid values fall back to "quick" with an error message.
+TEST_TYPE: Standard test category, lowercased and validated before use.
+    Defaults to "quick" when unset or empty. Invalid values retain the existing
+    error and fallback to "quick". Also selects any component-specific directory.
+CTEST_LABELS: Optional comma-separated exact, case-sensitive labels. Match any
+    requested label within TEST_TYPE and the existing architecture filters.
+    Unset or whitespace-only means no additional filter.
+TEST_SHARD_MODE: "auto" (existing component behavior), "ctest" (whole CTest entries),
+    or "gtest" (cases within every selected entry). Explicit modes use one layer only.
+SHARD_INDEX / TOTAL_SHARDS: One-based shard index and positive count; both default to 1.
 AMDGPU_FAMILIES: Parsed to extract GPU architecture (e.g., "gfx1151")
 
 The script discovers GPU-specific labels via ctest --print-labels and runs the appropriate tests for the current GPU architecture.
 """
 
+import json
 import sys
 import subprocess
 import re
@@ -58,6 +66,8 @@ if TEST_TYPE not in VALID_TEST_CATEGORIES:
         file=sys.stderr,
     )
     TEST_TYPE = "quick"
+# Optional workflow inputs may be empty; trim before applying the default.
+TEST_SHARD_MODE = (os.getenv("TEST_SHARD_MODE") or "").strip() or "auto"
 AMDGPU_FAMILIES = os.getenv("AMDGPU_FAMILIES")
 
 # Map job names to actual test directory names
@@ -91,6 +101,7 @@ COMPONENT_DIR_MAPPING = {
     # Multi-GPU split jobs reuse the single-GPU component's test directory/binary.
     "hipfft-multi-gpu": "hipfft",
     "rocfft-multi-gpu": "rocfft",
+    "rocblas-multi-gpu": "rocblas",
     # Add more mappings as needed
 }
 
@@ -98,7 +109,7 @@ COMPONENT_DIR_MAPPING = {
 # component's tests. For these, the ctest label queried is "multigpu_<category>"
 # (e.g. multigpu_full) instead of the base "<category>" label, so the job selects
 # only the multi-GPU tests defined in the component's test_categories.yaml.
-MULTI_GPU_COMPONENTS = {"hipfft-multi-gpu", "rocfft-multi-gpu"}
+MULTI_GPU_COMPONENTS = {"hipfft-multi-gpu", "rocfft-multi-gpu", "rocblas-multi-gpu"}
 
 # Get the test component from environment (required - no default)
 test_component_job_name = os.getenv("TEST_COMPONENT")
@@ -109,13 +120,9 @@ if not test_component_job_name:
     )
     sys.exit(1)
 
-# Drop a CI variant suffix such as " (PAL)" so one override covers all variants.
-component_lookup_key = (
-    re.sub(r"\s*\([^)]*\)\s*$", "", test_component_job_name).strip()
-    or test_component_job_name
+TEST_COMPONENT = COMPONENT_DIR_MAPPING.get(
+    test_component_job_name, test_component_job_name
 )
-
-TEST_COMPONENT = COMPONENT_DIR_MAPPING.get(component_lookup_key, component_lookup_key)
 
 # GTest sharding
 SHARD_INDEX = os.getenv("SHARD_INDEX", 1)
@@ -131,8 +138,12 @@ TOTAL_SHARDS = os.getenv("TOTAL_SHARDS", 1)
 # coverage for any number of (gtest-binary) entries. Single-entry components are
 # unaffected either way, so this is safe to keep narrowly scoped.
 GTEST_ONLY_SHARDING_COMPONENTS = {
+    "rocfft",
+    # rocRoller's Catch2 suite runs in full on each shard alongside the GTest partition.
+    "rocroller",
     "rocsparse",
     "hipsparse",
+    "hipsparselt",
     "hipkernelprovider",
     "miopenprovider",
     "miopen",
@@ -174,10 +185,51 @@ environ_vars = os.environ.copy()
 if environ_vars.get("THEROCK_CI_DEBUG") == "1":
     environ_vars["ROCM_KPACK_DEBUG"] = "1"
 
-# Set the GTEST env vars for Gtest based tests
+
+def configure_sharding(
+    env: dict[str, str],
+    *,
+    mode: str,
+    shard_index: int,
+    total_shards: int,
+    gtest_only: bool,
+) -> bool:
+    """Configure child GTest sharding and return whether CTest should shard."""
+    if mode not in {"auto", "ctest", "gtest"}:
+        raise ValueError("TEST_SHARD_MODE must be auto, ctest, or gtest")
+    if not 1 <= shard_index <= total_shards:
+        raise ValueError("Require 1 <= SHARD_INDEX <= TOTAL_SHARDS")
+    if mode == "ctest":
+        # Clear inherited sharding too: these variables otherwise silently
+        # discard cases within entries already assigned to a CTest shard.
+        for key in (
+            "GTEST_SHARD_INDEX",
+            "GTEST_TOTAL_SHARDS",
+            "GTEST_SHARD_STATUS_FILE",
+        ):
+            env.pop(key, None)
+    else:
+        env["GTEST_SHARD_INDEX"] = str(shard_index - 1)
+        env["GTEST_TOTAL_SHARDS"] = str(total_shards)
+    return mode == "ctest" or (mode == "auto" and not gtest_only)
+
+
+try:
+    SHARD_INDEX = int(SHARD_INDEX)
+    TOTAL_SHARDS = int(TOTAL_SHARDS)
+    use_ctest_sharding = configure_sharding(
+        environ_vars,
+        mode=TEST_SHARD_MODE,
+        shard_index=SHARD_INDEX,
+        total_shards=TOTAL_SHARDS,
+        gtest_only=use_gtest_only_sharding,
+    )
+except ValueError as e:
+    print(f"ERROR: Invalid sharding configuration: {e}", file=sys.stderr)
+    sys.exit(2)
+
+
 # Set ROCM_PATH for tests that rely on it
-environ_vars["GTEST_SHARD_INDEX"] = str(int(SHARD_INDEX) - 1)
-environ_vars["GTEST_TOTAL_SHARDS"] = str(TOTAL_SHARDS)
 ROCM_PATH = Path(THEROCK_BIN_DIR).resolve().parent
 environ_vars["ROCM_PATH"] = str(ROCM_PATH)
 
@@ -187,8 +239,8 @@ environ_vars["ROCM_PATH"] = str(ROCM_PATH)
 #   If any component needs to override the default TEST_DIR, it can use test_dir
 #   by specifying the path parts relative to ROCM_PATH.
 #
-# - test_dir_by_type: Optional dict mapping TEST_TYPE (quick/standard/
-#   comprehensive/full) -> path components relative to ROCM_PATH. When the
+# - test_dir_by_type: Optional dict mapping TEST_TYPE (test category)
+#   -> path components relative to ROCM_PATH. When the
 #   current TEST_TYPE matches a key here, this takes precedence over the
 #   plain test_dir above. Used when a component installs its ctest
 #   fragments under multiple subdirectories and the routing depends on
@@ -206,7 +258,8 @@ environ_vars["ROCM_PATH"] = str(ROCM_PATH)
 #   tree, e.g. rocroller.
 #
 # - env: Literal environment variables to set (overwriting any inherited value).
-#   Values may use the placeholders "{rocm_path}" and "{test_type}".
+#   Values are formatted with str.format() and currently support the placeholder
+#   "{rocm_path}", which expands to the absolute ROCM_PATH.
 #
 # - env_linux: Same shape as env, applied only when RUNNER_OS is Linux.
 #   Windows jobs and a local run with RUNNER_OS unset leave these unset.
@@ -271,20 +324,6 @@ COMPONENT_OVERRIDES = {
         # function listings, etc). Drop -V to keep CI logs readable;
         # --output-on-failure still surfaces output for any failing test.
         "ctest_verbose": False,
-    },
-    # Catch2 binaries live in share/hip/catch_tests. ctest -L <tier> selects
-    # tests; HIP_TEST_LEVEL=<tier> sets their workload size to match.
-    # Discovery runs the binaries, so HIP must be on PATH (Windows) and
-    # LD_LIBRARY_PATH (Linux).
-    "hip-tests": {
-        "test_dir": ["share", "hip", "catch_tests"],
-        "additional_env_paths": {
-            "PATH": [["bin"], ["lib"]],
-            "LD_LIBRARY_PATH": [["lib"]],
-        },
-        "env": {
-            "HIP_TEST_LEVEL": "{test_type}",
-        },
     },
     # rocwmma installs three independent CTestTestfile.cmake fragments:
     #   bin/rocwmma/             - per-target plain runs + regression_tests
@@ -375,8 +414,7 @@ def _prepend_env_paths(env, base_path, additional_paths_dict):
     for env_key, path_parts_list in additional_paths_dict.items():
         new_paths = [str(base_path.joinpath(*parts)) for parts in path_parts_list]
         existing_path = env.get(env_key, "")
-        # os.pathsep: ":" splits Windows PATH entries at "C:".
-        env[env_key] = os.pathsep.join(filter(None, new_paths + [existing_path]))
+        env[env_key] = ":".join(filter(None, new_paths + [existing_path]))
 
 
 def apply_component_overrides(
@@ -404,7 +442,7 @@ def apply_component_overrides(
       paths to env vars. Used by components like rocroller that load shared
       libraries straight out of the build tree.
     - 'env' sets literal environment variables (str.format() with the
-      "{rocm_path}" and "{test_type}" placeholders).
+      "{rocm_path}" placeholder).
     - 'env_linux' is the same, and is applied only when RUNNER_OS is Linux.
 
     ctest_parallel: per-component ctest -j override; falls back to
@@ -423,23 +461,21 @@ def apply_component_overrides(
 
     _prepend_env_paths(env, rocm_path, overrides.get("additional_env_paths", {}))
     _prepend_env_paths(env, therock_dir, overrides.get("env_prepend_from_therock", {}))
-    _apply_literal_env(env, overrides.get("env", {}), rocm_path, test_type)
+    _apply_literal_env(env, overrides.get("env", {}), rocm_path)
     if os.environ.get("RUNNER_OS", "").lower() == "linux":
-        _apply_literal_env(env, overrides.get("env_linux", {}), rocm_path, test_type)
+        _apply_literal_env(env, overrides.get("env_linux", {}), rocm_path)
     return test_dir, overrides.get("ctest_parallel", default_parallel_count)
 
 
-def _apply_literal_env(env, mapping, rocm_path, test_type):
-    """Set literal env vars; values may use {rocm_path} and {test_type}."""
+def _apply_literal_env(env, mapping, rocm_path):
+    """Set literal environment variables. Values may contain {rocm_path}."""
     for env_key, value_template in mapping.items():
-        env[env_key] = value_template.format(
-            rocm_path=str(rocm_path), test_type=test_type
-        )
+        env[env_key] = value_template.format(rocm_path=str(rocm_path))
 
 
 TEST_DIR = str(Path(THEROCK_BIN_DIR) / TEST_COMPONENT)
 TEST_DIR, ctest_parallel_count = apply_component_overrides(
-    component_lookup_key,
+    test_component_job_name,
     TEST_TYPE,
     ROCM_PATH,
     THEROCK_DIR,
@@ -477,9 +513,19 @@ def find_matching_gpu_arch(gpu_arch: str, available_gpu_archs: set[str]) -> str 
     return None
 
 
-def check_available_labels():
+def parse_ctest_labels(value: str) -> list[str]:
+    """Parse a comma-separated list of literal labels, preserving their case."""
+    if not value.strip():
+        return []
+    labels = [label.strip() for label in value.split(",")]
+    if any(not label for label in labels):
+        raise ValueError("CTEST_LABELS must not contain empty comma-separated entries")
+    return list(dict.fromkeys(labels))
+
+
+def check_available_labels(requested_labels: list[str] | None = None):
     """
-    Discover GPU architecture labels and category exclude labels from ctest --print-labels.
+    Discover GPU/category labels and validate requested labels in the test directory.
 
     Parses labels of the form:
     - ex_gpu_{gpu_arch} (e.g. ex_gpu_gfx110X, ex_gpu_gfx950)
@@ -496,13 +542,11 @@ def check_available_labels():
         sys.exit(1)
 
     try:
-        # Discovery runs the test binaries, so pass the HIP runtime paths.
         list_result = subprocess.run(
             ["ctest", "-N", "--test-dir", str(test_dir)],
             capture_output=True,
             text=True,
             check=True,
-            env=environ_vars,
         )
         total_tests = sum(
             1
@@ -521,8 +565,20 @@ def check_available_labels():
             capture_output=True,
             text=True,
             check=True,
-            env=environ_vars,
         )
+
+        # CTest prints one indented label per line beneath its heading.
+        # Do not mistake the heading or test-directory banner for a label.
+        available_labels = {
+            line.strip()
+            for line in result.stdout.splitlines()
+            if line.startswith("  ") and line.strip()
+        }
+        unknown_labels = set(requested_labels or []) - available_labels
+        if unknown_labels:
+            raise ValueError(
+                f"Unknown CTEST_LABELS in {test_dir}: {', '.join(sorted(unknown_labels))}"
+            )
 
         gpu_archs = set()
         exclude_labels = set()
@@ -539,12 +595,7 @@ def check_available_labels():
 
         return gpu_archs, exclude_labels
     except subprocess.CalledProcessError as e:
-        # Show ctest's captured output; discovery failures are logged there.
-        print(f"Error running ctest discovery: {e}", file=sys.stderr)
-        if e.stdout:
-            print(f"--- ctest stdout ---\n{e.stdout}", file=sys.stderr)
-        if e.stderr:
-            print(f"--- ctest stderr ---\n{e.stderr}", file=sys.stderr)
+        print(f"Error running ctest --print-labels: {e}", file=sys.stderr)
         sys.exit(1)
     except FileNotFoundError:
         print(
@@ -607,6 +658,8 @@ def build_ctest_command(
     exclude_labels,
     resource_spec_file=None,
     amdgpu_families=None,
+    *,
+    ctest_labels: list[str] | None = None,
 ):
     """
     Build the appropriate ctest command based on the category and GPU architecture.
@@ -635,7 +688,7 @@ def build_ctest_command(
         f"{primary_label}_therock_ci_exclude",
     ):
         if category_exclude_label in exclude_labels:
-            le_patterns.append(category_exclude_label)
+            le_patterns.append(re.escape(category_exclude_label))
             print(f"# Excluding tests with label: {category_exclude_label}")
 
     if gpu_arch.lower() in ["generic", "none", ""]:
@@ -658,12 +711,19 @@ def build_ctest_command(
     # labels that merely contain "full" (e.g. "multigpu_full", "ffm-full"),
     # which would wrongly pull those suites into the run.
     for label in include_labels:
-        cmd.extend(["-L", f"^{label}$"])
+        cmd.extend(["-L", f"^{re.escape(label)}$"])
+    if ctest_labels:
+        # OR the bundle labels in one expression. Separate -L arguments AND
+        # this selection with the category and GPU labels above.
+        label_pattern = "|".join(re.escape(label) for label in ctest_labels)
+        cmd.extend(["-L", f"^({label_pattern})$"])
     if le_patterns:
         cmd.extend(["-LE", "|".join(le_patterns)])
 
     # Add common ctest parameters
     cmd.append("--output-on-failure")
+    # Validate the final selection after labels, exclusions, and sharding.
+    cmd.append("--no-tests=error")
 
     # ctest_parallel_count is the module-level default (arch-tuned). Components
     # can override it via COMPONENT_OVERRIDES[...]["ctest_parallel_count"];
@@ -693,11 +753,9 @@ def build_ctest_command(
     if component_verbose:
         cmd.append("-V")
 
-    # Shard via the ctest entry stride only when we are NOT relying on gtest
-    # case-level sharding. Applying both compounds and drops tests on multi-entry
-    # suites (see GTEST_ONLY_SHARDING_COMPONENTS). For gtest-only sharding, ctest
-    # runs every entry and GTEST_TOTAL_SHARDS splits the cases within each.
-    if not use_gtest_only_sharding:
+    # Explicit modes shard at only one layer. Auto retains the component's
+    # existing behavior until its caller opts into an explicit mode.
+    if use_ctest_sharding:
         cmd.extend(["--tests-information", f"{SHARD_INDEX},,{TOTAL_SHARDS}"])
 
     # Constrain GPU tests to the available GPU slots when the component
@@ -720,6 +778,11 @@ def build_ctest_command(
 def main():
     # TEST_TYPE was normalized + validated at module load.
     category = TEST_TYPE
+    try:
+        ctest_labels = parse_ctest_labels(os.getenv("CTEST_LABELS", ""))
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
 
     # Use AMDGPU_FAMILIES from environment variable, extract gfx<xxx> part
     gpu_arch = ""
@@ -735,13 +798,19 @@ def main():
             )
 
     print(f"# TEST_COMPONENT: {test_component_job_name} -> Test Directory: {TEST_DIR}")
-    print(f"# TEST_TYPE: {TEST_TYPE} -> Category: {category}")
+    print(f"# TEST_TYPE: {TEST_TYPE}")
+    print(f"# CTEST_LABELS: {', '.join(ctest_labels) if ctest_labels else '(all)'}")
+    print(f"# TEST_SHARD_MODE: {TEST_SHARD_MODE} ({SHARD_INDEX}/{TOTAL_SHARDS})")
     print(f"# AMDGPU_FAMILIES: {AMDGPU_FAMILIES} -> GPU Architecture: {gpu_arch}")
     print()
 
     # Discover available labels from ctest
     print("# Discovering available test labels...")
-    available_gpu_archs, exclude_labels = check_available_labels()
+    try:
+        available_gpu_archs, exclude_labels = check_available_labels(ctest_labels)
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
 
     if available_gpu_archs:
         print(f"# Found {len(available_gpu_archs)} GPU suite test(s)")
@@ -765,13 +834,37 @@ def main():
         exclude_labels,
         resource_spec_file,
         AMDGPU_FAMILIES,
+        ctest_labels=ctest_labels,
     )
-
-    print(f"# Running: {' '.join(cmd)}")
-    print()
 
     # Execute the command
     try:
+        if use_ctest_sharding and TOTAL_SHARDS > 1:
+            # CTest's -I stride can select ALL tests when its start is past
+            # the end. Check against the filtered, unsharded inventory first.
+            inventory_cmd = cmd.copy()
+            stride_pos = inventory_cmd.index("--tests-information")
+            del inventory_cmd[stride_pos : stride_pos + 2]
+            inventory = subprocess.run(
+                inventory_cmd + ["--show-only=json-v1"],
+                cwd=THEROCK_DIR,
+                env=environ_vars,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            entry_count = len(json.loads(inventory.stdout)["tests"])
+            if TEST_SHARD_MODE == "auto" and entry_count == 1:
+                # Legacy single-entry jobs (such as rocBLAS) rely on GTest
+                # partitioning the entry on every shard, including later ones.
+                del cmd[stride_pos : stride_pos + 2]
+            elif SHARD_INDEX > entry_count:
+                raise ValueError(
+                    f"No tests were found for shard {SHARD_INDEX}/{TOTAL_SHARDS}: "
+                    f"only {entry_count} CTest entries match the selection"
+                )
+        print(f"# Running: {' '.join(cmd)}")
+        print()
         logging.info(f"++ Exec [{THEROCK_DIR}]$ {shlex.join(cmd)}")
         result = subprocess.run(cmd, cwd=THEROCK_DIR, env=environ_vars, check=False)
         return result.returncode

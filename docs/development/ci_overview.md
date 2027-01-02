@@ -50,6 +50,16 @@ the job starts on a Windows runner, then runs artifact fetch, configure, build,
 and upload steps inside a WSL Ubuntu shell. See
 [WSL ROCDXG CI Stage](wsl_rocdxg.md) for details.
 
+Code coverage has its own entry point, because the projects it measures have to
+be rebuilt with instrumentation before their tests can be run:
+
+- [`.github/workflows/multi_arch_ci_coverage_linux.yml`](/.github/workflows/multi_arch_ci_coverage_linux.yml) - the entry point (`setup_coverage_matrix`, the compiler-runtime and math-libs builds, `coverage_report`, `ci_coverage_summary`). Dispatched by hand, or called from another repository through `workflow_call`. Each run tests the instrumented stack it builds. A future `multi_arch_ci_coverage_windows.yml` will mirror it
+  - [`.github/workflows/multi_arch_ci_coverage_report.yml`](/.github/workflows/multi_arch_ci_coverage_report.yml) - runs one project's tests on one GPU family, then turns the collected profiles into an lcov file and a text summary
+
+See [Code Coverage](code_coverage.md) for the CMake options and how to onboard a
+project, and [Coverage CI](code_coverage.md#coverage-ci) for the end-to-end
+walkthrough of a run.
+
 ## Build Phase
 
 TheRock builds ROCm components from source and produces **artifacts** - archive slices of key components.
@@ -180,6 +190,7 @@ to identify affected job groups.
 
 - [artifacts.md](artifacts.md) - Artifact organization and packaging
 - [build_system.md](build_system.md) - CMake build architecture
+- [code_coverage.md](code_coverage.md) - Instrumented builds and coverage reports
 - [dependencies.md](dependencies.md) - Dependency management
 - [installing_artifacts.md](installing_artifacts.md) - Installing ROCm from artifacts
 

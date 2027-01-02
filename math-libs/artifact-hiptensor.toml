@@ -14,5 +14,6 @@ include = [
   "bin/simple_*",
   # Tests
   "bin/*_test*",
+  "bin/*_bench*",
   "bin/hiptensor/**",
 ]

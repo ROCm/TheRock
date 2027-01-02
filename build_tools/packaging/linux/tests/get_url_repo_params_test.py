@@ -470,7 +470,7 @@ class GetPublicRepoBaseUrlTest(unittest.TestCase):
         for release_type, key_url in (
             ("release", "https://stable.repo.amd.com/rocm/gpg/packages.gpg"),
             ("prerelease", "https://rc.repo.amd.com/rocm/gpg/packages.gpg"),
-            ("nightly", "https://nightly.repo.amd.com/rocm/core/gpg/nightly.gpg"),
+            ("nightly", "https://nightly.repo.amd.com/rocm/gpg/nightly.gpg"),
         ):
             with self.subTest(release_type=release_type):
                 base = get_url_repo_params.get_public_repo_base_url(release_type)
@@ -655,7 +655,7 @@ class GetRepoSetupParamsTest(unittest.TestCase):
             out["repo_base_url"], "https://nightly.repo.amd.com/rocm/core/packages"
         )
         self.assertEqual(
-            out["gpg_key_url"], "https://nightly.repo.amd.com/rocm/core/gpg/nightly.gpg"
+            out["gpg_key_url"], "https://nightly.repo.amd.com/rocm/gpg/nightly.gpg"
         )
         # The date is the current UTC date; assert the structure, not the value.
         self.assertRegex(out["repo_sub_folder"], r"^\d{8}-12345$")

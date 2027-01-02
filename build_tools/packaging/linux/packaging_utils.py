@@ -96,10 +96,12 @@ class PackageConfig:
     version_suffix: str
     install_prefix: str
     gfx_arch: str
+    arch: str = ""
     versioned_pkg: bool = True
     gfxarch_list: tuple = field(default_factory=tuple)
     build_variant: str = ""
     deb_compression_args: str = "-Zxz"
+    clean_build: bool = True
 
 
 def read_package_json_file():

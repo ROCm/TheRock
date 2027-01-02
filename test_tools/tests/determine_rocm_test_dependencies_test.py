@@ -7,7 +7,8 @@ These tests target the CURRENT design (committed consumer graph + hand-maintaine
 ``test_policies.toml`` + hop-distance selection), NOT the superseded dynamic
 build-stage-cut / BUILD_TOPOLOGY-override design.
 
-Every test is hermetic: it builds a self-contained ``--therock-dir`` on disk
+Every test except those in ``TestRealCommittedPolicies`` is hermetic: it builds a
+self-contained ``--therock-dir`` on disk
 carrying
 
   * ``test_tools/therock_consumer_graph.json`` — the committed consumer graph the
@@ -16,14 +17,17 @@ carrying
     (``[component.<name>]`` tables with ``level`` / ``test_include`` /
     ``test_exclude``).
 
-No test depends on the repo's real committed graph/policy. The fixture graph
-below is small and purpose-built to exercise each selection rule, including the
-amdsmi -> rdc cross-stage regression case and the finding-#8 (no build/ dir) case.
+``TestRealCommittedPolicies`` is the exception: it runs the tool against the repo's
+real committed graph and policy, to guard the shipped policy entries (a fixture
+cannot notice a deleted entry). The fixture graph below is small and
+purpose-built to exercise each selection rule, including the amdsmi -> rdc
+cross-stage regression case and the finding-#8 (no build/ dir) case.
 """
 
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,7 +45,9 @@ from determine_rocm_test_dependencies import (  # noqa: E402
     _normalize_changed_project,
     explain_component,
     get_subprojects_to_test,
+    get_superrepo_subprojects_to_test,
     list_subprojects,
+    load_superrepo_map,
     validate_policies,
 )
 
@@ -71,6 +77,20 @@ _GRAPH = {
     "rocm-core": {"consumers": ["amdsmi", "rocroller"]},
     "rocgdb": {"consumers": []},
     "amd-dbgapi": {"consumers": ["rocgdb"]},
+}
+
+# Stands in for a live build_superrepo_map() parse, mirroring the real split:
+# rocm-libraries is a leaf, rocm-systems reaches everything, and rocgdb is
+# deliberately unattributed (separately submoduled upstream).
+_SUPERREPO_MAP = {
+    "amdsmi": ["rocm-systems"],
+    "amd-dbgapi": ["rocm-systems"],
+    "rdc": ["rocm-systems"],
+    "rocm-core": ["rocm-systems"],
+    "hipblaslt": ["rocm-libraries"],
+    "miopen": ["rocm-libraries"],
+    "rocblas": ["rocm-libraries"],
+    "rocroller": ["rocm-libraries"],
 }
 
 # Hand-maintained policy fixture.
@@ -971,6 +991,73 @@ class TestValidatePolicies(_FixtureTestCase):
 
 
 # ---------------------------------------------------------------------------
+# Whole-superrepo bumps: a key drops only when the map puts it in another
+# monorepo AND no consumer edge reaches it, so the rocm-libraries/rocm-systems
+# asymmetry comes from the graph rather than a hardcoded rule.
+# ---------------------------------------------------------------------------
+class TestSuperrepoSelection(_FixtureTestCase):
+    def _select(self, superrepo: str) -> set:
+        return get_superrepo_subprojects_to_test(
+            [superrepo], self.root, superrepo_map=_SUPERREPO_MAP
+        )
+
+    def test_leaf_superrepo_drops_the_other_one(self) -> None:
+        # Nothing in rocm-systems consumes rocm-libraries, so every
+        # rocm-systems key drops out. rocgdb is unattributed, so it stays.
+        self.assertEqual(
+            self._select("rocm-libraries"),
+            {"hipblaslt", "miopen", "rocblas", "rocroller", "rocgdb"},
+        )
+
+    def test_upstream_superrepo_reaches_everything(self) -> None:
+        # Every graph node, plus amdsmi's policy test_include (see below).
+        self.assertEqual(self._select("rocm-systems"), set(_GRAPH) | {"hip-tests"})
+
+    def test_unattributed_keys_are_never_dropped(self) -> None:
+        # rocgdb has no entry in the map: absent is unknown, not unaffected.
+        self.assertNotIn("rocgdb", _SUPERREPO_MAP)
+        self.assertIn("rocgdb", self._select("rocm-libraries"))
+
+    def test_policy_includes_survive_a_whole_repo_bump(self) -> None:
+        # test_policies.toml encodes couplings the graph cannot prove, so a
+        # whole-repo bump owes at least the union of what its own components
+        # would have included. amdsmi is a rocm-systems component and pulls in
+        # hip-tests, which is not a graph node and so arrives only this way.
+        self.assertEqual(_SUPERREPO_MAP["amdsmi"], ["rocm-systems"])
+        self.assertNotIn("hip-tests", _GRAPH)
+        self.assertIn("hip-tests", self._select("rocm-systems"))
+        # ...but not for a bump of the repo that component does not live in.
+        self.assertNotIn("hip-tests", self._select("rocm-libraries"))
+
+    def test_policy_excludes_do_not_narrow_a_whole_repo_bump(self) -> None:
+        # amdsmi excludes rocblas, but that is keyed on an amdsmi-only change.
+        # Applying it to a bump of all of rocm-systems would drop a test some
+        # other component in that bump may well need.
+        self.assertEqual(_POLICIES.count('test_exclude = ["rocblas"]'), 1)
+        self.assertIn("rocblas", self._select("rocm-systems"))
+
+    def test_project_token_still_takes_the_graph_walk(self) -> None:
+        # A project path is not a superrepo bump: the graph walk runs instead
+        # and never touches the superrepo map.
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--therock-dir",
+                str(self.root),
+                "--changed-projects",
+                "projects/rocroller",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            set(json.loads(proc.stdout.strip())), {"rocroller", "hipblaslt"}
+        )
+
+
+# ---------------------------------------------------------------------------
 # The real committed test_policies.toml validates against the real committed
 # graph, so a stale policy key is caught.
 # ---------------------------------------------------------------------------
@@ -1001,17 +1088,138 @@ class TestRealCommittedPolicies(unittest.TestCase):
         ok, messages = validate_policies(THEROCK_DIR)
         self.assertTrue(ok, "\n".join(messages))
 
+    def test_enable_external_source_subprojects_are_attributed(self) -> None:
+        """Every therock_enable_external_source() subproject must be attributed.
+
+        These are named by variable rather than written literally, which is what
+        the analyzer used to fail to resolve -- leaving the key absent, and
+        absent fails open into every monorepo bump. That is how a rocm-libraries
+        bump ended up running the debugger. Derive the expected owner from the
+        CMake itself so a newly added call cannot regress it silently.
+        """
+        calls = re.findall(
+            r'therock_enable_external_source\(\s*"([^"]+)"\s+"([^"]+)"',
+            (THEROCK_DIR / "CMakeLists.txt").read_text(),
+        )
+        self.assertTrue(calls, "no therock_enable_external_source() calls parsed")
+        superrepo_map = load_superrepo_map(THEROCK_DIR)
+        for name, default_source_dir in calls:
+            with self.subTest(name=name):
+                self.assertIn(
+                    name,
+                    superrepo_map,
+                    f"{name}'s source did not resolve, so every monorepo bump "
+                    "will test it",
+                )
+                # Owner must be the monorepo the default source dir points into,
+                # or none at all when it points outside both.
+                expected = [
+                    repo
+                    for repo in ("rocm-libraries", "rocm-systems")
+                    if repo.upper().replace("-", "_") in default_source_dir.upper()
+                ]
+                self.assertEqual(
+                    superrepo_map[name],
+                    expected,
+                    f"{name} resolves to {default_source_dir!r}",
+                )
+
+    def test_rocgdb_is_owned_by_no_monorepo(self) -> None:
+        # rocgdb is its own submodule under debug-tools/, so no monorepo owns it
+        # and a rocm-libraries bump can drop it. An empty list is a positive
+        # "nobody owns this"; being absent would instead mean "unknown" and keep
+        # it in every bump.
+        superrepo_map = load_superrepo_map(THEROCK_DIR)
+        self.assertIn("rocgdb", superrepo_map)
+        self.assertEqual(superrepo_map["rocgdb"], [])
+
     def test_rocdbgapi_selects_all_runnable_debugger_tests(self) -> None:
         selected = self._select_for_external_project("projects/rocdbgapi")
         self.assertTrue(self._DEBUGGER_TESTS.issubset(selected))
         self.assertNotIn("rocgdb", selected)
-        self.assertNotIn("rocr-debug-agent-tests", selected)
 
     def test_clr_selects_all_runnable_debugger_tests(self) -> None:
         selected = self._select_for_external_project("projects/clr")
         self.assertTrue(self._DEBUGGER_TESTS.issubset(selected))
         self.assertNotIn("rocgdb", selected)
-        self.assertNotIn("rocr-debug-agent-tests", selected)
+
+    def test_rocm_libraries_bump_drops_rocm_systems_tests(self) -> None:
+        selected = self._select_for_external_project("rocm-libraries")
+        self.assertIn("rocblas", selected)
+        self.assertIn("miopen", selected)
+        # tensilelite is synthetic, so it has no source to attribute and stays.
+        self.assertIn("tensilelite", selected)
+        # libhipcxx is owned by no monorepo and drops, but libhipcxx_tests is
+        # genuinely reachable from rocm-libraries; its alias is what keeps the
+        # real jobs in the run.
+        self.assertIn("libhipcxx_amdclang", selected)
+        self.assertNotIn("libhipcxx_tests", selected)
+        for component in ("hip-tests", "rccl", "rocprofiler-sdk", "amdsmi"):
+            self.assertNotIn(component, selected)
+
+    def test_rocm_systems_bump_runs_everything(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--therock-dir",
+                str(THEROCK_DIR),
+                "--changed-projects",
+                "rocm-systems",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "*")
+
+    def test_mixing_a_monorepo_with_project_paths_is_rejected(self) -> None:
+        # The two token kinds select by different mechanisms. Walking the
+        # monorepo name as if it were a project would contribute nothing and
+        # silently narrow the run, so refuse rather than guess.
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--therock-dir",
+                str(THEROCK_DIR),
+                "--changed-projects",
+                "rocm-libraries,projects/rocblas",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("mixes monorepo names", proc.stderr)
+
+
+# ---------------------------------------------------------------------------
+# Selection emits an explicit component list, so a test job the selection
+# vocabulary cannot name is a job that silently never runs.
+# ---------------------------------------------------------------------------
+class TestTestMatrixIsSelectable(unittest.TestCase):
+    def test_every_test_job_is_selectable(self) -> None:
+        sys.path.insert(0, str(THEROCK_DIR / "build_tools" / "github_actions"))
+        import determine_rocm_test_dependencies as drtd
+        from fetch_test_configurations import test_matrix
+
+        # What fetch_test_configurations.py matches PROJECTS_TO_TEST against.
+        selection_keys = {
+            test_matrix[key].get("base_project", key) for key in test_matrix
+        }
+        # What selection can emit: a graph key, or an alias it maps one to.
+        emittable = set(drtd._load_consumer_graph(THEROCK_DIR)) | {
+            name for names in drtd._CI_TEST_SELECTOR_ALIASES.values() for name in names
+        }
+        # sanity is special-cased in the matrix filter and never selected by name.
+        unreachable = selection_keys - emittable - {"sanity"}
+        self.assertEqual(
+            unreachable,
+            set(),
+            f"test jobs no selection can name, so they never run: "
+            f"{sorted(unreachable)}. Add a _CI_TEST_SELECTOR_ALIASES entry "
+            f"mapping each to its consumer-graph key.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1119,7 +1327,9 @@ class TestIdentifierSpaceContract(_FixtureTestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             selected = set(json.loads(proc.stdout.strip()))
-            self.assertEqual(selected, {"hipdnn", "hipdnn-cudnn-samples"})
+            self.assertEqual(
+                selected, {"hipdnn", "hipdnn-cudnn-samples", "hipdnn_install"}
+            )
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

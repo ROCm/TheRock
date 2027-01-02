@@ -709,6 +709,7 @@ if(THEROCK_ENABLE_ROCWMMA)
       "-DROCWMMA_BUILD_BENCHMARK_TESTS=${_rocwmma_enable_benchmarks}"
       -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON # Needed for Ninja build
       -DROCWMMA_USE_SYSTEM_GOOGLETEST=ON # Use therock-googletest
+      -DROCWMMA_OFFLOAD_JOBS=1 # Limit the number of concurrent offload jobs to avoid inflating peak memory.
     CMAKE_INCLUDES
       therock_explicit_finders.cmake
     COMPILER_TOOLCHAIN
@@ -895,6 +896,14 @@ if(THEROCK_ENABLE_HIPTENSOR AND _ck_enabled)
   # hipTensor
   ##############################################################################
 
+  # The test clients sample the GPU clocks during their benchmark timing loops
+  # with amd-smi, which is Linux-only and declared only when
+  # THEROCK_ENABLE_CORE_AMDSMI is ON. Without it the clients report no clocks.
+  set(_hiptensor_optional_deps)
+  if(NOT WIN32 AND TARGET amdsmi)
+    list(APPEND _hiptensor_optional_deps amdsmi)
+  endif()
+
   therock_cmake_subproject_declare(hipTensor
     EXTERNAL_SOURCE_DIR "${THEROCK_ROCM_LIBRARIES_SOURCE_DIR}/projects/hiptensor"
     ADDITIONAL_SOURCE_INPUTS
@@ -919,6 +928,7 @@ if(THEROCK_ENABLE_HIPTENSOR AND _ck_enabled)
       composable_kernel
     RUNTIME_DEPS
       hip-clr
+      ${_hiptensor_optional_deps}
   )
   therock_cmake_subproject_glob_c_sources(hipTensor
     SUBDIRS

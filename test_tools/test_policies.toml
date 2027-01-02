@@ -125,3 +125,17 @@ test_include = ["hipfft", "rocfft", "rocprim"]
 
 [component.rocsparse]
 test_include = ["rocblas", "rocprim", "rocsolver"]
+
+# --- Emulation tools ---------------------------------------------------------
+# Limit to "self only" and extend with a few particularly sensitive users.
+# rocjitsu is an emulator that may be used by many graph consumers.
+# As rocjitsu and mirage have extensive direct test coverage, building
+# and testing their consumers by default would provide little signal
+# for large cost.
+
+[component.rocjitsu]
+level = 5
+test_include = ["rocjitsu-hotswap"]
+
+[component.mirage]
+level = 5
