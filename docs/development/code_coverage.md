@@ -23,7 +23,7 @@ that subproject's configure.
 Most rocm-libraries projects still use an older option name, such as
 `BUILD_CODE_COVERAGE`, and build uninstrumented until their CMake moves to
 `<PROJECT>_ENABLE_COVERAGE`. Of the projects in the group lists below, only
-hipDNN and hipCCL read the new name so far.
+hipBLASLt, hipDNN, and hipCCL read the new name so far.
 
 ### Enabling a whole group
 
@@ -112,6 +112,10 @@ instrumented stack it builds, so it doesn't depend on any other run. Running
 coverage separately keeps failures off the nightly's status. Automatic nightly
 dispatch is a follow-up.
 
+Set `rocm_libraries_sha` to a full commit SHA from `ROCm/rocm-libraries` to
+test a change before it reaches TheRock's submodule. If omitted, the math-libs
+build uses the submodule commit pinned by TheRock.
+
 To instrument whole groups as well, set `coverage_rocm_libraries_all`,
 `coverage_rocm_systems_all` or `coverage_all`. Each passes the matching option
 from [Enabling a whole group](#enabling-a-whole-group). Reports still cover
@@ -141,6 +145,11 @@ configure line only; TheRock then passes each option to its subproject as
 described in
 [Enabling coverage for a local build](#enabling-coverage-for-a-local-build).
 Everything else builds normally. Artifacts publish under `release_type: ci`.
+
+The instrumented math-libs stage keeps GPU code in the original binaries.
+Splitting them with kpack can move ELF program headers so that LLVM's profile
+runtime crashes while reading them at exit. This does not change packaging
+for regular builds.
 
 ### Test execution
 
@@ -199,8 +208,14 @@ follow-up.
 ## Selecting projects to run
 
 `projects_to_test` takes comma-separated names from `COVERAGE_PROJECTS`,
-case-insensitive. Empty selects all of them. Only `hipDNN` is listed so far;
-see [Adding a project](#adding-a-project).
+case-insensitive. Empty selects all of them. The supported projects are
+`hipBLASLt` and `hipDNN`; see [Adding a project](#adding-a-project).
+
+The hipBLASLt report covers the host code mapped in `libhipblaslt.so`,
+including dependency headers that the library instantiates. It does not
+include separate TensileLite objects or the test executable. The Jenkins
+Math CI report also uses the test executable and excludes dependency paths,
+so compare the two reports with those differences in mind.
 
 ## Adding a project
 

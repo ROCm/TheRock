@@ -192,6 +192,46 @@ class BuildOutputsTest(unittest.TestCase):
 
 
 class MainTest(unittest.TestCase):
+    def test_selected_hipblaslt_uses_blas_artifacts_and_requested_source(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        env = {
+            "PROJECTS_TO_TEST": "hipblaslt",
+            "AMDGPU_FAMILIES": "gfx94X-dcgpu",
+            "ROCM_LIBRARIES_SHA": sha,
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(configure_coverage_ci.main(["--print"]), 0)
+        outputs = json.loads(stdout.getvalue())
+
+        self.assertEqual(
+            outputs["coverage_cmake_options"], "-DHIPBLASLT_ENABLE_COVERAGE=ON"
+        )
+        self.assertEqual(
+            json.loads(outputs["coverage_matrix"]),
+            [
+                {
+                    "project_name": "hipblaslt",
+                    "test_component": "hipblaslt",
+                    "object_globs": "lib/libhipblaslt.so*",
+                    "fetch_artifact_args": "--blas",
+                    "amdgpu_families": "gfx94X-dcgpu",
+                }
+            ],
+        )
+        source = json.loads(outputs["external_repo_config"])
+        self.assertEqual(source["repository"], "ROCm/rocm-libraries")
+        self.assertEqual(source["submodule_path"], "rocm-libraries")
+        self.assertEqual(source["ref"], sha)
+        self.assertEqual(source["extra_cmake_options"], "")
+
+    def test_symbolic_rocm_libraries_ref_is_rejected(self):
+        env = {"PROJECTS_TO_TEST": "hipblaslt", "ROCM_LIBRARIES_SHA": "develop"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(configure_coverage_ci.main(["--print"]), 1)
+        self.assertIn("must be a full Git commit SHA", stderr.getvalue())
+
     def test_writes_github_outputs(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             output_path = Path(tmp_dir) / "github_output"
@@ -213,6 +253,7 @@ class MainTest(unittest.TestCase):
         ]:
             self.assertIn(f"{name}=", written)
         self.assertIn("coverage_cmake_options=-DHIPDNN_ENABLE_COVERAGE=ON", written)
+        self.assertIn("external_repo_config=\n", written)
 
     def test_group_env_vars_add_group_options(self):
         env = {

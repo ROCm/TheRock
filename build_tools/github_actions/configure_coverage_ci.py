@@ -12,6 +12,7 @@ Environment variables:
   - PROJECTS_TO_TEST: comma-separated project names, case-insensitive. Empty
     selects every project in COVERAGE_PROJECTS.
   - AMDGPU_FAMILIES: comma-separated GPU families to collect coverage on.
+  - ROCM_LIBRARIES_SHA: optional full commit SHA for the math-libs build.
   - COVERAGE_ROCM_LIBRARIES_ALL, COVERAGE_ROCM_SYSTEMS_ALL, COVERAGE_ALL: when
     true, add the matching option from GROUP_CMAKE_OPTIONS, and turn hipCCL
     back off for the groups that include it. Report jobs are still generated
@@ -26,18 +27,23 @@ Outputs (written to GITHUB_OUTPUT):
   - coverage_cmake_options: space-separated CMake options that instrument the
     selected projects and any selected groups, for the math-libs build's
     extra_cmake_options input.
+  - external_repo_config: source override for the math-libs build, or empty
+    to use TheRock's pinned submodule commit.
 """
 
 import argparse
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, os.fspath(Path(__file__).resolve().parent))
 
 import fetch_test_configurations
+from detect_external_repo_config import build_external_repo_config
 from github_actions_api import gha_set_output, str2bool
 
 DEFAULT_AMDGPU_FAMILIES = "gfx94X-dcgpu"
@@ -61,6 +67,7 @@ HIPCCL_COVERAGE_OFF = "-DHIPCCL_ENABLE_COVERAGE=OFF"
 # multi_arch_ci_coverage_linux.yml only builds compiler-runtime and math-libs,
 # so every project here must be built by the math-libs stage.
 COVERAGE_PROJECTS: dict[str, tuple[str, ...]] = {
+    "hipBLASLt": ("lib/libhipblaslt.so*",),
     "hipDNN": ("lib/libhipdnn_backend.so*",),
 }
 
@@ -96,6 +103,14 @@ def parse_group_cmake_options(env: Mapping[str, str]) -> list[str]:
     if any(str2bool(env.get(env_var)) for env_var in HIPCCL_GROUPS):
         options.append(HIPCCL_COVERAGE_OFF)
     return options
+
+
+def rocm_libraries_override(sha: str) -> str:
+    if not sha:
+        return ""
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+        raise ValueError("ROCM_LIBRARIES_SHA must be a full Git commit SHA.")
+    return json.dumps(asdict(build_external_repo_config("rocm-libraries", ref=sha)))
 
 
 def build_outputs(
@@ -150,6 +165,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         projects = parse_projects(os.getenv("PROJECTS_TO_TEST", ""))
+        external_repo_config = rocm_libraries_override(
+            os.getenv("ROCM_LIBRARIES_SHA", "")
+        )
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -158,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         parse_amdgpu_families(os.getenv("AMDGPU_FAMILIES", "")),
         parse_group_cmake_options(os.environ),
     )
+    outputs["external_repo_config"] = external_repo_config
     if args.print_outputs:
         print(json.dumps(outputs, indent=2))
     else:
