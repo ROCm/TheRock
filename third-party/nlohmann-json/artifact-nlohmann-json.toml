@@ -1,2 +1,3 @@
 # nlohmann-json
 [components.dev."third-party/nlohmann-json/stage"]
+include = ["*.natvis"]
