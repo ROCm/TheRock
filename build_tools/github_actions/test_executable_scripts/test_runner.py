@@ -33,6 +33,10 @@ import logging
 import shlex
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+from amdgpu_family_matrix import is_asan
+from configure_asan_env import get_asan_runtime_path
+
 THEROCK_BIN_DIR = os.getenv("THEROCK_BIN_DIR")
 SCRIPT_DIR = Path(__file__).resolve().parent
 THEROCK_DIR = SCRIPT_DIR.parent.parent.parent
@@ -483,6 +487,11 @@ TEST_DIR, ctest_parallel_count = apply_component_overrides(
     environ_vars,
     ctest_parallel_count,
 )
+
+# The rocprofiler-compute CTest tests run through pytest. Python is not built
+# with ASan, so the ASan runtime must load first.
+if test_component_job_name == "rocprofiler-compute" and is_asan():
+    environ_vars["LD_PRELOAD"] = str(get_asan_runtime_path(ROCM_PATH))
 
 logging.basicConfig(level=logging.INFO)
 ##############################################
