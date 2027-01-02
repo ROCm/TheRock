@@ -107,7 +107,7 @@ on:
         type: boolean
         default: false
       build_variant:
-        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch, torchaudio, torchvision, and apex."
+        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch and all companion wheels."
         type: string
         default: "release"
       quartz_tracking_id:
@@ -219,7 +219,7 @@ on:
         type: boolean
         default: false
       build_variant:
-        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch, torchaudio, torchvision, and apex."
+        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch and all companion wheels."
         type: string
         default: "release"
       quartz_tracking_id:
@@ -486,6 +486,7 @@ jobs:
             --pytorch-rocm-arch "${AMDGPU_TARGETS}" \
             ${PYTORCH_BUILD_VARIANT_ARG} \
             ${PYTORCH_COMPANION_ARGS} \
+            ${PYTORCH_FLASH_ATTENTION_ARGS} \
             ${{ env.optional_build_prod_arguments }}
 
       - name: Report cache stats

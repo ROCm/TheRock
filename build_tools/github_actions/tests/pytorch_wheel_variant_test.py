@@ -41,14 +41,29 @@ class TorchWheelPlanTest(unittest.TestCase):
             with self.subTest(variant=variant):
                 plan = plan_for(variant)
 
-                self.assertEqual(plan.companions, {"torchaudio", "torchvision", "apex"})
+                self.assertEqual(plan.companions, plan_for("release").companions)
                 self.assertEqual(plan.build_variant_arg, f"--build-variant={variant}")
                 self.assertEqual(
                     plan.companion_args,
-                    "--build-pytorch-audio --build-pytorch-vision --build-apex",
+                    "--build-pytorch-audio --build-pytorch-vision "
+                    "--build-triton --build-apex",
+                )
+                self.assertEqual(
+                    plan.flash_attention_args, "--no-enable-pytorch-flash-attention"
                 )
                 self.assertTrue(plan.split_torchvision)
-                self.assertEqual(plan.versions_args, "--skip-wheels triton")
+                self.assertEqual(plan.versions_args, "")
+
+    def test_release_leaves_flash_attention_to_the_builder(self):
+        self.assertEqual(plan_for("release").flash_attention_args, "")
+
+    def test_a_sanitizer_build_without_triton_leaves_flash_attention_alone(self):
+        plan = pytorch_wheel_variant.TorchWheelPlan(
+            companions=frozenset({"torchaudio"}),
+            build_variant_arg="--build-variant=asan",
+        )
+
+        self.assertEqual(plan.flash_attention_args, "")
 
     def test_a_variant_with_no_companions_is_torch_only(self):
         plan = pytorch_wheel_variant.TorchWheelPlan(
@@ -99,15 +114,17 @@ class TorchWheelPlanTest(unittest.TestCase):
 
         self.assertIn("PYTORCH_BUILD_VARIANT_ARG=--build-variant=host-asan\n", text)
         self.assertIn(
-            "PYTORCH_COMPANION_ARGS="
-            "--build-pytorch-audio --build-pytorch-vision --build-apex\n",
+            "PYTORCH_COMPANION_ARGS=--build-pytorch-audio "
+            "--build-pytorch-vision --build-triton --build-apex\n",
             text,
         )
+        self.assertIn(
+            "PYTORCH_FLASH_ATTENTION_ARGS=--no-enable-pytorch-flash-attention\n", text
+        )
         self.assertIn("PYTORCH_SPLIT_TORCHVISION=true\n", text)
-        self.assertIn("PYTORCH_VERSIONS_ARGS=--skip-wheels triton\n", text)
-        for built in ("TORCHAUDIO", "TORCHVISION", "APEX"):
+        self.assertIn("PYTORCH_VERSIONS_ARGS=\n", text)
+        for built in ("TORCHAUDIO", "TORCHVISION", "TRITON", "APEX"):
             self.assertIn(f"PYTORCH_BUILD_{built}=true\n", text)
-        self.assertIn("PYTORCH_BUILD_TRITON=false\n", text)
 
     def test_github_env_records_a_release_plan(self):
         plan = plan_for("release")
@@ -118,6 +135,7 @@ class TorchWheelPlanTest(unittest.TestCase):
             text = env_file.read_text(encoding="utf-8")
 
         self.assertIn("PYTORCH_COMPANION_ARGS=\n", text)
+        self.assertIn("PYTORCH_FLASH_ATTENTION_ARGS=\n", text)
         self.assertIn("PYTORCH_VERSIONS_ARGS=\n", text)
         for project in ("TORCHAUDIO", "TORCHVISION", "TRITON", "APEX"):
             self.assertIn(f"PYTORCH_BUILD_{project}=true\n", text)
