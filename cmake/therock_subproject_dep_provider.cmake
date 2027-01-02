@@ -176,13 +176,15 @@ if(THEROCK_INCLUDE_CLANG_RESOURCE_DIR_RPATH)
 endif()
 
 # Setup THEROCK_SANITIZER_LAUNCHER.
-# Used by subprojects to run build-time tools (like Python) with the ASAN runtime preloaded.
-# Needed for both ASAN and HOST_ASAN modes.
+# Used by subprojects to run build-time tools (like Python) with the sanitizer runtime preloaded.
+# Needed for both the full and the host-only modes.
 block(PROPAGATE THEROCK_SANITIZER_LAUNCHER)
   set(THEROCK_SANITIZER_LAUNCHER)
   if(LINUX AND THEROCK_SANITIZER AND CMAKE_CXX_COMPILER MATCHES "clang")
     if(THEROCK_SANITIZER STREQUAL "ASAN" OR THEROCK_SANITIZER STREQUAL "HOST_ASAN")
       set(_suffix "asan")
+    elseif(THEROCK_SANITIZER STREQUAL "UBSAN" OR THEROCK_SANITIZER STREQUAL "HOST_UBSAN")
+      set(_suffix "ubsan_standalone")
     elseif(THEROCK_SANITIZER STREQUAL "TSAN" OR THEROCK_SANITIZER STREQUAL "HOST_TSAN")
       set(_suffix "tsan")
     else()
