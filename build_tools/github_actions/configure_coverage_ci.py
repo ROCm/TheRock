@@ -77,6 +77,9 @@ HIPCCL_COVERAGE_OFF = "-DHIPCCL_ENABLE_COVERAGE=OFF"
 COVERAGE_BUILD_STAGE = "math-libs"
 COVERAGE_PROJECTS: dict[str, tuple[str, ...]] = {
     "hipDNN": ("lib/libhipdnn_backend.so*",),
+    "rocRAND": ("lib/librocrand.so*",),
+    "hipRAND": ("lib/libhiprand.so*",),
+    "hipTensor": ("lib/libhiptensor.so*",),
 }
 
 

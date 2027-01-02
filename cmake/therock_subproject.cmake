@@ -957,6 +957,19 @@ function(therock_cmake_subproject_activate target_name)
     endif()
   endforeach()
 
+  # An instrumented subproject links the compiler-rt profile runtime, which
+  # needs libdl and libpthread. The compiler driver doesn't add them, and on a
+  # glibc older than 2.34, such as the manylinux_2_28 build image, they are
+  # separate from libc, so every instrumented executable fails to link without
+  # them. <PROJECT> is the upper-cased logical target name (hipDNN -> HIPDNN),
+  # as in the coverage option passthrough below.
+  string(TOUPPER "${_logical_target_name}" _coverage_project_name)
+  set(_coverage_var_name "${_coverage_project_name}_ENABLE_COVERAGE")
+  if(${_coverage_var_name} AND UNIX AND NOT APPLE)
+    string(APPEND _init_contents "string(APPEND CMAKE_EXE_LINKER_FLAGS \" -ldl -lpthread\")\n")
+    string(APPEND _init_contents "string(APPEND CMAKE_SHARED_LINKER_FLAGS \" -ldl -lpthread\")\n")
+  endif()
+
   if(THEROCK_VERBOSE AND _private_pkg_config_dirs)
     message(STATUS "  PKG_CONFIG_DIRS: ${_private_pkg_config_dirs}")
   endif()
@@ -1016,8 +1029,6 @@ function(therock_cmake_subproject_activate target_name)
   # subproject implements the option itself. This must come before the
   # fingerprint below, so a coverage build and a regular build of the same
   # subproject get different fingerprints.
-  string(TOUPPER "${_logical_target_name}" _coverage_project_name)
-  set(_coverage_var_name "${_coverage_project_name}_ENABLE_COVERAGE")
   if(DEFINED ${_coverage_var_name})
     list(APPEND _cmake_args "-D${_coverage_var_name}=${${_coverage_var_name}}")
   endif()
