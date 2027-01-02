@@ -94,8 +94,13 @@ EXCLUDED_IMPLICIT_TARGETS = {
 #
 # * none schedules no self-hosted GPU tests. The wheel build job still runs
 #   its build-time wheel validation.
-# * standard also runs test_pytorch_wheels.yml on each selected AMDGPU family.
-PYTORCH_TEST_LEVELS = ["none", "standard"]
+# * reduced runs test_pytorch_wheels.yml on each selected AMDGPU family with
+#   the smaller pull request module set.
+# * standard runs the same jobs with the full nightly/release module set.
+#
+# Module membership per level lives in WHEEL_TEST_LEVELS in
+# external-builds/pytorch/run_pytorch_tests_full.py.
+PYTORCH_TEST_LEVELS = ["none", "reduced", "standard"]
 
 # Release workflows limit standard GPU testing to one primary Python version
 # per PyTorch ref. Use Python 3.11 to align with upstream's ROCm trunk testing.
@@ -108,6 +113,19 @@ PYTORCH_PRIMARY_TEST_PYTHON_VERSIONS = {
     "release/2.15": "3.11",
     "nightly": "3.11",
 }
+
+# Pull requests run the 'reduced' level; this label asks for the same level the
+# nightly and release flows run.
+TEST_PYTORCH_STANDARD_LABEL = "ci:test-pytorch-standard"
+DEFAULT_PYTORCH_TEST_LEVEL = "reduced"
+STANDARD_PYTORCH_TEST_LEVEL = "standard"
+
+# A PyTorch wheel targets every built family, but each tested family costs its
+# own GPU runner for the ~3h suite. Default to the reference family instead, so
+# "build everything, test gfx942" does not require narrowing the build. This
+# label widens testing to every built family.
+TEST_PYTORCH_ALL_LABEL = "ci:test-pytorch-all"
+DEFAULT_PYTORCH_TEST_FAMILIES = ("gfx94X-dcgpu",)
 
 
 def _split_values(raw: str) -> list[str]:
@@ -196,15 +214,55 @@ def _primary_test_python_version(pytorch_git_ref: str) -> str:
 
 
 def _select_test_level(
-    *, release_type: str, python_version: str, pytorch_git_ref: str
+    *,
+    release_type: str,
+    python_version: str,
+    pytorch_git_ref: str,
+    test_pytorch: bool,
+    pr_labels: list[str],
 ) -> str:
-    # multi_arch_ci does not schedule PyTorch GPU tests yet. Preserve its
-    # standard level until that workflow's test policy is selected explicitly.
+    # CI rows stay at 'none' unless the run opted in; the labels then pick how
+    # much of the suite to run.
     if release_type == "ci":
-        return "standard"
+        if not test_pytorch:
+            return "none"
+        if TEST_PYTORCH_STANDARD_LABEL in pr_labels:
+            return STANDARD_PYTORCH_TEST_LEVEL
+        return DEFAULT_PYTORCH_TEST_LEVEL
     if python_version == _primary_test_python_version(pytorch_git_ref):
         return "standard"
     return "none"
+
+
+def _select_test_families(
+    *,
+    release_type: str,
+    built_families: str,
+    test_pytorch: bool,
+    pr_labels: list[str],
+) -> str:
+    """AMDGPU families to run GPU tests on, out of the families a row builds.
+
+    Release flows test the whole wheel's target set ('auto'); CI narrows to a
+    reference family so an opt-in costs one GPU runner rather than one per
+    built family.
+    """
+    if release_type != "ci" or not test_pytorch:
+        return "auto"
+    if TEST_PYTORCH_ALL_LABEL in pr_labels:
+        return built_families
+
+    built_by_lower = {
+        family.lower(): family for family in _split_families(built_families)
+    }
+    preferred = [
+        built_by_lower[family.lower()]
+        for family in DEFAULT_PYTORCH_TEST_FAMILIES
+        if family.lower() in built_by_lower
+    ]
+    # The opt-in must not resolve to nothing: a run that does not build a
+    # default family tests whatever it did build.
+    return ";".join(preferred) if preferred else built_families
 
 
 def generate_pytorch_matrix_for_release_type(
@@ -214,12 +272,15 @@ def generate_pytorch_matrix_for_release_type(
     platform: str,
     python_versions: list[str] | None = None,
     pytorch_git_refs: list[str] | None = None,
+    test_pytorch: bool = False,
+    pr_labels: list[str] | None = None,
 ) -> list[dict[str, str]]:
     if release_type not in RELEASE_TYPES:
         raise ValueError(f"Unknown release_type: {release_type!r}")
     if platform not in ["linux", "windows"]:
         raise ValueError(f"Unknown platform: {platform!r}")
 
+    labels = pr_labels or []
     versions = python_versions or _default_python_versions(
         release_type=release_type, platform=platform
     )
@@ -274,8 +335,15 @@ def generate_pytorch_matrix_for_release_type(
                     release_type=release_type,
                     python_version=py,
                     pytorch_git_ref=ref,
+                    test_pytorch=test_pytorch,
+                    pr_labels=labels,
                 ),
-                "test_amdgpu_families": "auto",
+                "test_amdgpu_families": _select_test_families(
+                    release_type=release_type,
+                    built_families=families,
+                    test_pytorch=test_pytorch,
+                    pr_labels=labels,
+                ),
             }
             matrix.append(row)
     return matrix
@@ -346,8 +414,8 @@ def format_matrix_summary(
         lines.extend(
             [
                 "",
-                "CI rows remain `standard` until multi-arch CI schedules "
-                "PyTorch GPU tests and selects its test policy explicitly.",
+                "CI rows start at `none`; `ci:test-pytorch` raises the level "
+                "for pull requests that opt in.",
             ]
         )
     else:
@@ -360,7 +428,7 @@ def format_matrix_summary(
             ]
         )
 
-    if matrix and level_counts["none"] == len(matrix):
+    if release_type != "ci" and matrix and level_counts["none"] == len(matrix):
         lines.extend(
             [
                 "",

@@ -50,8 +50,9 @@ on:
         default: "auto"
       test_level:
         description: >-
-          PyTorch test coverage: 'none' stops after build-time wheel validation
-          and 'standard' runs the selected GPU suite.
+          PyTorch test coverage: 'none' stops after build-time wheel
+          validation; every other level runs the selected GPU suite and picks
+          the module set, per PYTORCH_TEST_LEVELS.
         type: string
         default: "standard"
       python_version:
@@ -135,6 +136,7 @@ on:
         type: choice
         options:
           - none
+          - reduced
           - standard
         default: standard
       python_version:
@@ -691,6 +693,7 @@ jobs:
       # checkout_from_manifest.py --no-hipify --no-submodules so tests use the
       # exact source commit that produced the package under test.
       pytorch_git_ref: ${{ inputs.pytorch_git_ref }}
+      test_level: ${{ inputs.test_level }}
       repository: ${{ inputs.repository || github.repository }}
       ref: ${{ inputs.ref }}
       quartz_tracking_id: ${{ inputs.quartz_tracking_id }}

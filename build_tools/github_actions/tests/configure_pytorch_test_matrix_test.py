@@ -42,6 +42,20 @@ FAKE_FAMILY_MATRIX: FamilyMatrix = {
             "disabled_framework_tests": ["pytorch"],
         },
     },
+    "gfxpooled": {
+        "linux": {
+            "family": "gfxpooled",
+            "test-runs-on": "linux-pooled-default",
+            "test-runs-on-labels": [
+                {"label": "linux-pooled-a", "count": 4},
+                {"label": "linux-pooled-b", "count": 2},
+            ],
+            # Apptainer pools are component-test-only, so these must be ignored.
+            "test-runs-on-apptainer-labels": [
+                {"label": "linux-pooled-apptainer", "count": 9},
+            ],
+        },
+    },
 }
 
 
@@ -256,6 +270,38 @@ class ConfigurePyTorchTestMatrixTest(unittest.TestCase):
             )
         # The family should be skipped because pytorch is disabled
         self.assertEqual(matrix, {"include": []})
+
+    def test_runner_is_drawn_from_the_weighted_pool(self) -> None:
+        """A family's default label alone would send every job to one pool."""
+        with mock.patch.object(
+            m, "get_all_families_for_trigger_types", side_effect=_fake_family_matrix
+        ), mock.patch.object(
+            m, "select_weighted_label", return_value="linux-pooled-b"
+        ) as select_weighted_label:
+            matrix = m.build_test_matrix(
+                amdgpu_families=["gfxpooled"],
+                platform="linux",
+                test_level="standard",
+            )
+
+        self.assertEqual(matrix["include"][0]["test_runs_on"], "linux-pooled-b")
+        self.assertEqual(
+            select_weighted_label.call_args.kwargs["labels_config"],
+            FAKE_FAMILY_MATRIX["gfxpooled"]["linux"]["test-runs-on-labels"],
+        )
+
+    def test_family_without_a_pool_uses_its_default_runner(self) -> None:
+        with mock.patch.object(
+            m, "get_all_families_for_trigger_types", side_effect=_fake_family_matrix
+        ), mock.patch.object(m, "select_weighted_label") as select_weighted_label:
+            matrix = m.build_test_matrix(
+                amdgpu_families=["gfxalpha-all"],
+                platform="linux",
+                test_level="standard",
+            )
+
+        self.assertEqual(matrix["include"][0]["test_runs_on"], "linux-alpha")
+        select_weighted_label.assert_not_called()
 
     def test_real_family_matrix_skips_gfx125x_pytorch(self) -> None:
         """gfx125X-dcgpu should be skipped for PyTorch tests (disabled in matrix)."""

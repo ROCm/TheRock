@@ -85,7 +85,7 @@ FAKE_PRIMARY_TEST_PYTHON_VERSIONS = {
     UNSUPPORTED_AMDGPU_FAMILIES=FAKE_UNSUPPORTED_AMDGPU_FAMILIES,
 )
 class ConfigurePytorchReleaseMatrixTest(unittest.TestCase):
-    def test_ci_uses_platform_defaults_and_standard_tests(self):
+    def test_ci_uses_platform_defaults_and_opt_in_tests(self):
         cases = (
             ("linux", "3.12", "release/fake-new", "fake-target-z"),
             ("windows", "3.13", "release/fake-latest", ""),
@@ -105,7 +105,9 @@ class ConfigurePytorchReleaseMatrixTest(unittest.TestCase):
                             "pytorch_git_ref": ref,
                             "amdgpu_families": "fake-family-stable",
                             "exclude_implicit_targets": exclusions,
-                            "test_level": "standard",
+                            # CI tests are opt-in; configure_multi_arch_ci.py
+                            # raises the level from the PR's labels.
+                            "test_level": "none",
                             "test_amdgpu_families": "auto",
                         }
                     ],
@@ -306,7 +308,8 @@ class ConfigurePytorchReleaseMatrixTest(unittest.TestCase):
             [("3.11", "none"), ("3.12", "none"), ("3.13", "standard")],
         )
 
-    def test_ci_keeps_standard_tests_for_non_primary_python_version(self):
+    def test_ci_ignores_the_primary_python_version_policy(self):
+        """CI opts in by label, so the primary-version rule does not apply."""
         matrix = m.generate_pytorch_matrix_for_release_type(
             release_type="ci",
             python_versions=["3.13"],
@@ -317,7 +320,69 @@ class ConfigurePytorchReleaseMatrixTest(unittest.TestCase):
         self.assertEqual(len(matrix), 1)
         self.assertEqual(matrix[0]["python_version"], "3.13")
         self.assertEqual(matrix[0]["pytorch_git_ref"], "release/fake-old")
+        self.assertEqual(matrix[0]["test_level"], "none")
+
+    def _ci_test_row(self, *, amdgpu_families: str, pr_labels: list[str]) -> dict:
+        matrix = m.generate_pytorch_matrix_for_release_type(
+            release_type="ci",
+            pytorch_git_refs=["release/fake-new"],
+            amdgpu_families=amdgpu_families,
+            platform="linux",
+            test_pytorch=True,
+            pr_labels=pr_labels,
+        )
+        self.assertEqual(len(matrix), 1)
+        return matrix[0]
+
+    def test_ci_opt_in_defaults_to_the_reduced_level(self):
+        row = self._ci_test_row(amdgpu_families="fake-family-stable", pr_labels=[])
+        self.assertEqual(row["test_level"], "reduced")
+
+    def test_ci_standard_label_selects_the_nightly_level(self):
+        row = self._ci_test_row(
+            amdgpu_families="fake-family-stable",
+            pr_labels=[m.TEST_PYTORCH_STANDARD_LABEL],
+        )
+        self.assertEqual(row["test_level"], "standard")
+
+    def test_ci_opt_in_narrows_to_the_reference_family(self):
+        row = self._ci_test_row(
+            amdgpu_families="fake-family-stable;gfx94X-dcgpu", pr_labels=[]
+        )
+        # Narrower than the wheel's target set, which amdgpu_families holds.
+        self.assertEqual(row["amdgpu_families"], "fake-family-stable;gfx94X-dcgpu")
+        self.assertEqual(row["test_amdgpu_families"], "gfx94X-dcgpu")
+
+    def test_ci_all_label_widens_to_every_built_family(self):
+        row = self._ci_test_row(
+            amdgpu_families="fake-family-stable;gfx94X-dcgpu",
+            pr_labels=[m.TEST_PYTORCH_ALL_LABEL],
+        )
+        self.assertEqual(row["test_amdgpu_families"], row["amdgpu_families"])
+
+    def test_ci_falls_back_when_no_default_family_is_built(self):
+        """The opt-in is explicit, so it must not resolve to nothing."""
+        row = self._ci_test_row(amdgpu_families="fake-family-stable", pr_labels=[])
+        self.assertEqual(row["test_amdgpu_families"], "fake-family-stable")
+
+    def test_ci_keeps_the_built_spelling_of_the_family(self):
+        """Matching is case-insensitive; the result feeds a workflow input."""
+        row = self._ci_test_row(amdgpu_families="GFX94X-DCGPU", pr_labels=[])
+        self.assertEqual(row["test_amdgpu_families"], "GFX94X-DCGPU")
+
+    def test_release_rows_ignore_the_ci_test_labels(self):
+        matrix = m.generate_pytorch_matrix_for_release_type(
+            release_type="dev",
+            python_versions=["3.12"],
+            pytorch_git_refs=["release/fake-new"],
+            amdgpu_families="fake-family-stable;gfx94X-dcgpu",
+            platform="linux",
+            test_pytorch=True,
+            pr_labels=[m.TEST_PYTORCH_STANDARD_LABEL],
+        )
+        self.assertEqual(len(matrix), 1)
         self.assertEqual(matrix[0]["test_level"], "standard")
+        self.assertEqual(matrix[0]["test_amdgpu_families"], "auto")
 
     def test_empty_families_produce_no_rows(self):
         matrix = m.generate_pytorch_matrix_for_release_type(
@@ -508,6 +573,26 @@ class ConfigurePytorchReleaseMatrixTest(unittest.TestCase):
 
 
 class ConfiguredPytorchReleaseMatrixTest(unittest.TestCase):
+    def test_current_policy_test_levels_exist_in_the_test_runner(self):
+        """A typo here would only surface after burning a GPU runner."""
+        repo_root = WORKFLOWS_DIR.parents[1]
+        sys.path.insert(0, str(repo_root / "external-builds" / "pytorch"))
+        try:
+            import run_pytorch_tests_full
+        finally:
+            sys.path.pop(0)
+
+        for level in (m.DEFAULT_PYTORCH_TEST_LEVEL, m.STANDARD_PYTORCH_TEST_LEVEL):
+            with self.subTest(level=level):
+                self.assertIn(level, run_pytorch_tests_full.WHEEL_TEST_LEVELS)
+                self.assertIn(level, m.PYTORCH_TEST_LEVELS)
+
+    def test_current_policy_default_test_families_use_known_gpu_names(self):
+        self.assertLessEqual(
+            {family.lower() for family in m.DEFAULT_PYTORCH_TEST_FAMILIES},
+            {family.lower() for family in amdgpu_family_map()},
+        )
+
     def test_current_policy_tables_are_consistent(self):
         for platform, refs in m.RELEASE_PYTORCH_REFS.items():
             with self.subTest(platform=platform):
