@@ -264,6 +264,12 @@ environ_vars["ROCM_PATH"] = str(ROCM_PATH)
 # - env_linux: Same shape as env, applied only when RUNNER_OS is Linux.
 #   Windows jobs and a local run with RUNNER_OS unset leave these unset.
 #
+# - env_from_env: Dict mapping component-owned environment variable names to
+#   inherited source environment variable names (e.g.
+#   {"HIPDNN_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR"}). Propagates the
+#   source value when it is non-empty and the target variable is not already
+#   set, keeping component binaries decoupled from THEROCK_* CI variables.
+#
 # - ctest_parallel_count: Int. Overrides the module-level ctest_parallel_count
 #   default for this component. Use 0 to drop the "--parallel N" flag entirely
 #   (i.e. run ctest serially) for components whose tests can't share GPU/host
@@ -406,6 +412,30 @@ COMPONENT_OVERRIDES = {
             "HIP_MEM_POOL_USE_VM": "0",
         },
     },
+    # Forward the job's machine-readable test output directory under hipDNN's
+    # component-owned variable name so hipdnn_integration_tests writes its
+    # per-invocation structured outputs (e.g. functional coverage JSON) for S3
+    # upload (#10152).
+    "hipdnn-integration-tests": {
+        "env_from_env": {
+            "HIPDNN_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR",
+        },
+    },
+    "miopenprovider": {
+        "env_from_env": {
+            "HIPDNN_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR",
+        },
+    },
+    "hipblasltprovider": {
+        "env_from_env": {
+            "HIPDNN_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR",
+        },
+    },
+    "hipkernelprovider": {
+        "env_from_env": {
+            "HIPDNN_TEST_OUTPUT_DIR": "THEROCK_TEST_OUTPUT_DIR",
+        },
+    },
 }
 
 
@@ -444,6 +474,8 @@ def apply_component_overrides(
     - 'env' sets literal environment variables (str.format() with the
       "{rocm_path}" placeholder).
     - 'env_linux' is the same, and is applied only when RUNNER_OS is Linux.
+    - 'env_from_env' copies non-empty inherited env vars to component-owned
+      env var names when the target var is not already set.
 
     ctest_parallel: per-component ctest -j override; falls back to
     default_parallel_count when the component does not pin one.
@@ -464,6 +496,10 @@ def apply_component_overrides(
     _apply_literal_env(env, overrides.get("env", {}), rocm_path)
     if os.environ.get("RUNNER_OS", "").lower() == "linux":
         _apply_literal_env(env, overrides.get("env_linux", {}), rocm_path)
+    for target_key, source_key in overrides.get("env_from_env", {}).items():
+        source_val = env.get(source_key, "")
+        if source_val and not env.get(target_key):
+            env[target_key] = source_val
     return test_dir, overrides.get("ctest_parallel", default_parallel_count)
 
 

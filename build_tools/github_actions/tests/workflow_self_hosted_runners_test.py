@@ -56,6 +56,13 @@ from workflow_utils import WORKFLOWS_DIR, load_workflow
 _ARTIFACT_CREDENTIALS_ACTION = "./.github/actions/configure_aws_artifacts_credentials"
 _GITHUB_HOSTED_LABEL = re.compile(r"(?:ubuntu|windows|macos)-(?:latest|\d).*", re.I)
 
+# Jobs that intentionally run on cheap GitHub-hosted runners using OIDC only and
+# skip S3 uploads on fork PRs (for example when hop-1 GitHub Actions artifacts
+# already preserve fork outputs and downstream jobs do not depend on S3).
+_OIDC_ONLY_HOSTED_RUNNER_JOBS = {
+    ("test_artifacts.yml", "upload_test_outputs"),
+}
+
 
 def uses_fixed_github_hosted_runner(runs_on: object) -> bool:
     """Recognize literal hosted labels in string, list, and mapping syntax.
@@ -88,10 +95,25 @@ class WorkflowSelfHostedRunnersTest(unittest.TestCase):
         for workflow_path in workflow_paths:
             workflow = load_workflow(workflow_path)
             for job_name, job in workflow.get("jobs", {}).items():
-                if not any(
-                    step.get("uses") == _ARTIFACT_CREDENTIALS_ACTION
+                cred_steps = [
+                    step
                     for step in job.get("steps", [])
-                ):
+                    if step.get("uses") == _ARTIFACT_CREDENTIALS_ACTION
+                ]
+                if not cred_steps:
+                    continue
+                if (workflow_path.name, job_name) in _OIDC_ONLY_HOSTED_RUNNER_JOBS:
+                    for step in cred_steps:
+                        step_if = str(step.get("if", ""))
+                        if (
+                            "github.event.pull_request.head.repo.full_name"
+                            not in step_if
+                        ):
+                            errors.append(
+                                f"{workflow_path.name}: jobs.{job_name}: OIDC-only "
+                                f"hosted runner job must guard "
+                                f"configure_aws_artifacts_credentials against fork PRs"
+                            )
                     continue
                 runs_on = job.get("runs-on")
                 if uses_fixed_github_hosted_runner(runs_on):
@@ -107,6 +129,16 @@ class WorkflowSelfHostedRunnersTest(unittest.TestCase):
                 "as in multi_arch_build_native_linux_packages.yml.\n"
                 "See docs/development/s3_buckets.md#authentication.\n"
                 + "\n".join(f"  - {error}" for error in errors)
+            )
+
+    def test_oidc_only_hosted_runner_allowlist_entries_exist(self):
+        for workflow_name, job_name in _OIDC_ONLY_HOSTED_RUNNER_JOBS:
+            workflow = load_workflow(WORKFLOWS_DIR / workflow_name)
+            jobs = workflow.get("jobs", {})
+            self.assertIn(
+                job_name,
+                jobs,
+                f"Stale _OIDC_ONLY_HOSTED_RUNNER_JOBS entry: {workflow_name}:{job_name}",
             )
 
 
