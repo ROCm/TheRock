@@ -79,6 +79,38 @@ class BaselineRunsTest(unittest.TestCase):
             )
         )
 
+    def test_select_successful_nightly_run(self):
+        selected = dict(_workflow_run("nightly"), event="schedule")
+        candidates = [
+            dict(_workflow_run("manual"), event="workflow_dispatch"),
+            dict(_workflow_run("failed", conclusion="failure"), event="schedule"),
+            dict(
+                _workflow_run("running", status="in_progress", conclusion=None),
+                event="schedule",
+            ),
+            selected,
+            dict(_workflow_run("older"), event="schedule"),
+        ]
+        with mock.patch.object(
+            baseline_runs, "query_successful_workflow_runs", return_value=candidates
+        ) as query:
+            options = dict(
+                github_repository="example/release",
+                workflow_name="weekly.yml",
+                branch="release",
+                max_runs=5,
+            )
+            self.assertIs(
+                baseline_runs.select_successful_nightly_run(**options), selected
+            )
+            query.assert_called_once_with(**options)
+            for unavailable in ([], candidates[:3], [_workflow_run("unknown-event")]):
+                with self.subTest(candidates=unavailable):
+                    query.return_value = unavailable
+                    self.assertIsNone(
+                        baseline_runs.select_successful_nightly_run(**options)
+                    )
+
     def test_is_successful_workflow_job(self):
         self.assertTrue(
             baseline_runs.is_successful_workflow_job(_workflow_job("Build"))
