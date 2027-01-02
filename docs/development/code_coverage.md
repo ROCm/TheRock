@@ -79,7 +79,10 @@ python build_tools/github_actions/merge_coverage_report.py \
 This writes the merged profile to `coverage-report/coverage.profdata`, the lcov
 report to `coverage-report/coverage.info` and the per-file table to
 `coverage-report/coverage_summary.txt`. None of them reads source files; they
-work from coverage mappings alone. `llvm-profdata` and `llvm-cov` must match the
+work from coverage mappings alone. Add `--html-output coverage-report/html` for
+an annotated line-by-line report; that one does read the sources, so pass
+`--path-equivalence <build-path>,<local-path>` if they moved since the build.
+`llvm-profdata` and `llvm-cov` must match the
 compiler that built the objects; the script uses the copies under
 `<rocm-dir>/lib/llvm/bin`, or under `--llvm-bin-dir` if given.
 
