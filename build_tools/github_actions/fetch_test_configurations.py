@@ -723,6 +723,14 @@ test_matrix = {
                 "gfx1250-strict",
             ],
         },
+        # gfx125X-dcgpu fetches both gfx1250 and gfx1250-strict, which would
+        # otherwise match the gfx1250-strict include above. Keep it in step
+        # with hipblaslt/tensilelite: gfx1250 only; gfx1250-strict runs.
+        "exclude_family": {
+            "linux": [
+                "gfx1250",
+            ],
+        },
     },
     "origami": {
         "job_name": "origami",
