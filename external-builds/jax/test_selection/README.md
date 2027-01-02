@@ -37,8 +37,48 @@ decide whether it is worth a slot in that pool;
 including which day of the week a `medium` run takes one.
 
 The end-to-end workloads run as a step of that job, so they follow the same
-rule rather than taking a second slot in the pool. They are a placeholder that
-warns and runs nothing until `ROCm/jax-lab` is public.
+rule rather than taking a second slot in the pool.
+
+## End-to-end workloads
+
+`e2e_medium.txt` and `e2e_large.txt` list the
+[ROCm/jax-lab](https://github.com/ROCm/jax-lab) workloads each size runs, one
+`<target> <workload> <gpus>` per line, with the GPU count jax-lab's own CI gives
+each workload. `run_jax_e2e.py` runs them through jax-lab's
+`targets/<target>/run.sh` against the wheels the job installed. A workload
+passes when its `run.sh` exits 0, and the step fails if any of them fails:
+
+```bash
+python external-builds/jax/run_jax_e2e.py --jax-lab-dir jax-lab \
+  --workload-list external-builds/jax/test_selection/e2e_medium.txt \
+  --runner local --rocm-version 10.2.0a20261016
+```
+
+- They run on the Python 3.12 job only, the version jax-lab runs and pins.
+- A workload's output and jax-lab's `result.json` carry its performance
+  numbers, so neither reaches the job's log or its artifacts. To see them, run
+  the workload through jax-lab directly.
+- The test workflow checks out jax-lab at a pinned commit, so a jax-lab change
+  reaches these runs through a PR here. The pin does not cover what the
+  workloads fetch when they run: MaxText (`rocm-main`) and Flax (`main`) at
+  moving branches, the `nlp_seq` data, and unpinned pip packages. An upstream
+  change or an unreachable server can fail a workload with no change to the
+  wheels under test.
+- Each workload gets 60 minutes, as in jax-lab's CI, and the step's budget is
+  their sum plus room for the summary, both from `run_jax_e2e.py`'s
+  `WORKLOAD_TIMEOUT_MINUTES`. A workload that overruns stops the run, since a
+  hang can leave the GPUs unusable, and the rest are reported as not run.
+- They share the job's venv, where jax-lab's CI gives each a fresh container.
+  `flax_release` runs last because it installs TensorFlow and more into it,
+  and `USE_TF=0` keeps `transformers` off that TensorFlow if the order changes.
+
+`large` runs every jax-lab workload that fits a gfx942. `medium` runs two
+MaxText ones: `llama3_1_8b`, the dense baseline, and `deepseek2_16b`, which adds
+mixture-of-experts routing with shared experts, MLA attention and YaRN RoPE.
+MaxText checks the most of any target (per-step TFLOP/s and step time on all 8
+GPUs, against one final number for the others) and needs no downloaded data.
+These two fit a gfx942's memory; `mixtral_8x7b` and `gpt_oss_20b` run out of it,
+so neither list has them.
 
 ## `small_tests.txt`
 
