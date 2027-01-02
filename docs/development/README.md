@@ -8,6 +8,7 @@
 
 ### Build system
 
+- [Adding a New GPU Target](adding_a_new_gpu_target.md)
 - [Artifacts](artifacts.md)
 - [Build System](build_system.md)
 - [Code Coverage](code_coverage.md)
