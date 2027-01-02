@@ -1338,6 +1338,34 @@ def do_build_pytorch(
     print(f"Sanity check output:\n{sanity_check_output}")
 
 
+def install_and_check_sanitizer_wheel(
+    sanitizer: setup_pytorch_sanitizer.SanitizerSpec,
+    env: dict[str, str],
+    built_wheel: Path,
+    project: str,
+    import_statement: str,
+):
+    """Install a companion wheel and import it under the sanitizer runtime.
+
+    The import preloads the shared sanitizer runtime, then ROCr. Without that
+    the import aborts, so a wheel that builds but cannot load fails here.
+    """
+    print(f"+++ Installing built {project}:")
+    run_command(
+        [sys.executable, "-m", "pip", "install", built_wheel],
+        cwd=tempfile.gettempdir(),
+    )
+    print(f"+++ Sanity checking installed {project}:")
+    sanity_check_output = capture(
+        [sys.executable, "-c", import_statement],
+        cwd=tempfile.gettempdir(),
+        env=setup_pytorch_sanitizer.import_sanity_env(env, sanitizer),
+    )
+    if not sanity_check_output:
+        raise RuntimeError(f"{project} package sanity check failed (see output above)")
+    print(f"Sanity check output:\n{sanity_check_output}")
+
+
 def do_build_pytorch_audio(
     args: argparse.Namespace, pytorch_audio_dir: Path, env: dict[str, str]
 ):
@@ -1371,6 +1399,13 @@ def do_build_pytorch_audio(
             }
         )
 
+    sanitizer = setup_pytorch_sanitizer.selected_sanitizer(args)
+    if sanitizer is not None:
+        setup_pytorch_sanitizer.enable_torchaudio_asan(pytorch_audio_dir)
+        env["LD_PRELOAD"] = setup_pytorch_sanitizer.sanitizer_runtime_preload(
+            env, sanitizer, "torchaudio"
+        )
+
     remove_dir_if_exists(pytorch_audio_dir / "dist")
     if args.clean:
         remove_dir_if_exists(pytorch_audio_dir / "build")
@@ -1381,6 +1416,15 @@ def do_build_pytorch_audio(
     built_wheel = find_built_wheel(pytorch_audio_dir / "dist", "torchaudio")
     print(f"Found built wheel: {built_wheel}")
     copy_to_output(args, built_wheel)
+
+    if sanitizer is not None:
+        install_and_check_sanitizer_wheel(
+            sanitizer,
+            env,
+            built_wheel,
+            "torchaudio",
+            "import torchaudio; print(torchaudio.__version__)",
+        )
 
 
 def do_build_pytorch_vision(
@@ -1590,9 +1634,9 @@ def main(argv: list[str]):
         default="release",
         help="Build variant passed by the release workflow. release is a normal "
         "build. A variant containing asan, such as asan, asan-debug, "
-        "host-asan, or host-asan-debug, builds the torch wheel with "
-        "AddressSanitizer. Any other name is an error. Triton, torchaudio, "
-        "torchvision, and apex are not built.",
+        "host-asan, or host-asan-debug, builds torch with AddressSanitizer. "
+        "Any other name is an error. Triton, torchvision, and apex are not "
+        "built. Torchaudio is built only when --build-pytorch-audio is set.",
     )
     build_p.add_argument(
         "--pytorch-rocm-arch",

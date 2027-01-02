@@ -107,7 +107,7 @@ on:
         type: boolean
         default: false
       build_variant:
-        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch only."
+        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch and torchaudio."
         type: string
         default: "release"
       quartz_tracking_id:
@@ -219,7 +219,7 @@ on:
         type: boolean
         default: false
       build_variant:
-        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch only."
+        description: "Build variant (release, asan, asan-debug, host-asan, host-asan-debug). A variant containing asan builds torch and torchaudio."
         type: string
         default: "release"
       quartz_tracking_id:
@@ -348,16 +348,23 @@ jobs:
           ./external-builds/pytorch/pytorch_torch_repo.py checkout \
             --repo-hashtag nightly \
             --no-commit-hipify
-          # AddressSanitizer variants set PYTORCH_BUILD_TORCH_ONLY and skip these.
-          if [[ "${PYTORCH_BUILD_TORCH_ONLY}" != true ]]; then
+          # pytorch_wheel_variant.py sets PYTORCH_BUILD_<PROJECT> for the variant.
+          # AddressSanitizer variants check out only the companions built under it.
+          if [[ "${PYTORCH_BUILD_TORCHAUDIO}" == true ]]; then
             ./external-builds/pytorch/pytorch_audio_repo.py checkout \
               --repo-hashtag nightly \
               --no-commit-hipify
+          fi
+          if [[ "${PYTORCH_BUILD_TORCHVISION}" == true ]]; then
             ./external-builds/pytorch/pytorch_vision_repo.py checkout \
               --repo-hashtag nightly \
               --no-commit-hipify
+          fi
+          if [[ "${PYTORCH_BUILD_TRITON}" == true ]]; then
             ./external-builds/pytorch/pytorch_triton_repo.py checkout \
               --no-commit-hipify
+          fi
+          if [[ "${PYTORCH_BUILD_APEX}" == true ]]; then
             ./external-builds/pytorch/pytorch_apex_repo.py checkout \
               --repo-hashtag master \
               --no-commit-hipify
@@ -375,16 +382,23 @@ jobs:
             --gitrepo-origin "${pytorch_origin}" \
             --repo-hashtag "${PYTORCH_GIT_REF}" \
             --no-commit-hipify
-          # AddressSanitizer variants set PYTORCH_BUILD_TORCH_ONLY and skip these.
-          if [[ "${PYTORCH_BUILD_TORCH_ONLY}" != true ]]; then
+          # pytorch_wheel_variant.py sets PYTORCH_BUILD_<PROJECT> for the variant.
+          # AddressSanitizer variants check out only the companions built under it.
+          if [[ "${PYTORCH_BUILD_TORCHAUDIO}" == true ]]; then
             ./external-builds/pytorch/pytorch_audio_repo.py checkout \
               --require-related-commit \
               --no-commit-hipify
+          fi
+          if [[ "${PYTORCH_BUILD_TORCHVISION}" == true ]]; then
             ./external-builds/pytorch/pytorch_vision_repo.py checkout \
               --require-related-commit \
               --no-commit-hipify
+          fi
+          if [[ "${PYTORCH_BUILD_TRITON}" == true ]]; then
             ./external-builds/pytorch/pytorch_triton_repo.py checkout \
               --no-commit-hipify
+          fi
+          if [[ "${PYTORCH_BUILD_APEX}" == true ]]; then
             ./external-builds/pytorch/pytorch_apex_repo.py checkout \
               --require-related-commit \
               --no-commit-hipify
@@ -471,6 +485,7 @@ jobs:
             --pytorch-git-ref="${PYTORCH_GIT_REF}" \
             --pytorch-rocm-arch "${AMDGPU_TARGETS}" \
             ${PYTORCH_BUILD_VARIANT_ARG} \
+            ${PYTORCH_COMPANION_ARGS} \
             ${{ env.optional_build_prod_arguments }}
 
       - name: Report cache stats
@@ -535,7 +550,7 @@ jobs:
             -j "$(nproc)"
           rm -f "${FAT_STAGE}"/torch-*.whl
 
-          # AddressSanitizer variants do not build torchvision, so there is no wheel to split.
+          # A variant that does not build torchvision has no wheel to split.
           if [[ "${PYTORCH_SPLIT_TORCHVISION}" == true ]]; then
             mv "${PACKAGE_DIST_DIR}"/torchvision-*.whl "${FAT_STAGE}/"
             python -m rocm_kpack.tools.split_python_wheels \
@@ -560,7 +575,7 @@ jobs:
         run: |
           python build_tools/github_actions/write_pytorch_versions.py \
             --dist-dir "${PACKAGE_DIST_DIR}" \
-            ${PYTORCH_TORCH_ONLY_ARG}
+            ${PYTORCH_VERSIONS_ARGS}
 
       - name: Configure AWS Credentials
         uses: ./.github/actions/configure_aws_product_publication_credentials
