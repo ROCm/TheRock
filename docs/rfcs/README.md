@@ -34,6 +34,7 @@ benefit from further discussion.
 - [RFC0016: End-User Projects With Independent Release Lifecycle](./RFC0016-End-User-Projects-Independent-Release-Lifecycle.md)
 - [RFC0017: Fingerprint-Based CI Artifact Cache](./RFC0017-Fingerprint-Based-Artifact-Cache.md)
 - [RFC0019: Custom Python Bindings: Layering, Packaging, and Validation](./RFC0019-Custom-Python-Bindings-Layering.md)
+- [RFC0022: Shift-Left System Tests From rocm-tests Into TheRock CI](./RFC0022-Shift-Left-Rocm-Tests-TheRock-CI.md)
 
 ## Adding an RFC
 
