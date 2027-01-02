@@ -10,6 +10,9 @@ zlib-ng>=1.0.0
 # `pkg_resources` has been removed from Setuptools in version 82.0.0
 # but it still a dependency in some environments (issue#3311)
 setuptools>=80.9.0,<82.0.0
+# The Windows rocm-sdk-core wheel ships a launcher from distlib, so pin it. Check
+# templates/rocm-sdk-core/third_party/distlib-launcher.txt when updating.
+distlib==0.4.5; platform_system == "Windows"
 tomli==2.2.1; python_version <= '3.10'
 pytest-cmake==0.13.0
 mako>=1.1.3

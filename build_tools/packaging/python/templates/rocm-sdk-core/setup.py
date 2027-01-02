@@ -7,6 +7,7 @@ import importlib.util
 import os
 import platform
 from setuptools import setup, find_packages
+from distutils.command.build_scripts import build_scripts
 import sys
 import sysconfig
 from pathlib import Path
@@ -48,6 +49,31 @@ if (
 ):
     WINDOWS_CONSOLE_SCRIPTS.append("rocminfo=rocm_sdk_core._cli:rocm_info")
 
+
+class BuildScripts(build_scripts):
+    """On Windows, builds an amdclang++.exe instead of copying scripts/amdclang++.
+
+    It is the launcher that pip also uses for console scripts, and starts the
+    `amdclangpp` console script in the same directory.
+    """
+
+    def copy_scripts(self):
+        if platform.system() != "Windows":
+            return super().copy_scripts()
+
+        # Windows-only build dependency.
+        from distlib.scripts import ScriptMaker
+
+        maker = ScriptMaker(None, self.build_dir)
+        maker.variants = {""}
+        maker.executable = r"<launcher_dir>\amdclangpp.exe"
+        # The launcher never runs the Python function that has to be given here.
+        files = maker.make(
+            "amdclang++ = unused:unused", {"interpreter_args": ["--from-launcher"]}
+        )
+        return files, files
+
+
 setup(
     name=f"rocm-sdk-core",
     version=dist_info.__version__,
@@ -65,10 +91,18 @@ setup(
             ),
         },
     },
+    cmdclass={"build_scripts": BuildScripts},
+    scripts=["scripts/amdclang++"],
+    # The license of the launcher requires shipping this notice with it.
+    license_files=(
+        ["third_party/distlib-launcher.txt"] if platform.system() == "Windows" else None
+    ),
     entry_points={
         "console_scripts": [
             "amdclang=rocm_sdk_core._cli:amdclang",
-            "amdclang++=rocm_sdk_core._cli:amdclangpp",
+            # Started by `amdclang++`, which is not a console script because uv >= 0.14
+            # rejects names with a '+'. See scripts/amdclang++ and BuildScripts.
+            "amdclangpp=rocm_sdk_core._cli:amdclangpp",
             "amdclang-cpp=rocm_sdk_core._cli:amdclang_cpp",
             "amdclang-cl=rocm_sdk_core._cli:amdclang_cl",
             "amdflang=rocm_sdk_core._cli:amdflang",
