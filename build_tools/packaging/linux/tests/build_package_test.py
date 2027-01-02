@@ -51,6 +51,8 @@ PKG_DEVELOPER_TOOLS = "amdrocm-developer-tools"
 PKG_RUNTIME = "amdrocm-runtime"
 PKG_DEBUGGER = "amdrocm-debugger"
 PKG_CK = "amdrocm-ck"
+PKG_LLVM = "amdrocm-llvm"
+PKG_MATH_COMMON = "amdrocm-math-common"
 
 FFT_HOST_PACKAGE = "amdrocm-fft-host7.1"
 FFT_DEVICE_PACKAGE = "amdrocm-fft7.1-gfx1100"
@@ -698,6 +700,28 @@ class ArtifactStagingTest(BuildPackageTestCase):
 class CreateVersionedDebPackageTest(BuildPackageTestCase):
     """Real ``create_versioned_deb_package`` with API-staged artifacts."""
 
+    @patch.object(deb_package, "move_packages_to_destination", return_value=[])
+    @patch.object(deb_package, "package_with_dpkg_build")
+    def test_math_common_depends_on_llvm(
+        self, _mock_build: object, _mock_move: object
+    ) -> None:
+        """Its host OpenBLAS needs libomp.so, which amdrocm-llvm ships."""
+        cfg = _kpack_config(self.temp_dir)
+        for pkg_name in (PKG_MATH_COMMON, PKG_LLVM):
+            _stage_package_artifacts(
+                pkg_name=pkg_name,
+                artifacts_dir=cfg.artifacts_dir,
+                gfx_arch=GFX_HOST,
+            )
+        host_cfg = replace(cfg, gfx_arch=GFX_HOST)
+
+        deb_package.create_versioned_deb_package(
+            pkg_name=PKG_MATH_COMMON, config=host_cfg
+        )
+
+        control = _read_control_file(pkg_name=PKG_MATH_COMMON, config=host_cfg)
+        self.assertIn("amdrocm-llvm", _control_field(control, "Depends"))
+
     @patch.object(deb_package.platform, "machine", return_value="x86_64")
     @patch.object(deb_package.subprocess, "run", side_effect=FileNotFoundError)
     def test_deb_host_arch_falls_back_without_dpkg(
@@ -901,6 +925,28 @@ class CreateVersionedDebPackageTest(BuildPackageTestCase):
 # ---------------------------------------------------------------------------
 class CreateVersionedRpmPackageTest(BuildPackageTestCase):
     """Real ``create_versioned_rpm_package`` with API-staged artifacts."""
+
+    @patch.object(rpm_package, "move_packages_to_destination", return_value=[])
+    @patch.object(rpm_package, "package_with_rpmbuild")
+    def test_math_common_depends_on_llvm(
+        self, _mock_build: object, _mock_move: object
+    ) -> None:
+        """Its host OpenBLAS needs libomp.so, which amdrocm-llvm ships."""
+        cfg = _kpack_config(self.temp_dir, pkg_type=TEST_PKG_TYPE_RPM)
+        for pkg_name in (PKG_MATH_COMMON, PKG_LLVM):
+            _stage_package_artifacts(
+                pkg_name=pkg_name,
+                artifacts_dir=cfg.artifacts_dir,
+                gfx_arch=GFX_HOST,
+            )
+        host_cfg = replace(cfg, gfx_arch=GFX_HOST)
+
+        rpm_package.create_versioned_rpm_package(
+            pkg_name=PKG_MATH_COMMON, config=host_cfg
+        )
+
+        spec = _read_spec_file(pkg_name=PKG_MATH_COMMON, config=host_cfg)
+        self.assertIn("amdrocm-llvm", _spec_field(spec, "Requires"))
 
     @patch.object(rpm_package, "move_packages_to_destination", return_value=[])
     @patch.object(rpm_package, "package_with_rpmbuild")

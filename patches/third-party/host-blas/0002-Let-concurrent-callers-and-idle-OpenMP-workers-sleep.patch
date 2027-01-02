@@ -1,0 +1,188 @@
+From 4cc72d490b4934cdd8e5254f3a35a98ae7417d22 Mon Sep 17 00:00:00 2001
+From: olinesn <olinesn@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 00:44:51 -0500
+Subject: [PATCH] Let concurrent callers and idle OpenMP workers sleep
+
+With USE_OPENMP, OpenBLAS runs one multithreaded call at a time. The other
+callers wait in omp_set_lock() (level 3) and in a compare-and-swap loop
+(exec_blas). With LLVM's libomp both spin, and so do the idle workers of each
+caller's own team, for 200 ms after every call. They take CPUs from the team
+that runs the current call, whose threads wait for each other: with two
+callers on a 32-thread CPU, 320 products of 512x512 took 2.7 s instead of
+0.08 s, and with 16 callers more than 20 s.
+
+Wait on a mutex and condition variable instead, as the pthreads build does,
+and let idle workers sleep at once (kmp_set_blocktime(0)) once calls come from
+different threads. A single caller keeps the default spinning, and the
+caller's own blocktime is restored after each call. GCC's libgomp has no
+kmp_* functions and already shortens its spinning when there are more threads
+than CPUs. Windows keeps the previous code.
+---
+ driver/level3/level3_thread_lock.c | 28 ++++++++++-
+ driver/others/blas_server_omp.c    | 81 +++++++++++++++++++++++++++++-
+ 2 files changed, 107 insertions(+), 2 deletions(-)
+
+diff --git a/driver/level3/level3_thread_lock.c b/driver/level3/level3_thread_lock.c
+index 95477c1..1cd1aef 100644
+--- a/driver/level3/level3_thread_lock.c
++++ b/driver/level3/level3_thread_lock.c
+@@ -29,7 +29,33 @@
+ 
+ #include "common.h"
+ 
+-#ifdef USE_OPENMP
++#if defined(USE_OPENMP) && !defined(OS_WINDOWS)
++
++/* Callers wait here for one of the MAX_PARALLEL_NUMBER parallel sections. They
++   must sleep: an omp_lock_t may spin (it does in LLVM's libomp), and spinning
++   callers take CPUs from the team that runs the current call. */
++static pthread_mutex_t level3_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t level3_section_free = PTHREAD_COND_INITIALIZER;
++static int parallel_section_left = MAX_PARALLEL_NUMBER;
++
++void blas_level3_thread_enter(void)
++{
++  pthread_mutex_lock(&level3_lock);
++  while (parallel_section_left == 0)
++    pthread_cond_wait(&level3_section_free, &level3_lock);
++  parallel_section_left--;
++  pthread_mutex_unlock(&level3_lock);
++}
++
++void blas_level3_thread_leave(void)
++{
++  pthread_mutex_lock(&level3_lock);
++  parallel_section_left++;
++  pthread_cond_signal(&level3_section_free);
++  pthread_mutex_unlock(&level3_lock);
++}
++
++#elif defined(USE_OPENMP)
+ 
+ static omp_lock_t level3_lock, critical_section_lock;
+ static volatile BLASULONG init_lock = 0;
+diff --git a/driver/others/blas_server_omp.c b/driver/others/blas_server_omp.c
+index ab14d63..7a6404a 100644
+--- a/driver/others/blas_server_omp.c
++++ b/driver/others/blas_server_omp.c
+@@ -427,6 +427,66 @@ fprintf(stderr,"UNHANDLED COMPLEX\n");
+ 
+ }
+ 
++#ifndef OS_WINDOWS
++/* Buffer sets are handed out under a mutex, so that callers sleep while they
++   wait for one: spinning callers take CPUs from the team that runs the current
++   call. */
++static pthread_mutex_t blas_buffer_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t blas_buffer_free = PTHREAD_COND_INITIALIZER;
++
++#ifdef KMP_VERSION_MAJOR
++/* LLVM's libomp gives every calling thread a team of its own, and the idle
++   workers of a team spin for a while (200 ms by default) before they sleep.
++   With one caller that makes the next call start quickly. With several, the
++   idle teams take the CPUs of the team that works. So once calls come from
++   different threads, let idle workers sleep at once, until
++   BLAS_SINGLE_CALLER_CALLS calls in a row came from the same thread. */
++#define BLAS_SINGLE_CALLER_CALLS 1000
++static pthread_t blas_last_caller;
++static int blas_has_last_caller = 0;
++static int blas_sleep_calls_left = 0;
++#endif
++
++/* Waits for a free buffer set and takes it. *idle_sleep tells whether the
++   workers of this call should sleep as soon as they are idle. */
++static BLASLONG blas_buffer_acquire(int *idle_sleep) {
++
++  BLASLONG i;
++
++  *idle_sleep = 0;
++
++  pthread_mutex_lock(&blas_buffer_lock);
++  while (true) {
++    for (i = 0; i < MAX_PARALLEL_NUMBER; i++)
++      if (!blas_buffer_inuse[i]) break;
++    if (i != MAX_PARALLEL_NUMBER) break;
++    pthread_cond_wait(&blas_buffer_free, &blas_buffer_lock);
++  }
++  blas_buffer_inuse[i] = true;
++
++#ifdef KMP_VERSION_MAJOR
++  if (blas_has_last_caller && !pthread_equal(blas_last_caller, pthread_self()))
++    blas_sleep_calls_left = BLAS_SINGLE_CALLER_CALLS;
++  else if (blas_sleep_calls_left > 0)
++    blas_sleep_calls_left--;
++  blas_last_caller = pthread_self();
++  blas_has_last_caller = 1;
++  *idle_sleep = blas_sleep_calls_left > 0;
++#endif
++  pthread_mutex_unlock(&blas_buffer_lock);
++
++  return i;
++}
++
++static void blas_buffer_release(BLASLONG buf_index) {
++
++  pthread_mutex_lock(&blas_buffer_lock);
++  blas_buffer_inuse[buf_index] = false;
++  pthread_cond_signal(&blas_buffer_free);
++  pthread_mutex_unlock(&blas_buffer_lock);
++}
++#endif
++
+ int exec_blas(BLASLONG num, blas_queue_t *queue){
+ 
+   // Handle lazy re-init of the thread-pool after a POSIX fork
+@@ -447,6 +507,10 @@ int exec_blas(BLASLONG num, blas_queue_t *queue){
+   }
+ #endif
+ 
++#ifndef OS_WINDOWS
++  int idle_sleep;
++  buf_index = blas_buffer_acquire(&idle_sleep);
++#else
+ while (true) {
+     for(i=0; i < MAX_PARALLEL_NUMBER; i++) {
+ #ifdef HAVE_C11
+@@ -463,6 +527,7 @@ while (true) {
+     if(i != MAX_PARALLEL_NUMBER)
+       break;
+   }
++#endif
+   /*For caller-managed threading, if caller has registered the callback, pass exec_thread as callback function*/
+   if (openblas_threads_callback_) {
+ #ifndef USE_SIMPLE_THREADED_LEVEL3
+@@ -472,6 +537,14 @@ while (true) {
+     openblas_threads_callback_(1, (openblas_dojob_callback) exec_threads, num, sizeof(blas_queue_t), (void*) queue, buf_index);
+   } else {
+ 
++#if !defined(OS_WINDOWS) && defined(KMP_VERSION_MAJOR)
++  int saved_blocktime = 0;
++  if (idle_sleep) {
++    saved_blocktime = kmp_get_blocktime();
++    kmp_set_blocktime(0);
++  }
++#endif
++
+  if (openblas_omp_adaptive_env() != 0) {
+  #pragma omp parallel for num_threads(num) schedule(OMP_SCHED)
+   for (i = 0; i < num; i ++) {
+@@ -491,9 +564,15 @@ while (true) {
+   exec_threads(omp_get_thread_num(), &queue[i], buf_index);
+   }
+ }
++
++#if !defined(OS_WINDOWS) && defined(KMP_VERSION_MAJOR)
++  if (idle_sleep) kmp_set_blocktime(saved_blocktime);
++#endif
+ }
+ 
+-#ifdef HAVE_C11
++#ifndef OS_WINDOWS
++  blas_buffer_release(buf_index);
++#elif defined(HAVE_C11)
+   atomic_store(&blas_buffer_inuse[buf_index], false);
+ #else
+   blas_buffer_inuse[buf_index] = false;
+-- 
+2.54.0 (Apple Git-157)
+
