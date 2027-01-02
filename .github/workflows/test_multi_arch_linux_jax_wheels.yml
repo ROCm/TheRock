@@ -407,7 +407,7 @@ jobs:
       - name: Run JAX tests
         # What a size selects and how long that takes is decided once, in
         # configure_jax_test_matrix.py, and arrives here as the caller's inputs.
-        timeout-minutes: ${{ inputs.test_timeout_minutes }}
+        timeout-minutes: ${{ fromJSON(inputs.test_timeout_minutes) }}
         env:
           JAX_TEST_LIST: ${{ inputs.test_list }}
         run: |
