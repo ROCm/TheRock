@@ -13,10 +13,10 @@ flag in two modes:
 
 ## Flags vs Features
 
-| Concept                                 | Purpose                                             | Naming                  |
-| --------------------------------------- | --------------------------------------------------- | ----------------------- |
-| **Features** (`therock_features.cmake`) | Control which subprojects are included in the build | `THEROCK_ENABLE_{NAME}` |
-| **Flags** (`FLAGS.cmake`)               | Control *how* included subprojects are configured   | `THEROCK_FLAG_{NAME}`   |
+| Concept                                                                        | Purpose                                             | Naming                  |
+| ------------------------------------------------------------------------------ | --------------------------------------------------- | ----------------------- |
+| **Features** ([`cmake/therock_features.cmake`](/cmake/therock_features.cmake)) | Control which subprojects are included in the build | `THEROCK_ENABLE_{NAME}` |
+| **Flags** ([`FLAGS.cmake`](/FLAGS.cmake))                                      | Control *how* included subprojects are configured   | `THEROCK_FLAG_{NAME}`   |
 
 Features are about "what to build". Flags are about "how to build it".
 
@@ -29,15 +29,18 @@ FLAGS.cmake              Central declarations (project root)
   └── BRANCH_CONFIG.json       →  Per-branch defaults and optional sources
   └── therock_finalize_flags() →  Propagation data + typed state and JSON
   └── therock_report_flags()   →  Status output
-
-cmake/therock_flag_utils.cmake   Processing functions
-cmake/ROCMBuildFlags.cmake       Standalone/integrated consumer API
-build_tools/topology_to_cmake.py Generated branch config CMake helpers
-cmake/therock_subproject.cmake   Provider-state injection via project_init.cmake
-base/aux-overlay/                Canonical consuming project example
 ```
 
-TheRock's `ROCMBuildFlags.cmake` is the canonical source. Consumer
+| Source                                                                  | Role                                                    |
+| ----------------------------------------------------------------------- | ------------------------------------------------------- |
+| [`FLAGS.cmake`](/FLAGS.cmake)                                           | Central flag declarations                               |
+| [`cmake/therock_flag_utils.cmake`](/cmake/therock_flag_utils.cmake)     | Flag declaration, finalization, and reporting functions |
+| [`cmake/ROCMBuildFlags.cmake`](/cmake/ROCMBuildFlags.cmake)             | Standalone/integrated consumer API                      |
+| [`build_tools/topology_to_cmake.py`](/build_tools/topology_to_cmake.py) | Generated branch config CMake helpers                   |
+| [`cmake/therock_subproject.cmake`](/cmake/therock_subproject.cmake)     | Provider-state injection via `project_init.cmake`       |
+| [`base/aux-overlay/`](/base/aux-overlay/)                               | Canonical consuming project example                     |
+
+TheRock's [`ROCMBuildFlags.cmake`](/cmake/ROCMBuildFlags.cmake) is the canonical source. Consumer
 super-repositories must carry a verbatim copy. The module intentionally has no
 external dependencies and remains compatible with CMake 3.7.
 
@@ -95,7 +98,7 @@ Flags do not auto-include subprojects.
 
 ## Declaring a Flag
 
-All flags are declared in `FLAGS.cmake` at the project root:
+All flags are declared in [`FLAGS.cmake`](/FLAGS.cmake) at the project root:
 
 ```cmake
 therock_declare_flag(
@@ -225,7 +228,7 @@ by creating a `BRANCH_CONFIG.json` file in the project root:
 }
 ```
 
-At configure time, `build_tools/topology_to_cmake.py` reads
+At configure time, [`build_tools/topology_to_cmake.py`](/build_tools/topology_to_cmake.py) reads
 `BRANCH_CONFIG.json` and generates a `therock_apply_branch_config_flags()`
 macro that calls `therock_override_flag_default()` for each entry in `flags`.
 `FLAGS.cmake` invokes that generated macro before `therock_finalize_flags()`.
@@ -238,7 +241,7 @@ flags on the CMake command line always take precedence over branch defaults.
 `BRANCH_CONFIG.json` also controls optional source fetching:
 
 - Top-level `"source_sets"` are fetched by the default
-  `build_tools/fetch_sources.py` invocation when no `--stage` is specified.
+  [`build_tools/fetch_sources.py`](/build_tools/fetch_sources.py) invocation when no `--stage` is specified.
 - `"artifact_groups"` source sets are fetched when `fetch_sources.py --stage`
   selects a stage containing that artifact group.
 - `fetch_sources.py --source-sets <name>` can force extra source sets for any
@@ -246,7 +249,7 @@ flags on the CMake command line always take precedence over branch defaults.
 - `fetch_sources.py --list-source-sets` lists available source sets, including
   optional external git checkouts.
 
-Optional external git sources are declared in `BUILD_TOPOLOGY.toml` source sets
+Optional external git sources are declared in [`BUILD_TOPOLOGY.toml`](/BUILD_TOPOLOGY.toml) source sets
 with `external_git_sources` entries and are fetched under the ignored
 `optional-sources/` directory. For example:
 
@@ -291,7 +294,8 @@ under a `"flags"` key:
 
 This is generated automatically: `therock_finalize_flags()` writes
 `flag_settings.json` to the build directory, which is passed to
-`generate_therock_manifest.py` via the aux-overlay subproject.
+[`generate_therock_manifest.py`](/build_tools/generate_therock_manifest.py) via the
+[`aux-overlay`](/base/aux-overlay/CMakeLists.txt) subproject.
 
 ## Adding a New Flag
 
