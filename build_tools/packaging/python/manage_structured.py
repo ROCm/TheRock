@@ -638,7 +638,14 @@ def generate_structured_index(
 
     all_files = [file for pkg in packages for file in pkg.files]
     fetch_metadata(client, bucket_name, all_files)
-    fetch_pep658(client, bucket_name, all_files)
+    # The listing includes the .metadata sidecars, so only artifacts that
+    # have one need a HEAD request.
+    listed_keys = set(keys)
+    fetch_pep658(
+        client,
+        bucket_name,
+        [file for file in all_files if f"{file.key}.metadata" in listed_keys],
+    )
 
     pages = build_index_pages(
         packages, root=root, write_root=package is None, skip_checksum=skip_checksum
