@@ -2311,8 +2311,12 @@
     "Version": "",
     "Architecture": "amd64",
     "BuildArch": "x86_64",
-    "DEBDepends": [],
-    "RPMRequires": [],
+    "DEBDepends": [
+      "amdrocm-llvm"
+    ],
+    "RPMRequires": [
+      "amdrocm-llvm"
+    ],
     "Maintainer": "ROCm Dev Support <rocm-dev.support@amd.com>",
     "Description_Short": "Shared math library components and sparse matrix utilities",
     "Description_Long": "Common mathematical library components for ROCm ecosystem. Includes host-side sparse matrix utilities, shared data structures, and auxiliary functions used across ROCm math libraries. Provides runtime libraries, development headers, and documentation for mathematical computing infrastructure.",
