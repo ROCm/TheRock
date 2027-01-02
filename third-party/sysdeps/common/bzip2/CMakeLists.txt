@@ -123,3 +123,12 @@ configure_file(
 )
 
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bzip2-config.cmake" DESTINATION lib/cmake/BZip2)
+
+# License texts, shipped with the libraries (the lib component).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  install(
+    FILES
+      "${SOURCE_DIR}/LICENSE"
+    DESTINATION share/doc/bzip2
+  )
+endif()

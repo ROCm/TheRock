@@ -173,3 +173,10 @@ add_custom_target(
       "Python3_EXECUTABLE=${Python3_EXECUTABLE}" --
     "${CMAKE_CURRENT_SOURCE_DIR}/patch_install.sh" ${CMAKE_INSTALL_PREFIX}
 )
+
+# License texts, shipped with the libraries (the lib component).
+install(
+  DIRECTORY
+    "${SOURCE_DIR}/LICENSES"
+  DESTINATION share/doc/libdrm
+)
