@@ -38,6 +38,10 @@ packages.append(platform_package_name)
 print("Found packages:", packages)
 
 WINDOWS_CONSOLE_SCRIPTS = [
+    # uv >= 0.14 rejects this name because of the '+', so Linux uses a script file
+    # instead (see `scripts` below). A script file cannot replace the .exe that
+    # Windows needs: https://github.com/ROCm/TheRock/issues/10863.
+    "amdclang++=rocm_sdk_core._cli:amdclangpp",
     "hipInfo=rocm_sdk_core._cli:hipInfo",
 ]
 if (
@@ -65,10 +69,10 @@ setup(
             ),
         },
     },
+    scripts=["scripts/amdclang++"] if platform.system() != "Windows" else [],
     entry_points={
         "console_scripts": [
             "amdclang=rocm_sdk_core._cli:amdclang",
-            "amdclang++=rocm_sdk_core._cli:amdclangpp",
             "amdclang-cpp=rocm_sdk_core._cli:amdclang_cpp",
             "amdclang-cl=rocm_sdk_core._cli:amdclang_cl",
             "amdflang=rocm_sdk_core._cli:amdflang",
@@ -81,6 +85,8 @@ setup(
         ]
         + (
             [
+                # Started by scripts/amdclang++.
+                "amdclangpp=rocm_sdk_core._cli:amdclangpp",
                 # These tools are only available on Linux.
                 "amd-smi=rocm_sdk_core._cli:amd_smi",
                 "hipify-perl=rocm_sdk_core._cli:hipify_perl",

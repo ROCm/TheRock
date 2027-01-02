@@ -8,18 +8,22 @@ These tests cover:
   - Multi-arch packaging: each library package independently tracks its own files
   - params.populated_packages: registration and cross-package search helpers
   - mark_amdsmi_rocm_sdk_core: flagging the amdsmi module shipped in rocm-sdk-core
+  - Command names in the rocm-sdk-core wheel, and running its `amdclang++`
 """
 
 import argparse
 import importlib.util
 import json
 import os
+import platform
+import re
 import stat
 import subprocess
 import tempfile
 import threading
 import time
 import unittest
+import venv
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -750,6 +754,76 @@ class MultiArchPackagingTest(TmpDirTestCase):
             manifest["links"],
             [{"relpath": "include/direct-link.h", "target": "direct.h"}],
         )
+
+
+# ---------------------------------------------------------------------------
+# Commands in the rocm-sdk-core wheel
+# ---------------------------------------------------------------------------
+
+
+class CoreScriptsTest(TmpDirTestCase):
+    def _build_core_wheel(self) -> Path:
+        """Builds the wheel with an `amdclang++` that prints its arguments."""
+        artifact_dir = self.temp_dir / "artifacts"
+        artifact_dir.mkdir()
+        dest_dir = self.temp_dir / "packages"
+        dest_dir.mkdir()
+        params = Parameters(
+            dest_dir=dest_dir,
+            version="0.0.1.dev0",
+            version_suffix="",
+            artifacts=ArtifactCatalog(artifact_dir),
+        )
+        core = PopulatedDistPackage(params, logical_name="core")
+        compiler = core.platform_dir / "lib" / "llvm" / "bin" / "amdclang++"
+        compiler.parent.mkdir(parents=True)
+        compiler.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 3\n')
+        compiler.chmod(0o755)
+        build_packages(dest_dir, package_dirs=[core.path])
+        return next((dest_dir / "dist").glob("rocm_sdk_core-*.whl"))
+
+    def test_console_script_names_are_valid(self):
+        with zipfile.ZipFile(self._build_core_wheel()) as zf:
+            path = next(n for n in zf.namelist() if n.endswith("/entry_points.txt"))
+            entry_points = zf.read(path).decode()
+        names = re.findall(r"^(\S+) = ", entry_points, re.MULTILINE)
+        self.assertIn("amdclang", names)
+        if platform.system() == "Windows":
+            # Known problem: uv >= 0.14 rejects the Windows wheel because of this
+            # name, see https://github.com/ROCm/TheRock/issues/10863.
+            names.remove("amdclang++")
+        for name in names:
+            with self.subTest(name=name):
+                # The names that PyPI and uv accept.
+                self.assertRegex(name, r"\A[\w.-]+\Z")
+
+    @unittest.skipIf(
+        platform.system() == "Windows", "amdclang++ is a console script on Windows"
+    )
+    def test_amdclangpp_script(self):
+        wheel_path = self._build_core_wheel()
+        venv_dir = self.temp_dir / "my venv"
+        venv.create(venv_dir, symlinks=True)
+        bin_dir = venv_dir / "bin"
+        python = bin_dir / "python"
+        pip = [sys.executable, "-m", "pip", f"--python={python}"]
+        subprocess.run(
+            pip + ["install", "--no-index", "--no-deps", str(wheel_path)], check=True
+        )
+        script = bin_dir / "amdclang++"
+        self._check_command([str(script)])
+
+        with self.subTest("symlink to the script"):
+            user_link = self.temp_dir / "amdclang++"
+            user_link.symlink_to(script.relative_to(self.temp_dir))
+            self._check_command([str(user_link)])
+
+    def _check_command(self, command: list[str]) -> None:
+        """Checks that the compiler gets the arguments and its exit code is returned."""
+        args = ["-DNAME=a b", '-DQUOTED="x"', "", "a.cpp"]
+        result = subprocess.run(command + args, stdout=subprocess.PIPE, text=True)
+        self.assertEqual(result.stdout.splitlines(), args)
+        self.assertEqual(result.returncode, 3)
 
 
 # ---------------------------------------------------------------------------
