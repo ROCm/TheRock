@@ -21,6 +21,14 @@ if(THEROCK_COMGR_DLL_NAME)
   list(APPEND _clr_comgr_dll_name_cmake_args "-DCOMGR_DLL_NAME=${THEROCK_COMGR_DLL_NAME}")
 endif()
 
+# hip-clr and ocl-clr both build from projects/clr, which reads
+# CLR_ENABLE_COVERAGE, so the generic -D<PROJECT>_ENABLE_COVERAGE pass-through
+# (HIP-CLR_ENABLE_COVERAGE, OCL-CLR_ENABLE_COVERAGE) doesn't reach it.
+set(_clr_coverage_cmake_args)
+if(DEFINED CLR_ENABLE_COVERAGE)
+  list(APPEND _clr_coverage_cmake_args "-DCLR_ENABLE_COVERAGE=${CLR_ENABLE_COVERAGE}")
+endif()
+
 ################################################################################
 # rocm-kpack
 ################################################################################
@@ -398,6 +406,7 @@ if(THEROCK_ENABLE_HIP_RUNTIME AND _hip_clr_enabled)
       "-DROCM_KPACK_ENABLED=ON"
       "-DUSE_NEW_HOSTCALL_IMPL=${THEROCK_USE_NEW_HOSTCALL_IMPL}"
       ${_clr_comgr_dll_name_cmake_args}
+      ${_clr_coverage_cmake_args}
       # Legacy: Disable various auto-detection logic that breaks out of jail
       # and can use local machine tools.
       "-DHIPCC_BIN_DIR="
@@ -666,6 +675,7 @@ if(THEROCK_ENABLE_OCL_RUNTIME AND _ocl_clr_enabled)
     CMAKE_ARGS
       "-DCLR_BUILD_OCL=ON"
       ${_clr_comgr_dll_name_cmake_args}
+      ${_clr_coverage_cmake_args}
       ${OCL_CLR_CMAKE_ARGS}
     BUILD_DEPS
       rocm-cmake

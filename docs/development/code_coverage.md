@@ -25,6 +25,11 @@ Most rocm-libraries projects still use an older option name, such as
 `<PROJECT>_ENABLE_COVERAGE`. Of the projects in the group lists below, only
 hipDNN and hipCCL read the new name so far.
 
+CLR is the exception to the naming rule: `hip-clr` and `ocl-clr` both build
+`projects/clr`, so `-DCLR_ENABLE_COVERAGE=ON` instruments both, covering
+`libamdhip64`, `libhiprtc` and `libamdocl64`. CLR isn't in a group list, since
+every HIP test runs on the runtime and would then write runtime profiles.
+
 ### Enabling a whole group
 
 | Option                                | Instruments                                                   |
@@ -82,6 +87,10 @@ report to `coverage-report/coverage.info` and the per-file table to
 work from coverage mappings alone. `llvm-profdata` and `llvm-cov` must match the
 compiler that built the objects; the script uses the copies under
 `<rocm-dir>/lib/llvm/bin`, or under `--llvm-bin-dir` if given.
+
+`--ignore-filename-regex` drops matching source files from both the lcov report
+and the table, for example `".*/(tests?|khronos)/.*"` to leave CLR's tests and
+vendored Khronos sources out of its numbers.
 
 ## Coverage CI
 
