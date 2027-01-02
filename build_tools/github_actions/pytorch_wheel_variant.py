@@ -50,7 +50,7 @@ _COMPANION_FLAGS = {
 # Companions the asan variants build. Keep this in step with
 # SanitizerSpec.companions in external-builds/pytorch/setup_pytorch_sanitizer.py,
 # which rejects any other explicit companion build. A test compares the two.
-_ASAN_COMPANIONS = frozenset({"torchaudio", "torchvision"})
+_ASAN_COMPANIONS = frozenset({"torchaudio", "torchvision", "apex"})
 
 
 @dataclass(frozen=True)
