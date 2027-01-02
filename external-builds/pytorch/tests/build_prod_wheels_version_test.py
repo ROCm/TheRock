@@ -44,7 +44,7 @@ class ComputeBuildVersionTest(unittest.TestCase):
         dev = Version(
             compute_build_version(
                 self.source_dir,
-                "+devrocm7.14.0.dev0-1a2b3c4d",
+                "+devrocm7.14.0.dev0.1a2b3c4d",
                 "ci",
             )
         )
@@ -69,7 +69,7 @@ class ComputeBuildVersionTest(unittest.TestCase):
         (self.source_dir / "version.txt").write_text("2.13.0\n")
         version = compute_build_version(
             self.source_dir,
-            "+rocm10.1.0a20260811-bkc.20260813",
+            "+rocm10.1.0a20260811.bkc.20260813",
             "nightly-bkc",
         )
         self.assertEqual(
@@ -87,7 +87,7 @@ class ComputeBuildVersionTest(unittest.TestCase):
         nightly_bkc = Version(
             compute_build_version(
                 self.source_dir,
-                "+rocm10.1.0a20260811-bkc.20260813",
+                "+rocm10.1.0a20260811.bkc.20260813",
                 "nightly-bkc",
             )
         )

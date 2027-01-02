@@ -45,21 +45,25 @@ def derive_version_suffix(rocm_version: str) -> str:
     support uses this suffix in its version as ``2.9.0+rocm7.10.0``.
 
     We take extra care to sort final > nightly > dev and only include
-    a single ``+`` in the suffix.
+    a single ``+`` in the suffix. The ROCm local segment is joined with ``.``,
+    the normalized PEP 440 separator, because some tools (e.g. the kpack wheel
+    splitter) copy the version into wheel filenames verbatim, where ``-``
+    would be misparsed as a build tag.
 
-    | description | rocm version       | suffix                     |
-    | ----------- | ------------------ | -------------------------- |
-    | final       | 7.10.0             | +rocm7.10.0                |
-    | nightly     | 7.10.0a20251124    | +rocm7.10.0a20251124       |
-    | dev         | 7.10.0.dev0+efed3c | +devrocm7.10.0.dev0-efed3c |
-                                            ^                 ^
-                                            |                 |-- no ``+`` here
-                                            |
-                                            |--- devrocm sorts older than rocm
+    | description | rocm version          | suffix                       |
+    | ----------- | --------------------- | ---------------------------- |
+    | final       | 7.10.0                | +rocm7.10.0                  |
+    | nightly     | 7.10.0a20251124       | +rocm7.10.0a20251124         |
+    | nightly-bkc | 7.10.0a20251124+bkc.1 | +rocm7.10.0a20251124.bkc.1   |
+    | dev         | 7.10.0.dev0+efed3c    | +devrocm7.10.0.dev0.efed3c   |
+                                              ^                   ^
+                                              |                   |-- no ``+`` here
+                                              |
+                                              |--- devrocm sorts older than rocm
     """
     parsed = parse(rocm_version)
     base_name = "devrocm" if "dev" in rocm_version else "rocm"
-    return f"+{base_name}{str(parsed).replace('+', '-')}"
+    return f"+{base_name}{str(parsed).replace('+', '.')}"
 
 
 def main(argv: list[str]):
