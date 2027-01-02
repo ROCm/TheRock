@@ -218,6 +218,28 @@ therock_declare_flag(
   DESCRIPTION "Build and test the Fortran bindings from bindings/fortran in rocm-systems and rocm-libraries"
 )
 
+# RFC0018 flag metadata (recorded here as a comment until therock_declare_flag
+# grows dedicated OWNER/CREATED/EXPIRES/STAGE keywords):
+#   OWNER    skc7
+#   CREATED  2026-12-21
+#   EXPIRES  2027-06-21
+#   STAGE    default-on
+# The early AlwaysInliner pass in amd-llvm runs out of memory or hangs on CK
+# when CK is also built with -mllvm -amdgpu-early-inline-all=true and
+# -mllvm -amdgpu-function-calls=false, so CK is built without them. Turning
+# this off restores the flags.
+therock_declare_flag(
+  NAME AMDGPU_NO_EARLY_INLINE_ALL
+  TYPE BOOL
+  DEFAULT_VALUE ON
+  DESCRIPTION "Build composable_kernel without -mllvm -amdgpu-early-inline-all=true and -mllvm -amdgpu-function-calls=false"
+  ISSUE LCOMPILER-2589
+  CMAKE_VARS
+    CK_USE_AMDGPU_EARLY_INLINE_ALL=OFF
+  SUB_PROJECTS
+    composable_kernel
+)
+
 ###############################################################################
 # Branch-specific flag overrides.
 # BRANCH_FLAGS.cmake is .gitignored on main but can be committed on
