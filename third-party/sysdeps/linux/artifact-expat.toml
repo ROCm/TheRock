@@ -1,13 +1,12 @@
 [options]
 unmatched_exclude = [
+  # xmlwf is not shipped; only the library is used (by rocgdb).
+  "lib/rocm_sysdeps/bin/**",
   "lib/rocm_sysdeps/share/locale/**",
   "lib/rocm_sysdeps/share/man/**",
 ]
 
 # Expat
 [components.lib."third-party/sysdeps/linux/expat/build/stage"]
-include = [
-  "**/bin/*"
-]
 [components.dev."third-party/sysdeps/linux/expat/build/stage"]
 [components.doc."third-party/sysdeps/linux/expat/build/stage"]

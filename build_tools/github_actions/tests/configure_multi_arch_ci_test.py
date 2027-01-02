@@ -3136,7 +3136,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
         "test-runs-on". WSL tests the Linux build, so Windows has none.
         """
         targets = cm.TargetSelection(
-            linux_families=["gfx94x", "gfx110x"],
+            linux_families=["gfx94x", "gfx110x", "gfx1151", "gfx120x"],
             windows_families=["gfx110x"],
         )
         result = cm.expand_build_configs(
@@ -3148,7 +3148,7 @@ class TestExpandBuildConfigs(unittest.TestCase):
 
         # All target families that support the variant appear in output.
         linux_per_family = result.linux.per_family_info
-        self.assertEqual(len(linux_per_family), 2)
+        self.assertEqual(len(linux_per_family), 4)
         windows_per_family = result.windows.per_family_info
         self.assertEqual(len(windows_per_family), 1)
 
@@ -5336,6 +5336,24 @@ class TestTriggerHelpers(unittest.TestCase):
         )
         self.assertFalse(should_run)
         self.assertIn("gfx117X-all", reason)
+
+    def test_should_run_tests_ci_run_all_archs_excludes_gfx1103(self):
+        """ci:run-all-archs (added to bump PRs) skips tests for nightly-only gfx1103."""
+        ci_inputs = cm.CIInputs(
+            run_id="12345",
+            event_name="pull_request",
+            commit_ref="feature",
+            base_ref="main",
+            build_variant="release",
+            pr_labels=["ci:run-all-archs"],
+        )
+        should_run, reason = cm._should_run_tests_for_family(
+            {"tests_on_trigger": ["nightly"], "family": "gfx1103"},
+            ci_inputs,
+            cm.GitContext.empty(),
+        )
+        self.assertFalse(should_run)
+        self.assertIn("gfx1103", reason)
 
     def test_gfx_specific_label_bypasses_run_all_archs_exclusion(self):
         """ci:gfx* labels run tests even for families excluded from ci:run-all-archs.

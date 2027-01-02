@@ -63,6 +63,33 @@ therock_get_meson_compiler_env(_meson_cc _meson_cxx)
 
 set(PATCH_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/../patch_source")
 
+# Meson ignores CMAKE_BUILD_TYPE and would otherwise use Mesa's own default
+# (debugoptimized, asserts on), so map the super-project build type explicitly.
+# b_ndebug follows CMake, which defines NDEBUG for every build type but Debug.
+# debug is set explicitly because Meson's minsize enables debug info, while
+# CMake's MinSizeRel does not.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _build_type_upper)
+if(_build_type_upper STREQUAL "DEBUG")
+  set(_meson_buildtype "debug")
+  set(_meson_debug "true")
+  set(_meson_ndebug "false")
+elseif(_build_type_upper STREQUAL "RELWITHDEBINFO")
+  set(_meson_buildtype "debugoptimized")
+  set(_meson_debug "true")
+  set(_meson_ndebug "true")
+elseif(_build_type_upper STREQUAL "MINSIZEREL")
+  set(_meson_buildtype "minsize")
+  set(_meson_debug "false")
+  set(_meson_ndebug "true")
+elseif(_build_type_upper STREQUAL "RELEASE" OR _build_type_upper STREQUAL "")
+  set(_meson_buildtype "release")
+  set(_meson_debug "false")
+  set(_meson_ndebug "true")
+else()
+  message(FATAL_ERROR "Unsupported CMAKE_BUILD_TYPE for amd-mesa: ${CMAKE_BUILD_TYPE}")
+endif()
+message(STATUS "amd-mesa meson buildtype=${_meson_buildtype} debug=${_meson_debug} b_ndebug=${_meson_ndebug}")
+
 add_custom_target(
   meson_build ALL
   WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
@@ -84,6 +111,9 @@ add_custom_target(
       "${MESON_BUILD}" setup
         --reconfigure
         --prefix "/"
+        "--buildtype=${_meson_buildtype}"
+        "-Ddebug=${_meson_debug}"
+        "-Db_ndebug=${_meson_ndebug}"
         -Dpkgconfig.relocatable=true
         -Dlibdir=lib
         -Dva-libs-path="/lib"
@@ -130,6 +160,9 @@ add_custom_target(
       "${MESON_BUILD}" setup
         --reconfigure
         --prefix "/"
+        "--buildtype=${_meson_buildtype}"
+        "-Ddebug=${_meson_debug}"
+        "-Db_ndebug=${_meson_ndebug}"
         -Dpkgconfig.relocatable=true
         -Dlibdir=lib
         -Dva-libs-path="/lib"

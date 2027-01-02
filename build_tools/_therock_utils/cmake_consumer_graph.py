@@ -219,15 +219,17 @@ class AnalysisResult:
             name: {"consumers": sorted(consumers[name])} for name in sorted(consumers)
         }
 
-    def _attributed_sources(self) -> Iterator[tuple[str, str, str]]:
+    def _attributed_sources(self) -> Iterator[tuple[str, str | None, str | None]]:
         """Yield ``(graph key, source root name, root-relative subtree)`` per source dir.
 
         Each resolved EXTERNAL_SOURCE_DIR is attributed to the external monorepo
         root containing it, and made relative to that root to yield a
         ``category/name`` subtree (e.g. ``projects/clr``). A subproject with
-        several (conditional) source dirs fans into each. Sources outside every
-        root, or that did not resolve (see ``_resolve_source_dir_section``), yield
-        nothing.
+        several (conditional) source dirs fans into each.
+
+        A source resolving outside every root yields ``(key, None, None)``:
+        *owned elsewhere*, which callers must tell apart from one that did not
+        resolve (see ``_resolve_source_dir_section``) and yields nothing.
         """
         roots = tuple(self.repository_root / name for name in EXTERNAL_MONOREPO_ROOTS)
         for subproject in self.subprojects.values():
@@ -243,6 +245,8 @@ class AnalysisResult:
                         continue
                     yield key, root.name, relative.as_posix()
                     break
+                else:
+                    yield key, None, None
 
     def build_subtree_map(self) -> dict[str, list[str]]:
         """Map each external-repo source subtree to the graph key(s) built from it.
@@ -251,7 +255,9 @@ class AnalysisResult:
         rocm-systems roots, or that did not resolve, get no entry.
         """
         subtree_to_keys: dict[str, set[str]] = {}
-        for key, _root_name, subtree in self._attributed_sources():
+        for key, root_name, subtree in self._attributed_sources():
+            if root_name is None:
+                continue
             subtree_to_keys.setdefault(subtree, set()).add(key)
         return {
             subtree: sorted(keys) for subtree, keys in sorted(subtree_to_keys.items())
@@ -261,16 +267,18 @@ class AnalysisResult:
         """Map each graph key to the external monorepo(s) its sources live in.
 
         Values are lists because a subproject attributed to several roots
-        reports each; today every subproject resolves to exactly one.
+        reports each. An **empty** list says no monorepo owns it (TheRock's own
+        tree, a separate submodule such as amd-llvm/rocgdb, third-party) -- a
+        positive statement, not missing information.
 
-        A key is absent when it has no statically resolvable source under either
-        root (third-party, separately-submoduled such as amd-llvm/rocgdb/
-        libhipcxx, and ``therock_enable_external_source()`` cases). Absent is
-        *unknown*, not *unaffected* -- callers must not treat it as safe to skip.
+        A key is absent only when *no* source resolved, which is *unknown*, not
+        *unaffected*. Callers must therefore test membership, not truthiness.
         """
         key_to_roots: dict[str, set[str]] = {}
         for key, root_name, _subtree in self._attributed_sources():
-            key_to_roots.setdefault(key, set()).add(root_name)
+            roots = key_to_roots.setdefault(key, set())
+            if root_name is not None:
+                roots.add(root_name)
         return {key: sorted(roots) for key, roots in sorted(key_to_roots.items())}
 
     def dangling_dependencies(self) -> dict[str, list[str]]:
@@ -758,6 +766,8 @@ class RepositoryAnalyzer:
             self._execute_add_subdirectory(node, environment, relative_path)
         elif identifier == "therock_cmake_subproject_declare":
             self._record_declaration(node, environment, relative_path)
+        elif identifier == "therock_enable_external_source":
+            self._execute_enable_external_source(node, environment, relative_path)
 
     def _execute_list(self, node: cmake_ast.Command, environment: Environment) -> None:
         """Model ``list(APPEND|PREPEND|REMOVE_ITEM VAR ...)``."""
@@ -934,6 +944,47 @@ class RepositoryAnalyzer:
         subproject.locations.add(SourceLocation(path=relative_path, line=node.line))
         self._declaration_files.add(relative_path)
 
+    def _execute_enable_external_source(
+        self,
+        node: cmake_ast.Command,
+        environment: Environment,
+        relative_path: Path,
+    ) -> None:
+        """Model ``therock_enable_external_source(name default_dir option_default)``.
+
+        Defines ``THEROCK_<NAME>_SOURCE_DIR`` (upper-cased, ``-`` -> ``_``) from
+        the in-tree default, the branch a default configure takes (see
+        cmake/therock_external_source.cmake). The
+        ``THEROCK_USE_EXTERNAL_<NAME>=ON`` branch points at a user-supplied
+        directory no static analysis can know, so only the default is modeled.
+        """
+        if len(node.args) < 2:
+            raise AnalysisError(
+                f"{relative_path.as_posix()}:{node.line}: "
+                "therock_enable_external_source() needs a name and a default dir"
+            )
+        name_expansion = _expand_token(node.args[0], environment)
+        if name_expansion.unresolved or len(name_expansion.values) != 1:
+            raise AnalysisError(
+                f"{relative_path.as_posix()}:{node.line}: cannot resolve exactly "
+                f"one package name from {node.args[0].value!r}"
+            )
+        name = next(iter(name_expansion.values))
+        variable = f"THEROCK_{name.upper().replace('-', '_')}_SOURCE_DIR"
+        default_expansion = _expand_token(node.args[1], environment)
+        # Leaving the variable undefined keeps the prior behavior: the dependent
+        # EXTERNAL_SOURCE_DIR does not resolve and the subproject is unattributed.
+        if default_expansion.unresolved:
+            self._skipped_paths.append(
+                SkippedPath(
+                    location=SourceLocation(path=relative_path, line=node.line),
+                    expression=node.args[1].value,
+                    reason="external source default has unresolved variables",
+                )
+            )
+            return
+        environment.assign(variable, default_expansion.values)
+
     def _resolve_dependency_section(
         self,
         tokens: list[Token],
@@ -953,15 +1004,33 @@ class RepositoryAnalyzer:
     def _resolve_source_dir_section(
         self, tokens: list[Token], environment: Environment
     ) -> set[str]:
-        """Resolve an EXTERNAL_SOURCE_DIR value; unresolved -> {} (skipped silently).
+        """Resolve an EXTERNAL_SOURCE_DIR to absolute; unresolved -> {} (silent).
 
-        Sources wired through therock_enable_external_source() do not resolve
-        statically and get no subtree_map entry (handled as reader-side overrides).
+        A relative value resolves against CMAKE_CURRENT_SOURCE_DIR and an
+        omitted one means that directory, matching the
+        ``cmake_path(ABSOLUTE_PATH)`` therock_cmake_subproject_declare() itself
+        performs. Absolutizing here keeps the maps' ``relative_to`` textual.
         """
         expansion = _expand_tokens(tokens, environment)
         if expansion.unresolved:
             return set()
-        return {value for value in expansion.values if value}
+        current_source_dirs = environment.get("CMAKE_CURRENT_SOURCE_DIR") or {
+            str(self.repository_root)
+        }
+        if not expansion.values:
+            return {str(Path(base)) for base in current_source_dirs}
+        resolved = set()
+        for value in expansion.values:
+            if not value:
+                continue
+            path = Path(value)
+            if path.is_absolute():
+                resolved.add(str(path))
+                continue
+            # A conditional CMAKE_CURRENT_SOURCE_DIR fans out, matching the
+            # analyzer's conservative union elsewhere.
+            resolved.update(str(Path(base) / path) for base in current_source_dirs)
+        return resolved
 
 
 def _declaration_sections(tokens: list[Token]) -> dict[str, list[Token]]:
