@@ -157,7 +157,7 @@ _CI_TEST_SELECTOR_ALIASES = {
     # pulls the prim stack) while libhipcxx itself is owned by no monorepo and
     # drops. Without this the run selects a name no job answers to.
     "libhipcxx_tests": ["libhipcxx_amdclang", "libhipcxx_hiprtc"],
-    "miopen": ["miopen", "miopen-dbsync"],
+    "miopen": ["miopen", "miopen-wrapper", "miopen-dbsync"],
     "rocgdb": ["rocgdb-cpu", "rocgdb-gpu"],
     # The common GEMM suite is its own CI job. Aliasing here, rather than a
     # test_include on [component.tensilelite], selects it wherever the

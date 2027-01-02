@@ -114,8 +114,11 @@ test_include = ["rocthrust"]
 [component.miopen]
 test_include = ["hipdnn_integration_tests", "hipdnn_samples"]
 
+[component.miopenprovider]
+test_include = ["miopen-wrapper"]
+
 [component.hipkernelprovider]
-test_include = ["hipdnn_integration_tests", "hipdnn_samples"]
+test_include = ["hipdnn_integration_tests", "hipdnn_samples", "miopen-wrapper"]
 
 [component.rocroller]
 test_include = ["hipdnn", "miopen"]
