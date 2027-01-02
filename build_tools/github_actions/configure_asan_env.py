@@ -35,9 +35,6 @@ Used by `test_component.yml` and `test_rocm_wheels.yml`.
 
 import argparse
 import os
-import platform
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
@@ -45,6 +42,14 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from github_actions_api import gha_set_env
+from sanitizer_env import (
+    SanitizerEnvironmentError,
+    resolve_compiler,
+    resolve_library_path,
+    resolve_runtime,
+    resolve_symbolizer,
+    runtime_library_names,
+)
 
 # Applied to every ASAN test job.
 #   detect_odr_violation=0      : instrumented ROCm libraries trip ODR checks
@@ -65,95 +70,18 @@ STATIC_ASAN_ENV = {
     ),
 }
 
-# Which of these exists depends on LLVM_ENABLE_PER_TARGET_RUNTIME_DIR: ON
-# installs <resource-dir>/lib/<triple>/libclang_rt.asan.so, OFF installs
-# <resource-dir>/lib/linux/libclang_rt.asan-<arch>.so. TheRock has flipped
-# between the two (#8077), so try both rather than pinning one.
-ASAN_RUNTIME_LIBS = (
-    "libclang_rt.asan.so",
-    f"libclang_rt.asan-{platform.machine()}.so",
-)
-
-# Searched on PATH in order. The first two are the console scripts
-# rocm-sdk-core installs; the last two are what an extracted artifact tree
-# carries in llvm/bin.
-COMPILERS = ("amdclang++", "amdclang", "clang++", "clang")
+ASAN_RUNTIME_LIBS = runtime_library_names("asan")
 
 LSAN_SUPPRESSIONS = (
     Path(__file__).resolve().parents[2] / "test_tools" / "lsan_suppressions.txt"
 )
 
 
-class AsanEnvironmentError(Exception):
-    """Raised when a required ASAN path cannot be resolved."""
-
-
-def _resolve_compiler(artifacts_dir: Optional[Path] = None) -> Path:
-    """Locates the clang that owns the ASAN runtime under test.
-
-    An artifact tree is anchored on its own llvm/bin, so library callers do not
-    have to put it on PATH first. Python-package installs have no such tree and
-    fall back to PATH, where rocm-sdk-core's console scripts live.
-    """
-    if artifacts_dir is not None:
-        clang = artifacts_dir / "llvm" / "bin" / "clang"
-        if os.access(clang, os.X_OK):
-            return clang
-    for name in COMPILERS:
-        found = shutil.which(name)
-        if found:
-            return Path(found)
-    raise AsanEnvironmentError(
-        f"none of {', '.join(COMPILERS)} are on PATH; the caller is responsible "
-        "for putting the ROCm toolchain there"
-    )
-
-
-def _ask_compiler(clang: Path, flag: str, name: str) -> Optional[Path]:
-    """Runs a clang -print-*-name query, returning the path only if it exists.
-
-    clang echoes the name back when it cannot find the file, so the result is
-    only meaningful once it resolves to something on disk.
-    """
-    try:
-        result = subprocess.run(
-            [str(clang), f"-{flag}={name}"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-    except (subprocess.CalledProcessError, OSError) as e:
-        raise AsanEnvironmentError(f"could not query {clang} for {name}: {e}") from e
-
-    candidate = Path(result.stdout.strip())
-    return candidate.resolve() if candidate.is_file() else None
+AsanEnvironmentError = SanitizerEnvironmentError
 
 
 def _resolve_asan_runtime(clang: Path) -> Path:
-    """Asks clang where its ASAN runtime lives. Raises if it ships none."""
-    for name in ASAN_RUNTIME_LIBS:
-        runtime = _ask_compiler(clang, "print-file-name", name)
-        if runtime:
-            return runtime
-    raise AsanEnvironmentError(
-        f"ASAN runtime not found, tried {', '.join(ASAN_RUNTIME_LIBS)} via "
-        f"{clang}; the build under test is probably not ASAN-instrumented"
-    )
-
-
-def _resolve_symbolizer(clang: Path) -> tuple[Optional[Path], Optional[str]]:
-    """Locates llvm-symbolizer beside the compiler.
-
-    Unsymbolized reports are still usable, so this warns instead of raising.
-    Returns (path, warning); exactly one is set.
-    """
-    symbolizer = _ask_compiler(clang, "print-prog-name", "llvm-symbolizer")
-    if not symbolizer:
-        return (
-            None,
-            f"{clang} reports no llvm-symbolizer, ASAN reports will be unsymbolized",
-        )
-    return symbolizer, None
+    return resolve_runtime(clang, ASAN_RUNTIME_LIBS, "ASAN")
 
 
 def get_asan_runtime_path(artifacts_dir: Path) -> Path:
@@ -168,22 +96,9 @@ def get_asan_runtime_path(artifacts_dir: Path) -> Path:
     # FileNotFoundError rather than AsanEnvironmentError: this is the entry
     # point standalone launchers call, and they already handle the former.
     try:
-        return _resolve_asan_runtime(_resolve_compiler(artifacts_dir))
+        return _resolve_asan_runtime(resolve_compiler(artifacts_dir))
     except AsanEnvironmentError as e:
         raise FileNotFoundError(str(e)) from e
-
-
-def _resolve_library_path(artifacts_dir: Path, runtime: Path | None = None) -> str:
-    lib_dir = (artifacts_dir / "lib").resolve()
-    parts = [str(lib_dir), str(lib_dir / "rocm_sysdeps" / "lib")]
-    # -shared-libsan binaries and Python extensions need the clang resource
-    # directory as well as ROCm/lib, even when they do not preload ASan.
-    if runtime:
-        parts.append(str(runtime.parent))
-    existing = os.environ.get("LD_LIBRARY_PATH")
-    if existing:
-        parts.append(existing)
-    return ":".join(parts)
 
 
 def resolve_asan_env(
@@ -201,11 +116,11 @@ def resolve_asan_env(
     env["HSA_XNACK"] = hsa_xnack
     warnings: list[str] = []
 
-    clang = _resolve_compiler(artifacts_dir)
+    clang = resolve_compiler(artifacts_dir)
     runtime = _resolve_asan_runtime(clang)
     env["ASAN_RUNTIME_PATH"] = str(runtime)
 
-    symbolizer, warning = _resolve_symbolizer(clang)
+    symbolizer, warning = resolve_symbolizer(clang, "ASAN")
     if symbolizer:
         env["ASAN_SYMBOLIZER_PATH"] = str(symbolizer)
     if warning:
@@ -214,7 +129,7 @@ def resolve_asan_env(
     # Python packages carry their own RPATH; only the artifact tree needs help
     # finding its libraries.
     if artifacts_dir is not None:
-        env["LD_LIBRARY_PATH"] = _resolve_library_path(artifacts_dir, runtime)
+        env["LD_LIBRARY_PATH"] = resolve_library_path(artifacts_dir, runtime)
 
     if not lsan_suppressions.is_file():
         raise AsanEnvironmentError(
