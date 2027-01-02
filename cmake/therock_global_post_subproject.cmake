@@ -53,8 +53,8 @@ therock_get_all_targets(
 )
 therock_apply_hardening_to_targets(${THEROCK_HARDENING_TARGETS})
 
-# Performs post-processing on a dynamically linked target (executables and
-# shared libraries) for rpath settings.
+# Performs post-processing on a dynamically linked target (executables, shared
+# libraries, and modules) for rpath settings.
 # Unless if disabled by the global NO_INSTALL_RPATH on the project or locally
 # via THEROCK_NO_INSTALL_RPATH target property, performs default installation
 # RPATH assignment.
@@ -98,6 +98,13 @@ block(SCOPE_FOR VARIABLES)
   if(NOT THEROCK_NO_INSTALL_RPATH)
     foreach(target ${THEROCK_EXECUTABLE_TARGETS} ${THEROCK_SHARED_LIBRARY_TARGETS})
       _therock_post_process_rpath_target(${target})
+    endforeach()
+    # Modules may install anywhere. Only manage those that declare their origin.
+    foreach(target ${THEROCK_MODULE_TARGETS})
+      get_target_property(_origin "${target}" THEROCK_INSTALL_RPATH_ORIGIN)
+      if(_origin)
+        _therock_post_process_rpath_target(${target})
+      endif()
     endforeach()
   endif()
 endblock()
