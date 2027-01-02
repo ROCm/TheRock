@@ -574,19 +574,21 @@ class TestCliInputParsing(_FixtureTestCase):
         }
         root = _make_fixture(graph=graph, policies="")
         try:
+            # clr/hip/hipother share the hip-clr key, but only clr and
+            # amdgpu-windows-interop inject ocltst; hip/hipother select hip-clr alone.
             cases = {
-                "emulation/mirage": "mirage",
-                "emulation/rocjitsu": "rocjitsu",
-                "projects/clr": "hip-clr",
-                "projects/cuid": "rdc",
-                "projects/hip": "hip-clr",
-                "projects/hipother": "hip-clr",
-                "projects/rocdbgapi": "amd-dbgapi",
-                "projects/rocm-smi-lib": "rocm_smi_lib",
-                "projects/rocprofiler": "rocprofiler-sdk",
-                "shared/amdgpu-windows-interop": "hip-clr",
-                "shared/kpack": "rocm-kpack",
-                "shared/machine-readable-isa": "rocjitsu",
+                "emulation/mirage": ["mirage"],
+                "emulation/rocjitsu": ["rocjitsu"],
+                "projects/clr": ["hip-clr", "ocltst"],
+                "projects/cuid": ["rdc"],
+                "projects/hip": ["hip-clr"],
+                "projects/hipother": ["hip-clr"],
+                "projects/rocdbgapi": ["amd-dbgapi"],
+                "projects/rocm-smi-lib": ["rocm_smi_lib"],
+                "projects/rocprofiler": ["rocprofiler-sdk"],
+                "shared/amdgpu-windows-interop": ["hip-clr", "ocltst"],
+                "shared/kpack": ["rocm-kpack"],
+                "shared/machine-readable-isa": ["rocjitsu"],
             }
             for changed_project, expected in cases.items():
                 with self.subTest(changed_project=changed_project):
@@ -605,7 +607,9 @@ class TestCliInputParsing(_FixtureTestCase):
                         text=True,
                     )
                     self.assertEqual(proc.returncode, 0, proc.stderr)
-                    self.assertEqual(json.loads(proc.stdout.strip()), [expected])
+                    self.assertEqual(
+                        sorted(json.loads(proc.stdout.strip())), sorted(expected)
+                    )
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

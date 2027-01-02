@@ -84,7 +84,8 @@ _EXTERNAL_SUBTREE_ALIASES = {
     "emulation/mirage": ["mirage"],
     "emulation/rocjitsu": ["rocjitsu"],
     "shared/rocroller": ["rocroller"],
-    "shared/amdgpu-windows-interop": ["hip-clr"],
+    # ocltst rides only with CLR, so inject it here, not on a hip-clr alias.
+    "shared/amdgpu-windows-interop": ["hip-clr", "ocltst"],
     # rocm-systems shared/* components that are not subtree-synced repos.
     # machine-readable-isa ships the ISA data consumed by the rocjitsu
     # emulation stack; kpack is the ROCm packaging tool (rocm-kpack).
@@ -121,7 +122,7 @@ _EXTERNAL_SUBTREE_ALIASES = {
     "dnn-providers/hip-kernel-provider": ["hipkernelprovider"],
     "dnn-providers/integration-tests": ["hipdnn_integration_tests"],
     "dnn-providers/miopen-provider": ["miopenprovider"],
-    "projects/clr": ["hip-clr"],
+    "projects/clr": ["hip-clr", "ocltst"],
     "projects/composablekernel": ["composable_kernel"],
     "projects/cuid": ["rdc"],
     "projects/hip": ["hip-clr"],
@@ -168,6 +169,8 @@ _CI_TEST_SELECTOR_ALIASES = {
     # run as three separate test jobs against the shared prim artifact.
     "hipccl": ["rocprim", "hipcub", "rocthrust"],
     "hipccl_tests": ["rocprim", "hipcub", "rocthrust"],
+    # Non-graph token from the CLR input aliases; self-map keeps it emittable.
+    "ocltst": ["ocltst"],
 }
 
 
@@ -415,8 +418,8 @@ def get_subprojects_to_test(
     changed_lower = [p.lower() for p in changed_subprojects]
 
     # Warn on unrecognized projects (typo guard). `known` includes synthetic
-    # subprojects (e.g. tensilelite) since _load_consumer_graph merges them in.
-    known = set(graph.keys())
+    # subprojects (merged into the graph) and selector tokens like ocltst.
+    known = set(graph.keys()) | set(_CI_TEST_SELECTOR_ALIASES)
     unknown = [p for p in changed_lower if p not in known]
     if unknown:
         print(

@@ -47,6 +47,7 @@ python build_tools/install_rocm_from_artifacts.py
     [--rocrtst | --no-rocrtst]
     [--rocalution | --no-rocalution]
     [--kfdtest | --no-kfdtest]
+    [--ocltst | --no-ocltst]
     [--rocwmma | --no-rocwmma]
     [--rpp | --no-rpp]
     [--hiptensor | --no-hiptensor]
@@ -476,6 +477,7 @@ def retrieve_artifacts_by_run_id(args):
             args.hip_tests,
             args.rocalution,
             args.kfdtest,
+            args.ocltst,
             args.rocwmma,
             args.rpp,
             args.solver,
@@ -637,6 +639,15 @@ def retrieve_artifacts_by_run_id(args):
             # kfdtest depends on llvm-dev
             argv.append("amd-llvm_dev")
             argv.append("amd-llvm_lib")
+        if args.ocltst:
+            # core-ocl's _lib (runtime) and _sys (etc/OpenCL/vendors) are
+            # already in base_artifact_patterns; _test carries ocltst itself.
+            argv.append("core-ocl_test")
+            # The ICD loader is a separate artifact and is not in the base
+            # patterns. test_ocltst.py pins the vendor with OCL_ICD_FILENAMES,
+            # which only a loader new enough to implement it honours -- so the
+            # run needs this one, not whatever a display driver put in System32.
+            argv.append("core-ocl-icd_lib")
         if args.rocwmma:
             extra_artifacts.append("rocwmma")
             argv.append("rocwmma_dev")
@@ -1091,6 +1102,13 @@ def main(argv):
         "--kfdtest",
         default=False,
         help="Include 'kfdtest' artifacts",
+        action=argparse.BooleanOptionalAction,
+    )
+
+    artifacts_group.add_argument(
+        "--ocltst",
+        default=False,
+        help="Include artifacts needed to run 'ocltst'",
         action=argparse.BooleanOptionalAction,
     )
 
