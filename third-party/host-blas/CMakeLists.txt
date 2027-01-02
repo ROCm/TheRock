@@ -118,6 +118,14 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       PATH host-blas/dist/lib/host-math/lib
       LIB_NAMES librocm-openblas.so
     )
+    if(NOT WIN32 AND NOT THEROCK_SANITIZER)
+      add_test(
+        NAME therock-host-blas-concurrent-callers
+        COMMAND
+          "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_concurrent_callers.py"
+            "${CMAKE_CURRENT_BINARY_DIR}/host-blas/dist/lib/host-math/lib/librocm-openblas.so"
+      )
+    endif()
 
     list(APPEND _host_blas_subproject_names therock-host-blas)
 
@@ -165,6 +173,14 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       PATH host-blas64/dist/lib/host-math/lib
       LIB_NAMES librocm-openblas64.so
     )
+    if(NOT WIN32 AND NOT THEROCK_SANITIZER)
+      add_test(
+        NAME therock-host-blas64-concurrent-callers
+        COMMAND
+          "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_concurrent_callers.py"
+            "${CMAKE_CURRENT_BINARY_DIR}/host-blas64/dist/lib/host-math/lib/librocm-openblas64.so"
+      )
+    endif()
 
     list(APPEND _host_blas_subproject_names therock-host-blas64)
 
