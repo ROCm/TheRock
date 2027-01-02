@@ -235,7 +235,8 @@
           {
             "Name": "rocm-kpack",
             "Components": [
-              "lib"
+              "lib",
+              "doc"
             ]
           }
         ]

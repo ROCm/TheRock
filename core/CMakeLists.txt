@@ -35,6 +35,7 @@ therock_cmake_subproject_declare(rocm-kpack
   CMAKE_ARGS
     -DBUILD_TESTING=OFF  # TODO: Enable after rocm-kpack runtime tests link under TheRock.
     -DBUILD_SHARED_LIBS=ON
+    "-DCMAKE_PROJECT_rocm-kpack_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/kpack_install_license.cmake"
   BUILD_DEPS
     therock-msgpack-cxx
   RUNTIME_DEPS
@@ -58,6 +59,7 @@ therock_provide_artifact(core-kpack
   COMPONENTS
     dbg
     dev
+    doc
     lib
   SUBPROJECT_DEPS
     rocm-kpack

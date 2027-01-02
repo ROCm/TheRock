@@ -639,7 +639,8 @@ def core_artifact_filter(an: ArtifactName) -> bool:
         "core-hip",
         "core-ocl",
     ] and an.component in ["dev"]
-    return core or hotswap or hip_dev
+    kpack_license = an.name == "core-kpack" and an.component == "doc"
+    return core or hotswap or hip_dev or kpack_license
 
 
 def libraries_artifact_filter(target_family: str, an: ArtifactName) -> bool:
