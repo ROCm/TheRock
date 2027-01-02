@@ -9,6 +9,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(SQLITE3_AMALGAMATION_VERSION "3510300")
 
     set(_source_dir "${CMAKE_CURRENT_BINARY_DIR}/source")
+    cmake_path(RELATIVE_PATH _source_dir BASE_DIRECTORY "${THEROCK_BINARY_DIR}" OUTPUT_VARIABLE _source_dir_arg)
     set(_download_stamp "${_source_dir}/download.stamp")
 
     therock_subproject_fetch(therock-sqlite3-sources
@@ -29,7 +30,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       BACKGROUND_BUILD
       OUTPUT_ON_FAILURE
       CMAKE_ARGS
-        "-DSOURCE_DIR=${_source_dir}"
+        "-DSOURCE_DIR=${_source_dir_arg}"
         "-DSQLITE3_VERSION=${SQLITE3_VERSION}"
       INSTALL_DESTINATION
         lib/rocm_sysdeps
@@ -53,6 +54,10 @@ endif()
 # Otherwise, this is the sub-project build.
 cmake_minimum_required(VERSION 3.25)
 project(SQLITE3_BUILD)
+
+if(THEROCK_BINARY_DIR AND NOT IS_ABSOLUTE "${SOURCE_DIR}")
+  cmake_path(ABSOLUTE_PATH SOURCE_DIR BASE_DIRECTORY "${THEROCK_BINARY_DIR}" NORMALIZE)
+endif()
 include(CMakeDependentOption)
 
 set(BUILD_SHARED_LIBS ON)

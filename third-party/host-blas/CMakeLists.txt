@@ -20,6 +20,7 @@
 if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # When included in TheRock, we download sources and set up the sub-project.
     set(_source_dir "${CMAKE_CURRENT_BINARY_DIR}/source")
+    cmake_path(RELATIVE_PATH _source_dir BASE_DIRECTORY "${THEROCK_BINARY_DIR}" OUTPUT_VARIABLE _source_dir_arg)
     set(_download_stamp "${_source_dir}/download.stamp")
 
     therock_subproject_fetch(therock-OpenBLAS-sources
@@ -54,6 +55,8 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       NO_MERGE_COMPILE_COMMANDS
       OUTPUT_ON_FAILURE
       EXTERNAL_SOURCE_DIR .
+      FPRINT_SOURCE_DIR "${_source_dir}"
+      FPRINT_FILE_GLOBS "${CMAKE_CURRENT_LIST_DIR}/*"
       INTERFACE_LINK_DIRS "lib/host-math/lib"
       # RPATH logic needs to know that executables/libs for this project are in
       # a non-default location.
@@ -61,7 +64,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       INSTALL_RPATH_LIBRARY_DIR "lib/host-math/lib"
       INTERFACE_INSTALL_RPATH_DIRS "lib/host-math/lib"
       CMAKE_ARGS
-        "-DSOURCE_DIR=${_source_dir}"
+        "-DSOURCE_DIR=${_source_dir_arg}"
         -DBUILD_SHARED_LIBS=ON
         -DC_LAPACK=ON
         # Use OpenBLAS's own suppression of unused/uninitialized C warnings.
@@ -96,6 +99,8 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       NO_MERGE_COMPILE_COMMANDS
       OUTPUT_ON_FAILURE
       EXTERNAL_SOURCE_DIR .
+      FPRINT_SOURCE_DIR "${_source_dir}"
+      FPRINT_FILE_GLOBS "${CMAKE_CURRENT_LIST_DIR}/*"
       INTERFACE_LINK_DIRS "lib/host-math/lib"
       # RPATH logic needs to know that executables/libs for this project are in
       # a non-default location.
@@ -103,7 +108,7 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       INSTALL_RPATH_LIBRARY_DIR "lib/host-math/lib"
       INTERFACE_INSTALL_RPATH_DIRS "lib/host-math/lib"
       CMAKE_ARGS
-        "-DSOURCE_DIR=${_source_dir}"
+        "-DSOURCE_DIR=${_source_dir_arg}"
         -DBUILD_SHARED_LIBS=ON
         -DC_LAPACK=ON
         # Use OpenBLAS's own suppression of unused/uninitialized C warnings.
@@ -145,6 +150,10 @@ endif()
 # Otherwise, this is the sub-project build.
 cmake_minimum_required(VERSION 3.25)
 project(OpenBLAS_BUILD)
+
+if(THEROCK_BINARY_DIR AND NOT IS_ABSOLUTE "${SOURCE_DIR}")
+  cmake_path(ABSOLUTE_PATH SOURCE_DIR BASE_DIRECTORY "${THEROCK_BINARY_DIR}" NORMALIZE)
+endif()
 
 if(INTERFACE64)
   set(_SUFFIX64 64)

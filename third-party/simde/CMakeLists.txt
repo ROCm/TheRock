@@ -18,6 +18,7 @@ set(SIMDE_VERSION "0.8.2")
 if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # Fetch the simde source tarball
   set(_source_dir "${CMAKE_CURRENT_BINARY_DIR}/source")
+  cmake_path(RELATIVE_PATH _source_dir BASE_DIRECTORY "${THEROCK_BINARY_DIR}" OUTPUT_VARIABLE _source_dir_arg)
   set(_download_stamp "${_source_dir}/download.stamp")
 
   therock_subproject_fetch(therock-simde-sources
@@ -33,12 +34,14 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   therock_cmake_subproject_declare(therock-simde
     USE_DIST_AMDGPU_TARGETS
     EXTERNAL_SOURCE_DIR .
+    FPRINT_SOURCE_DIR "${_source_dir}"
+    FPRINT_FILE_GLOBS "${CMAKE_CURRENT_LIST_DIR}/*"
     BINARY_DIR build
     NO_MERGE_COMPILE_COMMANDS
     BACKGROUND_BUILD
     OUTPUT_ON_FAILURE
     CMAKE_ARGS
-      "-DSOURCE_DIR=${_source_dir}"
+      "-DSOURCE_DIR=${_source_dir_arg}"
       "-DSIMDE_VERSION=${SIMDE_VERSION}"
       "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}"
     INTERFACE_PKG_CONFIG_DIRS
@@ -55,6 +58,10 @@ endif()
 # Section 2: Sub-project build (invoked by super-project)
 cmake_minimum_required(VERSION 3.25)
 project(SIMDE_BUILD VERSION ${SIMDE_VERSION})
+
+if(THEROCK_BINARY_DIR AND NOT IS_ABSOLUTE "${SOURCE_DIR}")
+  cmake_path(ABSOLUTE_PATH SOURCE_DIR BASE_DIRECTORY "${THEROCK_BINARY_DIR}" NORMALIZE)
+endif()
 
 # Manual installation for header-only library
 # No meson, no compilation - just copy headers and generate pkg-config
