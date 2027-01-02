@@ -560,6 +560,8 @@ if(THEROCK_ENABLE_ROCPROFSYS)
       CMAKE_ARGS
         -DROCPROFSYS_GFX_TARGETS="${_ROCPROFSYS_GFX_TARGETS_ESCAPED}"
         -DROCPROFSYS_DISABLE_EXAMPLES="lulesh\\;openmp-target\\;causal"
+      CMAKE_INCLUDES
+        therock_explicit_finders.cmake
       COMPILER_TOOLCHAIN
         amd-hip
       INSTALL_RPATH_DIRS
@@ -568,6 +570,7 @@ if(THEROCK_ENABLE_ROCPROFSYS)
         "lib/llvm/lib"
       RUNTIME_DEPS
         rocprofiler-systems
+        rocprofiler-sdk
         ${_rocprofiler_systems_hipfile_dep}
     )
     therock_cmake_subproject_glob_c_sources(rocprofiler-systems-examples
