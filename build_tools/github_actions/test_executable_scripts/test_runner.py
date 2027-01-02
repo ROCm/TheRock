@@ -14,6 +14,15 @@ TEST_TYPE: Standard test category, lowercased and validated before use.
 CTEST_LABELS: Optional comma-separated exact, case-sensitive labels. Match any
     requested label within TEST_TYPE and the existing architecture filters.
     Unset or whitespace-only means no additional filter.
+CTEST_LABEL_INCLUDE_REGEX: Optional CTest -L regex selecting a component-manifest
+    group within TEST_TYPE and architecture filters. Mutually exclusive with
+    CTEST_LABELS.
+CTEST_LABEL_EXCLUDE_REGEX: Optional CTest -LE regex ORed into label exclusions
+    (used by a component-manifest remainder job to exclude every group's labels).
+CTEST_LABEL_DISJOINT_REGEX: Optional regex checked against selected tests' labels
+    before running; fails with exit 2 if any selected test carries a matching label.
+CTEST_ALLOW_EMPTY: Set to 1/true/yes to exit 0 instead of failing when zero tests
+    match the selection (omits --no-tests=error).
 TEST_SHARD_MODE: "auto" (existing component behavior), "ctest" (whole CTest entries),
     or "gtest" (cases within every selected entry). Explicit modes use one layer only.
 SHARD_INDEX / TOTAL_SHARDS: One-based shard index and positive count; both default to 1.
@@ -523,6 +532,91 @@ def parse_ctest_labels(value: str) -> list[str]:
     return list(dict.fromkeys(labels))
 
 
+def parse_label_regex(value: str, env_name: str) -> str | None:
+    """Validate and return a trimmed regex env var, or None when unset/blank."""
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    try:
+        re.compile(trimmed)
+    except re.error as e:
+        raise ValueError(f"Invalid {env_name} regex {trimmed!r}: {e}") from e
+    return trimmed
+
+
+def parse_bool_env(value: str) -> bool:
+    """Parse an optional boolean environment variable (1/true/yes)."""
+    return value.strip().lower() in {"1", "true", "yes"}
+
+
+def _entry_labels(entry: dict) -> list[str]:
+    """Return the LABELS list from a ctest --show-only=json-v1 test entry."""
+    for prop in entry.get("properties", []):
+        if prop.get("name") == "LABELS":
+            value = prop.get("value")
+            if isinstance(value, list):
+                return [str(v) for v in value]
+            if isinstance(value, str):
+                return [v for v in value.split(";") if v]
+    return []
+
+
+def inspect_ctest_inventory(cmd: list[str]) -> list[dict]:
+    """Query CTest's unsharded JSON inventory for the given ctest command."""
+    inventory_cmd = cmd.copy()
+    if "--tests-information" in inventory_cmd:
+        stride_pos = inventory_cmd.index("--tests-information")
+        del inventory_cmd[stride_pos : stride_pos + 2]
+    if "--no-tests=error" in inventory_cmd:
+        inventory_cmd.remove("--no-tests=error")
+    inventory = subprocess.run(
+        inventory_cmd + ["--show-only=json-v1"],
+        cwd=THEROCK_DIR,
+        env=environ_vars,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(inventory.stdout).get("tests", [])
+
+
+def check_disjoint_labels(entries: list[dict], disjoint_regex: str) -> None:
+    """Raise ValueError if any selected CTest entry carries a label matching disjoint_regex."""
+    pattern = re.compile(disjoint_regex)
+    overlaps = []
+    for entry in entries:
+        matched = [label for label in _entry_labels(entry) if pattern.search(label)]
+        if matched:
+            overlaps.append(f"{entry.get('name', '<unknown>')} ({', '.join(matched)})")
+    if overlaps:
+        sample = "; ".join(overlaps[:10])
+        suffix = f" ... (+{len(overlaps) - 10} more)" if len(overlaps) > 10 else ""
+        raise ValueError(
+            f"Disjoint group violation: {len(overlaps)} selected test(s) also match "
+            f"CTEST_LABEL_DISJOINT_REGEX={disjoint_regex!r}: {sample}{suffix}"
+        )
+
+
+def check_gtest_shard_safety(entries: list[dict]) -> None:
+    """Raise ValueError if a gtest-sharded manifest job selects a non-gtest CTest entry."""
+    non_gtest = [
+        entry.get("name", "<unknown>")
+        for entry in entries
+        if not any(
+            str(arg).startswith("--gtest") for arg in (entry.get("command") or [])
+        )
+    ]
+    if non_gtest:
+        sample = ", ".join(non_gtest[:10])
+        suffix = f" ... (+{len(non_gtest) - 10} more)" if len(non_gtest) > 10 else ""
+        raise ValueError(
+            f"GTest-sharded job (TOTAL_SHARDS={TOTAL_SHARDS}) selected {len(non_gtest)} "
+            f"non-gtest CTest entry/entries that ignore GTEST_SHARD_INDEX and would run "
+            f"in full on every shard: {sample}{suffix}. Set shards = 1 or "
+            f"shard_mode = 'ctest' for this job."
+        )
+
+
 def check_available_labels(requested_labels: list[str] | None = None):
     """
     Discover GPU/category labels and validate requested labels in the test directory.
@@ -660,6 +754,9 @@ def build_ctest_command(
     amdgpu_families=None,
     *,
     ctest_labels: list[str] | None = None,
+    label_include_regex: str | None = None,
+    label_exclude_regex: str | None = None,
+    allow_empty: bool = False,
 ):
     """
     Build the appropriate ctest command based on the category and GPU architecture.
@@ -712,18 +809,26 @@ def build_ctest_command(
     # which would wrongly pull those suites into the run.
     for label in include_labels:
         cmd.extend(["-L", f"^{re.escape(label)}$"])
+    if ctest_labels and label_include_regex:
+        raise ValueError("Cannot combine CTEST_LABELS and CTEST_LABEL_INCLUDE_REGEX")
     if ctest_labels:
         # OR the bundle labels in one expression. Separate -L arguments AND
         # this selection with the category and GPU labels above.
         label_pattern = "|".join(re.escape(label) for label in ctest_labels)
         cmd.extend(["-L", f"^({label_pattern})$"])
+    elif label_include_regex:
+        cmd.extend(["-L", label_include_regex])
+    if label_exclude_regex:
+        le_patterns.append(label_exclude_regex)
     if le_patterns:
         cmd.extend(["-LE", "|".join(le_patterns)])
 
     # Add common ctest parameters
     cmd.append("--output-on-failure")
-    # Validate the final selection after labels, exclusions, and sharding.
-    cmd.append("--no-tests=error")
+    # Validate the final selection after labels, exclusions, and sharding
+    # unless the caller explicitly allows an empty match.
+    if not allow_empty:
+        cmd.append("--no-tests=error")
 
     # ctest_parallel_count is the module-level default (arch-tuned). Components
     # can override it via COMPONENT_OVERRIDES[...]["ctest_parallel_count"];
@@ -780,9 +885,23 @@ def main():
     category = TEST_TYPE
     try:
         ctest_labels = parse_ctest_labels(os.getenv("CTEST_LABELS", ""))
+        label_include_regex = parse_label_regex(
+            os.getenv("CTEST_LABEL_INCLUDE_REGEX", ""), "CTEST_LABEL_INCLUDE_REGEX"
+        )
+        label_exclude_regex = parse_label_regex(
+            os.getenv("CTEST_LABEL_EXCLUDE_REGEX", ""), "CTEST_LABEL_EXCLUDE_REGEX"
+        )
+        label_disjoint_regex = parse_label_regex(
+            os.getenv("CTEST_LABEL_DISJOINT_REGEX", ""), "CTEST_LABEL_DISJOINT_REGEX"
+        )
+        if ctest_labels and label_include_regex:
+            raise ValueError(
+                "Cannot combine CTEST_LABELS and CTEST_LABEL_INCLUDE_REGEX"
+            )
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
+    allow_empty = parse_bool_env(os.getenv("CTEST_ALLOW_EMPTY", ""))
 
     # Use AMDGPU_FAMILIES from environment variable, extract gfx<xxx> part
     gpu_arch = ""
@@ -800,6 +919,14 @@ def main():
     print(f"# TEST_COMPONENT: {test_component_job_name} -> Test Directory: {TEST_DIR}")
     print(f"# TEST_TYPE: {TEST_TYPE}")
     print(f"# CTEST_LABELS: {', '.join(ctest_labels) if ctest_labels else '(all)'}")
+    if label_include_regex:
+        print(f"# CTEST_LABEL_INCLUDE_REGEX: {label_include_regex}")
+    if label_exclude_regex:
+        print(f"# CTEST_LABEL_EXCLUDE_REGEX: {label_exclude_regex}")
+    if label_disjoint_regex:
+        print(f"# CTEST_LABEL_DISJOINT_REGEX: {label_disjoint_regex}")
+    if allow_empty:
+        print("# CTEST_ALLOW_EMPTY: 1")
     print(f"# TEST_SHARD_MODE: {TEST_SHARD_MODE} ({SHARD_INDEX}/{TOTAL_SHARDS})")
     print(f"# AMDGPU_FAMILIES: {AMDGPU_FAMILIES} -> GPU Architecture: {gpu_arch}")
     print()
@@ -835,34 +962,55 @@ def main():
         resource_spec_file,
         AMDGPU_FAMILIES,
         ctest_labels=ctest_labels,
+        label_include_regex=label_include_regex,
+        label_exclude_regex=label_exclude_regex,
+        allow_empty=allow_empty,
     )
 
     # Execute the command
+    manifest_filtered = bool(label_include_regex or label_exclude_regex)
+    need_gtest_safety_check = (
+        manifest_filtered and TOTAL_SHARDS > 1 and not use_ctest_sharding
+    )
+    need_ctest_shard_check = use_ctest_sharding and TOTAL_SHARDS > 1
+    need_inventory = (
+        need_ctest_shard_check
+        or bool(label_disjoint_regex)
+        or allow_empty
+        or need_gtest_safety_check
+    )
     try:
-        if use_ctest_sharding and TOTAL_SHARDS > 1:
-            # CTest's -I stride can select ALL tests when its start is past
-            # the end. Check against the filtered, unsharded inventory first.
-            inventory_cmd = cmd.copy()
-            stride_pos = inventory_cmd.index("--tests-information")
-            del inventory_cmd[stride_pos : stride_pos + 2]
-            inventory = subprocess.run(
-                inventory_cmd + ["--show-only=json-v1"],
-                cwd=THEROCK_DIR,
-                env=environ_vars,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            entry_count = len(json.loads(inventory.stdout)["tests"])
-            if TEST_SHARD_MODE == "auto" and entry_count == 1:
-                # Legacy single-entry jobs (such as rocBLAS) rely on GTest
-                # partitioning the entry on every shard, including later ones.
-                del cmd[stride_pos : stride_pos + 2]
-            elif SHARD_INDEX > entry_count:
-                raise ValueError(
-                    f"No tests were found for shard {SHARD_INDEX}/{TOTAL_SHARDS}: "
-                    f"only {entry_count} CTest entries match the selection"
+        if need_inventory:
+            entries = inspect_ctest_inventory(cmd)
+            entry_count = len(entries)
+            if entry_count == 0 and allow_empty:
+                print(
+                    "# No tests matched selection; exiting 0 because CTEST_ALLOW_EMPTY is set."
                 )
+                return 0
+            if label_disjoint_regex:
+                try:
+                    check_disjoint_labels(entries, label_disjoint_regex)
+                except ValueError as e:
+                    print(f"::error::{e}", file=sys.stderr)
+                    return 2
+            if need_gtest_safety_check:
+                try:
+                    check_gtest_shard_safety(entries)
+                except ValueError as e:
+                    print(f"::error::{e}", file=sys.stderr)
+                    return 2
+            if need_ctest_shard_check:
+                stride_pos = cmd.index("--tests-information")
+                if TEST_SHARD_MODE == "auto" and entry_count == 1:
+                    # Legacy single-entry jobs (such as rocBLAS) rely on GTest
+                    # partitioning the entry on every shard, including later ones.
+                    del cmd[stride_pos : stride_pos + 2]
+                elif SHARD_INDEX > entry_count:
+                    raise ValueError(
+                        f"No tests were found for shard {SHARD_INDEX}/{TOTAL_SHARDS}: "
+                        f"only {entry_count} CTest entries match the selection"
+                    )
         print(f"# Running: {' '.join(cmd)}")
         print()
         logging.info(f"++ Exec [{THEROCK_DIR}]$ {shlex.join(cmd)}")

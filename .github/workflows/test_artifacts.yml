@@ -235,7 +235,9 @@ jobs:
       - name: "Configuring CI options"
         id: configure
         env:
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id != '' && inputs.artifact_run_id || github.run_id }}
           ARTIFACT_GROUP: ${{ inputs.artifact_group }}
+          GITHUB_TOKEN: ${{ github.token }}
           AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
           # include/exclude_family match these (family overrides included); empty = static matrix.
           AMDGPU_TARGETS: ${{ inputs.amdgpu_targets }}

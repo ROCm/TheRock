@@ -125,6 +125,15 @@ empty GTest filters or unexpected skips when their test policy requires it.
 The runner returns CTest's failure status for every selection. The calling CI
 owns result handling and unique output paths for each set/shard.
 
+## Component-owned job splitting (`ci_jobs.toml`)
+
+A component can split its single CI test job into per-subsystem jobs without adding static entries to `fetch_test_configurations.py` by committing a `ci_jobs.toml` manifest (schema v1) in its own repository and setting `jobs_manifest = {"submodule": ..., "path": ...}` on its `test_matrix` entry.
+
+- **Lockstepped with artifacts:** `build_tools/github_actions/component_test_jobs.py` reads `ci_jobs.toml` at the submodule commit recorded in the run's `therock_manifest.json`, falling back to the single unsplit job outside CI or on fetch failure, and failing fast on an invalid manifest.
+- **Complete, disjoint partition:** Each `[[group]]` selects a subset of CTest labels (for `test_runner.py` and wrappers forwarding env vars) or pytest markers (for `pytest_runner.py`); the `[remainder]` job (default `unit`) runs everything not claimed by any group. Groups may specify `test_types`, `shard_mode` (`auto` | `ctest` | `gtest`), per-tier/platform `shards` (≤ 4/job, ≤ 12/component), `timeout_minutes`, `allow_empty`, and `[[group.exclude_family]]`.
+- **Budget enforcement:** `quick` tier jobs are capped at 1 shard and **≤ 5 minutes** `timeout_minutes` at manifest parse time, matching the `< 5 min` single-shard requirement above.
+- **Runner compatibility:** Only runners registered in `component_test_jobs.SUPPORTED_RUNNERS` (`test_runner.py`, `test_hipkernelprovider.py`, `pytest_runner.py`) may opt into `jobs_manifest`; unsupported scripts fail config validation instead of silently ignoring group filters.
+
 ## Additional information
 
 - Each test filter should build on top of each other, to bring confidence to ROCm at each stage of development

@@ -21,6 +21,8 @@ Usage:
 import argparse
 import os
 import platform
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -196,6 +198,34 @@ def run_linux(args: argparse.Namespace) -> int:
         return 130
 
 
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def format_windows_test_command(test_script: str) -> str:
+    """Convert leading POSIX `KEY=VALUE cmd ...` prefixes into PowerShell syntax.
+
+    test_component.yml runs test_script under Git Bash on Windows, where
+    leading `KEY=VALUE` assignments work natively, whereas reproduce_test_failure.py
+    executes inside PowerShell. Scripts without leading assignments are returned
+    unchanged.
+    """
+    tokens = shlex.split(test_script)
+    env_stmts = []
+    idx = 0
+    while idx < len(tokens) and _ENV_ASSIGN_RE.match(tokens[idx]):
+        key, value = tokens[idx].split("=", 1)
+        escaped = value.replace("'", "''")
+        env_stmts.append(f"$env:{key}='{escaped}'")
+        idx += 1
+    if not env_stmts or idx >= len(tokens):
+        return test_script
+    remaining = " ".join(
+        f"'{t.replace(chr(39), chr(39) * 2)}'" if any(c.isspace() for c in t) else t
+        for t in tokens[idx:]
+    )
+    return "; ".join([*env_stmts, remaining])
+
+
 def run_windows(args: argparse.Namespace) -> int:
     """Run reproduction on bare metal for Windows."""
     all_packages = ["chocolatey", "git", "python", "cmake", "ninja", "ccache", "uv"]
@@ -322,10 +352,12 @@ def run_windows(args: argparse.Namespace) -> int:
 
     append_additional_requirements_step(steps, args.additional_requirements_files)
 
+    win_test_cmd = format_windows_test_command(args.test_script)
     if args.setup_only:
-        steps.append(("Setup complete", f"Write-Host 'Run: {args.test_script}'"))
+        escaped_hint = win_test_cmd.replace("'", "''")
+        steps.append(("Setup complete", f"Write-Host 'Run: {escaped_hint}'"))
     else:
-        steps.append(("Running test", args.test_script))
+        steps.append(("Running test", win_test_cmd))
 
     total = len(steps)
     lines = ["$ErrorActionPreference = 'Stop'"]

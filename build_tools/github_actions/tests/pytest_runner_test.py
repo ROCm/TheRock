@@ -622,5 +622,66 @@ class MinExecutedTestsTest(unittest.TestCase):
                 self._floor(table, "gfx950-dcgpu")
 
 
+class GroupMarkerFilterTest(unittest.TestCase):
+    def test_parse_marker_list_valid_and_invalid(self):
+        self.assertEqual(pytest_runner.parse_marker_list("", "X"), [])
+        self.assertEqual(
+            pytest_runner.parse_marker_list(" gemm, batched, gemm ", "X"),
+            ["gemm", "batched"],
+        )
+        for bad in ("gemm,,conv", "gemm or conv", "^gemm$"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                pytest_runner.parse_marker_list(bad, "X")
+
+    def test_build_marker_expression_with_group_filters(self):
+        cfg = {"pytest_markers": ["quick"]}
+        self.assertEqual(
+            pytest_runner.build_marker_expression(
+                cfg,
+                "gfx942",
+                group_include_markers=["gemm", "batched"],
+            ),
+            "(quick) and not skip-gfx942 and (gemm or batched)",
+        )
+        self.assertEqual(
+            pytest_runner.build_marker_expression(
+                cfg,
+                "gfx942",
+                group_exclude_markers=["gemm", "conv"],
+            ),
+            "(quick) and not skip-gfx942 and not (gemm or conv)",
+        )
+
+    def test_check_disjoint_markers_exit_codes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            # Exit 5 (no tests collected) -> disjoint, succeeds.
+            with mock.patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 5, stdout="", stderr=""),
+            ) as run_mock:
+                pytest_runner.check_disjoint_markers(
+                    ["tests"], "(quick) and (gemm)", ["conv"], [], root, {}
+                )
+            cmd = run_mock.call_args[0][0]
+            self.assertIn("--collect-only", cmd)
+            self.assertIn("((quick) and (gemm)) and (conv)", cmd)
+
+            # Exit 0 (tests collected) -> overlap violation, exits 2.
+            with mock.patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, stdout="tests/test_a.py::test_both\n", stderr=""
+                ),
+            ), self.assertRaises(SystemExit) as ctx:
+                pytest_runner.check_disjoint_markers(
+                    ["tests"], "(quick) and (gemm)", ["conv"], [], root, {}
+                )
+            self.assertEqual(ctx.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

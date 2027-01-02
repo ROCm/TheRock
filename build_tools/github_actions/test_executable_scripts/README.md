@@ -108,6 +108,7 @@ ______________________________________________________________________
 
 - **Workflow:** `.github/workflows/test_component.yml` runs the test step with env vars such as `TEST_COMPONENT`, `TEST_TYPE`, `AMDGPU_FAMILIES`, `SHARD_INDEX`, `TOTAL_SHARDS`.
 - **Optional selection:** Callers can pass `CTEST_LABELS` to narrow a tier to component-defined bundles. Each selected entry must carry both its tier and a matching bundle label.
+- **Component-owned job splitting (`ci_jobs.toml`):** `component_test_jobs.py` emits `CTEST_LABEL_INCLUDE_REGEX`, `CTEST_LABEL_EXCLUDE_REGEX`, `CTEST_LABEL_DISJOINT_REGEX`, and `CTEST_ALLOW_EMPTY` (mutually exclusive with `CTEST_LABELS`). The runner verifies disjointness and gtest-sharding safety via `ctest --show-only=json-v1` before running tests; see [Component-owned job splitting](/docs/development/test_filtering.md#component-owned-job-splitting-ci_jobstoml).
 - **Test script:** For components that use this mechanism, the test script is set to `python .../test_runner.py` in `build_tools/github_actions/fetch_test_configurations.py` (e.g. MIOpen).
 - **Sharding:** The workflow matrix uses `shard_arr` from the same config. `TEST_SHARD_MODE` selects the sharding layer; see [runner inputs and examples](/docs/development/test_filtering.md#selecting-ctest-bundles-with-the-generic-runner). Both shard variables default to `1`.
 
