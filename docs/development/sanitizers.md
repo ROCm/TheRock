@@ -10,6 +10,7 @@ Sanitizers can be enabled via the `THEROCK_SANITIZER` variable. We will be exten
   - You want faster builds (no xnack+ kernel variants)
   - You only need to catch host-side memory errors
 - `OFF` : Explicitly disable sanitizers.
+- `TSAN` : Enables host-side ThreadSanitizer without changing GPU targets.
 
 The sanitizer selection can be controlled per project by using a variable of the form `{subproject}_SANITIZER={VALUE}`. This is most commonly used to disable santiziers for specific projects once enabled globally.
 
@@ -21,6 +22,7 @@ In order to simplify use, the following presets are available for setting up spe
 
 - `--preset linux-release-asan`: Full ASAN build with both host and device instrumentation. Enables ASAN globally and selectively disables it for the compiler and certain system libraries that are not yet ready for generic sanitizer builds. Requires xnack-capable hardware (gfx942, gfx950) at runtime.
 - `--preset linux-release-host-asan`: Host-only ASAN build without device-side instrumentation. Same as above but GPU_TARGETS are not modified to include xnack+ variants. Can run on any GPU hardware.
+- `--preset linux-release-tsan`: Host-only ThreadSanitizer build. GPU targets are unchanged.
 - TODO: compiler-asan preset: We will enable a build mode such that the compiler and base libraries can also be instrumented. We will use this for qualifying compiler builds but not generally for *using* the compiler.
 
 ## Sanitizer Aware Project Development
@@ -181,4 +183,14 @@ export LD_PRELOAD="${ASAN_LIB_PATH%/*}/$ASAN_LIB_NAME:${ROCM_ASAN_PATH}/lib/liba
 
 ## Troubleshooting
 
-TODO: Add troubleshooting tips here.
+`TSAN` bypasses ccache because ccache 4.9.1 drops `-Xarch_host`
+and its argument even on cache misses. Rebuild affected objects after changing
+the sanitizer configuration; clearing the cache alone does not fix this.
+
+The Linux artifact sanity suite checks the installed ROCR library for TSAN memory
+access instrumentation and runs a host race control with the installed compiler.
+To run these checks on an extracted SDK, including on a machine without a GPU:
+
+```bash
+BUILD_VARIANT=tsan THEROCK_BIN_DIR=/path/to/rocm/bin python -m pytest tests/test_host_sanitizer.py
+```
