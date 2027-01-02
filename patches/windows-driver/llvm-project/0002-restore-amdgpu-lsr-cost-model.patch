@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob Lambert <jacob.lambert@amd.com>
+Date: Fri, 18 Dec 2026 16:07:04 -0800
+Subject: [PATCH 2/3] Use the inherited AMDGPU LSR cost model for Windows
+ drivers
+
+Keep the cost model used in the validated 10.3 Windows driver when choosing loop strength reduction formulas. Other builds retain the upstream target hooks. Compare the driver OpenCL performance suite before retiring this workaround.
+
+Upstream change: https://github.com/llvm/llvm-project/pull/184138
+
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
+index 28ec29ac2aee..b9f77dff82f6 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp
+@@ -15,7 +15,6 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "AMDGPUTargetTransformInfo.h"
+-#include "AMDGPUSubtarget.h"
+ #include "AMDGPUTargetMachine.h"
+ #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
+ #include "SIModeRegisterDefaults.h"
+@@ -2406,53 +2405,6 @@ ValueUniformity GCNTTIImpl::getValueUniformity(const Value *V) const {
+   return ValueUniformity::Default;
+ }
+ 
+-InstructionCost GCNTTIImpl::getScalingFactorCost(Type *Ty, GlobalValue *BaseGV,
+-                                                 StackOffset BaseOffset,
+-                                                 bool HasBaseReg, int64_t Scale,
+-                                                 unsigned AddrSpace) const {
+-  if (HasBaseReg && Scale != 0) {
+-    // gfx1250+ can fold base+scale*index when scale matches the memory access
+-    // size (scale_offset bit). Supported for flat/global/constant/scratch
+-    // (VMEM, max 128 bits) and constant_32bit (SMRD, capped to 128 bits here).
+-    if (getST()->hasScaleOffset() && Ty && Ty->isSized() &&
+-        (AMDGPU::isExtendedGlobalAddrSpace(AddrSpace) ||
+-         AddrSpace == AMDGPUAS::FLAT_ADDRESS ||
+-         AddrSpace == AMDGPUAS::PRIVATE_ADDRESS)) {
+-      TypeSize StoreSize = getDataLayout().getTypeStoreSize(Ty);
+-      if (TypeSize::isKnownLE(StoreSize, TypeSize::getFixed(16)) &&
+-          static_cast<int64_t>(StoreSize.getFixedValue()) == Scale)
+-        return 0;
+-    }
+-    return 1;
+-  }
+-  return BaseT::getScalingFactorCost(Ty, BaseGV, BaseOffset, HasBaseReg, Scale,
+-                                     AddrSpace);
+-}
+-
+-bool GCNTTIImpl::isLSRCostLess(const TTI::LSRCost &A,
+-                               const TTI::LSRCost &B) const {
+-  // Favor lower per-iteration work over preheader/setup costs.
+-  // AMDGPU lacks rich addressing modes, so ScaleCost is folded into the
+-  // effective instruction count (base+scale*index requires a separate ADD).
+-  unsigned EffInsnsA = A.Insns + A.ScaleCost;
+-  unsigned EffInsnsB = B.Insns + B.ScaleCost;
+-
+-  return std::tie(EffInsnsA, A.NumIVMuls, A.AddRecCost, A.NumBaseAdds,
+-                  A.SetupCost, A.ImmCost, A.NumRegs) <
+-         std::tie(EffInsnsB, B.NumIVMuls, B.AddRecCost, B.NumBaseAdds,
+-                  B.SetupCost, B.ImmCost, B.NumRegs);
+-}
+-
+-bool GCNTTIImpl::isNumRegsMajorCostOfLSR() const {
+-  // isLSRCostLess de-prioritizes register count; keep consistent.
+-  return false;
+-}
+-
+-bool GCNTTIImpl::shouldDropLSRSolutionIfLessProfitable() const {
+-  // Prefer the baseline when LSR cannot clearly reduce per-iteration work.
+-  return true;
+-}
+-
+ bool GCNTTIImpl::isUniform(const Instruction *I,
+                            const SmallBitVector &UniformArgs) const {
+   const IntrinsicInst *Intrinsic = cast<IntrinsicInst>(I);
+diff --git a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.h b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.h
+index c0588e815d7d..78a70cc8ab9a 100644
+--- a/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.h
++++ b/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.h
+@@ -342,16 +342,6 @@ public:
+ 
+   ValueUniformity getValueUniformity(const Value *V) const override;
+ 
+-  InstructionCost getScalingFactorCost(Type *Ty, GlobalValue *BaseGV,
+-                                       StackOffset BaseOffset, bool HasBaseReg,
+-                                       int64_t Scale,
+-                                       unsigned AddrSpace) const override;
+-
+-  bool isLSRCostLess(const TTI::LSRCost &A,
+-                     const TTI::LSRCost &B) const override;
+-  bool isNumRegsMajorCostOfLSR() const override;
+-  bool shouldDropLSRSolutionIfLessProfitable() const override;
+-
+   bool isUniform(const Instruction *I,
+                  const SmallBitVector &UniformArgs) const override;
+ };

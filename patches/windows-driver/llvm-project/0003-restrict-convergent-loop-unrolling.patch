@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob Lambert <jacob.lambert@amd.com>
+Date: Fri, 18 Dec 2026 16:07:30 -0800
+Subject: [PATCH 3/3] Restrict runtime unrolling of convergent loops for
+ Windows drivers
+
+Do not use a uniform trip count to allow a remainder for convergent loops. Preserve ordinary runtime unrolling, explicit unroll settings and newer unrelated LLVM changes. Restore the matching assertion and its debug-only helper together.
+
+This keeps the loop policy used for the 10.3 Windows driver. Re-evaluate against driver OpenCL workloads before dropping it.
+
+Upstream change: https://github.com/llvm/llvm-project/pull/192819
+
+diff --git a/llvm/include/llvm/Transforms/Utils/UnrollLoop.h b/llvm/include/llvm/Transforms/Utils/UnrollLoop.h
+index ad52b9f57d0f..2029200db0f4 100644
+--- a/llvm/include/llvm/Transforms/Utils/UnrollLoop.h
++++ b/llvm/include/llvm/Transforms/Utils/UnrollLoop.h
+@@ -158,13 +158,9 @@ public:
+ 
+   /// \param PrepareForLTO If true, consider calls as inline candidates and
+   /// defer unrolling so that LTO post-link inlining can consider them first.
+-  /// \param TripCountIsUniform If true, all threads in a convergent execution
+-  /// agree on the trip count, so runtime unrolling with a remainder is safe
+-  /// even for loops with uncontrolled convergent operations.
+   LLVM_ABI UnrollCostEstimator(const Loop *L, const TargetTransformInfo &TTI,
+                                const SmallPtrSetImpl<const Value *> &EphValues,
+-                               unsigned BEInsns, bool PrepareForLTO = false,
+-                               bool TripCountIsUniform = false);
++                               unsigned BEInsns, bool PrepareForLTO = false);
+ 
+   /// Whether it is legal to unroll this loop. If \p ORE and \p L are provided,
+   /// emit an optimization remark on failure.
+diff --git a/llvm/lib/Transforms/Scalar/LoopUnrollPass.cpp b/llvm/lib/Transforms/Scalar/LoopUnrollPass.cpp
+index a28960f9518f..2dcc924c03a6 100644
+--- a/llvm/lib/Transforms/Scalar/LoopUnrollPass.cpp
++++ b/llvm/lib/Transforms/Scalar/LoopUnrollPass.cpp
+@@ -32,9 +32,7 @@
+ #include "llvm/Analysis/OptimizationRemarkEmitter.h"
+ #include "llvm/Analysis/ProfileSummaryInfo.h"
+ #include "llvm/Analysis/ScalarEvolution.h"
+-#include "llvm/Analysis/ScalarEvolutionExpressions.h"
+ #include "llvm/Analysis/TargetTransformInfo.h"
+-#include "llvm/Analysis/UniformityAnalysis.h"
+ #include "llvm/IR/BasicBlock.h"
+ #include "llvm/IR/CFG.h"
+ #include "llvm/IR/Constant.h"
+@@ -557,7 +555,7 @@ static std::optional<EstimatedUnrollCost> analyzeLoopUnrollCost(
+ UnrollCostEstimator::UnrollCostEstimator(
+     const Loop *L, const TargetTransformInfo &TTI,
+     const SmallPtrSetImpl<const Value *> &EphValues, unsigned BEInsns,
+-    bool PrepareForLTO, bool TripCountIsUniform) {
++    bool PrepareForLTO) {
+   CodeMetrics Metrics;
+   for (BasicBlock *BB : L->blocks())
+     Metrics.analyzeBasicBlock(BB, TTI, EphValues, PrepareForLTO, L);
+@@ -565,13 +563,9 @@ UnrollCostEstimator::UnrollCostEstimator(
+   NotDuplicatable = Metrics.notDuplicatable;
+   Convergence = Metrics.Convergence;
+   LoopSize = Metrics.NumInsts;
+-  // Convergent operations make the remainder prelude unsafe by adding a
+-  // control-flow dependency, unless the trip count is uniform per
+-  // UniformityInfo, in which case all paths agree and the remainder is safe.
+   ConvergenceAllowsRuntime =
+-      (Metrics.Convergence != ConvergenceKind::Uncontrolled &&
+-       !getLoopConvergenceHeart(L)) ||
+-      TripCountIsUniform;
++      Metrics.Convergence != ConvergenceKind::Uncontrolled &&
++      !getLoopConvergenceHeart(L);
+ 
+   // Don't allow an estimate of size zero.  This would allows unrolling of loops
+   // with huge iteration counts, which is a compile time problem even if it's
+@@ -634,18 +628,6 @@ static bool hasRuntimeUnrollDisablePragma(const Loop *L) {
+   return getUnrollMetadataForLoop(L, "llvm.loop.unroll.runtime.disable");
+ }
+ 
+-/// Returns true if the SCEV expression is uniform, i.e., all threads in a
+-/// convergent execution agree on its value.
+-/// Returns false if the SCEV could not be computed.
+-static bool isSCEVUniform(const SCEV *S, UniformityInfo &UI) {
+-  if (isa<SCEVCouldNotCompute>(S))
+-    return false;
+-  return !SCEVExprContains(S, [&](const SCEV *Node) {
+-    const auto *U = dyn_cast<SCEVUnknown>(Node);
+-    return U && !UI.isUniformAtDef(U->getValue());
+-  });
+-}
+-
+ // If loop has an unroll_count pragma return the (necessarily
+ // positive) value from the pragma.  Otherwise return 0.
+ static unsigned unrollCountPragmaValue(const Loop *L) {
+@@ -1111,7 +1093,7 @@ tryToUnrollLoop(Loop *L, DominatorTree &DT, LoopInfo *LI, ScalarEvolution &SE,
+                 std::optional<bool> ProvidedAllowPeeling,
+                 std::optional<bool> ProvidedAllowProfileBasedPeeling,
+                 std::optional<unsigned> ProvidedFullUnrollMaxCount,
+-                UniformityInfo *UI = nullptr, AAResults *AA = nullptr) {
++                AAResults *AA = nullptr) {
+ 
+   LLVM_DEBUG(dbgs() << "Loop Unroll: F["
+                     << L->getHeader()->getParent()->getName() << "] Loop %"
+@@ -1196,13 +1178,7 @@ tryToUnrollLoop(Loop *L, DominatorTree &DT, LoopInfo *LI, ScalarEvolution &SE,
+   SmallPtrSet<const Value *, 32> EphValues;
+   CodeMetrics::collectEphemeralValues(L, &AC, EphValues);
+ 
+-  // Check if the backedge-taken count is uniform before constructing UCE.
+-  // This is used to allow runtime unrolling with a remainder for convergent
+-  // loops when all threads agree on the trip count.
+-  const SCEV *BTC = SE.getBackedgeTakenCount(L);
+-  bool TripCountIsUniform = UI && isSCEVUniform(BTC, *UI);
+-  UnrollCostEstimator UCE(L, TTI, EphValues, UP.BEInsns, PrepareForLTO,
+-                          TripCountIsUniform);
++  UnrollCostEstimator UCE(L, TTI, EphValues, UP.BEInsns, PrepareForLTO);
+   if (!UCE.canUnroll((TM & TM_ForcedByUser) ? &ORE : nullptr, L))
+     return LoopUnrollResult::Unmodified;
+ 
+@@ -1463,10 +1439,6 @@ public:
+     const TargetTransformInfo &TTI =
+         getAnalysis<TargetTransformInfoWrapperPass>().getTTI(F);
+     auto &AC = getAnalysis<AssumptionCacheTracker>().getAssumptionCache(F);
+-    UniformityInfo *UI =
+-        TTI.hasBranchDivergence(&F)
+-            ? &getAnalysis<UniformityInfoWrapperPass>().getUniformityInfo()
+-            : nullptr;
+     // For the old PM, we can't use OptimizationRemarkEmitter as an analysis
+     // pass.  Function analyses need to be preserved across loop transformations
+     // but ORE cannot be preserved (see comment before the pass definition).
+@@ -1478,7 +1450,7 @@ public:
+         /*OnlyFullUnroll*/ false, OnlyWhenForced, ForgetAllSCEV,
+         /*PrepareForLTO*/ false, ProvidedThreshold, ProvidedAllowPartial,
+         ProvidedRuntime, ProvidedUpperBound, ProvidedAllowPeeling,
+-        ProvidedAllowProfileBasedPeeling, ProvidedFullUnrollMaxCount, UI);
++        ProvidedAllowProfileBasedPeeling, ProvidedFullUnrollMaxCount);
+ 
+     if (Result == LoopUnrollResult::FullyUnrolled)
+       LPM.markLoopAsDeleted(*L);
+@@ -1491,7 +1463,6 @@ public:
+   void getAnalysisUsage(AnalysisUsage &AU) const override {
+     AU.addRequired<AssumptionCacheTracker>();
+     AU.addRequired<TargetTransformInfoWrapperPass>();
+-    AU.addRequired<UniformityInfoWrapperPass>();
+     // FIXME: Loop passes are required to preserve domtree, and for now we just
+     // recreate dom info if anything gets unrolled.
+     getLoopAnalysisUsage(AU);
+@@ -1506,7 +1477,6 @@ INITIALIZE_PASS_BEGIN(LoopUnroll, "loop-unroll", "Unroll loops", false, false)
+ INITIALIZE_PASS_DEPENDENCY(AssumptionCacheTracker)
+ INITIALIZE_PASS_DEPENDENCY(LoopPass)
+ INITIALIZE_PASS_DEPENDENCY(TargetTransformInfoWrapperPass)
+-INITIALIZE_PASS_DEPENDENCY(UniformityInfoWrapperPass)
+ INITIALIZE_PASS_END(LoopUnroll, "loop-unroll", "Unroll loops", false, false)
+ 
+ Pass *llvm::createLoopUnrollPass(int OptLevel, bool OnlyWhenForced,
+@@ -1626,10 +1596,6 @@ PreservedAnalyses LoopUnrollPass::run(Function &F,
+   auto &ORE = AM.getResult<OptimizationRemarkEmitterAnalysis>(F);
+   AAResults &AA = AM.getResult<AAManager>(F);
+ 
+-  UniformityInfo *UI = TTI.hasBranchDivergence(&F)
+-                           ? &AM.getResult<UniformityInfoAnalysis>(F)
+-                           : nullptr;
+-
+   LoopAnalysisManager *LAM = nullptr;
+   if (auto *LAMProxy = AM.getCachedResult<LoopAnalysisManagerFunctionProxy>(F))
+     LAM = &LAMProxy->getManager();
+@@ -1714,7 +1680,7 @@ PreservedAnalyses LoopUnrollPass::run(Function &F,
+                         /*Threshold*/ std::nullopt, LocalAllowPartial,
+                         LocalAllowRuntime, UnrollOpts.AllowUpperBound,
+                         LocalAllowPeeling, UnrollOpts.AllowProfileBasedPeeling,
+-                        UnrollOpts.FullUnrollMaxCount, UI, &AA);
++                        UnrollOpts.FullUnrollMaxCount, &AA);
+     Changed |= Result != LoopUnrollResult::Unmodified;
+ 
+     // The parent must not be damaged by unrolling!
+diff --git a/llvm/lib/Transforms/Utils/LoopUnroll.cpp b/llvm/lib/Transforms/Utils/LoopUnroll.cpp
+index f4ad7dfe8f7c..58dc9b424d74 100644
+--- a/llvm/lib/Transforms/Utils/LoopUnroll.cpp
++++ b/llvm/lib/Transforms/Utils/LoopUnroll.cpp
+@@ -428,6 +428,27 @@ void llvm::simplifyLoopAfterUnroll(Loop *L, bool SimplifyIVs, LoopInfo *LI,
+   }
+ }
+ 
++#ifndef NDEBUG
++// Loops containing convergent instructions that are uncontrolled or controlled
++// from outside the loop must have a count that divides their TripMultiple.
++static bool canHaveUnrollRemainder(const Loop *L) {
++  if (getLoopConvergenceHeart(L))
++    return false;
++
++  // Check for uncontrolled convergent operations.
++  for (auto &BB : L->blocks()) {
++    for (auto &I : *BB) {
++      if (isa<ConvergenceControlInst>(I))
++        return true;
++      if (auto *CB = dyn_cast<CallBase>(&I))
++        if (CB->isConvergent())
++          return CB->getConvergenceControlToken();
++    }
++  }
++  return true;
++}
++#endif
++
+ // If LoopUnroll has proven OriginalLoopProb is incorrect for some iterations
+ // of the original loop, adjust latch probabilities in the unrolled loop to
+ // maintain the original total frequency of the original loop body.
+@@ -1035,6 +1056,9 @@ llvm::UnrollLoop(Loop *L, UnrollLoopOptions ULO, LoopInfo *LI,
+     return LoopUnrollResult::Unmodified;
+   }
+ 
++  assert((!ULO.Runtime || canHaveUnrollRemainder(L)) &&
++         "Can't runtime unroll if loop contains a convergent operation.");
++
+   bool EpilogProfitability =
+       UnrollRuntimeEpilog.getNumOccurrences() ? UnrollRuntimeEpilog
+                                               : isEpilogProfitable(L);

@@ -122,6 +122,7 @@ jobs:
       CCACHE_CONFIGPATH: ${{ github.workspace }}/.ccache/ccache.conf
       TEATIME_FORCE_INTERACTIVE: 0
       EXTERNAL_REPO_CONFIG: ${{ inputs.external_repo_config }}
+      THEROCK_PATCH_TAG: ${{ inputs.build_variant_cmake_preset == 'windows-release-driver' && 'windows-driver' || 'amd-mainline' }}
       BUILD_DIR: B:\build
       CACHE_DIR: ${{ github.workspace }}/.cache
 
