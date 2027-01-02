@@ -43,11 +43,13 @@ RELEASE_STABLE_PYTORCH_REFS = {
         "release/2.13",
         "release/2.14",
         "release/2.15",
+        "release/2.16",
     ],
     "windows": [
         "release/2.13",
         "release/2.14",
         "release/2.15",
+        "release/2.16",
     ],
 }
 
@@ -69,12 +71,14 @@ UNSUPPORTED_AMDGPU_FAMILIES = {
         "release/2.13": {"gfx90c"},
         "release/2.14": {"gfx90c"},
         "release/2.15": {"gfx90c"},
+        "release/2.16": {"gfx90c"},
         "nightly": set(),
     },
     "windows": {
         "release/2.13": {"gfx90c"},
         "release/2.14": {"gfx90c"},
         "release/2.15": {"gfx90c"},
+        "release/2.16": {"gfx90c"},
         "nightly": set(),
     },
 }
@@ -106,6 +110,7 @@ PYTORCH_PRIMARY_TEST_PYTHON_VERSIONS = {
     "release/2.13": "3.11",
     "release/2.14": "3.11",
     "release/2.15": "3.11",
+    "release/2.16": "3.11",
     "nightly": "3.11",
 }
 
