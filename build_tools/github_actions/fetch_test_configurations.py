@@ -1156,6 +1156,35 @@ test_matrix = {
         # RCCL collective ops use cross-process shared memory via /dev/shm
         "container_options": ["--ipc host"],
     },
+    # RCCL's host unit tests: one gtest binary per test file under bin/micro/,
+    # run together by bin/rccl-UnitTestsHostAll. They link no HIP runtime, so
+    # they run on a CPU runner, at every tier. The binaries are the same for
+    # every GPU family, so they run once, on the family rocm-systems PRs test.
+    # Sanitizer builds are skipped: their binaries need the sanitizer runtime
+    # preloaded, which this job does not set up.
+    "rccl-host": {
+        "job_name": "rccl-host",
+        "base_project": "rccl",
+        "fetch_artifact_args": "--rccl --tests",
+        # The suite runs in a few minutes; the script gives each binary 5.
+        "timeout_minutes": 15,
+        "test_script": f"python {_get_script_path('test_rccl_host.py')}",
+        "platform": ["linux"],
+        "linux_cpu_runner": True,
+        "skip_build_variant": [
+            "asan",
+            "host-asan",
+            "asan-debug",
+            "host-asan-debug",
+            "tsan",
+        ],
+        "include_family": {
+            "linux": ["gfx94X-dcgpu"],
+        },
+        "total_shards_dict": {
+            "linux": 1,
+        },
+    },
     # rocSHMEM tests
     "rocshmem": {
         "job_name": "rocshmem",
