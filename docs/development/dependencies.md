@@ -4,11 +4,12 @@ TheRock manages two categories of third-party dependencies, distinguished by
 their packaging behavior (see [`BUILD_TOPOLOGY.toml`](/BUILD_TOPOLOGY.toml) for
 the build topology):
 
-1. **Sysdeps** ([`third-party/sysdeps/`](/third-party/sysdeps/)) — libraries (zlib,
-   elfutils, libdrm, numactl, etc.) built from source with SONAME rewriting and
-   symbol versioning so that ROCm can ship private copies without conflicting with
-   system-installed versions. This is the mechanism that enables portable
-   distribution.
+1. **Sysdeps** ([`third-party/sysdeps/`](/third-party/sysdeps/)) — libraries
+   (elfutils, libdrm, numactl, zstd, etc.) built from source with SONAME
+   rewriting and symbol versioning so that ROCm can ship private copies without
+   conflicting with system-installed versions. A few (zlib on Linux) are instead
+   linked statically with hidden symbols; see [Sysdeps](#sysdeps). This is the
+   mechanism that enables portable distribution.
 1. **Other third-party libraries** ([`third-party/`](/third-party/)) — libraries
    used as build dependencies that are not exposed externally and/or are not
    typically available as system packages (fmt, spdlog, flatbuffers,
@@ -37,6 +38,14 @@ all from source in such that:
 - PackageConfig and CMake `find_package` config files are advertised (being
   created as necessary) so that package resolution happens the same as if
   they were OS installed.
+
+Exception: on Linux, zlib is not shipped as a shared library. The system zlib
+leaves its base API (`gzgets`, `deflate`, ...) unversioned. The dynamic linker
+binds such a reference to ROCm's default-version definition, so symbol
+versioning cannot keep a shared ROCm zlib private
+([#10488](https://github.com/ROCm/TheRock/issues/10488)). zlib is built as a
+static archive with hidden symbols (`.a` only), and each library that uses it
+links a private copy that it does not export (see [zlib](#zlib)).
 
 In order for this setup to work, a number of conventions need to be followed
 project wide:
@@ -323,6 +332,12 @@ so it is not usually depended on directly.
 - Canonical method: `find_package(ZLIB)`
 - Import library: `ZLIB::ZLIB`
 - Alternatives: `pkg_check_modules(ZLIB zlib)`
+- Note: on Linux the `ZLIB::ZLIB` target is static: `librocm_sysdeps_z.a`,
+  built with hidden symbols, so each consumer links a private copy and never
+  exports the zlib API to other libraries in the process (see
+  [Sysdeps](#sysdeps)). No `librocm_sysdeps_z.so` is shipped. On Windows
+  `ZLIB::ZLIB` is also the static library, and `rocm_sysdeps_z.dll` is still
+  built for rocgdb.
 
 ## zstd
 

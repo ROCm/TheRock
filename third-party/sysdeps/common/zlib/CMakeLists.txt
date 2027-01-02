@@ -45,10 +45,9 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     therock_cmake_subproject_provide_package(therock-zlib ZLIB lib/rocm_sysdeps/lib/cmake/ZLIB)
     therock_cmake_subproject_activate(therock-zlib)
 
-    therock_test_validate_shared_lib(
-      PATH build/dist/lib/rocm_sysdeps/lib
-      LIB_NAMES libz.so
-    )
+    # On Linux zlib is a static archive with hidden symbols (see below). The
+    # sysdeps-zlib-private test in third-party/sysdeps/linux checks it, together
+    # with the shared sysdeps that link it.
     return()
 endif()
 
@@ -68,6 +67,18 @@ set(patch_source_commands)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   list(APPEND patch_source_commands   COMMAND
     bash "${CMAKE_CURRENT_SOURCE_DIR}/patch_source.sh" "${CMAKE_CURRENT_BINARY_DIR}/s")
+endif()
+
+# On Linux build only the static library, with hidden symbols (see
+# zlib_include.cmake), so each consumer links a private copy. A shared
+# librocm_sysdeps_z exported the zlib API under default-version names, and
+# other libraries' unversioned zlib references (gzgets, gzclose, ...) bound to
+# it while their versioned ones (gzopen64@ZLIB_1.2.3.3) bound to the system
+# zlib, mixing two zlib builds on one gzFile; see
+# https://github.com/ROCm/TheRock/issues/10488.
+set(linux_static_args)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  list(APPEND linux_static_args -DZLIB_BUILD_SHARED=OFF)
 endif()
 
 # Driver builds link zlib into comgr, which uses the static MSVC runtime.
@@ -107,9 +118,6 @@ add_custom_target(
   COMMAND
     ${patch_source_commands}
   COMMAND
-    # Provide our own version map with private symbol versions.
-    "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/version.lds" "${CMAKE_CURRENT_BINARY_DIR}/s/zlib.map"
-  COMMAND
     "${CMAKE_COMMAND}"
       "-G${CMAKE_GENERATOR}"
       "-S${CMAKE_CURRENT_BINARY_DIR}/s"
@@ -128,6 +136,8 @@ add_custom_target(
       "-DCMAKE_PROJECT_INCLUDE=${THEROCK_SOURCE_DIR}/cmake/therock_compiler_hardening.cmake"
       # Force lib/ to match the hardcoded paths throughout this file.
       -DCMAKE_INSTALL_LIBDIR=lib
+      # On Linux build only the static library (see linux_static_args above).
+      ${linux_static_args}
       # On Windows build both the static library, for the MSVC-ABI consumers,
       # and a shared library (DLL).  rocgdb is built with mingw gcc, which
       # cannot link the clang/MSVC-ABI static lib (it references MSVC /GS
@@ -156,8 +166,8 @@ add_custom_target(
 # Output cmake and pkgconfig files. Note that the library names are different
 # on windows vs linux.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set(ZLIB_TYPE "SHARED")
-  set(ZLIB_IMPORTED_LOCATION "lib/librocm_sysdeps_z.so.1")
+  set(ZLIB_TYPE "STATIC")
+  set(ZLIB_IMPORTED_LOCATION "lib/librocm_sysdeps_z.a")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
   set(ZLIB_TYPE "STATIC")
   # zlib 1.3.2 appends suffix "s" to the static lib name on Windows.
