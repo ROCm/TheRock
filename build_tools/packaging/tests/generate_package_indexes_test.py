@@ -24,6 +24,10 @@ sys.path.insert(0, os.fspath(LINUX_DIR))
 import generate_package_indexes as generate_package
 
 
+class FakeS3Error(RuntimeError):
+    """Error raised by FakeS3 in place of a failed S3 request."""
+
+
 class FakeS3:
     """Minimal fake for boto3 S3 client used by generate_*_from_s3.
 
@@ -35,9 +39,16 @@ class FakeS3:
     def __init__(
         self,
         list_pages_by_call: dict[tuple[str, str, str | None], list[dict[str, Any]]],
+        *,
+        fail_list_after_pages: int | None = None,
+        fail_put_keys: set[str] | None = None,
     ) -> None:
         # dict[(op_name, Prefix, Delimiter)] -> list[page_dict]
         self._list_pages_by_call = list_pages_by_call
+        # Raise once this many pages have been yielded, like a failed request
+        # for a later page.
+        self._fail_list_after_pages = fail_list_after_pages
+        self._fail_put_keys = fail_put_keys or set()
         self.put_calls: list[dict[str, str]] = []
 
     def get_paginator(self, op_name: str) -> object:
@@ -52,14 +63,20 @@ class FakeS3:
                 pages = s3._list_pages_by_call.get(key)
                 if pages is None:
                     raise AssertionError(f"No fake pages configured for call {key}")
-                for p in pages:
+                for index, p in enumerate(pages):
+                    if index == s3._fail_list_after_pages:
+                        raise FakeS3Error("ListObjectsV2 failed")
                     yield p
+                if len(pages) == s3._fail_list_after_pages:
+                    raise FakeS3Error("ListObjectsV2 failed")
 
         return Dispatcher()
 
     def put_object(
         self, Bucket: str, Key: str, Body: bytes | bytearray | str, ContentType: str
     ) -> None:
+        if Key in self._fail_put_keys:
+            raise FakeS3Error(f"PutObject failed for {Key}")
         if isinstance(Body, (bytes, bytearray)):
             body_text = Body.decode("utf-8")
         else:
@@ -163,6 +180,69 @@ class GeneratePackageIndexesTest(unittest.TestCase):
         self.assertIn(f"{prefix}/index.html", keys)
         self.assertIn(f"{prefix}/x86_64/index.html", keys)
         self.assertNotIn(f"{prefix}/x86_64/repodata/index.html", keys)
+
+    def test_generate_index_from_s3_raises_when_listing_fails(self) -> None:
+        """Ensure a failed listing raises before any index is uploaded.
+
+        A partial listing would publish indexes missing the objects on the
+        pages that were never read.
+        """
+        bucket = "b"
+        prefix = "rpm/20260224-123"
+
+        pages: list[dict[str, Any]] = [
+            {"Contents": [{"Key": f"{prefix}/x86_64/a.rpm"}]},
+            {"Contents": [{"Key": f"{prefix}/x86_64/b.rpm"}]},
+        ]
+
+        s3 = FakeS3(
+            list_pages_by_call={
+                ("list_objects_v2", prefix, None): pages,
+            },
+            fail_list_after_pages=1,
+        )
+
+        with self.assertRaisesRegex(FakeS3Error, "ListObjectsV2 failed"):
+            generate_package.generate_index_from_s3(s3, bucket, prefix)
+
+        self.assertEqual(s3.put_keys(), [])
+
+    def test_generate_index_from_s3_raises_after_failed_upload(self) -> None:
+        """Ensure a failed upload raises only after the other indexes upload.
+
+        Verifies:
+        - every index other than the failed one is still uploaded
+        - the error names the failed key and chains the S3 error
+        """
+        bucket = "b"
+        prefix = "rpm/20260224-123"
+        failed_key = f"{prefix}/x86_64/index.html"
+
+        pages: list[dict[str, Any]] = [
+            {
+                "Contents": [
+                    {"Key": f"{prefix}/x86_64/a.rpm"},
+                    {"Key": f"{prefix}/x86_64/repodata/repomd.xml"},
+                ]
+            }
+        ]
+
+        s3 = FakeS3(
+            list_pages_by_call={
+                ("list_objects_v2", prefix, None): pages,
+            },
+            fail_put_keys={failed_key},
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "Failed to upload 1 index") as ctx:
+            generate_package.generate_index_from_s3(s3, bucket, prefix)
+
+        self.assertIn(failed_key, str(ctx.exception))
+        self.assertIsInstance(ctx.exception.__cause__, FakeS3Error)
+        self.assertCountEqual(
+            s3.put_keys(),
+            [f"{prefix}/index.html", f"{prefix}/x86_64/repodata/index.html"],
+        )
 
     def test_generate_top_index_from_s3_lists_subfolders(self) -> None:
         """Ensure top-level index lists child prefixes and files correctly.
